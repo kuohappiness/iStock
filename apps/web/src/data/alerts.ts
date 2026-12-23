@@ -147,6 +147,8 @@ export class AlertStore implements AlertAccess {
 
   /** 主要市場換日了。 */
   setTradingDay(day: TradingDay): void {
+    // 清單正在拿的：那一份可能是換日之前的，回來之後再換一次，不蓋回昨天
+    this.#during?.push(() => { if (this.#tradingDay === undefined || day > this.#tradingDay) this.#tradingDay = day; });
     if (this.#tradingDay !== undefined && day <= this.#tradingDay) return;
     this.#tradingDay = day;
     this.#emit();

@@ -588,10 +588,14 @@ export function createCore(options: CoreOptions): Core {
   const userSettings = createUserSettingsService({ storage, log });
   const drawings = createDrawingService({ storage, systemNow, log });
 
-  /** 到價提醒看中斷用的（4c）：每個市場照自己的時段。since 是系統時鐘的，換成行情時鐘再找。 */
+  /** 到價提醒看中斷用的（4c）：每個市場照自己的時段。since 與回傳的都是系統時鐘的，換成行情時鐘找。 */
   const sessionsOf = (day: MarketDay) => ({
     phase: () => day.alertPhase(clock.now()),
-    openAt: (since: Micros) => day.openAfter(since - systemNow() + clock.now()),
+    openAt: (since: Micros) => {
+      const ahead = clock.now() - systemNow();
+      const open = day.openAfter(since + ahead);
+      return open === undefined ? undefined : open - ahead;
+    },
   });
   const alerts: AlertService = createAlertService({
     storage,

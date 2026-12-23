@@ -571,15 +571,16 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   };
 
   /** 「沒補查到」那一則（4c 第 3 點）：一天共用一個 tag（手機上互相蓋掉），內文寫那一天沒補查到幾段、最近一段的時段。 */
-  const noBackfillPayload = (event: AlertEvent, count = 1): AlertPayload => {
-    const when = tracks.some((t) => t.tradingDay() === event.tradingDay) ? '今天' : event.tradingDay;
+  /** t 是哪個市場的（上次沒送完、重開後補送的不知道）：日期照它的今天說，各市場各一個 tag。 */
+  const noBackfillPayload = (event: AlertEvent, count = 1, t?: OutageTrack): AlertPayload => {
+    const when = (t ? [t] : tracks).some((x) => x.tradingDay() === event.tradingDay) ? '今天' : event.tradingDay;
     const span = spanText(event.gapFrom, event.gapTo);
     return {
       kind: 'notice', title: '中斷期間的提醒沒辦法補查',
       body: count > 1
         ? `${when}有 ${count} 段行情中斷查不到快照（最近一段 ${span}），那幾段碰到的提醒可能漏掉`
         : `行情中斷（${span}）的那段查不到快照，這段時間碰到的提醒可能漏掉`,
-      tag: `alert-backfill:${event.tradingDay}`, url: '/', ...(event.id >= 0 ? { eventId: event.id } : {}),
+      tag: `alert-backfill:${t?.id ? `${t.id}:` : ''}${event.tradingDay}`, url: '/', ...(event.id >= 0 ? { eventId: event.id } : {}),
     };
   };
 
@@ -957,6 +958,10 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
 
   const reassignDay = (from: TradingDay, to: TradingDay, owns: (id: InstrumentId) => boolean = () => true) => {
     const changed: AlertRecord[] = [];
+    // 正斷著的、排著補查的那幾段也跟著改：不然下一個 tick 會當成換了日，把這一段記成前一天的、放棄補查。
+    for (const t of new Set([...alerts.values()].filter((r) => owns(r.instrument)).map((r) => trackOf(r.instrument)))) {
+      for (const o of t.outage ? [t.outage, ...t.queue] : t.queue) if (o.tradingDay === from) o.tradingDay = to;
+    }
     for (const record of alerts.values()) {
       if (!owns(record.instrument)) continue;
       const fields = (['levelDay', 'baseDay', 'lastTriggeredDay', 'lastUnsureDay'] as const).filter((field) => record[field] === from);
@@ -1429,8 +1434,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     }
     if (day !== undefined) t.restartPending = false;
     const before = t.outage;
-    if (before && day !== undefined && prevDay !== undefined && !sameDay && before.tradingDay === prevDay && opened) {
-      // 斷著換日、新的一天已經開過盤（換日就開盤的市場，或斷著又睡過開盤）：前一天那段補查不了，今天的從開盤算、照樣要補查。
+    if (before && day !== undefined && before.tradingDay !== day && opened) {
+      // 斷著換日、新的一天已經開過盤（換日就開盤的市場、換日之後一路斷到開盤的，或斷著又睡過開盤）：前一天那段補查不了，今天的從開盤算、照樣要補查。
       // 推過的那一則接著算（恢復時推給同樣那幾台）；伺服器重開之後還沒接回過的，接回時照樣說重開過。
       closeOutage(t, before, now);
       const next = startOutage(t, day, openAt(previous ?? now), now, { restart: before.restart, slept: before.slept, inSession: true });
@@ -1469,7 +1474,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const event: AlertEvent = { ...pending, id };
     if (id >= 0) emitEvent(event);
     if (quiet) { log?.info('alert.backfill-quiet', { count }); return; }
-    send(noBackfillPayload(event, count), event);
+    send(noBackfillPayload(event, count, t), event);
   };
 
   /**

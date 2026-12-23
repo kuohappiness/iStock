@@ -203,3 +203,12 @@ test('交易日照市場分：期貨的問資料中心，它的紀錄不改台�
   s.store.applyEvent(missed(5));
   assert.equal(s.store.tradingDay(), '2026-12-02', '只跑台股的照舊');
 });
+
+test('拿清單的途中換了日：晚回的那一份還是前一天的，不把今天蓋回昨天', async () => {
+  memory.clear();
+  const s = setup();
+  await s.store.load();
+  s.fetchHook = () => { s.store.setTradingDay('2026-12-02'); };
+  await s.store.load();
+  assert.equal(s.store.tradingDay(), '2026-12-02');
+});

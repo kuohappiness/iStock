@@ -695,3 +695,65 @@ test('兩個市場一起斷，期貨 15:00 換日推過前一天的，台股還�
   assert.deepEqual(h.outages().map(([market, day, , , , backfill]) => [market, day, backfill]), [['台股', '2026-12-01', 'missed'], ['taifex', '2026-12-01', 'missed'], ['taifex', '2026-12-02', 'done']]);
   assert.equal(missedNotices(h.titles), 1, h.titles.join('；'));
 });
+
+test('從前一天盤中一路斷到今天開盤之後（沒睡著）：前一天那段補查不了，今天的從開盤算、照樣補查；台股、期貨都一樣', async (t) => {
+  for (const [only, from, back, day, open] of [[TW, '2026-12-01T13:20:00', '2026-12-02T09:10:00', '2026-12-02', '12-02T09:00'], [FUTURE, '2026-12-01T13:40:00', '2026-12-01T15:10:00', '2026-12-02', '12-01T15:00']] as const) {
+    const h = await start(t, from, { only });
+    h.source.snapshot = () => ({});
+    h.state('reconnecting');
+    await h.walk(back);
+    h.source.snapshot = () => HIGH;
+    h.state('connected');
+    await h.walk(back.replace(/0:00$/, '1:00'));
+    await h.done();
+    assert.deepEqual(h.outages().map(([, ...rest]) => [rest[0], rest[1], rest.at(-1)]), [['2026-12-01', hm(time(from)), 'missed'], [day, open, 'done']], only);
+    assert.equal(h.side(only === TW ? 'tw' : 'tx'), 'met', only);
+    await h.core.stop();
+  }
+});
+
+test('斷線的時候標了臨時休市、那一晚改算進下一個交易日：還是同一段中斷，照樣補查，不當成換了日', async (t) => {
+  for (const [down, marked, back] of [['2026-12-02T20:59:00', '2026-12-02T21:00:00', '2026-12-02T21:02:00'], ['2026-12-03T04:50:00', '2026-12-03T06:00:00', '2026-12-03T06:05:00']] as const) {
+    const h = await start(t, down, { only: FUTURE });
+    h.source.snapshot = () => ({});
+    h.state('reconnecting');
+    await h.walk(marked);
+    h.calendar.markClosed('TAIFEX', '2026-12-03');
+    await h.walk(back);
+    h.source.snapshot = () => HIGH;
+    h.state('connected');
+    await h.walk(back.replace(/:00$/, ':30'));
+    await h.done();
+    assert.deepEqual(h.outages().map(([, day, from, , , backfill]) => [day, from, backfill]), [['2026-12-04', hm(time(down)), 'done']], down);
+    assert.deepEqual([h.side('tx'), missedNotices(h.titles)], ['met', 0]);
+    await h.core.stop();
+  }
+});
+
+test('行情時鐘和電腦的時鐘差很多（模擬行情）：斷著換日，今天那一段的起點也是電腦的時間', async (t) => {
+  const DAYS = 10 * 86_400_000_000;
+  const clock: { now(): number } = { now: () => time('2026-12-01T13:40:00') };
+  const h = await start(t, '2026-12-01T13:40:00', { only: FUTURE, core: { systemNow: () => clock.now() + DAYS } });
+  clock.now = h.now;
+  h.source.snapshot = () => ({});
+  h.state('reconnecting');
+  await h.walk('2026-12-01T15:05:00');
+  assert.deepEqual(h.core.alerts.outages().map((o) => o.from - DAYS), [time('2026-12-01T13:40:30'), time('2026-12-01T15:00:00')]);
+});
+
+test('兩個市場同一天都沒補查到：各一個 tag，不互相蓋掉；期貨換日之後，它的前一天不寫「今天」', async (t) => {
+  const h = await start(t, '2026-12-01T10:00:00');
+  const drop = async (from: string, to: string) => { h.state('reconnecting'); await h.walk(from); h.state('connected'); await h.walk(to); await h.done(); };
+  h.source.snapshot = (id) => (id === TW ? undefined : {});
+  await drop('2026-12-01T10:01:00', '2026-12-01T10:02:00');
+  h.source.snapshot = (id) => (id === FUTURE ? undefined : {});
+  await drop('2026-12-01T10:03:00', '2026-12-01T10:04:00');
+  const tags = () => h.tags.filter((tag) => tag?.startsWith('alert-backfill'));
+  assert.deepEqual(tags(), ['alert-backfill:2026-12-01', 'alert-backfill:taifex:2026-12-01']);
+  h.source.snapshot = () => ({});
+  await h.walk('2026-12-01T13:40:00');
+  h.state('reconnecting');
+  await h.walk('2026-12-01T15:01:00');
+  await h.done();
+  assert.match(h.titles.findLast((s) => s.startsWith('中斷期間的提醒沒辦法補查'))!, /｜2026-12-01有 2 段/);
+});
