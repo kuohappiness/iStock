@@ -4,8 +4,10 @@
 // - 裝的時候的環境變數是我們列的（不讀 uv 的設定檔、只用 uv 自己裝的 Python、快取在 finlab/ 底下）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { pbkdf2 } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { ensureRuntime, ensureUv, finlabLinux, finlabWindows, runCommand, runtimePaths, sha256, UV_PINS, verifyUv } from '../src/index.ts';
 import type { FinlabPlatform, RunCommand, UvPin } from '../src/index.ts';
 import { helperEnv, SYSTEM_PYTHON, tempDir } from './support/fake.ts';
@@ -135,4 +137,49 @@ test('跑指令：回結束代碼、輸出寫進檔；被取消（伺服器結�
   assert.equal(await pending, -1);
   assert.ok(Date.now() - started < 10_000);
   assert.equal(await runCommand(SYSTEM_PYTHON, ['-c', 'pass'], env, output, controller.signal), -1, '已經取消的不再啟動');
+});
+
+const MEGABYTE = 1024 * 1024;
+/** 印 1 MB（比管線的緩衝大得多）再以 3 結束的 Python。 */
+const PRINT_MEGABYTE = ['-c', `import sys; sys.stdout.write("x" * ${MEGABYTE}); sys.stdout.flush(); sys.exit(3)`];
+
+test('跑指令：回來時輸出檔已經寫完：寫檔比指令慢也等；1 MB 一個位元組都不少', async (t) => {
+  const dir = tempDir(t);
+  const env = helperEnv(join(dir, 'home'), {});
+  // 先占滿 Node 寫檔用的執行緒（預設 4 條）約一秒，指令一定比寫檔先結束；不占的話，沒等寫完就回也多半碰巧讀得到。
+  const busy = Array.from({ length: 8 }, () => promisify(pbkdf2)('x', 'x', 1_000_000, 64, 'sha512'));
+  const small = join(dir, 'small.txt');
+  assert.equal(await runCommand(SYSTEM_PYTHON, ['-c', 'print("hello", end="")'], env, small), 0);
+  assert.equal(readFileSync(small, 'utf8'), 'hello');
+  await Promise.all(busy);
+  const large = join(dir, 'large.txt');
+  assert.equal(await runCommand(SYSTEM_PYTHON, PRINT_MEGABYTE, env, large), 3);
+  assert.equal(statSync(large).size, MEGABYTE);
+});
+
+test('跑指令：輸出檔開不了，照樣跑完、回指令的結束代碼（印很多也不會卡住）', { timeout: 10_000 }, async (t) => {
+  const dir = tempDir(t);
+  assert.equal(await runCommand(SYSTEM_PYTHON, PRINT_MEGABYTE, helperEnv(join(dir, 'home'), {}), join(dir, 'missing', 'out.txt')), 3);
+});
+
+test('跑指令：指令不存在回 -1，輸出檔開得了、開不了都會結束', { timeout: 10_000 }, async (t) => {
+  const dir = tempDir(t);
+  const env = helperEnv(join(dir, 'home'), {});
+  const command = join(dir, 'no-such-command');
+  assert.equal(await runCommand(command, [], env, join(dir, 'out.txt')), -1);
+  assert.equal(await runCommand(command, [], env, join(dir, 'missing', 'out.txt')), -1);
+});
+
+test('跑指令：印到一半被取消，不等子程序、回 -1，晚到的輸出不會讓程式當掉', { timeout: 10_000 }, async (t) => {
+  const dir = tempDir(t);
+  const output = join(dir, 'out.txt');
+  const controller = new AbortController();
+  const endless = 'import sys\nwhile True: sys.stdout.write("x" * 65536)';
+  const pending = runCommand(SYSTEM_PYTHON, ['-c', endless], helperEnv(join(dir, 'home'), {}), output, controller.signal);
+  while (!existsSync(output) || statSync(output).size === 0) await new Promise((r) => { setTimeout(r, 10); });
+  controller.abort();
+  assert.equal(await pending, -1);
+  const size = statSync(output).size;
+  await new Promise((r) => { setTimeout(r, 300); });
+  assert.equal(statSync(output).size, size, '回來之後檔案不再變大');
 });

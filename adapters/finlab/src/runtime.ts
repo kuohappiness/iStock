@@ -35,7 +35,7 @@ export function runtimePaths(root: string): RuntimePaths {
 export type RuntimeFailure = 'download' | 'wheelHash' | 'notInWheel' | 'binaryHash' | 'python' | 'venv' | 'packages' | 'other';
 export type RuntimeResult = { ok: true; python: string; installed: boolean } | { ok: false; reason: RuntimeFailure };
 
-/** 跑一個指令，回結束代碼（逾時、被取消、啟動不了都是 -1）；輸出接到 output（測試換成假的）。 */
+/** 跑一個指令，回結束代碼（逾時、被取消、啟動不了都是 -1）；輸出接到 output，回來時檔案已經寫完、關好（測試換成假的）。 */
 export type RunCommand = (command: string, args: readonly string[], env: Record<string, string>, output: string, signal?: AbortSignal) => Promise<number>;
 
 /** 一個步驟最多等多久（💡 30 分鐘：下載 Python 與套件約幾百 MB）；卡在網路時結束它，不讓排程一直是「在跑」。 */
@@ -44,22 +44,33 @@ export const STEP_TIMEOUT_MS = 30 * 60_000;
 export const runCommand: RunCommand = (command, args, env, output, signal) => new Promise((resolve) => {
   if (signal?.aborted) { resolve(-1); return; }
   const out = createWriteStream(output, { flags: 'a' });
+  // 關好才回：只叫 end() 就回，讀檔的人可能讀到還沒寫完的檔。開不了、寫到一半壞掉的，串流會自己先關。
+  const finish = (code: number) => {
+    if (out.closed) { resolve(code); return; }
+    out.once('close', () => resolve(code));
+    out.end();
+  };
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(command, [...args], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   } catch {
-    out.end();
-    resolve(-1);
+    out.on('error', () => {});
+    finish(-1);
     return;
   }
+  // 不再寫檔，但子程序的輸出要繼續讀掉：沒人讀的話管線滿了它會停在那裡，永遠不結束。
+  const detach = () => {
+    for (const stream of [child.stdout, child.stderr]) { stream?.unpipe(out); stream?.resume(); }
+  };
+  out.on('error', detach);
   let settled = false;
   const done = (code: number) => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
-    out.end();
-    resolve(code);
+    detach();
+    finish(code);
   };
   const abort = () => { child.kill(); done(-1); };
   const timer = setTimeout(abort, STEP_TIMEOUT_MS);
