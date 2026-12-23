@@ -360,6 +360,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     // 舊版存的那一份不分市場：只拿自己的，沒有自己的就當成沒存過。
     if (value) value = { instruments: value.instruments.filter((i) => deps.owns(i.instrument)), days: value.days.filter((d) => deps.owns(d.instrument)) };
     noneListed = false;
+    let queried = false;
     if (value?.instruments.length) log?.info('core.instruments-cached', { instruments: value.instruments.length });
     else {
       const outcome = await deps.queryInstruments(retry, primary);
@@ -389,11 +390,12 @@ export function createMarketDay(deps: MarketDayDeps) {
         log?.warn('core.references-partial', { tradingDay: day, references: today.length, dated: dated.length });
       }
       value = { instruments: listed, days: today.length >= dated.length * REFERENCES_COMPLETE ? today : [] };
-      // 參考價是空的（來源還沒換成這一天的）不存：重開時再查一次，不整天沿用沒有參考價的那一份。
-      if (value.days.length) storage.saveInstruments(day, value, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
+      queried = true;
     }
     for (const instrument of value.instruments) instruments.set(instrument.instrument, instrument);
     setDays(day, value.days);
+    // 參考價是空的（來源還沒換成這一天的）不存：重開時再查一次，不整天沿用沒有參考價的那一份。
+    if (queried && days.length) storage.saveInstruments(day, { instruments: value.instruments, days }, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
     return true;
   };
   /** 換上今天的參考價；來源在盤中給過的那幾檔用它給的。 */
@@ -427,7 +429,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     snapshots.setReferences(day, days);
     deps.alerts.onDay(day, deps.owns);
     deps.announce();
-    storage.saveInstruments(day, { instruments: [...instruments.values()], days }, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
+    // 今天的清單還沒問到、手上是前一天的：不存，不然之後會一直拿它當今天的。
+    if (preparedDay === day) storage.saveInstruments(day, { instruments: [...instruments.values()], days }, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
   };
 
   /**
@@ -747,7 +750,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     deps.announce();
     if (tradingDay === undefined || loading) return;
     await Promise.all([
-      days.length ? storage.saveInstruments(tradingDay, { instruments: [...instruments.values()], days }, deps.cacheId) : undefined,
+      preparedDay === tradingDay && days.length ? storage.saveInstruments(tradingDay, { instruments: [...instruments.values()], days }, deps.cacheId) : undefined,
       storage.saveSnapshots(tradingDay, snapshots.all(), deps.cacheId),
     ]).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
   };

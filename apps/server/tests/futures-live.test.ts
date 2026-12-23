@@ -11,7 +11,7 @@ const minute = (day: string, h: number, m: number, s: number) => `${day}T${Strin
 for (const first of ['先收到成交才換日', '時鐘先走到才換日'] as const) {
   test(`15:00 商品資料還是前一天的：第一筆成交帶來的參考價馬上用（${first}）；快照、提醒、不再重查，重開也還在`, async (t) => {
     let listed = '2026-12-01';
-    const h = await startTwo(t, '2026-12-01T14:58:00', { night: FUTURE, setup(s) { s.dated = (id) => (id === FUTURE ? listed : '2026-12-01'); s.snapshot = () => undefined; } });
+    const h = await startTwo(t, '2026-12-01T14:58:00', { night: FUTURE, setup(s) { s.dated = (id) => (id === FUTURE ? listed : '2026-12-01'); s.snapshot = (id) => (id === TW ? {} : undefined); } });
     await h.alert({ op: 'create', alertId: 'up', instrument: FUTURE, condition: 'change.gte', value: 300, daily: true });
     if (first === '時鐘先走到才換日') {
       await h.tick('2026-12-01T15:00:00');
@@ -41,6 +41,22 @@ for (const first of ['先收到成交才換日', '時鐘先走到才換日'] as 
     assert.equal(again.core.snapshots.get(FUTURE)!.referencePrice, 10_200);
   });
 }
+
+test('15:00 換日時清單整個查不到：成交帶來的參考價先用，清單照樣再查（換約看清單的）', async (t) => {
+  const h = await startTwo(t, '2026-12-01T14:58:00', { night: FUTURE, setup(s) { s.snapshot = (id) => (id === TW ? {} : undefined); } });
+  await h.walk('2026-12-01T14:59:30');
+  h.source.listFails = true;
+  h.set('2026-12-01T15:00:01');
+  h.send(reference('2026-12-02', 10_200), trade(FUTURE, '2026-12-01T15:00:01', 10_450));
+  await h.core.rolled();
+  await h.settle();
+  assert.equal(h.core.snapshots.get(FUTURE)!.referencePrice, 10_200);
+  assert.ok(h.core.status().markets!.taifex!.instrumentsFailure);
+  h.source.listFails = false;
+  await h.walk('2026-12-01T15:01:00');
+  await h.until(() => h.core.status().markets!.taifex!.instrumentsFailure === undefined);
+  assert.equal(h.core.snapshots.get(FUTURE)!.referencePrice, 10_200, '還是成交帶來的那一個');
+});
 
 test('來源在盤中給的參考價蓋過清單給的（換約之後清單那一份是舊月份的）；前一天的、不是正數的不用', async (t) => {
   const h = await startTwo(t, '2026-12-01T15:10:00', { night: FUTURE, setup(s) { s.snapshot = () => undefined; } });
