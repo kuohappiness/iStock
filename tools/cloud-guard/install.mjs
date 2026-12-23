@@ -12,7 +12,7 @@
 // 只用 Node 內建的模組，Node 20 以上直接跑。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -114,8 +114,11 @@ async function install(wanted) {
   rmSync(join(home, 'app'), { recursive: true, force: true });
   renameSync(next, join(home, 'app'));
   writeFileSync(join(home, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  rmSync(binDir(home), { recursive: true, force: true });
-  renameSync(bin, binDir(home));
+  mkdirSync(binDir(home), { recursive: true });
+  // 一支一支蓋過去，不先刪：中途停掉，PATH 上也一直有外層腳本。
+  for (const tool of Object.keys(real)) renameSync(join(bin, tool), join(binDir(home), tool));
+  for (const name of readdirSync(binDir(home))) if (!Object.hasOwn(real, name)) rmSync(join(binDir(home), name), { recursive: true, force: true });
+  rmSync(bin, { recursive: true, force: true });
   writeRc(true);
 
   git(['config', 'core.hooksPath', '.githooks'], { cwd: top });

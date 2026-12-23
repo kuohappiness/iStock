@@ -7,7 +7,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { INSTALL, hookGuardProblem, needsGuard } from '../tools/cloud-guard/paths.mjs';
 import { PROTECTED, baseline, findProblems, mutationFields } from '../tools/cloud-guard/rules.mjs';
 import { hashWordList, loadWords } from '../tools/leak-scan.mjs';
@@ -56,7 +56,7 @@ describe('gh 的規則', () => {
     [['pr', 'merge', '3', '--squash'], '不在這裡合併'], [['pr', 'merge', '3', '--auto', '--squash'], '不在這裡合併'], [['pr', '-R', 'a/b', 'merge', '3'], '不在這裡合併'],
     [['pr', '--title', 'view', 'merge', '3'], '寫在子指令後面'], [['pr', 'update-branch', '3'], '放行的清單'], [['pr', 'revert', '3'], '放行的清單'],
     [['pr', 'review', '3', '--approve'], '核准'], [['pr', 'review', '3', '-a'], '核准'], [['pr', 'review', '3', '-ab', 'ok'], '核准'],
-    [['pr', 'create', '-t', 'x', '-e'], '編輯器'], [['pr', 'create', '-t', 'x', '-de'], '編輯器'], [['pr', 'create', '--template', 'x.md'], '範本'], [['issue', 'create', '--web'], '網頁'],
+    [['pr', 'create', '-t', 'x', '-e'], '編輯器'], [['pr', 'create', '-t', 'x', '-de'], '編輯器'], [['pr', 'create', '--fill'], '自動填'], [['pr', 'create', '-df'], '自動填'], [['pr', 'create', '--fill-first=true', '-b', 'x'], '自動填'], [['pr', 'create', '--template', 'x.md'], '範本'], [['issue', 'create', '--web'], '網頁'],
     [['auth', 'token'], '登入憑證'], [['auth', 'status', '--show-token'], '登入憑證'], [['auth', 'status', '-t'], '登入憑證'], [['auth', 'setup-git'], '登入憑證'],
     [['repo', 'edit', '--visibility', 'public'], '放行的清單'], [['repo', 'create', 'x'], '放行的清單'], [['repo', 'delete', 'a/b'], '放行的清單'], [['repo', 'fork'], '放行的清單'],
     [['secret', 'set', 'X', '-b', 'y'], '放行的清單'], [['variable', 'set', 'X'], '放行的清單'], [['workflow', 'run', 'x'], '放行的清單'], [['workflow', 'disable', 'x'], '放行的清單'],
@@ -130,7 +130,8 @@ describe('curl、wget 的規則', () => {
     ['curl', '-K', 'x'], ['curl', '-sK-'], ['curl', '--config', 'x'], ['curl', '--conf=x'], ['curl', '--variable', 'u@x', '--expand-url', '{{u}}'], ['curl', '--url', '@x'], ['curl', '--url=@x'],
     ['wget', '--post-data=x', '-i', 'urls.txt'], ['wget', '-qiurls.txt'], ['wget', '-nvi', 'x'], ['wget', '--input=x'], ['wget', '--config=x', API], ['wget', '-e', 'method=DELETE', API], ['wget', '-qemethod=DELETE', API], ['wget', '-e', 'header=X: robots=off', API], ['wget', '--exec', 'post_data=x', API],
   ]) test(`擋下：${argv.join(' ')}`, () => assert.match(ask(argv), /看不到會送什麼/));
-  for (const argv of [['wget', '-nv', '-O', 'x', 'https://example.com/i'], ['wget', '-Oie', 'https://example.com'], ['curl', '--url', API], ['curl', '--request-target', '/x', API], ['curl', '--retry', '3', API], ['wget', '-qerobots=off', 'https://example.com']]) test(`放行：${argv.join(' ')}`, () => assert.equal(ask(argv), ''));
+  for (const argv of [['wget', '-nv', '-O', 'x', 'https://example.com/i'], ['wget', '-Oie', 'https://example.com'], ['curl', '--url', API], ['curl', '--request-target', '/x', API], ['curl', '--retry', '3', API], ['wget', '-qerobots=off', 'https://example.com'],
+    ['curl', '-o2026_data.json', API], ['curl', '-so2026_K.log', 'https://example.com'], ['curl', '-HX-Trace: d', API], ['curl', '--url-query', '@x', API], ['curl', '--request', 'GET', API], ['wget', '--method', 'GET', API]]) test(`放行：${argv.join(' ')}`, () => assert.equal(ask(argv), ''));
 });
 
 describe('git 的規則（直接問）', { skip: process.platform === 'win32' }, () => {
@@ -214,6 +215,17 @@ describe('git 的規則（直接問）', { skip: process.platform === 'win32' },
   for (const [argv, reason] of BLOCKED) test(`擋下：git ${argv.join(' ')}`, () => assert.match(ask(argv), new RegExp(reason)));
   test('分支設定的遠端是網址：擋下', () => withConfig('branch.topic.pushRemote', 'https://github.com/x/y', () => assert.match(ask(['push']), /不是設好的遠端名稱/)));
   test('設定裡的推送對應：寫了分支名稱還是看不出推到哪裡', () => withConfig('remote.origin.push', 'refs/heads/topic:refs/heads/main', () => assert.match(ask(['push', 'origin', 'topic']), /寫成 git push origin 分支:分支/)));
+  test('分支設定照 git 的規則分大小寫：branch.Topic 不是 branch.topic', () => {
+    const push = (name) => ask(['-c', 'push.default=upstream', '-c', 'branch.topic.merge=refs/heads/main', '-c', `${name}.merge=refs/heads/topic`, 'push']);
+    assert.match(push('branch.Topic'), /不直接推 main/);
+    assert.doesNotMatch(push('Branch.topic'), /不直接推 main/);
+  });
+  test('git 的錯誤原文帶著路徑時不印出來', () => {
+    writeFileSync(join(root, 'broken'), '[x\n');
+    const out = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(pathToFileURL(join(REPO, '.claude/hooks/command-rules.mjs')).href)}).then((m) => console.log(m.checkRepoHooks(${JSON.stringify(top)})))`], { encoding: 'utf8', env: { ...env, GIT_CONFIG_GLOBAL: join(root, 'broken') } }).stdout;
+    assert.match(out, /查不了/);
+    assert.equal(out.includes(join(root, 'broken')), false);
+  });
   test('預設分支不叫 main 也擋', () => {
     git('update-ref', 'refs/remotes/origin/develop', 'HEAD');
     git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');

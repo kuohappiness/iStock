@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { checkRepoHooks, findArgvProblems, ghValueShort, longFlag, parseGhApi, parseGit } from '../../.claude/hooks/command-rules.mjs';
+import { checkRepoHooks, curlShort, findArgvProblems, ghValueShort, longFlag, parseGhApi, parseGit } from '../../.claude/hooks/command-rules.mjs';
 import { APP, INSTALL, MARK } from './paths.mjs';
 
 /** 改了就等於關掉保護的檔：git hook、它們執行的檢查程式、Claude 的 hook 與 skill、外層腳本自己、讓 Gemini 的雲端開場就安裝的設定（.agents）。 */
@@ -228,7 +228,9 @@ function networkProblems({ config, known, positionals, flags, sub }) {
 /** 直接推 main：不管 main 是寫出來的、從目前的分支推出來的，還是一次推全部。sources 是這次推的每個版本。 */
 function pushProblems({ config, positionals, has, top }) {
   const problems = [];
-  const get = (key) => config.filter(([name]) => name.toLowerCase() === key.toLowerCase()).at(-1)?.[1];
+  // 頭尾不分大小寫，中間那一段（分支名稱）要分：branch.Topic 和 branch.topic 是兩個。
+  const same = (key) => key.replace(/^[^.]+|[^.]+$/g, (part) => part.toLowerCase());
+  const get = (key) => config.filter(([name]) => same(name) === same(key)).at(-1)?.[1];
   const remote = /^[\w-]+$/.test(positionals[0] ?? '') ? positionals[0] : 'origin';
   const current = maybe(['symbolic-ref', '--quiet', '--short', 'HEAD'], top)?.trim();
   const head = maybe(['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`], top)?.trim().split('/').slice(3).join('/');
@@ -275,7 +277,7 @@ const GH_ALLOWED = {
 /** 後面不接子指令的。 */
 const GH_PLAIN = new Set(['version', 'help', 'status', 'completion', 'co', 'reference', '--version', '--help', '-h']);
 /** 會寫的 pr、issue 指令裡，內容要到執行時才知道的參數（開編輯器、開網頁、讀回上次的草稿、範本檔）。 */
-const GH_UNSEEN = new Set(['--editor', '--web', '--recover', '--template']);
+const GH_UNSEEN = new Set(['--editor', '--web', '--recover', '--template', '--fill', '--fill-first', '--fill-verbose']);
 const GH_WRITES = new Set(['create', 'new', 'edit', 'comment', 'review', 'close', 'reopen']);
 
 /** gh api 放行的寫入：[方法, 網址（repos/{owner}/{repo}/ 之後）]。其他的寫入一律擋。 */
@@ -354,7 +356,7 @@ function ghProblems(argv, { cwd, stdin, env, manifest }) {
   if (name === 'auth' && action === 'status' && rest.some((word) => /^--show-token|^-[a-z]*t/.test(word))) problems.push('不印出登入憑證：拿掉 --show-token');
   if ((name === 'pr' || name === 'issue') && GH_WRITES.has(action)) {
     const shorts = shortFlags(rest, ghValueShort(name, action));
-    if (rest.some((word) => GH_UNSEEN.has(word.split('=')[0])) || shorts.has('e') || shorts.has('w') || shorts.has('T')) problems.push('不開編輯器、網頁，不用範本檔：送出的文字看不到，沒辦法做外流檢查。改用 --body-file 檔名');
+    if (rest.some((word) => GH_UNSEEN.has(word.split('=')[0])) || shorts.has('e') || shorts.has('w') || shorts.has('T') || shorts.has('f')) problems.push('不開編輯器、網頁，不用範本檔，也不從 commit 自動填（--fill）：送出的文字看不到，沒辦法做外流檢查。改用 --body-file 檔名');
     if (action === 'review' && (shorts.has('a') || rest.some((word) => word.split('=')[0] === '--approve'))) problems.push('不在這裡核准 PR：審查意見用 --comment 或 --request-changes');
   }
   return problems;
@@ -421,9 +423,9 @@ function httpProblems([tool, ...args]) {
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
     if (tool === 'curl') {
-      if (longFlag(word, '--config') || /^-[\w#:]*K/.test(word)) return say('設定檔裡（-K、--config）');
+      if (longFlag(word, '--config') || curlShort(word, 'K') !== undefined) return say('設定檔裡（-K、--config）');
       if (longFlag(word, '--variable', '--expand')) return say('變數裡（--variable、--expand-…）');
-      if (longFlag(word, '--url') && (word.split('=')[1] ?? args[i + 1] ?? '').startsWith('@')) return say('檔案裡（--url @檔名）');
+      if (/^--url?(=|$)/.test(word) && (word.split('=')[1] ?? args[i + 1] ?? '').startsWith('@')) return say('檔案裡（--url @檔名）');
       continue;
     }
     if (longFlag(word, '--config')) return say('設定檔裡（--config）');

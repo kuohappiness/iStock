@@ -457,6 +457,7 @@ describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單'
     'gh pr create --title t --body-file=leak.md',
     'gh pr create --title t -dF leak.md',
     'gh pr create --title t -db "$BODY"',
+    'gh repo create x -c --description "$BODY"',
     'gh pr review 5 -cF leak.md',
     'gh api repos/o/r/issues -iFbody=@leak.md',
     'gh pr create --title t --body-file missing.md',
