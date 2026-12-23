@@ -11,6 +11,7 @@ export * from '@istock/model';
 export * from '@istock/model/drawing';
 export * from './alert-text.ts';
 export * from './codes.ts';
+export * from './day-axis.ts';
 export * from './display.ts';
 export * from './frame.ts';
 export * from './indicator.ts';
@@ -184,6 +185,8 @@ export interface Quote {
   future?: true;
   /** 資料時間（最後一筆成交，或快照的時間）。 */
   ts: Micros | undefined;
+  /** 今天的開高低收量是哪一個交易日的（期貨的夜盤算進下一個交易日，伺服器說的）；還沒有資料是 undefined。 */
+  tradingDay?: TradingDay;
   /** 價格來自快照（沒有即時訂閱）：畫面標出是幾點幾分的。 */
   fromSnapshot: boolean;
   /** 最後一次變動是即時推來的成交（逐筆，或伺服器由成交算出來、即時推來的快照），不是開 App、重新連上時重新拿的整份。閃色這類「剛成交」的效果看這個。 */

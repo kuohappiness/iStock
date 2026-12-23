@@ -1397,6 +1397,9 @@ export class DataCenter implements DeviceData {
     return () => this.#watchers.delete(entry);
   }
 
+  /** 有夜盤的市場現在是哪一段盤中（夜盤、日盤）；沒開、其他市場是 undefined。台股休市時頂端的狀態用。 */
+  openSession(id: InstrumentId): string | undefined { return this.#days.openSession(id, this.now()); }
+
   onConnection(fn: (state: ConnectionState) => void): () => void {
     this.#connectionListeners.add(fn);
     return () => this.#connectionListeners.delete(fn);

@@ -2,9 +2,10 @@
 // 預期值都是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { dayAxis } from '@istock/sdk';
 import type { Quote } from '@istock/sdk';
 import { nextSort, sortIds } from '../src/sort.ts';
-import { minuteOf, PAD, ROW_H, scaleOf, sparkXY, yOf } from '../src/mini.ts';
+import { PAD, ROW_H, scaleOf, sparkXY, yOf } from '../src/mini.ts';
 import { sparkWidth } from '../src/phone.ts';
 
 const quote = (last: number | undefined, ref: number | undefined, volume?: number): Quote => ({
@@ -55,8 +56,8 @@ test('走勢簡圖：點照分鐘排好、畫滿整格（第一分鐘在最左�
 test('開盤後第幾分鐘：09:00 是 0，13:30 是 270', () => {
   // SIM 的時區是台北（+08:00）：2026-12-01 09:00 = 01:00 UTC
   const at = (h: number, m: number) => Date.UTC(2026, 11, 1, h - 8, m) * 1000;
-  assert.equal(minuteOf(at(9, 0), 'SIM:A001'), 0);
-  assert.equal(minuteOf(at(13, 30), 'SIM:A001'), 270);
+  assert.equal(dayAxis('SIM:A001').minuteOf(at(9, 0)), 0);
+  assert.equal(dayAxis('SIM:A001').minuteOf(at(13, 30)), 270);
 });
 
 test('走勢那一格的寬度：畫面寬扣掉股名、成交、幅度；太窄時至少 56', () => {

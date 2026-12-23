@@ -257,7 +257,7 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
     'app', 'lifecycle', 'kline-live', 'kline-gap', 'kline-intervals', 'styles', 'update', 'search', 'groups', 'alerts',
     'ma-lines', 'phone-watchlist', 'phone-stock', 'watchlist-edit', 'watchlist-live', 'watchlist-star', 'watchlist-notes',
     'watchlist-auto', 'desktop-layout', 'desktop-watchlist', 'desktop-kline', 'desktop-compare', 'desktop-snap', 'desktop-ipad', 'fast-open',
-    'market-index', 'drawing-store', 'surface', 'drawing', 'drawing-tools', 'drawing-touch', 'drawing-app',
+    'market-index', 'futures', 'drawing-store', 'surface', 'drawing', 'drawing-tools', 'drawing-touch', 'drawing-app',
   ];
   assert.equal(scripts.e2e, `node --test --test-concurrency=1 ${e2e.map((name) => `apps/web/e2e/${name}.e2e.ts`).join(' ')}`);
   // web（骨架第 5 段）：打包、掃打包的輸出、瀏覽器測試都在，順序不能換。

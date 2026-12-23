@@ -387,6 +387,59 @@ test('DR-4-4 日 K 畫的趨勢線在還原、原始、週 K、還原週 K、5 �
   } finally { await close(); }
 });
 
+test('期貨：從前一晚的夜盤畫到隔天的日盤，存真的時間與價格；換週期不跑位，日 K 上夜盤那一端在它的交易日（隔天）那一根', async () => {
+  const { page, errors, close } = await open(ONE({}, 'TAIFEX:9901'));
+  try {
+    await mode(page, '0', '60m');
+    /** 第 back 個交易日（從最後一天往前）的第 n 根。 */
+    const nth = (back: number, n: number) => page.evaluate(([b, k]) => {
+      const d = window.D.surfaces.k1!.data()!;
+      const list = [...new Set(d.bars.map((x) => x.tradingDay))];
+      const day = list.at(-1 - b!)!;
+      const i = d.bars.findIndex((x) => x.tradingDay === day) + k!;
+      return { i, day, start: d.bars[i]!.start };
+    }, [back, n] as const);
+    const night = await nth(1, 7); // 22:00 那一根：日期是前一天，交易日是隔天
+    const morning = await nth(0, 15); // 09:45 那一根
+    assert.equal(new Date(night.start / 1000 + 8 * 3600_000).toISOString().slice(11, 16), '22:00');
+    assert.ok(new Date(night.start / 1000 + 8 * 3600_000).toISOString().slice(0, 10) < night.day, '夜盤的日期比交易日早');
+    assert.equal(new Date(morning.start / 1000 + 8 * 3600_000).toISOString().slice(11, 16), '09:45');
+    const d = await drawTrend(page, night.i, morning.i);
+    const highs = await page.evaluate(([i, j]) => [window.D.barAt('k1', i!).highUnits, window.D.barAt('k1', j!).highUnits], [night.i, morning.i] as const);
+    assert.deepEqual([d.basis, ...d.points.map((p) => p.p)], ['raw', ...highs], '存的是真的成交價');
+    assert.ok(d.points.every((p, k) => p.t! >= [night, morning][k]!.start && p.t! < [night, morning][k]!.start + 60 * 60_000_000), '存的是那一小時裡的時間');
+    /** 端點在那一小時裡最高價的那一根上，直的在那個價位。 */
+    const check = async (shown: string) => {
+      const it = (await inspect(page)).items.find((x) => x.id === d.id)!;
+      const want = await page.evaluate((points) => {
+        const s = window.D.surfaces.k1!, bars = s.data()!.bars, v = s.view()!;
+        return points.map((p) => {
+          // 吸附在最高價的：換到比較短的週期，跟著那一小時裡最高的那一根
+          const i = bars.findIndex((b) => b.start >= p.hour && b.start < p.hour + 60 * 60_000_000 && b.high === p.p);
+          return { x: v.xOf(i), y: v.yOf(p.p)!, half: 0.5 };
+        });
+      }, d.points.map((p, k) => ({ p: p.p, hour: [night, morning][k]!.start })));
+      want.forEach((w, k) => {
+        const a = it.anchors[k]!;
+        assert.ok(Math.abs(a.x - w.x) < w.half && Math.abs(a.y - w.y) < 0.5, `${shown}：第 ${k + 1} 個端點 ${JSON.stringify([a, w])}`);
+      });
+    };
+    await check('60m');
+    await mode(page, '5', '5m');
+    await check('5m');
+    // 日 K：夜盤那一端在它的交易日那一根，不是日期的前一天
+    await press(page, 'Escape');
+    await mode(page, 'd', '1d');
+    const it = (await inspect(page)).items.find((x) => x.id === d.id)!;
+    const half = await page.evaluate(() => window.D.surfaces.k1!.view()!.barSpacing / 2);
+    for (const [k, day] of [night.day, morning.day].entries()) {
+      const bar = await page.evaluate((x) => window.D.barAt('k1', window.D.barOfDay('k1', x)!), day);
+      assert.ok(Math.abs(it.anchors[k]!.x - bar.x) < half, `日 K：第 ${k + 1} 個端點在 ${day} 那一根 ${JSON.stringify([it.anchors[k], bar])}`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
 test('DR-4-6 在週 K 拖端點、沒離開那一根：回到日 K 時間沒變（還是原本那一天）', async () => {
   const { page, errors, close } = await open(ONE());
   try {
@@ -447,7 +500,7 @@ test('除權息清單有一筆日期寫壞（換基準時丟 RangeError）：要
   } finally { await close(); }
 });
 
-test('有線的股票打開就載入畫線的程式；台指期不顯示工具列；手機版只畫線、沒有工具列', async () => {
+test('有線的股票打開就載入畫線的程式；期貨一樣有工具列；手機版只畫線、沒有工具列', async () => {
   const d = (): Drawing => ({
     type: 'annotation', v: 0, id: 'c'.repeat(32), instrument: 'SIM:9102', kind: 'hline', basis: 'raw', points: [{ p: 10000 }],
     style: { color: 'c1', width: 1, dash: 'solid' }, intervals: 'all', locked: false, hidden: false, revision: 1, updatedAt: 1,
@@ -458,7 +511,7 @@ test('有線的股票打開就載入畫線的程式；台指期不顯示工具�
     const r = await inspect(page, 'k2');
     assert.equal(r.items.length, 1);
     assert.equal(await tools(page, 'k1').isVisible(), true);
-    assert.equal(await tools(page, 'k3').isHidden(), true, '台指期：不顯示工具列');
+    assert.equal(await tools(page, 'k3').isVisible(), true, '期貨：一樣有工具列');
     // 換成有線的那一檔：第一張圖也畫出那條線
     await page.evaluate(() => window.D.setInstrument('k1', 'SIM:9102'));
     await page.waitForFunction(() => { const x = window.D.layers.k1!.inspect(); return x.loaded && x.instrument === 'SIM:9102' && x.items.length === 1; });
@@ -715,8 +768,8 @@ test('查核第 1 輪：上一步把選取中的線藏起來就取消選取；�
   } finally { await close(); }
 });
 
-test('查核第 1 輪沒測到的：Alt＋T 選工具、吸其他線的端點、Shift 45 度、貼上的線不帶鎖定、拖到一半 Esc 回原位、台指期按快捷鍵也不開、關掉圖之後重新連線不出錯', async () => {
-  const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }, { key: 'k3', instrument: 'TAIFEX:9901' }] });
+test('查核第 1 輪沒測到的：Alt＋T 選工具、吸其他線的端點、Shift 45 度、貼上的線不帶鎖定、拖到一半 Esc 回原位、關掉圖之後重新連線不出錯', async () => {
+  const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }] });
   try {
     // Alt＋T：還沒載入也能選工具
     await holder(page).focus();
@@ -770,12 +823,6 @@ test('查核第 1 輪沒測到的：Alt＋T 選工具、吸其他線的端點、
     await nextFrame(page);
     assert.deepEqual((await inspect(page)).items.find((x) => x.id === d.id)!.anchors, it.anchors, 'Esc：回原位');
     assert.equal((await lines(page)).find((x) => x.id === d.id)!.revision, rev, '沒有送');
-    // 台指期：按快捷鍵也不開
-    await holder(page, 'k3').focus();
-    await page.keyboard.press('Alt+KeyT');
-    await nextFrame(page);
-    const t = await page.evaluate(() => window.D.layers.k3!.inspect());
-    assert.ok(!t.loaded || t.tool === undefined, '台指期沒有工具');
     // 關掉這張圖：之後別處改線，這張不再收到（沒有留下監聽）
     await page.evaluate(() => window.D.dispose('k1'));
     await page.evaluate(() => window.D.server.setOpen(false));

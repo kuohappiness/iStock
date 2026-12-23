@@ -50,3 +50,17 @@ test('主要市場：只往前換，不看夜盤市場的', () => {
   assert.deepEqual([days.advanceMain('2026-12-23'), days.advanceMain('2026-12-22'), days.main, days.known('SIM:A001')], [true, false, '2026-12-23', '2026-12-23']);
   assert.equal(days.dayOfTrade('SIM:A001', at('2026-12-23T10:00:00')), '2026-12-23');
 });
+
+test('有夜盤的市場現在是哪一段盤中：週六清晨還是夜盤；時段外、臨時休市的那一晚、伺服器還沒說的都不算；台股不看這個', () => {
+  const days = new TradingDays();
+  assert.equal(days.today(TX, at('2026-12-04T22:00:00')), '2026-12-07');
+  assert.equal(days.openSession(TX, at('2026-12-04T22:00:00')), undefined, '伺服器還沒說（只照行事曆猜過）');
+  days.tell(info('2026-12-07'));
+  const open = (text: string) => days.openSession(TX, at(text));
+  assert.deepEqual([open('2026-12-04T15:00:00'), open('2026-12-05T04:59:00'), open('2026-12-07T08:45:00')], ['夜盤', '夜盤', '日盤']);
+  assert.deepEqual([open('2026-12-05T05:01:00'), open('2026-12-05T10:00:00'), open('2026-12-07T14:00:00')], [undefined, undefined, undefined]);
+  assert.equal(days.openSession('SIM:A001', at('2026-12-07T10:00:00')), undefined);
+  // 12-02 臨時休市：12-01 晚上照開（算進 12-03），12-02 白天與晚上沒開
+  days.tell(info('2026-12-03', { from: at('2026-12-01T15:00:00') }));
+  assert.deepEqual([open('2026-12-01T20:00:00'), open('2026-12-02T10:00:00'), open('2026-12-02T20:00:00'), open('2026-12-03T10:00:00')], ['夜盤', undefined, undefined, '日盤']);
+});

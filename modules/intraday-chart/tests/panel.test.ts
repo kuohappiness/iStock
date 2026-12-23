@@ -7,6 +7,8 @@ import type { Bar, InstrumentId, PanelContext, StaleListener, TodayScale, TodayV
 import { panels } from '../src/index.ts';
 
 class FakeElement {
+  /** 整頁藏著（在別的分頁後面）。 */
+  static hidden = false;
   hidden = false;
   textContent = '';
   className = '';
@@ -16,6 +18,7 @@ class FakeElement {
   readonly classList = {
     add: (...c: string[]) => { for (const x of c) this.classes.add(x); },
     remove: (...c: string[]) => { for (const x of c) this.classes.delete(x); },
+    contains: (c: string) => this.classes.has(c),
     toggle: (c: string, on: boolean) => { if (on) this.classes.add(c); else this.classes.delete(c); },
   };
   clientWidth = 300;
@@ -28,17 +31,22 @@ class FakeElement {
   replaceChildren(...e: FakeElement[]) { this.children.splice(0, this.children.length, ...e); }
   remove() { const all = this.parent?.children; all?.splice(all.indexOf(this), 1); }
   setAttribute(k: string, v: string) { this.attrs.set(k, v); }
+  /** 一個字 10 像素；藏著的量不到。 */
+  getComputedTextLength() { return FakeElement.hidden || this.classes.has('off') ? 0 : this.textContent.length * 10; }
   getAttribute(k: string) { return this.attrs.get(k) ?? null; }
 }
 
-const REAL = ['document', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'setTimeout'] as const;
+const REAL = ['document', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'setTimeout', 'ResizeObserver'] as const;
 const g = globalThis as unknown as Record<string, unknown>;
 const real = Object.fromEntries(REAL.map((k) => [k, g[k]]));
 let frames: (() => void)[];
 let idle: (() => void)[];
+let observers: (() => void)[];
 beforeEach(() => {
   frames = [];
   idle = [];
+  observers = [];
+  g.ResizeObserver = class { constructor(fn: () => void) { observers.push(fn); } observe() {} disconnect() {} };
   const queue = (list: () => (() => void)[]) => (fn: () => void) => { list().push(fn); return list().length; };
   g.document = { createElement: () => new FakeElement(), createElementNS: () => new FakeElement() };
   // 節流的計時器也當成下一格：測試不等真的時間
@@ -54,7 +62,7 @@ const bar = (instrument: InstrumentId, close: number) => ({
   instrument, interval: '1m', start: localToMicros('SIM', '2026-12-01', 9, 0, 0), tradingDay: '2026-12-01', open: close, high: close + 100, low: close - 100, close, volume: 5,
 }) as unknown as Bar;
 
-function setup(scale?: TodayScale) {
+function setup(scale?: TodayScale, future = false) {
   const waiting = new Map<InstrumentId, (bars: Bar[]) => void>();
   let push = (_: Bar) => {};
   let stale: StaleListener = () => {};
@@ -62,15 +70,22 @@ function setup(scale?: TodayScale) {
   const panel = panels.intraday({
     element, layout: 'phone', ...(scale ? { scale } : {}),
     data: {
-      quote: () => ({ referencePrice: 10_000, priceDecimals: 2, live: true }), info: () => undefined,
+      quote: () => ({ referencePrice: 10_000, priceDecimals: 2, live: true, ...(future ? { volume: 12_345 } : {}) }), info: () => (future ? { kind: 'future', priceDecimals: 0, lotSize: 1 } : undefined),
       watch: () => () => {}, onBar: (_id: InstrumentId, fn: (b: Bar) => void) => { push = fn; return () => {}; }, onStale: (fn: StaleListener) => { stale = fn; return () => {}; },
       intraday: (id: InstrumentId) => new Promise<Bar[]>((done) => { waiting.set(id, done); }),
     },
   } as unknown as PanelContext<HTMLElement>);
   const empty = element.children.find((e) => e.className === 'ic-empty')!;
   const svg = element.children[0]!;
+  const all = (e: FakeElement): FakeElement[] => [e, ...e.children.flatMap(all)];
   return {
     panel,
+    /** 換成這麼寬，再來一根 K 棒，畫出來。 */
+    resize(width: number, b: Bar) { element.clientWidth = width; push(b); run(frames); },
+    observed() { for (const fn of observers) fn(); run(frames); },
+    hide(on: boolean) { FakeElement.hidden = on; },
+    /** 這一種字裡現在看得到的。 */
+    texts: (cls: string) => all(svg).filter((e) => e.attrs.get('class') === cls && !e.classes.has('off')).map((e) => e.textContent),
     shown: () => !empty.hidden,
     blank: () => svg.classes.has('blank'),
     push(b: Bar) { push(b); run(frames); },
@@ -148,8 +163,35 @@ test('換日就開盤的市場換日：先清掉前一天的，新的一天還�
     s.stale(A, clear);
     await s.arrive(A, []);
     assert.equal(fits.at(-1)?.high, clear ? undefined : 102);
-    s.push({ ...bar(A, 9_000), tradingDay: '2026-12-02' });
+    // 新的一天第一根不在開盤那一分鐘：前一天的也要整個清掉，不是只蓋掉同一分鐘
+    s.push({ ...bar(A, 9_000), start: localToMicros('SIM', '2026-12-02', 9, 5, 0), tradingDay: '2026-12-02' });
     assert.equal(fits.at(-1)!.high, 91);
     s.panel.dispose();
   }
+});
+
+test('期貨：總量在左上角，擠到分界線時不寫前一段的名字；拉寬就回來', async () => {
+  const TX = 'TAIFEX:TXFR1' as InstrumentId;
+  const s = setup(undefined, true);
+  s.panel.setInstrument(TX);
+  const first = { ...bar(TX, 10_100), start: localToMicros('TAIFEX', '2026-11-30', 15, 0, 0) };
+  await s.arrive(TX, [first]);
+  s.resize(390, first);
+  assert.deepEqual(s.texts('ic-session'), ['夜盤', '日盤']);
+  // 一路變窄：從某個寬度起就不寫了，不會寬一點沒有、窄一點又跑出來
+  const seen: number[] = [];
+  for (let width = 389; width >= 200; width--) { s.resize(width, first); seen.push(s.texts('ic-session').length); }
+  assert.deepEqual(seen, [...seen].sort((x, y) => y - x));
+  assert.equal(seen.at(-1), 1);
+  // 藏在別的分頁後面時（量到的都是 0）照樣有新的一根進來：切回來要重新量，不照藏著時的
+  s.hide(true);
+  s.resize(201, first);
+  s.resize(200, first);
+  s.hide(false);
+  // 只有瀏覽器說大小變了（從藏著變成看得到），沒有新的報價與 K 棒
+  s.observed();
+  assert.deepEqual(s.texts('ic-session'), ['日盤']);
+  s.resize(390, first);
+  assert.deepEqual(s.texts('ic-session'), ['夜盤', '日盤']);
+  s.panel.dispose();
 });

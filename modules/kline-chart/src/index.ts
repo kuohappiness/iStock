@@ -31,7 +31,7 @@ import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
 import { createStepper } from './stepper.ts';
 import { chartDate, infoText, tickLabel, volumeValue } from './info.ts';
-import { axisTime, blend, createPressBox, pressInfo, referenceClose } from './press.ts';
+import { axisTime, blend, createPressBox, pressInfo, futureReference, referenceClose } from './press.ts';
 import { lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
 import type { Line } from './lines.ts';
 import { createStockPicker } from './pick.ts';
@@ -1017,13 +1017,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (info) renderInfo(at);
     if (press) renderPress();
   }
+  const settledOf = (id: InstrumentId, bar: Bar) => futureReference(context.data.info(id)?.kind, chosen.interval, bar, context.data.quote(id));
   /** 手機長按那一塊：十字線指到一根時寫那一根，沒指時收起來。 */
   function renderPress() {
     const id = current;
     const at = pointed;
     const bar = at !== undefined ? bars[at] : undefined;
     if (!press || !held || !id || at === undefined || !bar) { press?.hide(); return; }
-    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind));
+    press.show(pressInfo(bar, settledOf(id, bar) ?? referenceClose(bars, at, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind));
     press.element.dataset.start = String(bar.start);
   }
   /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
@@ -1045,7 +1046,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     delete ohlc.dataset.gap;
     if (!id || !bar) { ohlc.replaceChildren(); volLabel.textContent = ''; delete ohlc.dataset.start; delete ohlc.dataset.date; return; }
     const amount = isIndex(id);
-    const x = infoText(bar, at > 0 ? bars[at - 1] : warm.at(-1), decimals, chosen.interval, id, amount, context.data.info(id)?.kind);
+    // 分 K 的漲跌是和前一根比（股票也是），只有日 K 換成參考價
+    const settled = chosen.interval === '1d' ? settledOf(id, bar) : undefined;
+    const previous = settled === undefined ? (at > 0 ? bars[at - 1] : warm.at(-1)) : { close: settled };
+    const x = infoText(bar, previous, decimals, chosen.interval, id, amount, context.data.info(id)?.kind);
     const parts: HTMLElement[] = [];
     for (const p of x.prices) parts.push(span('kl-info-label', p.label), span('kl-info-value', p.value));
     if (x.change) {

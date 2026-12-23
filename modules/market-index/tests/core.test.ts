@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
-import { DayPoints, minuteOf, referenceY, sparkPath, topText } from '../src/core.ts';
-import { MARKET_INDICES, resolveIndex } from '@istock/sdk';
+import { DayPoints, referenceY, sparkPath, topText } from '../src/core.ts';
+import { dayAxis, MARKET_INDICES, resolveIndex } from '@istock/sdk';
 
 const ID = 'SIM:IX0001' as InstrumentId;
 const quote = (last: number | undefined, referencePrice: number | undefined): Quote => ({
@@ -29,12 +29,12 @@ test('topText：還沒有成交、沒有參考價寫「—」，不寫漲跌', (
 });
 
 test('minuteOf：台北 09:00 是 0、13:29 是 269，開盤前是負的', () => {
-  assert.equal(minuteOf(at(9, 0), ID), 0);
-  assert.equal(minuteOf(at(13, 29), ID), 269);
-  assert.equal(minuteOf(at(8, 59), ID), -1);
+  assert.equal(dayAxis(ID).minuteOf(at(9, 0)), 0);
+  assert.equal(dayAxis(ID).minuteOf(at(13, 29)), 269);
+  assert.equal(dayAxis(ID).minuteOf(at(8, 59)), -1);
 });
 
-const bar = (interval: string, start: number, close: number) => ({ type: 'bar', instrument: ID, interval, start, close } as unknown as Bar);
+const bar = (interval: string, start: number, close: number) => ({ type: 'bar', instrument: ID, interval, start, tradingDay: new Date((start + 8 * 3600_000_000) / 1000).toISOString().slice(0, 10), close } as unknown as Bar);
 // 2026-12-14（前一天）台北的時間
 const yday = (hh: number, mm: number) => at(hh, mm) - 86_400_000_000;
 const live = (ts: number, last: number, extra: Partial<Quote> = {}): Quote => ({ ...quote(last, 2300000), ts, ...extra });
@@ -77,15 +77,25 @@ test('DayPoints.bars：最新一筆報價那一分鐘不蓋（報價比拿 K 那
 
 test('sparkPath：橫軸一整天（第 0 分在 0、第 269 分在寬度），上下用參考價與走勢的高低畫滿、留 pad', () => {
   const pts = new Map([[0, 100], [269, 200]]);
-  assert.equal(sparkPath(pts, 150, 64, 18), 'M0 16.5 L64 1.5');
+  assert.equal(sparkPath(pts, 270, 150, 64, 18), 'M0 16.5 L64 1.5');
   assert.equal(referenceY(pts, 150, 18), 9);
   // 參考價在走勢外面也放得下
-  assert.equal(sparkPath(new Map([[0, 100], [269, 100]]), 200, 64, 18), 'M0 16.5 L64 16.5');
+  assert.equal(sparkPath(new Map([[0, 100], [269, 100]]), 270, 200, 64, 18), 'M0 16.5 L64 16.5');
   assert.equal(referenceY(new Map([[0, 100]]), 200, 18), 1.5);
-  assert.equal(sparkPath(new Map(), 100, 64, 18), '');
+  assert.equal(sparkPath(new Map(), 270, 100, 64, 18), '');
   assert.equal(referenceY(new Map(), 100, 18), undefined);
   // 只有一點：畫一小段，看得到現在在哪；高低一樣放中間
-  assert.equal(sparkPath(new Map([[0, 100]]), undefined, 64, 18), 'M0 9 L2 9');
+  assert.equal(sparkPath(new Map([[0, 100]]), 270, undefined, 64, 18), 'M0 9 L2 9');
+});
+
+test('橫軸照那個市場的一整天；換日看報價的交易日，不看日期（夜盤過了午夜接著長）', () => {
+  assert.equal(sparkPath(new Map([[0, 100], [1139, 200]]), 1140, 150, 64, 18), 'M0 16.5 L64 1.5');
+  const TX = 'TAIFEX:TXFR1' as InstrumentId;
+  const p = new DayPoints();
+  assert.equal(p.quote(live(yday(23, 59), 100, { tradingDay: '2026-12-15' }), TX), 'point');
+  assert.equal(p.quote(live(at(0, 1), 101, { tradingDay: '2026-12-15' }), TX), 'point');
+  assert.deepEqual([...p.points], [[539, 100], [541, 101]]);
+  assert.equal(p.quote(live(at(15, 0), 102, { tradingDay: '2026-12-16' }), TX), 'day');
 });
 
 test('MARKET_INDICES／resolveIndex：照順序找商品清單裡種類是 index 的；沒有是 undefined', () => {

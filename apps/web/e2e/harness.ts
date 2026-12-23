@@ -52,6 +52,8 @@ export interface ServerOptions {
   extraArgs?: string[];
   /** 網頁 App 的資料夾（預設 apps/web/dist）；伺服器每個請求都從這裡讀，換掉裡面的檔就是換新版。 */
   webRoot?: string;
+  /** 換成別的伺服器程式（apps/server/tests/support/futures-server.ts：多一檔自編的台指期）；沒給是正式的 main.ts。 */
+  main?: string;
 }
 
 export interface E2EServer {
@@ -86,7 +88,7 @@ export async function startServer(options: ServerOptions = {}): Promise<E2EServe
   let child: ChildProcess | undefined;
   let log = '';
   let client: AdminClient | undefined;
-  const args = (startAt: string) => [MAIN, '--data-dir', dir, '--vault', 'memory', '--port', String(port), '--day', options.day ?? DAY,
+  const args = (startAt: string) => [options.main ?? MAIN, '--data-dir', dir, '--vault', 'memory', '--port', String(port), '--day', options.day ?? DAY,
     '--start-at', startAt, '--instruments', String(instruments), '--web-root', options.webRoot ?? DIST, ...(options.extraArgs ?? [])];
 
   const launch = async (args: string[]) => {

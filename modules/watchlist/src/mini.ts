@@ -8,7 +8,7 @@
 // 畫法照量測的結論（專案檔案夾 spark-measure/report.md）：SVG；這一分鐘以前的點不動，只改最後一點；每列最多一秒畫一次，數字照樣每筆更新。
 // 開 App 之前的分時從 DeviceData.intraday() 拿（只拿今天），之後的接 quote()：自選股的列沒有即時的 1 分 K 推過來。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。純計算（比例、點的位置）另外匯出給測試。
-import { localParts, parseInstrumentId } from '@istock/sdk';
+import { dayAxis, localParts, parseInstrumentId } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -21,8 +21,8 @@ export const CANDLE_W = 24;
 const END_GAP = 8;
 /** 💡 每列的走勢簡圖最多多久畫一次（毫秒）。 */
 export const SPARK_INTERVAL_MS = 1000;
-/** 💡 台股一般交易時段從 09:00 開始（分 K 的位置從這裡算）。 */
-const OPEN_MINUTE = 9 * 60;
+/** 收盤後多久以內的報價還畫（分鐘；台股 13:33 前的延後收盤）。 */
+const AFTER_CLOSE = 30;
 
 /** 上下的比例：價格 → y（像素）。上下一樣（例如還沒有成交）時放在中間。 */
 export interface Scale { lo: number; hi: number }
@@ -54,10 +54,6 @@ export function sparkXY(points: ReadonlyMap<number, number>, scale: Scale, width
   const span = Math.max(1, (minutes.at(-1) ?? 0) - first);
   return minutes.map((m) => ({ x: Math.round(((m - first) / span) * width * 10) / 10, y: yOf(scale, points.get(m)!, h, pad) }));
 }
-
-/** 一個時間點是開盤後第幾分鐘（09:00 是 0）。 */
-export const minuteOf = (ts: number, instrument: InstrumentId): number =>
-  Math.floor(localParts(ts, parseInstrumentId(instrument).venue).microsOfDay / 60_000_000) - OPEN_MINUTE;
 
 const el = <K extends keyof SVGElementTagNameMap>(tag: K, cls?: string): SVGElementTagNameMap[K] => {
   const e = document.createElementNS(NS, tag);
@@ -144,6 +140,12 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
   let width = 0;
   /** 分鐘 → 收盤價：開 App 之前的從 intraday() 來，之後的從報價接上。 */
   const points = new Map<number, number>();
+  /** 盤中第幾分鐘照市場的時段（期貨夜盤接日盤）；不在盤中的是 undefined。 */
+  const minuteOf = (ts: number): number | undefined => {
+    const axis = dayAxis(id);
+    const m = axis.minuteOf(ts);
+    return m >= 0 && m <= axis.total + AFTER_CLOSE ? m : undefined;
+  };
   let day: string | undefined;
   let loaded: 'no' | 'loading' | 'yes' = 'no';
   let disposed = false;
@@ -160,11 +162,12 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
   const record = (q: Quote) => {
     // 試撮不是成交：不畫進走勢（收盤前的試撮價會留在 13:25～13:29 那幾分鐘）
     if (q.ts === undefined || q.last === undefined || q.trial || q.ts <= clearedAt) return;
-    const d = localParts(q.ts, parseInstrumentId(id).venue).day;
+    // 照交易日，不看日期：期貨的夜盤過了午夜還是同一天的走勢
+    const d = q.tradingDay ?? localParts(q.ts, parseInstrumentId(id).venue).day;
     // 換日：昨天的走勢不留
     if (d !== day) { points.clear(); day = d; drawn = undefined; if (loaded === 'yes') loaded = 'no'; }
-    const m = minuteOf(q.ts, id);
-    if (m >= 0 && m <= 300) points.set(m, q.last);
+    const m = minuteOf(q.ts);
+    if (m !== undefined) points.set(m, q.last);
   };
 
   const draw = () => {
@@ -262,14 +265,14 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
       intraday(id).then((bars) => {
         if (disposed || mine !== turn) return;
         // 拿的時候換日了：這一份是昨天的，不用
-        const today = bars.at(-1) ? localParts(bars.at(-1)!.start, parseInstrumentId(id).venue).day : undefined;
+        const today = bars.at(-1)?.tradingDay;
         if (today !== undefined && day !== undefined && today !== day) { loaded = 'no'; return; }
         if (asked !== day && asked !== undefined) { loaded = 'no'; return; }
         day ??= today;
         // 拿到的放前面，報價接上的（比它新）蓋在上面
         const live = new Map(points);
         points.clear();
-        for (const b of bars) { const m = minuteOf(b.start, id); if (m >= 0 && m <= 300) points.set(m, b.close); }
+        for (const b of bars) { const m = minuteOf(b.start); if (m !== undefined) points.set(m, b.close); }
         for (const [m, v] of live) points.set(m, v);
         loaded = 'yes';
         drawn = undefined;

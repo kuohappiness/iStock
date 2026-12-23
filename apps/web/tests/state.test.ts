@@ -134,6 +134,9 @@ test('toQuote：期貨標出來（量是口），股票不標', () => {
   const q = emptyQuote(ID);
   assert.equal(toQuote(q, { name: '台指期', priceDecimals: 0, kind: 'future' }, true, true).future, true);
   assert.equal('future' in toQuote(q, { name: '模擬一', priceDecimals: 2, kind: 'stock' }, true, true), false);
+  // 哪個交易日的：畫面照它換日，不看日期
+  assert.equal('tradingDay' in toQuote(q, undefined, true, true), false);
+  assert.equal(toQuote({ ...q, day: '2026-12-02' }, undefined, true, true).tradingDay, '2026-12-02');
 });
 
 test('toQuote：沒有即時訂閱的價格標成快照的', () => {

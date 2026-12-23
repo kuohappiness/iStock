@@ -28,3 +28,8 @@ test('DL-2-2 電腦版：斷線、休市的寫法和手機一樣（同一份資�
     assert.deepEqual(topStatus(state, true), want.tone === 'ok' ? { ...want, text: '即時連線' } : want, name);
   }
 });
+
+test('台股休市、正在看的那一檔的市場開著：寫那一段的名稱（週五的夜盤開到週六早上）；平常、斷線時照舊', () => {
+  assert.deepEqual(topStatus({ device: 'open', source: 'connected', market: 'closed' }, true, '夜盤'), { text: '夜盤', tone: 'ok', clock: true });
+  for (const [name, state, want] of CASES) if (name !== '休市') assert.deepEqual(topStatus(state, false, '夜盤'), want, name);
+});

@@ -11,6 +11,8 @@ export interface TickRule { name: string; decimals: number; bands: readonly Tick
 /** 一段交易時段。時刻是當地時間 HH:MM，24:00 以後是隔天（29:00 是隔天 05:00）。 */
 export interface SessionRule {
   id: string;
+  /** 畫面上的名稱（夜盤、日盤）；一天只有一段的不用寫。 */
+  title?: string | undefined;
   /** 開盤在哪一天：same（不寫就是）是交易日當天，previous 是前一個交易日（夜盤）。 */
   on?: 'same' | 'previous' | undefined;
   open: string;
@@ -25,7 +27,7 @@ export interface SessionRule {
 /** 某個交易日和平常不一樣：只開列出來的那幾段，要改時刻的另外寫。 */
 export interface SessionException {
   day: TradingDay;
-  sessions: readonly ({ id: string } & { [K in Exclude<keyof SessionRule, 'id' | 'on'>]?: string | undefined })[];
+  sessions: readonly ({ id: string } & { [K in Exclude<keyof SessionRule, 'id' | 'on' | 'title'>]?: string | undefined })[];
 }
 
 export interface HolidayRules {
@@ -66,6 +68,7 @@ export interface MarketRules {
 /** 一段時段換成分鐘（從開盤那一天當地的 00:00 起算，超過 1440 是隔天）。 */
 export interface SessionTimes {
   id: string;
+  title?: string | undefined;
   previous: boolean;
   open: number;
   close: number;
@@ -128,7 +131,7 @@ export function zoneOffset(timeZone: string): (ts: Micros) => number {
 function sessionTimes(rule: SessionRule): SessionTimes {
   const at = (text: string | undefined) => (text === undefined ? undefined : clockMinutes(text));
   return {
-    id: rule.id, previous: rule.on === 'previous', open: clockMinutes(rule.open), close: clockMinutes(rule.close), lateUntil: clockMinutes(rule.lateUntil),
+    id: rule.id, title: rule.title, previous: rule.on === 'previous', open: clockMinutes(rule.open), close: clockMinutes(rule.close), lateUntil: clockMinutes(rule.lateUntil),
     preopen: at(rule.preopen), openingAuction: at(rule.openingAuction), closingAuction: at(rule.closingAuction),
   };
 }
