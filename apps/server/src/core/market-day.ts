@@ -279,6 +279,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     const current: Promise<void> = work.finally(() => {
       if (rolling !== current) return;
       rolling = undefined;
+      applyOffered();
       releaseHeld();
     });
     rolling = current;
@@ -392,9 +393,41 @@ export function createMarketDay(deps: MarketDayDeps) {
       if (value.days.length) storage.saveInstruments(day, value, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
     }
     for (const instrument of value.instruments) instruments.set(instrument.instrument, instrument);
-    days = value.days;
-    dayOf = new Map(days.map((d) => [d.instrument, d]));
+    setDays(day, value.days);
     return true;
+  };
+  /** 換上今天的參考價；來源在盤中給過的那幾檔用它給的。 */
+  const setDays = (day: TradingDay, list: readonly InstrumentDay[]) => {
+    dayOf = new Map(list.map((d) => [d.instrument, d]));
+    for (const d of offered.values()) if (d.tradingDay === day && instruments.has(d.instrument) && dayOf.get(d.instrument)?.referencePrice !== d.referencePrice) dayOf.set(d.instrument, d);
+    days = [...dayOf.values()];
+  };
+
+  /**
+   * 來源在盤中給的參考價（期貨：每天第一筆成交的漲跌反推的；15:00 開盤時商品資料可能還沒換）。今天的馬上用；
+   * 換日途中的、下一個交易日的先記著，換好再用。蓋過清單給的：換約之後清單那一份可能是舊月份的。
+   */
+  const offered = new Map<InstrumentId, InstrumentDay>();
+  const offerReference = (d: InstrumentDay) => {
+    if (tradingDay === undefined || d.tradingDay < tradingDay || !(d.referencePrice > 0)) return;
+    offered.set(d.instrument, d);
+    if (!rolling) applyOffered();
+  };
+  const applyOffered = () => {
+    const day = tradingDay;
+    if (day === undefined || deps.stopped) return;
+    for (const [id, d] of offered) if (d.tradingDay < day) offered.delete(id);
+    if (![...offered.values()].some((d) => d.tradingDay === day && instruments.has(d.instrument) && dayOf.get(d.instrument)?.referencePrice !== d.referencePrice)) return;
+    setDays(day, days);
+    // 今天的清單問到過、每一檔都有了：不用再向來源重查。
+    if (referencesPending && preparedDay === day && [...instruments.keys()].every((id) => dayOf.has(id))) {
+      log?.info('core.references-offered', { tradingDay: day, tries: referencesPending.tries });
+      referencesPending = undefined;
+    }
+    snapshots.setReferences(day, days);
+    deps.alerts.onDay(day, deps.owns);
+    deps.announce();
+    storage.saveInstruments(day, { instruments: [...instruments.values()], days }, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
   };
 
   /**
@@ -1027,7 +1060,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   };
 
   return {
-    venue, days: market, instruments, bars, snapshots, dropped, adopt, adoptAlerts, resume, dayChanged, expectChange, tick, phaseAt, switchesAtOpen, enterDay, applyLive: snapshotOf,
+    venue, days: market, instruments, bars, snapshots, dropped, adopt, adoptAlerts, resume, dayChanged, expectChange, tick, phaseAt, switchesAtOpen, enterDay, offerReference, applyLive: snapshotOf,
     /** 啟動時的第一次換日。主要市場的由啟動等它做完；別的市場的不等，當成換日途中。 */
     begin: primary ? rollover : startRollover,
     get tradingDay() { return tradingDay; },

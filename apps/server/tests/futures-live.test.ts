@@ -1,0 +1,121 @@
+// 台指期第 3 段（docs/tasks/taifex-futures.md）的核心那一半，用真的期貨市場規則加自編的行情：
+// 來源在盤中才給得出今天的參考價（15:00 開盤時商品資料還沒換）；夜盤行情停了卻沒斷線的偵測。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { InstrumentDay } from '@istock/sdk';
+import { FUTURE, startTwo, time, trade, TW } from './support/two-markets.ts';
+
+const reference = (tradingDay: string, referencePrice: number): InstrumentDay => ({ type: 'instrumentDay', v: 0, source: 'fake', ts: 0, instrument: FUTURE, tradingDay, referencePrice });
+const minute = (day: string, h: number, m: number, s: number) => `${day}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+
+for (const first of ['先收到成交才換日', '時鐘先走到才換日'] as const) {
+  test(`15:00 商品資料還是前一天的：第一筆成交帶來的參考價馬上用（${first}）；快照、提醒、不再重查，重開也還在`, async (t) => {
+    let listed = '2026-12-01';
+    const h = await startTwo(t, '2026-12-01T14:58:00', { night: FUTURE, setup(s) { s.dated = (id) => (id === FUTURE ? listed : '2026-12-01'); s.snapshot = () => undefined; } });
+    await h.alert({ op: 'create', alertId: 'up', instrument: FUTURE, condition: 'change.gte', value: 300, daily: true });
+    if (first === '時鐘先走到才換日') {
+      await h.tick('2026-12-01T15:00:00');
+      assert.equal(h.core.status().markets?.taifex?.referencesMissing?.tries, 0, '參考價還沒有');
+      assert.equal(h.core.snapshots.get(FUTURE), undefined);
+    }
+    h.set('2026-12-01T15:00:01');
+    h.told.length = 0;
+    h.send(reference('2026-12-02', 10_200), trade(FUTURE, '2026-12-01T15:00:01', 10_450, 3));
+    await h.core.rolled();
+    await h.settle();
+    const snap = h.core.snapshots.get(FUTURE)!;
+    assert.deepEqual([snap.tradingDay, snap.referencePrice, snap.last, snap.volume], ['2026-12-02', 10_200, 10_450, 3]);
+    assert.equal(h.core.status().markets?.taifex?.referencesMissing, undefined, '不用再查');
+    assert.ok(h.told.some(([key]) => key === 'tradingDay'), '請裝置重拿清單與快照');
+    // 漲 3% 照新的參考價算：10,450 還沒到，10,506 到了
+    assert.equal(h.core.alerts.list()[0]!.level, 10_506);
+    h.send(trade(FUTURE, '2026-12-01T15:00:02', 10_506));
+    await h.until(() => h.core.alerts.list()[0]!.side === 'met');
+    const lists = h.asked.lists.length;
+    await h.walk('2026-12-01T15:25:00');
+    assert.equal(h.asked.lists.length, lists);
+    assert.equal(h.core.snapshots.get(TW)!.tradingDay, '2026-12-01', '台股不動');
+    await h.core.stop();
+    listed = '2026-12-01';
+    const again = await startTwo(t, '2026-12-01T15:30:00', { night: FUTURE, dir: h.dir, setup(s) { s.dated = () => listed; s.snapshot = () => undefined; } });
+    assert.equal(again.core.snapshots.get(FUTURE)!.referencePrice, 10_200);
+  });
+}
+
+test('來源在盤中給的參考價蓋過清單給的（換約之後清單那一份是舊月份的）；前一天的、不是正數的不用', async (t) => {
+  const h = await startTwo(t, '2026-12-01T15:10:00', { night: FUTURE, setup(s) { s.snapshot = () => undefined; } });
+  h.send(trade(FUTURE, '2026-12-01T15:10:00', 10_300));
+  await h.settle();
+  assert.equal(h.core.snapshots.get(FUTURE)!.referencePrice, 10_000);
+  h.send(reference('2026-12-01', 9_000), reference('2026-12-02', 0));
+  assert.equal(h.core.snapshots.get(FUTURE)!.referencePrice, 10_000);
+  h.send(reference('2026-12-02', 10_050));
+  assert.deepEqual([h.core.snapshots.get(FUTURE)!.referencePrice, h.core.snapshots.get(FUTURE)!.last], [10_050, 10_300]);
+  // 隔天不留
+  await h.walk('2026-12-01T15:12:00');
+  await h.tick('2026-12-02T15:00:00');
+  await h.core.rolled();
+  await h.settle();
+  assert.equal(h.core.snapshots.get(FUTURE)!.referencePrice, 10_000);
+});
+
+test('夜盤行情停了卻沒斷線：快照的量變大、成交卻沒來，改成重連中、請來源重連；真的收到才恢復，中間補查', async (t) => {
+  let volume = 5;
+  const recovered: string[] = [];
+  const h = await startTwo(t, '2026-12-01T22:00:00', { night: FUTURE, setup(s) { s.snapshot = (id) => (id === FUTURE ? { volume, last: 10_000, high: 10_000, low: 10_000, open: 10_000 } : { volume: 5 }); } });
+  h.core.adapter.recover = (r) => { recovered.push(r.evidence); };
+  h.send(trade(FUTURE, '2026-12-01T22:00:00', 10_000));
+  h.asked.snapshots.length = 0;
+  for (let i = 1; i <= 8 && h.core.status().source === 'connected'; i++) { volume += 5; await h.tick(minute('2026-12-01', 22, Math.floor(i / 2), i % 2 ? 30 : 0)); }
+  assert.equal(h.core.status().source, 'reconnecting');
+  assert.deepEqual(recovered, ['missed']);
+  assert.ok(h.asked.snapshots.every((s) => s.endsWith(` ${FUTURE}`)), h.asked.snapshots.join('；'));
+  // 台股的資料（收盤後不該有）不算恢復
+  h.send(trade(TW, '2026-12-01T22:04:30', 10_000));
+  assert.equal(h.core.status().source, 'reconnecting');
+  h.set('2026-12-01T22:05:10');
+  h.send(trade(FUTURE, '2026-12-01T22:05:10', 10_010));
+  assert.equal(h.core.status().source, 'connected');
+  await h.settle();
+  const gap = h.core.bars.pending(FUTURE)!;
+  assert.ok(gap.from <= time('2026-12-01T22:01:00') && gap.to >= time('2026-12-01T22:05:00'), JSON.stringify(gap));
+});
+
+test('夜盤只是安靜（量沒變）、或沒有人訂期貨：不當成停了', async (t) => {
+  const quiet = await startTwo(t, '2026-12-01T22:00:00', { night: FUTURE, setup(s) { s.snapshot = () => ({ volume: 5, last: 10_000 }); } });
+  quiet.send(trade(FUTURE, '2026-12-01T22:00:00', 10_000));
+  await quiet.walk('2026-12-01T22:10:00');
+  assert.equal(quiet.core.status().source, 'connected');
+  let volume = 5;
+  const none = await startTwo(t, '2026-12-01T22:00:00', { night: FUTURE, viewing: [TW], setup(s) { s.snapshot = () => ({ volume: volume += 5, last: 10_000 }); } });
+  await none.walk('2026-12-01T22:10:00');
+  assert.equal(none.core.status().source, 'connected');
+});
+
+test('換著看哪個市場：08:50 期貨停了，09:00 台股開盤就放掉改看台股；台股停了撐過收盤前試撮，期貨在推也不算恢復', async (t) => {
+  let volume = 5;
+  const h = await startTwo(t, '2026-12-02T08:46:00', { night: FUTURE, setup(s) { s.snapshot = () => ({ volume, last: 10_000, high: 10_000, low: 10_000, open: 10_000 }); } });
+  h.send(trade(FUTURE, '2026-12-02T08:46:00', 10_000));
+  const run = async (from: number, to: number, each?: (at: string) => void) => {
+    for (let i = from; i <= to; i++) {
+      const at = minute('2026-12-02', Math.floor(i / 120), Math.floor((i % 120) / 2), i % 2 ? 30 : 0);
+      volume += 5;
+      h.set(at);
+      each?.(at);
+      await h.tick(at);
+    }
+  };
+  const half = (hour: number, min: number) => hour * 120 + min * 2;
+  await run(half(8, 46) + 1, half(8, 52));
+  assert.equal(h.core.status().source, 'reconnecting');
+  await run(half(8, 52) + 1, half(9, 0));
+  assert.equal(h.core.status().source, 'connected', '開始看台股：前一個放掉');
+  await h.tick('2026-12-02T13:20:00');
+  h.send(trade(TW, '2026-12-02T13:20:00', 10_000));
+  await run(half(13, 20) + 1, half(13, 24), (at) => h.send(trade(FUTURE, at, 10_000)));
+  assert.equal(h.core.status().source, 'reconnecting');
+  await run(half(13, 24) + 1, half(13, 29), (at) => h.send(trade(FUTURE, at, 10_000)));
+  assert.equal(h.core.status().source, 'reconnecting', '收盤前試撮還算台股的');
+  await run(half(13, 29) + 1, half(13, 31), (at) => h.send(trade(FUTURE, at, 10_000)));
+  assert.equal(h.core.status().source, 'connected');
+});

@@ -1,0 +1,326 @@
+// 台指期第 3 段（docs/tasks/taifex-futures.md、D-010）：永豐的轉接器接台指期近月（TAIFEX:TXFR1）。
+// 假的 shioaji 的期貨照 fake.futures 回；格式照第 0 段的結果與官方文件。價格、量都是自編的整數。
+// 2026-12-16（三）是結算日，15:00 換到 12-17（四）的夜盤。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createShioajiClient, createSinopacAdapter } from '@istock/adapter-sinopac';
+import type { SinopacAdapterOptions } from '@istock/adapter-sinopac';
+import { localToMicros, marketDays } from '@istock/model';
+import type { Book, InstrumentDay, MarketData, SourceStatus, Trade } from '@istock/sdk';
+import { createCalendar, holidayTables } from '../src/core/calendar.ts';
+import { createCore } from '../src/core/core.ts';
+import type { Core } from '../src/core/core.ts';
+import { closeBeforeRemoving, manualTimers, openTestStorage, tempDir } from './harness.ts';
+import { startFakeShioaji } from './support/fake-shioaji.ts';
+
+const TX = 'TAIFEX:TXFR1';
+const STOCK = ['TWSE', 'A001'].join(':');
+const on = (day: string, time: string) => { const [h, m, s] = time.split(':').map(Number); return localToMicros('TAIFEX', day, h!, m!) + (s ?? 0) * 1_000_000; };
+const info = (month: string, reference: number, updated: string) => ({
+  TXFR1: { code: 'TXFR1', exchange: 'TAIFEX', dataset: 'TW/FUT', name: '來源的名稱', reference, limit_up: reference + 200, limit_down: reference - 200, update_date: updated, target_code: month },
+});
+const row = (datetime: string, close: number, change: number, more: object = {}) => ({
+  region: 'TW', datetime, code: 'TXFR1', exchange: 'TAIFEX', open: close, high: close, low: close, close, tick_type: 'None', change_price: change, change_rate: 0, change_type: 'Up',
+  average_price: 0, volume: 1, total_volume: 10, amount: close, total_amount: close * 10, yesterday_volume: 0, buy_price: close - 1, buy_volume: 2, sell_price: close + 1, sell_volume: 3, volume_ratio: 0, ...more,
+});
+const tick = (day: string, time: string, close: number, change: number, more: object = {}) => ({
+  code: 'TXFL6', date: day, time, open: String(close), high: String(close), low: String(close), close: String(close), volume: 1, total_volume: 5, amount: String(close), total_amount: String(close * 5),
+  tick_type: 1, price_chg: String(change), chg_type: change > 0 ? 2 : change < 0 ? 4 : 3, simtrade: false, ...more,
+});
+
+async function setup(t: { after(fn: () => Promise<void> | void): void }, now: number, options: Partial<SinopacAdapterOptions> = {}) {
+  const fake = await startFakeShioaji({ start: now, day: '2026-12-16', instruments: 12 });
+  const received: MarketData[] = [];
+  const client = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
+  // 等待的時間縮短：重連、看換約了沒都很快。
+  const timers = { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, Math.min(ms, 20)), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
+  const adapter = createSinopacAdapter({
+    client, expectSimulation: true, emit: (d) => received.push(d), systemNow: () => fake.clock.now(), timers, silenceMs: 1e9, futures: { days: marketDays('TAIFEX') }, ...options,
+  });
+  t.after(async () => { adapter.stop(); await fake.close(); assert.deepEqual(fake.violations, [], '沒有清單外的請求'); });
+  const of = <T extends MarketData>(type: T['type']) => received.filter((d): d is T => d.type === type);
+  return { fake, adapter, received, trades: () => of<Trade>('trade'), books: () => of<Book>('book'), refs: () => of<InstrumentDay>('instrumentDay'), statuses: () => of<SourceStatus>('sourceStatus') };
+}
+const until = async (check: () => boolean, what = '') => {
+  const end = Date.now() + 3_000;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`等太久：${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+/** 連上、訂好成交與五檔。 */
+async function live(s: Awaited<ReturnType<typeof setup>>) {
+  s.adapter.start();
+  await until(() => s.statuses().some((x) => x.state === 'connected'), '連上');
+  assert.deepEqual(await s.adapter.subscribe(TX, 'trade'), { ok: true, value: undefined });
+  assert.deepEqual(await s.adapter.subscribe(TX, 'book'), { ok: true, value: undefined });
+}
+
+test('沒有開期貨市場：完全不碰期貨，也不說期貨的來源狀態', async (t) => {
+  const s = await setup(t, on('2026-12-16', '10:00'), { futures: undefined });
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T10:00:00', 30050, 50)] };
+  s.adapter.start();
+  await until(() => s.statuses().some((x) => x.state === 'connected'));
+  const list = await s.adapter.instruments();
+  assert.ok(list.ok && !list.value.instruments.some((i) => i.instrument === TX));
+  assert.equal((await s.adapter.subscribe(TX, 'trade')).ok, false);
+  assert.ok(!s.fake.requests.some((r) => r.query?.security_type === 'FUT'));
+  assert.deepEqual([...new Set(s.statuses().map((x) => x.venue))], ['TWSE', 'TPEX']);
+  s.fake.send('tick_fop', tick('2026-12-16', '10:00:00', 30060, 60));
+  s.fake.send('tick_stk', { code: 'A001' });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(s.trades().length, 0);
+});
+
+test('商品清單：台指期用固定的名稱與市場規則的升降單位；參考價照快照那一天，漲跌停照商品資料', async (t) => {
+  const s = await setup(t, on('2026-12-16', '10:00'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T09:59:58', 30050, 50)] };
+  const list = await s.adapter.instruments();
+  assert.ok(list.ok);
+  const { ts: _ts, ...one } = list.value.instruments.find((i) => i.instrument === TX)!;
+  assert.deepEqual(one, { type: 'instrument', v: 0, source: 'sinopac', instrument: TX, symbol: 'TXFR1', venue: 'TAIFEX', name: '台指期', kind: 'future', currency: 'TWD', priceDecimals: 0, lotSize: 1, tickRule: 'taifex-tx' });
+  const day = list.value.days.find((d) => d.instrument === TX)!;
+  assert.deepEqual([day.tradingDay, day.referencePrice, day.limitUp, day.limitDown], ['2026-12-16', 30000, 30200, 29800]);
+  assert.equal(list.value.instruments.filter((i) => i.venue !== 'TAIFEX').length > 10, true, '股票照常');
+});
+
+test('15:00 換日時的參考價：商品資料還沒換就不當成今天的；換了（和前一天不一樣、今天更新的）才算；更新日期是更早的不算', async (t) => {
+  const s = await setup(t, on('2026-12-16', '15:00:01'));
+  const ask = async (reference: number, updated: string) => {
+    s.fake.futures = { contracts: [], info: info('TXFL6', reference, updated), snapshots: [row('2026-12-16T13:44:59', 30050, 50)] };
+    const list = await s.adapter.instruments();
+    assert.ok(list.ok);
+    const day = list.value.days.find((d) => d.instrument === TX);
+    return day && [day.tradingDay, day.referencePrice];
+  };
+  assert.deepEqual(await ask(30000, '2026/12/16'), ['2026-12-16', 30000]);
+  assert.deepEqual(await ask(29000, '2026/12/15'), ['2026-12-16', 30000]);
+  assert.deepEqual(await ask(30060, '2026/12/16'), ['2026-12-17', 30060]);
+});
+
+test('清單：同一天裡再查時股票不重讀、期貨重讀；隔天整份重讀', async (t) => {
+  const s = await setup(t, on('2026-12-16', '10:00'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T09:59:58', 30050, 50)] };
+  const count = (type: string) => s.fake.requests.filter((r) => r.path.endsWith('/info') && r.query?.security_type === type).length;
+  const first = await s.adapter.instruments();
+  const stocks = count('STK');
+  assert.ok(stocks > 0);
+  s.fake.clock.set(on('2026-12-16', '15:00:00'));
+  const second = await s.adapter.instruments();
+  assert.deepEqual([count('STK'), count('FUT')], [stocks, 2]);
+  assert.ok(first.ok && second.ok);
+  assert.equal(second.value.instruments.length, first.value.instruments.length);
+  s.fake.clock.set(on('2026-12-17', '08:00:00'));
+  await s.adapter.instruments();
+  assert.equal(count('STK'), stocks * 2);
+});
+
+test('期貨讀不到：剛讀的股票照回、沒有期貨；股票早就有了的那一次說失敗，核心很快會再查', async (t) => {
+  const s = await setup(t, on('2026-12-16', '10:00'));
+  s.fake.futures = { contracts: [], infoStatus: 503 };
+  const first = await s.adapter.instruments();
+  assert.ok(first.ok && first.value.instruments.length > 10 && !first.value.instruments.some((i) => i.instrument === TX));
+  const second = await s.adapter.instruments();
+  assert.ok(!second.ok && second.error.code === 'disconnected');
+  // 對應的月份還沒有（shioaji 還在下載）：也算讀不到，不拿沒有月份的去訂（會訂到卻沒有推播）
+  s.fake.futures = { contracts: [], info: { TXFR1: { ...info('TXFL6', 30000, '2026/12/16').TXFR1, target_code: null } } };
+  assert.equal((await s.adapter.instruments()).ok, false);
+  assert.equal((await s.adapter.subscribe(TX, 'trade')).ok, false);
+  assert.equal(s.fake.futuresSubscribed.size, 0);
+});
+
+test('訂閱帶對應的月份；成交與五檔換成 TXFR1；試撮標成試撮；成交金額乘契約乘數；舊月份與不認得的代號不送', async (t) => {
+  const s = await setup(t, on('2026-12-15', '21:00:00'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-15T20:59:58', 30050, 50)] };
+  await live(s);
+  assert.deepEqual([...s.fake.futuresSubscribed].sort(), ['TXFR1|bidask@TXFL6', 'TXFR1|tick@TXFL6']);
+  assert.ok(!s.fake.requests.some((r) => r.path.endsWith('/info') && r.query?.security_type === 'STK'), '只要期貨的不等股票的清單');
+  assert.deepEqual([...s.adapter.liveFutures], ['TXFR1']);
+  s.fake.send('tick_fop', tick('2026-12-15', '21:00:00.120000', 30060, 60));
+  s.fake.send('tick_fop', { ...tick('2026-12-15', '21:00:00.200000', 30061, 61), code: 'TXFR1', tick_type: 2 });
+  s.fake.send('tick_fop', { ...tick('2026-12-15', '21:00:00.300000', 1, 1), code: 'TXFA7' });
+  s.fake.send('tick_fop', tick('2026-12-15', '21:00:00.400000', 30070, 70, { simtrade: true }));
+  s.fake.send('bidask_fop', { code: 'TXFL6', date: '2026-12-15', time: '21:00:00.500000', bid_price: ['30059', '30058'], bid_volume: [4, 5], ask_price: ['30061', '0'], ask_volume: [6, 0], simtrade: false });
+  await until(() => s.books().length === 1 && s.trades().length === 3);
+  assert.deepEqual(s.trades().map((x) => [x.instrument, x.price, x.size, x.side, x.cumVolume, x.cumTurnover, x.trial ?? false]), [
+    [TX, 30060, 1, 'buy', 5, 30060 * 5 * 200, false], [TX, 30061, 1, 'sell', 5, 30061 * 5 * 200, false], [TX, 30070, 1, 'buy', 5, 30070 * 5 * 200, true],
+  ]);
+  assert.equal(s.trades()[0]!.ts, on('2026-12-15', '21:00:00') + 120_000);
+  const book = s.books()[0]!;
+  assert.deepEqual([book.instrument, book.bids, book.asks], [TX, [{ price: 30059, size: 4 }, { price: 30058, size: 5 }], [{ price: 30061, size: 6 }]]);
+  assert.equal(s.refs().length, 0, '參考價和已知的一樣就不送');
+  // 退訂退的是訂著的那個月份
+  await s.adapter.unsubscribe(TX, 'trade');
+  assert.deepEqual([...s.fake.futuresSubscribed], ['TXFR1|bidask@TXFL6']);
+});
+
+test('15:00 沒有參考價：第一筆成交先送漲跌反推的參考價、再送成交；之後一樣的不重送；試撮與漲跌離譜的不用', async (t) => {
+  const s = await setup(t, on('2026-12-15', '15:00:05'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-15T13:44:59', 30050, 50)] };
+  await live(s);
+  s.fake.send('tick_fop', tick('2026-12-15', '15:00:00', 30080, 40, { simtrade: true }));
+  s.fake.send('tick_fop', tick('2026-12-15', '15:00:01', 30080, 9000));
+  // 跌的漲跌不管有沒有負號都算跌
+  s.fake.send('tick_fop', tick('2026-12-15', '15:00:02', 30080, -20));
+  s.fake.send('tick_fop', { ...tick('2026-12-15', '15:00:03', 30090, 10), chg_type: 4 });
+  await until(() => s.trades().length === 4);
+  const order = s.received.filter((d) => d.type === 'trade' || d.type === 'instrumentDay').map((d) => (d.type === 'trade' ? 'trade' : [d.tradingDay, d.referencePrice]));
+  assert.deepEqual(order, ['trade', 'trade', ['2026-12-16', 30100], 'trade', 'trade']);
+});
+
+test('時間寫錯的成交不送：比現在晚很多、不在任何一段裡；晚幾分鐘的（電腦的時鐘慢）照收', async (t) => {
+  const s = await setup(t, on('2026-12-15', '15:00:30'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-15T13:44:59', 30050, 50)] };
+  await live(s);
+  s.fake.send('tick_fop', tick('2026-12-15', '23:00:00', 30080, 80));
+  s.fake.send('tick_fop', tick('2026-12-15', '14:20:00', 30081, 81));
+  s.fake.send('bidask_fop', { code: 'TXFL6', date: '2026-12-15', time: '23:00:00', bid_price: ['30059'], bid_volume: [4], ask_price: ['30061'], ask_volume: [6], simtrade: false });
+  s.fake.send('tick_fop', tick('2026-12-15', '15:05:00', 30082, 82));
+  await until(() => s.trades().length >= 1);
+  assert.deepEqual([s.trades().map((x) => x.price), s.books().length], [[30082], 0]);
+  assert.deepEqual([s.adapter.warnings.get('futures.time-ahead'), s.adapter.warnings.get('futures.off-session')], [2, 1]);
+});
+
+test('換約：結算日盤中看到新月份先不換；收盤後換：退舊訂新、之後只收新月份的；股票的訂閱也重訂回來', async (t) => {
+  const s = await setup(t, on('2026-12-16', '13:29:00'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T13:28:58', 30050, 50)] };
+  await live(s);
+  s.fake.send('tick_fop', tick('2026-12-16', '13:28:59', 30051, 51));
+  await until(() => s.trades().length === 1);
+  const before = s.statuses().length;
+  s.fake.futures = { contracts: [], info: info('TXFA7', 30100, '2026/12/16'), snapshots: [row('2026-12-16T13:28:58', 30150, 50)] };
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual([...s.fake.futuresSubscribed].sort(), ['TXFR1|bidask@TXFL6', 'TXFR1|tick@TXFL6'], '盤中不換');
+  assert.ok((await s.adapter.instruments()).ok);
+  assert.deepEqual([...s.fake.futuresSubscribed].sort(), ['TXFR1|bidask@TXFL6', 'TXFR1|tick@TXFL6'], '核心來查清單也不換');
+  assert.equal(s.statuses().length, before, '盤中不斷線');
+  s.fake.clock.set(on('2026-12-16', '14:55:00'));
+  await until(() => s.fake.futuresSubscribed.has('TXFR1|tick@TXFA7') && s.fake.futuresSubscribed.has('TXFR1|bidask@TXFA7'), '換到新月份');
+  assert.deepEqual([...s.fake.futuresSubscribed].sort(), ['TXFR1|bidask@TXFA7', 'TXFR1|tick@TXFA7'], '舊月份退掉');
+  await until(() => s.statuses().at(-1)!.state === 'connected');
+  assert.ok(s.statuses().slice(before).every((x) => x.ts >= on('2026-12-16', '14:55:00')), '開盤前換的不用往回說斷線');
+  s.fake.clock.set(on('2026-12-16', '15:00:02'));
+  s.fake.send('tick_fop', { ...tick('2026-12-16', '15:00:00', 30051, 51) });
+  s.fake.send('tick_fop', { ...tick('2026-12-16', '15:00:01', 30160, 60), code: 'TXFA7' });
+  await until(() => s.trades().length === 2);
+  assert.equal(s.trades()[1]!.price, 30160, '舊月份的不收');
+  assert.deepEqual(s.refs().map((d) => [d.tradingDay, d.referencePrice]), [['2026-12-17', 30100]]);
+});
+
+test('換約：開盤之後才看到的，那之前沒收到：狀態從 15:00 起說重連中；沒訂著的不重連', async (t) => {
+  const s = await setup(t, on('2026-12-16', '14:58:00'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T13:28:58', 30050, 50)] };
+  await live(s);
+  const before = s.statuses().length;
+  s.fake.clock.set(on('2026-12-16', '15:02:00'));
+  s.fake.futures = { ...s.fake.futures, info: info('TXFA7', 30100, '2026/12/16') };
+  await until(() => s.fake.futuresSubscribed.has('TXFR1|tick@TXFA7') && s.statuses().at(-1)!.state === 'connected' && s.statuses().length > before);
+  const down = s.statuses().slice(before)[0]!;
+  assert.deepEqual([down.state, down.ts], ['reconnecting', on('2026-12-16', '15:00:00')]);
+  assert.equal(s.statuses().at(-1)!.ts, on('2026-12-16', '15:02:00'));
+});
+
+test('快照：夜盤的算下一個交易日，參考價由漲跌反推；沒有漲跌的標成更早的一天；期貨出錯不拖累股票', async (t) => {
+  const s = await setup(t, on('2026-12-15', '21:00:00'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-15T20:59:58', 30050, 50, { open: 30010, high: 30090, low: 29990 })] };
+  assert.ok((await s.adapter.instruments()).ok);
+  const got = await s.adapter.snapshots([TX]);
+  assert.ok(got.ok);
+  const { type: _type, v: _v, source: _source, ...snap } = got.value[0]!;
+  assert.deepEqual(snap, {
+    ts: on('2026-12-15', '20:59:58'), instrument: TX, tradingDay: '2026-12-16', referencePrice: 30000, last: 30050, open: 30010, high: 30090, low: 29990,
+    bidPrice: 30049, bidSize: 2, askPrice: 30051, askSize: 3, volume: 10, turnover: 30050 * 10 * 200,
+  });
+  s.fake.futures = { ...s.fake.futures, snapshots: [row('2026-12-16T15:00:00', 0, 0)] };
+  const unknown = await s.adapter.snapshots([TX]);
+  assert.ok(unknown.ok);
+  assert.equal(unknown.value[0]!.tradingDay, '2026-12-16', '不知道參考價：不說是 12-17 的');
+  s.fake.futures = { ...s.fake.futures, snapshotsStatus: 500 };
+  const both = await s.adapter.snapshots([STOCK, TX]);
+  assert.ok(both.ok && both.value.length === 1 && both.value[0]!.instrument === STOCK);
+  assert.equal((await s.adapter.snapshots([TX])).ok, false);
+});
+
+test('累計量：日盤從 0 重算的把夜盤的加回去、開盤價不用日盤的；沒有重算的照來源', async (t) => {
+  const s = await setup(t, on('2026-12-16', '04:59:59'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-16T04:59:58', 30050, 50, { total_volume: 700, total_amount: 7000 })] };
+  await live(s);
+  assert.ok((await s.adapter.snapshots([TX])).ok);
+  s.fake.clock.set(on('2026-12-16', '08:46:00'));
+  s.fake.send('tick_fop', tick('2026-12-16', '08:45:00', 30060, 60, { total_volume: 20, total_amount: '200' }));
+  s.fake.send('tick_fop', tick('2026-12-16', '08:45:01', 30061, 61, { total_volume: 900, total_amount: '9000' }));
+  await until(() => s.trades().length === 2);
+  assert.deepEqual(s.trades().map((x) => [x.cumVolume, x.cumTurnover]), [[720, 7200 * 200], [1600, 16000 * 200]]);
+  s.fake.futures = { ...s.fake.futures, snapshots: [row('2026-12-16T08:45:59', 30062, 62, { total_volume: 950, total_amount: 9500 })] };
+  const snap = await s.adapter.snapshots([TX]);
+  assert.ok(snap.ok);
+  assert.deepEqual([snap.value[0]!.volume, snap.value[0]!.turnover, snap.value[0]!.open], [1650, 16500 * 200, undefined]);
+});
+
+test('歷史 1 分 K：從前一晚夜盤那天查起，只回要的那個交易日的；夜盤算下一個交易日；成交金額是元', async (t) => {
+  const s = await setup(t, on('2026-12-14', '16:00:00'));
+  const datetime = ['2026-12-11 13:45:00', '2026-12-11 15:01:00', '2026-12-12 05:00:00', '2026-12-14 08:46:00', '2026-12-14 13:45:00', '2026-12-14 15:01:00'];
+  const column = (n: number) => datetime.map(() => n);
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/14'), kbars: { datetime, Open: column(30000), High: column(30002), Low: column(29999), Close: column(30001), Volume: column(3), Amount: column(90000) } };
+  // 12-14 是星期一：夜盤開在星期五
+  const got = await s.adapter.historyBars({ instrument: TX, interval: '1m', start: '2026-12-14', end: '2026-12-14' });
+  assert.ok(got.ok, JSON.stringify(got));
+  assert.deepEqual(got.value.map((b) => [b.start, b.tradingDay, b.volume, b.turnover]), [
+    [on('2026-12-11', '15:00'), '2026-12-14', 3, 90000 * 200], [on('2026-12-12', '04:59'), '2026-12-14', 3, 90000 * 200],
+    [on('2026-12-14', '08:45'), '2026-12-14', 3, 90000 * 200], [on('2026-12-14', '13:44'), '2026-12-14', 3, 90000 * 200],
+  ]);
+  const asked = s.fake.futuresKbarRequests as { contract: { target_code: string }; start: string; end: string }[];
+  assert.deepEqual(asked.map((r) => [r.contract.target_code, r.start, r.end]), [['TXFL6', '2026-12-11', '2026-12-14']]);
+  // 往前多查一天超過一次的上限：分兩次
+  const long = await s.adapter.historyBars({ instrument: TX, interval: '1m', start: '2026-11-16', end: '2026-12-14' });
+  assert.ok(long.ok);
+  assert.deepEqual(asked.slice(1).map((r) => [r.start, r.end]), [['2026-11-13', '2026-12-12'], ['2026-12-13', '2026-12-14']]);
+});
+
+test('接上核心走一次結算日的 15:00：台股與期貨都有清單；換日、換約、開盤的參考價、K 棒與換約前漏掉的那段', async (t) => {
+  const fake = await startFakeShioaji({ start: on('2026-12-16', '14:40:00'), day: '2026-12-16', instruments: 12 });
+  t.after(() => fake.close());
+  fake.futures = {
+    contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T13:29:59', 30050, 50, { total_volume: 900 })],
+    kbars: { datetime: ['2026-12-16 08:46:00'], Open: [30000], High: [30000], Low: [30000], Close: [30000], Volume: [1], Amount: [30000] },
+  };
+  const now = () => fake.clock.now();
+  const calendar = createCalendar(holidayTables());
+  const dir = tempDir(t);
+  const storage = await openTestStorage({ dir, flushEveryMs: 5, systemNow: now });
+  const quick = { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, Math.min(ms, 20)), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
+  const timers = manualTimers(now);
+  const core: Core = createCore({
+    createAdapter: (emit) => createSinopacAdapter({
+      client: createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 }), expectSimulation: true, emit, systemNow: now, timers: quick, silenceMs: 1e9, futures: { days: calendar.days('TAIFEX') },
+    }),
+    clock: { kind: 'manual', now }, venue: 'TWSE', otherVenues: ['TAIFEX'], calendar, storage, quota: 10, systemNow: now, timers, sleepGapMicros: 3600_000_000,
+  });
+  closeBeforeRemoving(dir, () => core.stop());
+  const go = async (time: string) => { fake.clock.set(on('2026-12-16', time)); timers.fire(); await core.tick(); await core.rolled(); await core.snapshots.idle(); };
+  await core.start();
+  await core.rolled();
+  core.setDemand('d1', 'viewing', [TX, STOCK]);
+  await until(() => fake.futuresSubscribed.size === 2 && core.status().source === 'connected', '訂到');
+  assert.deepEqual([core.instrument(TX)?.name, core.instrument(STOCK)?.venue, core.status().markets?.taifex?.instruments], ['台指期', 'TWSE', 1]);
+  assert.deepEqual([core.snapshots.get(TX)!.tradingDay, core.snapshots.get(TX)!.last, core.snapshots.get(TX)!.volume], ['2026-12-16', 30050, 900]);
+
+  // 15:00 換日了，永豐到 15:02 才換月份；換到之後第一筆成交帶來今天的參考價
+  await go('15:00:00');
+  assert.deepEqual([core.status().markets?.taifex?.tradingDay, core.tradingDay], ['2026-12-17', '2026-12-16']);
+  assert.equal(core.snapshots.get(TX), undefined);
+  fake.clock.set(on('2026-12-16', '15:02:10'));
+  fake.futures = { ...fake.futures, info: info('TXFA7', 30100, '2026/12/16') };
+  await until(() => fake.futuresSubscribed.has('TXFR1|tick@TXFA7') && core.status().source === 'connected', '換約');
+  fake.send('tick_fop', { ...tick('2026-12-16', '15:02:10', 30160, 60, { total_volume: 40 }), code: 'TXFA7' });
+  await until(() => core.snapshots.get(TX)?.last === 30160);
+  const snap = core.snapshots.get(TX)!;
+  assert.deepEqual([snap.tradingDay, snap.referencePrice, snap.volume], ['2026-12-17', 30100, 40]);
+  await go('15:03:05');
+  const bar = core.bars.bars(TX).at(-1)!;
+  assert.deepEqual([bar.start, bar.close, bar.tradingDay], [on('2026-12-16', '15:02'), 30160, '2026-12-17']);
+  const gap = core.bars.pending(TX)!;
+  assert.deepEqual([gap.from, gap.to >= on('2026-12-16', '15:02')], [on('2026-12-16', '15:00'), true], '15:00 起漏掉的等歷史 K 補');
+  assert.equal(core.snapshots.get(STOCK)!.tradingDay, '2026-12-16', '台股不動');
+  assert.deepEqual(fake.violations, []);
+});

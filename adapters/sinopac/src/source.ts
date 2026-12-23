@@ -15,8 +15,8 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
 import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
-import { createSinopacAdapter } from './adapter.ts';
-import type { SinopacAdapter } from './adapter.ts';
+import { createSinopacAdapter, sourceVenues } from './adapter.ts';
+import type { SinopacAdapter, SinopacAdapterOptions } from './adapter.ts';
 import { ensureBinary, verifyBinary } from './binary.ts';
 import type { BinaryResult } from './binary.ts';
 import { createShioajiClient } from './client.ts';
@@ -96,6 +96,8 @@ export interface SinopacSourceOptions {
   platform?: SinopacPlatform;
   pin?: ShioajiPin;
   log?: { info(event: string, fields?: Record<string, unknown>): void; warn(event: string, fields?: Record<string, unknown>): void };
+  /** 伺服器有開期貨市場才給（adapter.ts）。 */
+  futures?: SinopacAdapterOptions['futures'];
   /** SSE 的原樣事件（錄行情）。 */
   onRaw?(event: { event: string; data: string }): void;
   /** 測試換掉。 */
@@ -182,11 +184,11 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   });
   const adapter = createSinopacAdapter({
     client, expectSimulation: !options.production, emit: options.emit, systemNow: options.systemNow,
-    ...(options.onRaw ? { onRaw: options.onRaw } : {}),
+    ...(options.onRaw ? { onRaw: options.onRaw } : {}), futures: options.futures,
   });
 
   const down = () => {
-    for (const venue of ['TWSE', 'TPEX'] as const) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: options.systemNow(), venue, state: 'down' });
+    for (const venue of sourceVenues(options.futures !== undefined)) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: options.systemNow(), venue, state: 'down' });
   };
 
   /** 程序起來之後，等它聽埠，確認聽的全部是它、只在 127.0.0.1。 */
