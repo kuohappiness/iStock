@@ -1469,6 +1469,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       offBar = context.data.onBar(id, onBar);
       unwatchQuote();
       unwatchQuote = context.data.watch([id], () => {
+        // 商品清單晚到、小數位數和畫的時候不一樣（台指期沒有小數）：整張照新的位數重畫
+        const known = context.data.quote(id)?.priceDecimals;
+        if (current === id && shown.startsWith(`${id}|`) && known !== undefined && known !== decimals) {
+          decimals = known;
+          applyPriceFormat();
+          cancelRedraw();
+          if (bars.length) redraw();
+        }
         tags.update();
         // 商品清單晚到、這一檔原來是指數：成交量那一格改畫成交金額、標籤跟著換
         if (current === id && shown.startsWith(`${id}|`) && isIndex(id) !== volumeAmount) { drawVolume(id); renderLegend(); }

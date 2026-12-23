@@ -25,6 +25,8 @@ const createTrades: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   // 每一筆成交的列做一次就留著（用成交本身當鑰匙），每次只插入新的、拿掉超出的：整段重做 100 列在慢的裝置上一個畫面就用掉一大半（第 5 段的量測）。
   let made = new WeakMap<Trade, HTMLTableRowElement>();
   let gapRows = new WeakMap<Trade, HTMLTableRowElement>();
+  /** 做好的列照幾位小數寫的：商品清單比成交晚到、位數不一樣時整批重做。 */
+  let madeDecimals = 2;
   const row = (t: Trade, id: InstrumentId, d: number) => {
     let tr = made.get(t);
     if (tr) return tr;
@@ -66,6 +68,7 @@ const createTrades: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     const id = current;
     const { trades, gaps } = context.data.tape(id);
     const d = context.data.quote(id)?.priceDecimals ?? 2;
+    if (d !== madeDecimals) { madeDecimals = d; made = new WeakMap(); }
     const gapSet = new Set(gaps);
     const rows: HTMLTableRowElement[] = [];
     const from = Math.max(0, trades.length - SHOWN);
