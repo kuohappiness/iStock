@@ -961,9 +961,11 @@ async function openPage({ ua = 'iPhone Version/27', beforeReply = () => {} } = {
     startIdle: () => click('idle-run'),
     runFrames,
     idle: () => { click('idle-run'); runFrames(); },
-    tap: () => { $('tap').listeners.pointerdown(); $('tap').listeners.pointerup({ type: 'pointerup', timeStamp: now }); runFrames(); },
+    press: () => { $('tap').listeners.pointerdown(); $('tap').listeners.pointerup({ type: 'pointerup', timeStamp: now }); },
+    tap() { this.press(); runFrames(); },
     startWs: () => { click('ws-run'); sockets.at(-1).onopen(); },
-    finishWs: () => { for (let i = 0; i < 20; i += 1) sockets.at(-1).onmessage({ data: sockets.at(-1).last }); },
+    finishWs: (socket = sockets.at(-1)) => { for (let i = 0; i < 20; i += 1) socket.onmessage({ data: socket.last }); },
+    lastSocket: () => sockets.at(-1),
     big: () => click('big-run'),
     drag: () => moved(),
     lowPower: (on) => { $('low-power').checked = on; $('low-power').listeners.change(); },
@@ -1010,6 +1012,62 @@ describe('探針頁：每一份結果只帶這次量的段落', () => {
     const report = await page.send();
     assert.equal(report.lowPower, true);
     assert.deepEqual(measured(report), ['idle', 'input', 'dock']);
+  });
+
+  test('點按與拖拉送過就從頭累計：下一份只有新的次數', async () => {
+    const page = await openPage();
+    for (let i = 0; i < 3; i += 1) { page.tap(); page.drag(); }
+    const first = await page.send();
+    assert.deepEqual([first.input.normal.taps, first.dock.moves], [3, 3]);
+    assert.equal(page.$('tap-count').textContent, '0');
+    page.tap();
+    page.drag();
+    const second = await page.send();
+    assert.deepEqual([second.input.normal.taps, second.dock.moves], [1, 1]);
+  });
+
+  test('送出的途中點按不收、再按送出不重複送；送完照常', async () => {
+    let page;
+    page = await openPage({ beforeReply: async (count) => { if (count === 1) { page.tap(); await page.send(); } } });
+    page.tap();
+    const first = await page.send();
+    assert.equal(page.reports.length, 1);
+    assert.equal(first.input.normal.taps, 1);
+    assert.equal(page.$('tap-count').textContent, '0');
+    page.tap();
+    assert.equal((await page.send()).input.normal.taps, 1);
+    assert.equal(page.reports.length, 2);
+  });
+
+  test('送不出去：數字與點按都留著，再按一次是整份', async () => {
+    const page = await openPage({ beforeReply: (count) => { if (count === 1) throw new TypeError('斷線'); } });
+    page.tap();
+    page.drag();
+    const first = await page.send();
+    assert.match(page.$('report-out').textContent, /出錯了（TypeError）/);
+    assert.deepEqual(measured(await page.send()), measured(first));
+    assert.deepEqual([page.reports[1].input, page.reports[1].dock], [first.input, first.dock]);
+  });
+
+  test('點按還在等畫面時切換低耗電：不會冒出一段全 0 的點按', async () => {
+    const page = await openPage();
+    page.press();
+    page.lowPower(true);
+    page.runFrames();
+    assert.match(page.$('tap-out').textContent, /已切換成低耗電/);
+    assert.equal((await page.send()).input, null);
+  });
+
+  test('切換後馬上重量：舊的那一次晚結束，不蓋掉新的結果', async () => {
+    const page = await openPage();
+    page.startWs();
+    const old = page.lastSocket();
+    page.lowPower(true);
+    page.startWs();
+    page.finishWs();
+    page.finishWs(old);
+    assert.match(page.$('ws-out').textContent, /收回 20 則/);
+    assert.equal((await page.send()).ws.received, 20);
   });
 
   test('量到一半切換低耗電：那一次不算', async () => {

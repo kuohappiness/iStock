@@ -75,6 +75,7 @@ $('os-major').addEventListener('change', () => {
 
 // 各段最近量到、還沒送出的結果。送出後清成 null，下一份只帶之後重量的段落：探針的 log 裡每一行都是這一份才量的，讀的人不用分辨哪幾行是沿用的。
 const results = { idle: null, input: null, ws: null, big: null, dock: null, push: null };
+let sending = false;
 const SECTION_NAME = { idle: '閒著的畫面', input: '點按', ws: 'WebSocket', big: '大下載', dock: '面板拖拉', push: '通知權限' };
 
 // ── 1. 推播 ───────────────────────────────────────────────────────────
@@ -141,9 +142,9 @@ on('cookie-clear', 'cookie-out', async () => {
 // ── 3. dockview ───────────────────────────────────────────────────────
 // 拖拉的設定：dndStrategy 用預設的 'auto'（滑鼠用 HTML5 拖拉，觸控與筆用 pointer 事件）。產品（第 5 段）照這份設定，改了要重驗。
 // 用動態載入、包起來：dockview 在某台裝置上出錯時，只有這一段不能用，後面幾段照常。
+let dockMoves = 0; // 上次送出之後拖了幾次
 async function initDock() {
   const { createDockview, themeLight } = await import('/vendor/dockview-core.mjs');
-  let moves = 0;
   const dock = createDockview($('dock'), {
     theme: themeLight,
     createComponent: () => {
@@ -156,11 +157,11 @@ async function initDock() {
   dock.addPanel({ id: 'b', component: 'panel', title: '面板二', position: { referencePanel: 'a', direction: 'right' } });
   dock.addPanel({ id: 'c', component: 'panel', title: '面板三', position: { referencePanel: 'a', direction: 'below' } });
   dock.addPanel({ id: 'd', component: 'panel', title: '面板四', position: { referencePanel: 'b', direction: 'below' } });
-  results.dock = { moves };
+  results.dock = { moves: dockMoves };
   dock.onDidMovePanel(() => {
-    moves += 1;
-    results.dock = { moves };
-    say('dock-out', `記到 ${moves} 次拖拉。`);
+    dockMoves += 1;
+    results.dock = { moves: dockMoves };
+    say('dock-out', `記到 ${dockMoves} 次拖拉。`);
   });
 }
 initDock().catch((error) => say('dock-out', `面板載入失敗（${pageError('面板拖拉', error)}），這一段不能做；其他段照常。`));
@@ -169,7 +170,8 @@ initDock().catch((error) => say('dock-out', `面板載入失敗（${pageError('�
 // 低耗電的勾一變就清掉這一段與連線那一段的數字：一般與低耗電的不混在一起（第 2 段獨立查核 S1）。
 // 量到一半切換的也不算：開始時記下 powerRound，結束時不一樣就丟掉。
 let powerRound = 0;
-const POWER_CHANGED = '量測中切換了低耗電模式，這次不算，再量一次。';
+/** 丟掉切換前開始的那一次。切換時那一格已經清空；有字就是新模式的已經開始量了，不蓋掉它。 */
+const dropStale = (id) => { if (!$(id).textContent) say(id, '量測中切換了低耗電模式，這次不算，再量一次。'); };
 $('low-power').addEventListener('change', () => {
   powerRound += 1;
   resetInput();
@@ -193,8 +195,8 @@ $('idle-run').addEventListener('click', () => {
     last = now;
     if (now < end) return requestAnimationFrame(tick);
     document.removeEventListener('visibilitychange', onHide);
+    if (startRound !== powerRound) return dropStale('idle-out');
     if (hidden) return say('idle-out', '量測中頁面跑到背景，這次不算，再量一次。');
-    if (startRound !== powerRound) return say('idle-out', POWER_CHANGED);
     const mid = median(gaps);
     results.idle = { samples: gaps.length, medianMs: round(mid), p95Ms: round(p95(gaps)), hz: round(1000 / mid) };
     // Safari 的時鐘只到 1 毫秒，中位數會是 16 或 17：看「5 秒內幾個間隔」比較準（300 上下是 60 Hz，150 上下是 30 Hz）。
@@ -246,7 +248,9 @@ $('tap').addEventListener('pointerdown', () => {
 });
 
 function onInput(event) {
+  if (sending) return; // 送出的那一下子不收點按：送過的和新的才分得開
   const handlerStart = performance.now();
+  const round = taps;
   const input = event.timeStamp;
   const offset = handlerStart - input;
   const stampOk = offset >= 0 && offset <= STAMP_LIMIT_MS;
@@ -263,6 +267,7 @@ function onInput(event) {
   group.offsets.push(offset);
   if (!stampOk) group.badStamps += 1;
   requestAnimationFrame((param) => {
+    if (taps !== round) return; // 等畫面時樣本已經清掉（切換低耗電，或剛送出）
     const now = performance.now();
     if (param < input) group.rafParamBeforeInput += 1;
     group.handlerToFrame.push(now - handlerStart);
@@ -312,7 +317,7 @@ on('ws-run', 'ws-out', () => {
     done = true;
     clearTimeout(timer);
     if (socket.readyState === WebSocket.OPEN) socket.close();
-    if (startRound !== powerRound) return say('ws-out', POWER_CHANGED);
+    if (startRound !== powerRound) return dropStale('ws-out');
     results.ws = { sent, received: rtts.length, medianMs: round(median(rtts)), maxMs: round(rtts.length ? Math.max(...rtts) : null) };
     say('ws-out', `WebSocket：送 ${sent} 則、收回 ${rtts.length} 則，來回中位數 ${fmt(median(rtts))}${note ? `（${note}）` : ''}`);
   };
@@ -355,17 +360,29 @@ on('big-run', 'big-out', async () => {
     else {
       // 讀到一半出錯時也取消，請求不留在背景繼續收。
       controller.abort();
+      if (startRound !== powerRound) return dropStale('big-out');
       say('big-out', `大下載出錯：${pageError('大下載', error)}`);
       return;
     }
   }
-  if (startRound !== powerRound) return say('big-out', POWER_CHANGED);
+  if (startRound !== powerRound) return dropStale('big-out');
   results.big = { receivedBytes: received, aborted };
   say('big-out', `大下載：收到 ${(received / 1048576).toFixed(1)} MB 後${aborted ? '取消' : '結束（沒有取消）'}。探針那邊會記下連線有沒有關掉。`);
 });
 
 // ── 6. 送回結果 ───────────────────────────────────────────────────────
 on('report', 'report-out', async () => {
+  if (sending) return; // 連按兩下只送一份
+  sending = true;
+  try {
+    await sendReport();
+  } finally {
+    sending = false;
+  }
+});
+
+async function sendReport() {
+  say('report-out', '送出中…');
   const sent = { ...results };
   const body = { device, osMajor, osSource, standalone, lowPower: $('low-power').checked, pageErrors, ...sent };
   const response = await fetch('/api/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -373,9 +390,17 @@ on('report', 'report-out', async () => {
   const { rejected } = await response.json();
   const osMissing = device !== 'other' && body.osMajor === null;
   // 版本還沒選的那一份要整份重送，數字留著；送的這段時間裡又量到的新結果也留著。
-  if (!osMissing) for (const key of Object.keys(sent)) if (results[key] === sent[key]) results[key] = null;
+  if (!osMissing) {
+    for (const key of Object.keys(sent)) if (results[key] === sent[key]) results[key] = null;
+    // 點按與拖拉是累計的：送過的也要從累計裡拿掉，不然下一份又帶著。
+    if (sent.input) resetInput();
+    if (sent.dock) {
+      dockMoves -= sent.dock.moves;
+      results.dock = dockMoves ? { moves: dockMoves } : null;
+    }
+  }
   const names = Object.keys(sent).filter((key) => sent[key] !== null).map((key) => SECTION_NAME[key]);
   const sentNote = names.length ? `\n這一份有：${names.join('、')}。` : '\n這一份沒有新量到的數字：上次送過的不會再送，要重量才有。';
   const osNote = osMissing ? '\niOS 的版本還沒選：在最上面選好，再送一次。' : '';
   say('report-out', `${rejected?.length ? `送到了，但有 ${rejected.length} 段的格式不對、沒收（探針的 log 寫了是哪段）。` : '送到了，謝謝。'}${sentNote}${osNote}`);
-});
+}
