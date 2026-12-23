@@ -480,7 +480,8 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     const fake = join(tools, 'gh');
     const original = readFileSync(fake, 'utf8');
     writeFileSync(fake, '#!/bin/sh\ngit commit --allow-empty -m x\n');
-    try { blocks('gh pr list', /沒有經過外層腳本/); } finally { writeFileSync(fake, original); }
+    const id = JSON.parse(readFileSync(join(home, '.istock-guard', 'manifest.json'), 'utf8')).id;
+    try { for (const extra of [{}, { ISTOCK_CLOUD_GUARD: id }]) blocks('gh pr list', /沒有經過外層腳本/, extra); } finally { writeFileSync(fake, original); }
   });
 
   test('用完整路徑叫 git：外層腳本攔不到，但 git hook 看得出來', () => {
@@ -526,6 +527,19 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     passes('git revert --no-edit HEAD && git cherry-pick HEAD~1');
     passes("git commit --amend --no-edit && git commit --allow-empty -m 'Read it all\n\nLeak-Read: clean' && git push");
     assert.equal(raw(['log', '-4', '--format=%(trailers:key=Hook-Check,valueonly,separator=%x2C)']).includes('passed,passed'), false, '只有一行');
+    // 別人寫的 commit：cherry-pick 留著原本的作者與訊息。
+    raw(['-c', 'user.name=Claude', 'commit', '-q', '--allow-empty', '--no-verify', '-m', 'By Claude\n\nLeak-Read: clean']);
+    passes('git cherry-pick --allow-empty HEAD && git push');
+    // 自動的合併：不加記號，也不用讀稿。
+    const fork = raw(['commit-tree', 'HEAD~1^{tree}', '-p', 'HEAD~1', '-m', 'By Claude']);
+    raw(['branch', 'topic', fork]);
+    raw(['-c', 'core.hooksPath=/dev/null', 'push', '-q', 'origin', 'topic']);
+    raw(['fetch', '-q', 'origin']);
+    passes('git merge --no-edit origin/topic && git push');
+    assert.doesNotMatch(raw(['log', '-1', '--format=%B']), /Hook-Check/);
+    // 訊息裡有 ---：記號還是加在最後。
+    passes("git commit --allow-empty -m 'Add a line\n\none\n---\ntwo\n\nLeak-Read: clean'");
+    assert.match(raw(['log', '-1', '--format=%B']), /Leak-Read: clean\nHook-Check: passed$/);
     raw(['commit', '-q', '--allow-empty', '--no-verify', '-m', 'Skip\n\nLeak-Read: clean']);
     blocks('git push', /沒有 Hook-Check: passed/);
     passes('git commit --amend --no-edit --allow-empty && git push');
