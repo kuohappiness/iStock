@@ -177,8 +177,8 @@ test('B1-3-5 過了 10 秒才送出、復原按鈕不見；切到背景時馬上
   const { page } = a;
   await createGroup(page, '十秒');
   await (await groupItem(page, '十秒')).getByRole('button', { name: '刪除群組' }).click();
-  await banner(page).getByRole('button', { name: '刪除' }).click();
   const confirmedAt = Date.now();
+  await banner(page).getByRole('button', { name: '刪除' }).click();
   await page.waitForTimeout(8_000);
   assert.ok((await serverList(page)).some((g) => g.name === '十秒'), '8 秒時還沒送');
   await until(() => serverList(page), (l) => !l.some((g) => g.name === '十秒'), '10 秒後送出', 5_000);
