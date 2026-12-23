@@ -332,6 +332,7 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 | Gemini 拆不開的指令（shell 語法寫壞的）在 `--approval-mode yolo` 時規則檔可能放行 | 使用者用 yolo 模式開 Gemini，Gemini 又送出拆不開的指令 | hook 照樣擋；〈準備 Gemini 的專用資料夾〉寫了不用 yolo | AI 協作第 3 批的獨立查核第 2 輪（2026-12-19） |
 | Gemini 的規則檔要放在使用者資料夾才生效（專案資料夾的 `.gemini/policies/` 目前停用），對這台電腦上所有資料夾的 Gemini 都有效：別的專案的 Gemini 一樣不能 `--no-verify`、force push、改 `core.hooksPath`、用 API 讀寫 GitHub 的檔、用任何 MCP 工具，碰到 `.local` 資料夾、`cd` 進 `.git` 的指令也擋 | 在別的專案用 Gemini 做這幾件事 | 這幾件在別的專案一樣不該做；真的要做請使用者自己在終端機執行。Gemini 開放專案層的規則檔之後，改放專案資料夾 | AI 協作第 3 批（2026-12-19） |
 | Claude 的 hook 看不出先 `cd .git` 再改 `config`（`cd .git && sed -i '/hooksPath/d' config`）：改 `.git/config` 的規則只看參數的字面 | Claude 刻意這樣寫 | Gemini 那邊另外擋了 `cd` 進 `.git`；Claude 這邊 commit 前照樣查 `core.hooksPath`，被拿掉會擋下 commit 並說要先設回 | AI 協作第 3 批的獨立查核（2026-12-19） |
+| 電腦版版面的存檔還是第 2 版（沒有「分價」）的 iPad，更新後只直著打開過，就退回舊版程式、在舊版存過一次、再更新回來：橫放不會自動補「分價」。舊版不認得記號（`from`），存檔時丟掉 | 三件事照順序都要發生；第 2 版這個格式只存在過幾天 | 版面其他都在，只少那一頁分頁；編輯版面按「面板」加回來，或按「預設版面」 | [電腦版第 7 段](tasks/results/desktop-layout.md#第-7-段ipad-的排法與觸控)的獨立查核第 2 輪（2026-12-23） |
 
 ## 已轉出
 

@@ -358,6 +358,34 @@ test('自己把自選股那一塊排到右邊（直放排到上面）：收起�
   await rotate(LANDSCAPE);
 });
 
+test('右欄收著時主要的指標換成滑鼠（接上觸控板）：右欄照原來的寬度打開、存的也是；換回手指還是收著（查核第 2 輪）', async () => {
+  interface Root { data: { size: number }[] }
+  const s = (await saved()) as { dock: { grid: { root: Root } } };
+  s.dock.grid.root.data.reverse();
+  await reopen(JSON.stringify(s));
+  const before = await sideWidth();
+  const form = (name: string) => page.locator(`.desk-top[data-form="${name}"]`).waitFor();
+  const storedWidth = async () => ((await saved()) as { dock: { grid: { root: Root } } }).dock.grid.root.data.at(-1)!.size;
+  await page.locator('.side-toggle').tap();
+  await page.locator('.kl-next').waitFor();
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await form('desk');
+  await afterLayout(page);
+  assert.ok(near(await sideWidth(), before), `打開是原來的 ${before}（${await sideWidth()}）`);
+  assert.ok(near(await storedWidth(), before), `存的也是（${await storedWidth()}）`);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await form('landscape');
+  await page.locator('.kl-next').waitFor();
+  assert.ok(near((await box('[data-panel="kline"]')).width, LANDSCAPE.width, 3), '換回手指還是收著、K 線佔滿');
+  await page.locator('.side-toggle').tap();
+  await page.locator('.kl-next').waitFor({ state: 'hidden' });
+  await afterLayout(page);
+  assert.ok(near(await sideWidth(), before), `再打開還是 ${before}（${await sideWidth()}）`);
+  const back = (await saved()) as { dock: { grid: { root: Root } } };
+  back.dock.grid.root.data.reverse();
+  await reopen(JSON.stringify(back));
+});
+
 test('自選股直式、橫式在直放各調過，到橫放換了排法再轉回來：直放的兩套都還在（查核第 1 輪）', async () => {
   const wl = page.locator('[data-panel="watchlist"]');
   /** 換排法（面板重建）之後那一塊的高度。 */

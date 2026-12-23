@@ -414,12 +414,19 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
   const findNow = (): Side | undefined => (form === 'desk' ? undefined : sideOf(api.toJSON()));
   /** 重排之後把那一塊設回原本的大小：它在最後一塊時 dockview 會拿它伸縮（收起時只推出去一部分，放大後的還存進去）。 */
   const keepSide = (side: Side | undefined) => { if (side) api.getGroup(side.leaf)?.api.setSize(side.axis === 'x' ? { width: side.size } : { height: side.size }); };
+  let settling = 0;
   /** 排到 w×h：直式照 dockview（最後一塊伸縮），橫式與 iPad 直放照上面的規則；iPad 可以收的那一塊大小不變。 */
-  const fit = (w: number, h: number) => {
-    const dock = pinned() || form !== 'desk' ? api.toJSON() : undefined;
+  const fit = (w: number, h: number, dock = pinned() || form !== 'desk' ? api.toJSON() : undefined) => {
     api.layout(w, h);
     if (pinned()) applyPin(pinOf(dock));
     keepSide(sideOf(dock));
+    // dockview 自己的觀察器（disableAutoResizing 關不掉外殼那一個）晚一個畫面、照看到那一刻的大小再排一次。那之後我們又改過大小時
+    // （例如換了指標：頂端一行變高、收起的那一塊推出去），它會用舊的大小把伸縮的那一塊擠掉：在它之後看一次，不對就照排之前的再排
+    cancelAnimationFrame(settling);
+    settling = !dock ? 0 : requestAnimationFrame(() => {
+      const [width, height] = [element.clientWidth, element.clientHeight];
+      if (width && height && (width !== api.width || height !== api.height)) fit(width, height, dock);
+    });
   };
 
   /** 讀一份存的版面：讀不懂、讀完一塊都沒有的回 false（呼叫的地方改用預設）。拿掉了認不得的面板時 dropped 設成 true。 */
@@ -518,13 +525,14 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     unwidenAll();
     const from = slot();
     const now = snapshot();
+    // 收著的先攤開：換方向的下面照看盤區的大小排；同一份（只換了指標）趁現在排回去，換成 desk 之後就不保持那一塊的大小了
+    Object.assign(element.style, { width: '', height: '', marginLeft: '', marginTop: '' });
+    if (next === 'desk' && from === 'main' && element.clientWidth && element.clientHeight) fit(element.clientWidth, element.clientHeight);
     form = next;
     const to = slot();
     if (from !== to) {
       parked[from] = now;
       const saved = parked[to];
-      // 收著的先攤開：下面照看盤區的大小排
-      Object.assign(element.style, { width: '', height: '', marginLeft: '', marginTop: '' });
       if (element.clientWidth && element.clientHeight) api.layout(element.clientWidth, element.clientHeight);
       // 存檔裡沒寫 shape 就是直式；那個方向還沒存過才沿用現在的
       if (saved) shape = saved.shape ?? 'tall';
@@ -621,6 +629,6 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     // 回到預設：現在這一套用預設，另一套記的也清掉
     reset: () => { other = {}; defaults(); applySide(); save(); },
-    dispose: () => { offForm(); divider.dispose(); clearTimeout(shapeTimer); snap.dispose(); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabPick, true); element.removeEventListener('keydown', onTabPick, true); api.dispose(); element.remove(); },
+    dispose: () => { offForm(); divider.dispose(); clearTimeout(shapeTimer); snap.dispose(); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); cancelAnimationFrame(settling); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabPick, true); element.removeEventListener('keydown', onTabPick, true); api.dispose(); element.remove(); },
   };
 }
