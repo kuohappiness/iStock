@@ -169,6 +169,14 @@ test('指數不查（index-history.ts 另外收）：當天的成交量最大、
   assert.equal(st.last.today.requested, 2);
 });
 
+test('台指期不查、也不拿來對照：全市場 1 分 K 照台股的收盤收，期貨的一天在 15:00 就換了（台指期第 3 段）', async (t) => {
+  const s = await setup(t, { day: '2026-12-08', list: [A, B, 'TAIFEX:TXFR1'], volumes: { [A]: 3000, [B]: 1000, 'TAIFEX:TXFR1': 90_000 }, dailyFrom: '2026-11-20', has: (id) => id === 'TAIFEX:TXFR1' });
+  const st = await s.runOnce();
+  assert.ok(s.requests.length > 0);
+  assert.ok(s.requests.every((r) => r.instrument !== 'TAIFEX:TXFR1'), s.requests.map((r) => `${r.instrument} ${r.start}`).join(','));
+  assert.equal(st.last.today.requested, 2);
+});
+
 test('指數的歷史 K 正在收時不開始（手動回 indexBusy、自動的等下一次）', async (t) => {
   const indexBusy = { v: true };
   const s = await setup(t, { day: '2026-12-08', autoStart: true, indexBusy });

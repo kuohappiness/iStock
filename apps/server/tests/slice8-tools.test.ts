@@ -235,7 +235,8 @@ test('8-5 收盤後補 K 抓回的整天 1 分 K 留給 compare-bars：14:00 起
   keeper.keep(request('TWSE:00002', '2026-12-05'), bars);
   keeper.keep(request('TWSE:00003', '2026-12-08', '1d'), bars);
   keeper.keep(request('TWSE:00004'), []);
-  assert.deepEqual([...keeper.load('2026-12-08').keys()], ['TWSE:00001']);
+  keeper.keep(request('TAIFEX:TXFR1'), bars);
+  assert.deepEqual([...keeper.load('2026-12-08').keys()], ['TWSE:00001'], '台指期不留：compare-bars 只比台股');
   const reopened = createHistoryKeeper({ dir, enabled: true, nowMs: () => now });
   assert.deepEqual(reopened.load('2026-12-08').get('TWSE:00001'), bars);
   assert.equal(reopened.load('2026-12-09').size, 0);
