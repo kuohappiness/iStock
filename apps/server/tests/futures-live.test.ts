@@ -82,7 +82,7 @@ test('夜盤行情停了卻沒斷線：快照的量變大、成交卻沒來，�
   h.core.adapter.recover = (r) => { recovered.push(r.evidence); };
   h.send(trade(FUTURE, '2026-12-01T22:00:00', 10_000));
   h.asked.snapshots.length = 0;
-  for (let i = 1; i <= 8 && h.core.status().source === 'connected'; i++) { volume += 5; await h.tick(minute('2026-12-01', 22, Math.floor(i / 2), i % 2 ? 30 : 0)); }
+  for (let i = 1; i <= 8 && h.core.status().source === 'connected'; i++) { volume += 5; await h.tick(minute('2026-12-01', 22, Math.floor(i / 2), i % 2 ? 30 : 0)); await h.core.stale.idle(); }
   assert.equal(h.core.status().source, 'reconnecting');
   assert.deepEqual(recovered, ['missed']);
   assert.ok(h.asked.snapshots.every((s) => s.endsWith(` ${FUTURE}`)), h.asked.snapshots.join('；'));
@@ -110,6 +110,7 @@ test('夜盤只是安靜（量沒變）、或沒有人訂期貨：不當成停�
     books.set(at);
     books.send({ type: 'book', v: 0, instrument: FUTURE, source: 'fake', ts: time(at), bids: [{ price: 9_999, size: 1 }], asks: [] });
     await books.tick(at);
+    await books.core.stale.idle();
   }
   assert.equal(books.core.status().source, 'connected');
   let volume = 5;
@@ -129,6 +130,7 @@ test('換著看哪個市場：08:50 期貨停了，09:00 台股開盤就放掉�
       h.set(at);
       each?.(at);
       await h.tick(at);
+      await h.core.stale.idle();
     }
   };
   const half = (hour: number, min: number) => hour * 120 + min * 2;

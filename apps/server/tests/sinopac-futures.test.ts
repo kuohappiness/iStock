@@ -353,6 +353,7 @@ test('接上核心走一次結算日的 15:00：台股與期貨都有清單；�
   core.setDemand('d1', 'viewing', [TX, STOCK]);
   await until(() => fake.futuresSubscribed.size === 2 && core.status().source === 'connected', '訂到');
   assert.deepEqual([core.instrument(TX)?.name, core.instrument(STOCK)?.venue, core.status().markets?.taifex?.instruments], ['台指期', 'TWSE', 1]);
+  await until(() => core.snapshots.get(TX)?.last !== undefined, '期貨的快照');
   assert.deepEqual([core.snapshots.get(TX)!.tradingDay, core.snapshots.get(TX)!.last, core.snapshots.get(TX)!.volume], ['2026-12-16', 30050, 900]);
 
   // 15:00 換日了，永豐到 15:02 才換月份；換到之後第一筆成交帶來今天的參考價
