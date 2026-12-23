@@ -10,6 +10,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { marketDays } from '@istock/sdk';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../src/binary.ts';
 import type { ShioajiPin } from '../src/pins.ts';
@@ -107,7 +108,13 @@ test('沒有金鑰：不下載、不啟動 shioaji，狀態是 noKey，告訴核
   source.start();
   await until(() => source.state.kind === 'noKey');
   assert.equal(spawned(), 0);
-  assert.ok(emitted.some((d) => d.type === 'sourceStatus' && d.state === 'down'));
+  const down = (list: MarketData[]) => list.flatMap((d) => (d.type === 'sourceStatus' && d.state === 'down' ? [d.venue] : []));
+  assert.deepEqual(down(emitted), ['TWSE', 'TPEX']);
+  // 接期貨的：期貨市場也要知道
+  const futures = await setup(t, { futures: { days: marketDays('TAIFEX') } }, {});
+  futures.source.start();
+  await until(() => futures.source.state.kind === 'noKey');
+  assert.deepEqual(down(futures.emitted), ['TWSE', 'TPEX', 'TAIFEX']);
 });
 
 test('程式的雜湊對不上：不啟動，狀態寫成 binary', async (t) => {

@@ -107,7 +107,7 @@ test('核對：參考價和推播反推的、累計量算到哪裡、成交金�
   const ask = async (row: object, amount = 1) => {
     const seen = createTickFacts(days, () => now);
     const tick = { date: '2026-12-16', time: '10:00:00', close: '30050', price_chg: '50', chg_type: 2, simtrade: false };
-    for (const more of [{}, { time: '10:05:00' }, { time: '09:55:00' }, { time: '14:20:00' }, { simtrade: true, close: '1' }]) seen.add({ event: 'tick_fop', data: JSON.stringify({ ...tick, ...more }) });
+    for (const more of [{}, { time: '10:00:30' }, { time: '10:05:00' }, { time: '09:55:00' }, { time: '14:20:00' }, { simtrade: true, close: '1' }]) seen.add({ event: 'tick_fop', data: JSON.stringify({ ...tick, ...more }) });
     seen.add({ event: 'tick_stk', data: '不是期貨的不看' });
     const datetime = ['2026-12-15 13:45:00', '2026-12-15 15:01:00', '2026-12-16 08:46:00', '2026-12-16 13:46:00'];
     const post = async (path: string) => ({ ok: true, value: path.endsWith('kbars') ? { datetime, Close: [9, 30000, 30000, 0], Volume: [999, 700, 100, 0], Amount: [999 * 9 * amount, 21_000_000 * amount, 3_000_000 * amount, 0] } : [{ datetime: '2026-12-16T09:59:59', close: 30050, change_price: 40, total_volume: 800, ...row }] });
@@ -117,7 +117,7 @@ test('核對：參考價和推播反推的、累計量算到哪裡、成交金�
   const got = await ask({});
   assert.deepEqual(got, {
     reference: { snapshot: 'different', ticks: 'same', updatedDaysAgo: 2, snapshotDay: 'today' }, volume: 'today', amount: 'points',
-    ticks: { count: 5, trial: 1, ahead: 2, behind: 1, offSession: 1 },
+    ticks: { count: 6, trial: 1, ahead: 2, behind: 1, offSession: 1 },
   });
   assert.deepEqual([(await ask({ total_volume: 100 })).volume, (await ask({ total_volume: 400 })).volume, (await ask({}, 200)).amount, (await ask({}, 5)).amount], ['session', 'other', 'ntd', 'other']);
   // 還在夜盤：兩種算法一樣，不說

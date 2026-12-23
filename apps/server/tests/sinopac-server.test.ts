@@ -271,6 +271,14 @@ test('台指期第 3 段：轉接器正在訂台指期時，futures-probe 不自
   assert.deepEqual([got.facts.ticks.count, got.facts.ticks.trial, got.facts.ticks.ahead], [2, 2, 1]);
   const text = JSON.stringify(got);
   for (const x of ['87654', '87664', '87700']) assert.ok(!text.includes(x), `不回 ${x}`);
+  // 試讀途中轉接器才訂的：試讀結束也不退
+  await adapter.unsubscribe('TAIFEX:TXFR1', 'trade');
+  await until(() => fake.futuresSubscribed.size === 0);
+  const second = commands['futures-probe']!({ seconds: 1 }) as Promise<FuturesProbe>;
+  await until(() => fake.futuresSubscribed.size === 2);
+  assert.ok((await adapter.subscribe('TAIFEX:TXFR1', 'trade')).ok);
+  assert.deepEqual((await second).stream.skipped, undefined);
+  assert.ok(fake.futuresSubscribed.has('TXFR1|tick@TXFL6'));
 });
 
 test('台指期第 0 段：futures-probe 收不到或出錯時照樣兩種都送退訂（被拒的那一種標成多半沒訂上），錯誤只回狀態碼與列過的錯誤碼', async (t) => {

@@ -82,6 +82,12 @@ test('商品清單：台指期用固定的名稱與市場規則的升降單位�
   const day = list.value.days.find((d) => d.instrument === TX)!;
   assert.deepEqual([day.tradingDay, day.referencePrice, day.limitUp, day.limitDown], ['2026-12-16', 30000, 30200, 29800]);
   assert.equal(list.value.instruments.filter((i) => i.venue !== 'TAIFEX').length > 10, true, '股票照常');
+  // 商品資料的參考價和快照反推的不一樣：漲跌停是照別的參考價算的，不帶
+  s.fake.futures = { ...s.fake.futures, info: info('TXFL6', 30040, '2026/12/16') };
+  const other = await s.adapter.instruments();
+  assert.ok(other.ok);
+  const { referencePrice, limitUp, limitDown } = other.value.days.find((d) => d.instrument === TX)!;
+  assert.deepEqual([referencePrice, limitUp, limitDown], [30000, undefined, undefined]);
 });
 
 test('15:00 換日時的參考價：商品資料還沒換就不當成今天的；換了（和前一天不一樣、今天更新的）才算；更新日期是更早的不算', async (t) => {
@@ -124,8 +130,14 @@ test('期貨讀不到：剛讀的股票照回、沒有期貨；股票早就有�
   assert.ok(!second.ok && second.error.code === 'disconnected');
   // 對應的月份還沒有（shioaji 還在下載）：也算讀不到，不拿沒有月份的去訂（會訂到卻沒有推播）
   s.fake.futures = { contracts: [], info: { TXFR1: { ...info('TXFL6', 30000, '2026/12/16').TXFR1, target_code: null } } };
+  const refused = async () => { const got = await s.adapter.subscribe(TX, 'trade'); return got.ok ? 'ok' : got.error.code; };
   assert.equal((await s.adapter.instruments()).ok, false);
-  assert.equal((await s.adapter.subscribe(TX, 'trade')).ok, false);
+  assert.equal(await refused(), 'disconnected', '不能說成不認得：核心會整天不再訂');
+  // 不像月份代號、回的是別檔的，也一樣
+  s.fake.futures = { contracts: [], info: { TXFR1: { ...info('TXFL6', 30000, '2026/12/16').TXFR1, target_code: 'MXFL6' } } };
+  assert.equal(await refused(), 'disconnected');
+  s.fake.futures = { contracts: [], info: { TXFR1: { ...info('TXFL6', 30000, '2026/12/16').TXFR1, code: 'MXFR1' } } };
+  assert.equal(await refused(), 'disconnected');
   assert.equal(s.fake.futuresSubscribed.size, 0);
 });
 
@@ -158,6 +170,10 @@ test('15:00 沒有參考價：第一筆成交先送漲跌反推的參考價、�
   const s = await setup(t, on('2026-12-15', '15:00:05'));
   s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-15T13:44:59', 30050, 50)] };
   await live(s);
+  // 訂上時補送的上一筆是前一個交易日的：不拿它的參考價
+  s.fake.send('tick_fop', tick('2026-12-15', '13:44:59', 30050, 30));
+  await until(() => s.trades().length === 1);
+  s.received.length = 0;
   s.fake.send('tick_fop', tick('2026-12-15', '15:00:00', 30080, 40, { simtrade: true }));
   s.fake.send('tick_fop', tick('2026-12-15', '15:00:01', 30080, 9000));
   // 跌的漲跌不管有沒有負號都算跌
@@ -166,6 +182,16 @@ test('15:00 沒有參考價：第一筆成交先送漲跌反推的參考價、�
   await until(() => s.trades().length === 4);
   const order = s.received.filter((d) => d.type === 'trade' || d.type === 'instrumentDay').map((d) => (d.type === 'trade' ? 'trade' : [d.tradingDay, d.referencePrice]));
   assert.deepEqual(order, ['trade', 'trade', ['2026-12-16', 30100], 'trade', 'trade']);
+});
+
+test('從商品資料猜的參考價不對：第一筆成交改正', async (t) => {
+  const s = await setup(t, on('2026-12-15', '15:00:05'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30060, '2026/12/15'), snapshots: [row('2026-12-15T13:44:59', 30050, 50)] };
+  await live(s);
+  s.fake.send('tick_fop', tick('2026-12-15', '15:00:01', 30080, 20));
+  s.fake.send('tick_fop', tick('2026-12-15', '15:00:02', 30080, 30));
+  await until(() => s.trades().length === 2);
+  assert.deepEqual(s.refs().map((d) => [d.tradingDay, d.referencePrice]), [['2026-12-16', 30050]]);
 });
 
 test('時間寫錯的成交不送：比現在晚很多、不在任何一段裡；晚幾分鐘的（電腦的時鐘慢）照收', async (t) => {
@@ -191,7 +217,9 @@ test('換約：結算日盤中看到新月份先不換；收盤後換：退舊�
   s.fake.futures = { contracts: [], info: info('TXFA7', 30100, '2026/12/16'), snapshots: [row('2026-12-16T13:28:58', 30150, 50)] };
   await new Promise((r) => setTimeout(r, 120));
   assert.deepEqual([...s.fake.futuresSubscribed].sort(), ['TXFR1|bidask@TXFL6', 'TXFR1|tick@TXFL6'], '盤中不換');
-  assert.ok((await s.adapter.instruments()).ok);
+  const list = await s.adapter.instruments();
+  assert.equal(list.ok && list.value.days.find((d) => d.instrument === TX)!.referencePrice, 30000, '參考價也還是舊月份的');
+  await new Promise((r) => setTimeout(r, 60));
   assert.deepEqual([...s.fake.futuresSubscribed].sort(), ['TXFR1|bidask@TXFL6', 'TXFR1|tick@TXFL6'], '核心來查清單也不換');
   assert.equal(s.statuses().length, before, '盤中不斷線');
   s.fake.clock.set(on('2026-12-16', '14:55:00'));
@@ -207,7 +235,7 @@ test('換約：結算日盤中看到新月份先不換；收盤後換：退舊�
   assert.deepEqual(s.refs().map((d) => [d.tradingDay, d.referencePrice]), [['2026-12-17', 30100]]);
 });
 
-test('換約：開盤之後才看到的，那之前沒收到：狀態從 15:00 起說重連中；沒訂著的不重連', async (t) => {
+test('換約：開盤之後才看到的，那之前沒收到：狀態從 15:00 起說重連中', async (t) => {
   const s = await setup(t, on('2026-12-16', '14:58:00'));
   s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T13:28:58', 30050, 50)] };
   await live(s);
@@ -218,6 +246,28 @@ test('換約：開盤之後才看到的，那之前沒收到：狀態從 15:00 �
   const down = s.statuses().slice(before)[0]!;
   assert.deepEqual([down.state, down.ts], ['reconnecting', on('2026-12-16', '15:00:00')]);
   assert.equal(s.statuses().at(-1)!.ts, on('2026-12-16', '15:02:00'));
+});
+
+test('換約：沒訂著就不一直看；訂到一半換約的請核心再訂一次', async (t) => {
+  let during: (() => Promise<void>) | undefined;
+  const fake = await startFakeShioaji({ start: on('2026-12-16', '14:58:00'), day: '2026-12-16', instruments: 12 });
+  t.after(() => fake.close());
+  fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T13:28:58', 30050, 50)] };
+  const real = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
+  const client: typeof real = { ...real, post: async (path, body) => { const got = await real.post(path, body); if (path.endsWith('/subscribe')) await during?.(); return got as never; } };
+  const s = await setup(t, on('2026-12-16', '14:58:00'), { client, systemNow: () => fake.clock.now() });
+  s.adapter.start();
+  await until(() => s.statuses().some((x) => x.state === 'connected'));
+  assert.ok((await s.adapter.snapshots([TX])).ok);
+  const asked = () => fake.requests.filter((r) => r.path.endsWith('/info') && r.query?.security_type === 'FUT').length;
+  const before = asked();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(asked(), before);
+  during = async () => { during = undefined; fake.futures = { ...fake.futures!, info: info('TXFA7', 30100, '2026/12/16') }; await s.adapter.instruments(); };
+  const first = await s.adapter.subscribe(TX, 'trade');
+  assert.ok(!first.ok && first.error.code === 'disconnected');
+  assert.ok((await s.adapter.subscribe(TX, 'trade')).ok);
+  assert.ok(fake.futuresSubscribed.has('TXFR1|tick@TXFA7'));
 });
 
 test('快照：夜盤的算下一個交易日，參考價由漲跌反推；沒有漲跌的標成更早的一天；期貨出錯不拖累股票', async (t) => {

@@ -86,6 +86,16 @@ test('夜盤只是安靜（量沒變）、或沒有人訂期貨：不當成停�
   quiet.send(trade(FUTURE, '2026-12-01T22:00:00', 10_000));
   await quiet.walk('2026-12-01T22:10:00');
   assert.equal(quiet.core.status().source, 'connected');
+  // 五檔還在來：連線是好的
+  let more = 5;
+  const books = await startTwo(t, '2026-12-01T22:00:00', { night: FUTURE, setup(s) { s.snapshot = (id) => (id === FUTURE ? { volume: more += 5, last: 10_000 } : { volume: 5 }); } });
+  for (let i = 1; i <= 12; i++) {
+    const at = minute('2026-12-01', 22, Math.floor(i / 2), i % 2 ? 30 : 0);
+    books.set(at);
+    books.send({ type: 'book', v: 0, instrument: FUTURE, source: 'fake', ts: time(at), bids: [{ price: 9_999, size: 1 }], asks: [] });
+    await books.tick(at);
+  }
+  assert.equal(books.core.status().source, 'connected');
   let volume = 5;
   const none = await startTwo(t, '2026-12-01T22:00:00', { night: FUTURE, viewing: [TW], setup(s) { s.snapshot = () => ({ volume: volume += 5, last: 10_000 }); } });
   await none.walk('2026-12-01T22:10:00');
