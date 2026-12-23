@@ -50,7 +50,7 @@ test('換日就開盤的市場換日：先清掉前一天的，新的一天還�
     const panel = panels['price-volume']({
       element, layout: 'phone',
       data: {
-        quote: () => ({ referencePrice: 10_000, priceDecimals: 2, live: true }), watch: () => () => {},
+        info: () => ({ priceDecimals: 2 }), quote: () => ({ referencePrice: 10_000, live: true }), watch: () => () => {},
         onBar: (_id: InstrumentId, fn: (b: Bar) => void) => { push = fn; return () => {}; },
         onStale: (fn: StaleListener) => { stale = fn; return () => {}; },
         intraday: () => Promise.resolve(answer),
@@ -74,4 +74,31 @@ test('換日就開盤的市場換日：先清掉前一天的，新的一天還�
     assert.deepEqual(await prices(), ['99.00']);
     panel.dispose();
   }
+});
+
+test('期貨的量寫口、不換算；標題照商品清單寫，清單晚到時跟著改', async () => {
+  let kind: string | undefined;
+  let notify = () => {};
+  const element = new FakeElement();
+  const panel = panels['price-volume']({
+    element, layout: 'phone',
+    data: {
+      info: () => (kind === undefined ? undefined : { priceDecimals: 0, kind }), quote: () => ({ referencePrice: 10_000, live: true }),
+      watch: (_ids: InstrumentId[], fn: () => void) => { notify = fn; return () => {}; },
+      onBar: () => () => {}, onStale: () => () => {},
+      intraday: () => Promise.resolve([{ ...bar(0, '2026-12-01', 10_000), volume: 85_321 }, { ...bar(1, '2026-12-01', 10_100), volume: 999 }]),
+    },
+  } as unknown as PanelContext<HTMLElement>);
+  const shown = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    for (let i = 0; i < 5 && frames.length; i++) for (const fn of frames.splice(0)) fn();
+    return [element.children[0]!.children.at(-1)!.textContent, ...element.children[2]!.children.map((row) => row.children[2]!.textContent)];
+  };
+  panel.setInstrument!(A);
+  assert.deepEqual(await shown(), ['張數', '<1', '85']);
+  kind = 'future';
+  notify();
+  assert.deepEqual(await shown(), ['口數', '999', '85,321']);
+  panel.dispose();
 });

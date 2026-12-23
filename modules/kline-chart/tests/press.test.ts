@@ -66,6 +66,7 @@ test('大盤指數（大盤指數第 3 段）：長按那一塊的量寫「金�
   const b = { ...bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), turnover: 1_234_000_000 };
   const x = pressInfo(b, undefined, 2, '1d', ID, true);
   assert.deepEqual([x.volumeLabel, x.volume], ['金額', '12.3億']);
+  assert.equal(pressInfo(b, undefined, 0, '1d', ID, false, 'future').volume, b.volume.toLocaleString('en-US'), '期貨是口');
   const s = pressInfo(b, undefined, 2, '1d', ID);
   assert.deepEqual([s.volumeLabel, s.volume], ['量', '7']);
 });

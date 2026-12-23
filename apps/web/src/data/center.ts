@@ -28,7 +28,7 @@ import type { SearchIndex } from '../search.ts';
 import { BOOT_VERSION, bootIds, bootQuote, parseBoot } from './boot.ts';
 import type { BootState } from './boot.ts';
 import { buildSeries, buildSeriesWithWarmup, dailyFetchPlan, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming } from './series.ts';
-import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inRefreshHours, isLive, resetTape, startTape, toQuote } from './state.ts';
+import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inMainHours, isLive, refreshingSince, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
 /** 自選股的指令送出去了、💡 10 秒沒等到回應。 */
@@ -429,6 +429,8 @@ export class DataCenter implements DeviceData {
     for (const info of res.instruments) this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
     // 名稱與小數位數在畫報價時才讀：清單比自選股、快照晚到的時候（開 App 時連不上、之後才連上），畫面要重畫一次（第三輪審查 R3-M1）
     for (const id of this.#quotes.keys()) this.#dirty.add(id);
+    // 還沒有報價的也要（只有存著的 K 棒、15:00 剛換日的期貨）：小數位數不是 2 位的會差 100 倍
+    for (const { ids } of this.#watchers) for (const id of ids) if (this.#info.has(id)) this.#dirty.add(id);
     this.#schedule();
     await this.#options.cache?.validated(validatedAt).catch(() => undefined);
   }
@@ -981,7 +983,7 @@ export class DataCenter implements DeviceData {
    * 伺服器名額不夠時那一檔也只有快照）。mode 還沒到時，自己訂了逐筆的當成即時、其他的不知道。
    */
   #realtime(id: InstrumentId, subscribed: boolean): boolean | undefined {
-    if (this.#state.device !== 'open' || this.#state.market === 'closed' || !inRefreshHours(id, this.now())) return undefined;
+    if (this.#state.device !== 'open' || refreshingSince(this.#state, id, this.now()) === undefined) return undefined;
     if (!subscribed && !this.#watchlistStreamed.has(id)) return false;
     const mode = this.#modes.get(id);
     return mode === undefined ? (subscribed ? true : undefined) : mode === 'realtime';
@@ -1245,7 +1247,7 @@ export class DataCenter implements DeviceData {
     notRealtime: (groupId) => {
       // 盤中才算（和 #realtime 一樣）；市場照群組裡的第一檔看，空的群組沒有狀態
       const first = this.#watchlist.groups.find((g) => g.id === groupId)?.items[0];
-      if (!first || this.#state.device !== 'open' || this.#state.market === 'closed' || !inRefreshHours(first, this.now())) return undefined;
+      if (!first || this.#state.device !== 'open' || !inMainHours(this.#state, first, this.now())) return undefined;
       return this.#notRealtime[groupId];
     },
     shownOrder: () => {

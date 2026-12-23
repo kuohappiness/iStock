@@ -83,6 +83,8 @@ export interface RowMini {
   load(): void;
   /** 連上之後：拿過的分時中間可能缺一段，下一次 load() 重拿。 */
   stale(): void;
+  /** 換日就開盤的市場（期貨 15:00）換日：前一個交易日的先清掉，下次看得到時再拿。 */
+  clear(): void;
   dispose(): void;
 }
 
@@ -145,6 +147,10 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
   let day: string | undefined;
   let loaded: 'no' | 'loading' | 'yes' = 'no';
   let disposed = false;
+  /** 清掉幾次了：清掉之前送出去的那一份回來時不用。 */
+  let turn = 0;
+  /** 清掉那時手上那一筆報價的時間：同一筆再送來（清單到了、定時重畫）不收回去。 */
+  let clearedAt = -Infinity;
   let latest: Quote | undefined;
   let lastDraw = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -153,7 +159,7 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
 
   const record = (q: Quote) => {
     // 試撮不是成交：不畫進走勢（收盤前的試撮價會留在 13:25～13:29 那幾分鐘）
-    if (q.ts === undefined || q.last === undefined || q.trial) return;
+    if (q.ts === undefined || q.last === undefined || q.trial || q.ts <= clearedAt) return;
     const d = localParts(q.ts, parseInstrumentId(id).venue).day;
     // 換日：昨天的走勢不留
     if (d !== day) { points.clear(); day = d; drawn = undefined; if (loaded === 'yes') loaded = 'no'; }
@@ -252,8 +258,9 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
       if (loaded !== 'no' || disposed) return;
       loaded = 'loading';
       const asked = day;
+      const mine = turn;
       intraday(id).then((bars) => {
-        if (disposed) return;
+        if (disposed || mine !== turn) return;
         // 拿的時候換日了：這一份是昨天的，不用
         const today = bars.at(-1) ? localParts(bars.at(-1)!.start, parseInstrumentId(id).venue).day : undefined;
         if (today !== undefined && day !== undefined && today !== day) { loaded = 'no'; return; }
@@ -267,9 +274,18 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
         loaded = 'yes';
         drawn = undefined;
         schedule();
-      }, () => { if (!disposed) loaded = 'no'; });
+      }, () => { if (!disposed && mine === turn) loaded = 'no'; });
     },
     stale() { if (loaded === 'yes') loaded = 'no'; },
+    clear() {
+      turn++;
+      clearedAt = latest?.ts ?? clearedAt;
+      points.clear();
+      day = undefined;
+      drawn = undefined;
+      loaded = 'no';
+      schedule();
+    },
     dispose() { disposed = true; clearTimeout(timer); },
   };
 }

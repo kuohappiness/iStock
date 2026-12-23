@@ -3,6 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ClientError } from '@istock/adapter-sinopac';
+import { localToMicros, marketDays } from '@istock/model';
+import { createTickFacts, futuresFacts } from '../src/sources/futures-facts.ts';
 import { errorOf, fieldsOf, probeBars, probeContracts, probeStream } from '../src/sources/futures-probe.ts';
 
 type Reply = { ok: true; value: unknown } | { ok: false; error: ClientError };
@@ -96,4 +98,40 @@ test('推播：事件最多記 20 種，之後的算 other；回覆不多出指�
   assert.equal(Object.keys(got.events).length, 21);
   assert.equal(got.events.other, 5);
   assert.ok(!('byKey' in got) && !('matchedBy' in got), '期貨的回覆照原本的形狀');
+});
+
+test('核對：參考價和推播反推的、累計量算到哪裡、成交金額的單位、成交的時間；都只回一不一樣', async () => {
+  const days = marketDays('TAIFEX');
+  // 12-16 的日盤 10:00：夜盤 700 口、日盤 100 口
+  const now = localToMicros('TAIFEX', '2026-12-16', 10, 0);
+  const ask = async (row: object, amount = 1) => {
+    const seen = createTickFacts(days, () => now);
+    const tick = { date: '2026-12-16', time: '10:00:00', close: '30050', price_chg: '50', chg_type: 2, simtrade: false };
+    for (const more of [{}, { time: '10:00:30' }, { time: '10:05:00' }, { time: '09:55:00' }, { time: '14:20:00' }, { simtrade: true, close: '1' }]) seen.add({ event: 'tick_fop', data: JSON.stringify({ ...tick, ...more }) });
+    seen.add({ event: 'tick_stk', data: '不是期貨的不看' });
+    const datetime = ['2026-12-15 13:45:00', '2026-12-15 15:01:00', '2026-12-16 08:46:00', '2026-12-16 13:46:00'];
+    const post = async (path: string) => ({ ok: true, value: path.endsWith('kbars') ? { datetime, Close: [9, 30000, 30000, 0], Volume: [999, 700, 100, 0], Amount: [999 * 9 * amount, 21_000_000 * amount, 3_000_000 * amount, 0] } : [{ datetime: '2026-12-16T09:59:59', close: 30050, change_price: 40, total_volume: 800, ...row }] });
+    const get = async () => ({ ok: true, value: { reference: 30000, update_date: '2026/12/14' } });
+    return futuresFacts({ get, post } as never, 'TXFR1', 'TXFL6', days, now, seen);
+  };
+  const got = await ask({});
+  assert.deepEqual(got, {
+    reference: { snapshot: 'different', ticks: 'same', updatedDaysAgo: 2, snapshotDay: 'today' }, volume: 'today', amount: 'points',
+    ticks: { count: 6, trial: 1, ahead: 2, behind: 1, offSession: 1 },
+  });
+  assert.deepEqual([(await ask({ total_volume: 100 })).volume, (await ask({ total_volume: 400 })).volume, (await ask({}, 200)).amount, (await ask({}, 5)).amount], ['session', 'other', 'ntd', 'other']);
+  // 還在夜盤：兩種算法一樣，不說
+  const night = await ask({ datetime: '2026-12-15T21:00:00' });
+  assert.equal(night.volume, 'unknown');
+  const old = await ask({ datetime: '2026-12-14T21:00:00' });
+  assert.deepEqual([old.reference.snapshotDay, old.volume], ['earlier', 'unknown']);
+});
+
+test('核對：查不到時都說不知道，不丟錯', async () => {
+  const days = marketDays('TAIFEX');
+  const now = localToMicros('TAIFEX', '2026-12-16', 10, 0);
+  const fail = async () => ({ ok: false, error: { kind: 'timeout' } });
+  assert.deepEqual(await futuresFacts({ get: fail, post: fail } as never, 'TXFR1', null, days, now, createTickFacts(days, () => now)), {
+    reference: { snapshot: 'unknown', ticks: 'unknown', updatedDaysAgo: null, snapshotDay: 'unknown' }, volume: 'unknown', amount: 'unknown', ticks: { count: 0, trial: 0, ahead: 0, behind: 0, offSession: 0 },
+  });
 });

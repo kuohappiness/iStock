@@ -365,9 +365,11 @@ test('行情停了（docs/tasks/stale-feed.md 3.5）：recycle() 結束正在跑
   assert.equal(again.recycle(55 * MIN), false, '一天最多 3 次（伺服器重開也照算）');
   // 隔天重新算；但今天的重啟只剩最後一次時不做（留給真的當掉）。
   day = '2026-12-02';
-  assert.equal(again.recycle(60 * MIN), true, '隔天重新算');
+  assert.equal(again.recycle(60 * MIN, 3), false, '要留 3 次：一次都不能用');
+  assert.equal(again.recycle(60 * MIN, 2), true, '隔天重新算；留 2 次給別的');
   kids.at(-1)!.emit('close', null, 'SIGTERM');
   timers.due.shift()!.fn();
+  assert.equal(again.recycle(75 * MIN, 2), false, '用掉一次了，剩的 2 次要留著');
   void again.stop();
   writeFileSync(options.stateFile, JSON.stringify({ day, restarts: 4 }));
   const nearLimit = createShioajiProcess(options);

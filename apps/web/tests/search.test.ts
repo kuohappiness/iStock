@@ -40,6 +40,16 @@ test('B1-3-1 全形與半形、大小寫的結果一樣', () => {
   assert.deepEqual(symbolsOf(' ab '), symbolsOf('AB'), '前後的空白不算');
 });
 
+test('台指期：打 TAIFEX、台指、TXFR1 都找得到；打 TWSE 不會列出上市的股票，打一兩個字不比市場', () => {
+  const list: InstrumentInfo[] = [...LIST, { ...info('TXFR1', '台指期', 'future'), instrument: 'TAIFEX:TXFR1' }, { ...info('00001', '甲乙'), instrument: 'TWSE:00001' }];
+  assert.deepEqual(symbolsOf('taifex', list), ['TXFR1']);
+  assert.deepEqual(symbolsOf('ＴＡＩ', list), ['TXFR1']);
+  assert.deepEqual(symbolsOf('txfr1', list), ['TXFR1']);
+  assert.deepEqual(symbolsOf('台指', list), ['0023', 'TXFR1']);
+  assert.deepEqual(symbolsOf('TWSE', list), []);
+  assert.deepEqual(symbolsOf('TA', list), []);
+});
+
 test('名稱裡的英文也不分大小寫、不分全形半形', () => {
   assert.deepEqual(symbolsOf('ab 科'), ['AB12']);
   assert.deepEqual(symbolsOf('etf'), ['0023', '2300']);

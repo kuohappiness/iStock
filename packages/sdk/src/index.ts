@@ -116,6 +116,8 @@ export interface Adapter {
 export interface RecoverRequest {
   attempt: number;
   evidence: 'missed' | 'unreachable';
+  /** 停的是主要市場以外的（例如期貨的夜盤）：一天有次數的補救（重啟來源的程序）要替主要市場留著。 */
+  secondary?: true;
 }
 
 export interface AdapterContext {
@@ -178,6 +180,8 @@ export interface Quote {
   turnover?: number | undefined;
   /** 大盤指數（加權、櫃買）：量那一格寫成交金額（億），不寫張（大盤指數第 3 段）。 */
   index?: true;
+  /** 期貨：量是口，不是股（volumeUnit）。 */
+  future?: true;
   /** 資料時間（最後一筆成交，或快照的時間）。 */
   ts: Micros | undefined;
   /** 價格來自快照（沒有即時訂閱）：畫面標出是幾點幾分的。 */

@@ -228,7 +228,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   const renderUnit = () => {
     valueRow.hidden = isExtreme();
     paintChoices();
-    unit.textContent = isChange() ? '%' : '元';
+    unit.textContent = isChange() ? '%' : deps.info(instrument)?.kind === 'future' ? '點' : '元';
     value.setAttribute('aria-label', isChange() ? '漲跌幅（%）' : '價格');
     minus.setAttribute('aria-label', isChange() ? `少 ${CHANGE_STEP_BP / 100}%` : '少一檔');
     plus.setAttribute('aria-label', isChange() ? `多 ${CHANGE_STEP_BP / 100}%` : '多一檔');

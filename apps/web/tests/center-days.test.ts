@@ -605,3 +605,15 @@ test('日 K 拿到了、除權息卡住：期限到了用存著的；沒有存�
     h.center.stop();
   }
 });
+
+test('還沒有報價的那一檔（15:00 剛換日、只有存著的 K 棒）：商品清單到了也叫看著它的畫面重畫', async (t) => {
+  const h = await open(t, '2026-12-23T14:59:50');
+  await soon();
+  assert.equal(h.center.quote(TX), undefined);
+  const told: string[] = [];
+  h.center.watch([TX], (changed) => told.push(...changed));
+  h.announce('2026-12-23', futures('2026-12-24'));
+  await soon();
+  assert.deepEqual([[...new Set(told)], h.center.info(TX)!.priceDecimals], [[TX], 0]);
+  h.center.stop();
+});

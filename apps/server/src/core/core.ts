@@ -57,6 +57,8 @@ const WATCHLIST_DEVICE = 'watchlist';
 const ALERTS_DEVICE = 'alerts';
 /** 關機時等每一件事最多幾毫秒（真實時間）：等不到就往下做，排著的 K 棒照樣寫完、儲存照樣關。 */
 const STOP_WAIT_MS = 5_000;
+/** 💡 主要市場以外的，離收盤剩多久以內就不換過去看行情停了沒（pickSubject）。 */
+const SUBJECT_TAIL_MICROS = 15 * 60_000_000;
 /** 等 promise 最多 ms 毫秒；逾時回 false（promise 本身不會停下，結果丟掉）。 */
 async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -239,11 +241,12 @@ export function createCore(options: CoreOptions): Core {
 
   const activeTrades = () => subscriptions.units().filter((u) => u.kind === 'trade' && u.state === 'active').map((u) => u.instrument);
   /**
-   * 行情停了卻沒斷線的偵測只看股票（大盤指數第 3 段）：永豐的指數走另一條推播、約 5 秒一筆，股票停了指數可能還在推，
-   * 算進來就看不出股票停了。指數的資料不算「收到資料」、不當查快照的那幾檔。別的市場的也不算（期貨在推不代表股票沒停；
-   * 夜盤停了怎麼看，台指期第 3 段再定）。
+   * 行情停了卻沒斷線的偵測一次只看一個市場的：主要市場在盤中就看它，它沒開盤時看還在盤中的別的市場（期貨的夜盤、08:45～09:00；
+   * 台指期第 3 段）。主要市場盤中不看期貨：期貨在推不代表股票沒停。指數也不看（大盤指數第 3 段）：永豐的指數走另一條推播、
+   * 約 5 秒一筆，股票停了指數可能還在推，算進來就看不出股票停了。不看的資料不算「收到資料」、不當查快照的那幾檔。
    */
-  const isWatched = (id: InstrumentId) => dayOf(id) === primary && primary.instruments.get(id)?.kind !== 'index';
+  let subject: MarketDay | undefined;
+  const isWatched = (id: InstrumentId) => dayOf(id) === (subject ?? primary) && dayOf(id).instruments.get(id)?.kind !== 'index';
   const watchedTrades = () => activeTrades().filter(isWatched);
 
   /** 來源最近一次連上（或電腦醒來）、每一檔最近一次訂到是什麼時候。換日就開盤的市場用來看開盤那一刻有沒有在收。 */
@@ -286,7 +289,7 @@ export function createCore(options: CoreOptions): Core {
         break;
       }
       case 'book':
-        if (dayOf(data.instrument) === primary) {
+        if (dayOf(data.instrument) === (subject ?? primary)) {
           if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
           noteLive(data.ts);
         }
@@ -303,6 +306,10 @@ export function createCore(options: CoreOptions): Core {
         setSource(data);
         break;
       }
+      case 'instrumentDay':
+        // 來源在盤中才給得出今天的參考價（期貨 15:00 開盤時商品資料可能還沒換）。
+        dayOf(data.instrument).offerReference(data);
+        break;
       default:
         bus.publish(data);
     }
@@ -320,7 +327,10 @@ export function createCore(options: CoreOptions): Core {
     if (previous !== data.state) bus.broadcast('source', { state: data.state });
     if (previous === 'connected' && data.state !== 'connected') {
       log?.warn('core.source-down', { source: data.source, state: data.state });
-      for (const instrument of activeTrades()) dayOf(instrument).bars.liveStopped(instrument, data.ts);
+      // 說的是主要市場以外的那一個（期貨換約時從更早就收不到了）：那個時間只算它的，其他市場從現在起。
+      const only = others.get(data.venue);
+      const now = clock.now();
+      for (const instrument of activeTrades()) dayOf(instrument).bars.liveStopped(instrument, only && dayOf(instrument) !== only ? now : data.ts);
     } else if (previous !== undefined && previous !== 'connected' && data.state === 'connected') {
       // 重連：這個來源的每一檔換世代，K 棒從第一筆即時成交開始交接。
       log?.info('core.source-reconnected', { source: data.source });
@@ -330,7 +340,7 @@ export function createCore(options: CoreOptions): Core {
     }
   }
   /** 核心自己改來源狀態（判定行情停了、恢復）：照轉接器送來的同樣處理。 */
-  const sourceStatusAt = (state: SourceStatus['state'], ts: Micros): SourceStatus => ({ type: 'sourceStatus', v: 0, source: adapter.source, ts, venue, state });
+  const sourceStatusAt = (state: SourceStatus['state'], ts: Micros): SourceStatus => ({ type: 'sourceStatus', v: 0, source: adapter.source, ts, venue: (subject ?? primary).venue, state });
 
   /**
    * 判定停了之後恢復（收到資料、收盤後放掉、換日）：轉接器說連著才改回連著。時間用現在的行情時鐘，不用那筆資料自己的時間
@@ -358,15 +368,15 @@ export function createCore(options: CoreOptions): Core {
     log,
     ...(options.staleLimits ? { limits: options.staleLimits } : {}),
     // 便宜的先看：這個每 50 毫秒跑一次。判定停了之後，轉接器自己還沒說連上（重連中）時不查、不加重，等它連上再從頭算。
-    watching: () => (stale.stale ? adapterState === 'connected' : sourceState === 'connected') && scheduler !== undefined && primary.isContinuous(clock.now()) && watchedTrades().length > 0,
+    watching: () => (stale.stale ? adapterState === 'connected' : sourceState === 'connected') && scheduler !== undefined && subject !== undefined && subject.isContinuous(clock.now()) && watchedTrades().length > 0,
     // 訂到成交的裡面成交量最大的幾檔（越熱門，一段時間內有成交的機會越大）。
     instruments: () => watchedTrades()
-      .map((id) => ({ id, volume: primary.snapshots.get(id)?.volume ?? 0 }))
+      .map((id) => ({ id, volume: dayOf(id).snapshots.get(id)?.volume ?? 0 }))
       .sort((a, b) => b.volume - a.volume || (a.id < b.id ? -1 : 1))
       .slice(0, stale.limits.instruments)
       .map((x) => x.id),
     async probe(ids) {
-      const day = primary.tradingDay;
+      const day = (subject ?? primary).tradingDay;
       if (!scheduler || day === undefined) return { ok: false, unreachable: false };
       const outcome = await scheduler.request<Snapshot[]>({
         kind: 'snapshot', key: `stale.probe|${++probeCount}`, estimateBytes: ids.length * 300, expectData: false,
@@ -391,11 +401,24 @@ export function createCore(options: CoreOptions): Core {
       if (attempt === 1) staleLastTs = lastLiveTs === undefined ? undefined : Math.min(lastLiveTs, now);
       if (sourceState === 'connected') setSource(sourceStatusAt('reconnecting', Math.min(lastLiveTs ?? now, now)));
       // 轉接器重連時丟錯：記一行，不往上丟（查詢回來的那條路沒有人接）。
-      try { adapter.recover?.({ attempt, evidence }); } catch (error) {
+      try { adapter.recover?.({ attempt, evidence, ...(subject && subject !== primary ? { secondary: true } : {}) }); } catch (error) {
         log?.warn('core.source-recover-failed', { source: adapter.source, code: (error as { code?: unknown } | undefined)?.code });
       }
     },
   });
+
+  /**
+   * 現在看哪個市場。換了市場：前一個還沒恢復的放掉（不讓「重連中」掛著），後一個從頭看。收盤前試撮還算盤中。
+   * 主要市場收盤後，快收盤的別的市場不換過去看（期貨的 13:30～13:45）：結算日到期的月份 13:30 就停了，會看成行情停了，
+   * 那時重連、重啟會撞上主要市場收盤後的快照。
+   */
+  const pickSubject = (now: Micros) => {
+    const worth = (day: MarketDay) => day === primary || day === subject || day.days.at(now)!.end - now > SUBJECT_TAIL_MICROS;
+    const next = allDays.find((day) => (day.isContinuous(now) && worth(day)) || (day === subject && day.days.phase(now) === 'closingAuction'));
+    if (next === subject) return;
+    if (stale.reset()) staleEnd('closed');
+    subject = next;
+  };
 
   adapter = options.createAdapter(onData);
 
@@ -678,8 +701,7 @@ export function createCore(options: CoreOptions): Core {
     } else {
       await primary.tick(now, sharedTick);
       // 行情停了卻沒斷線（docs/tasks/stale-feed.md）：收盤前試撮之後還沒恢復就放掉（不讓「重連中」掛一整晚）。
-      const phase = primary.days.phase(now);
-      if (stale.stale && phase !== 'continuous' && phase !== 'closingAuction' && stale.reset()) staleEnd('closed');
+      pickSubject(now);
       stale.tick();
     }
     await Promise.all(rest);

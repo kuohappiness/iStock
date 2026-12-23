@@ -42,17 +42,17 @@ export interface BarInfo {
   prices: { label: string; value: string }[];
   /** 和前一根收盤比；第一根沒有前一根是 undefined。 */
   change?: { dir: 'up' | 'down' | 'flat'; diff: string; pct: string };
-  /** 量（張）；指數是成交金額（億，不帶單位）。 */
+  /** 量（張，期貨是口）；指數是成交金額（億，不帶單位）。 */
   volume: string;
 }
 
 /** at 那一根的資訊列（prev 是前一根，沒有就不寫漲跌）。價格是整數（照 decimals 位小數）；還原 K 乘上因子會有小數，先四捨五入到最小單位，漲跌也用四捨五入後的收盤算，和畫面上兩個收盤的差對得上。 */
-export function infoText(bar: Bar, prev: Bar | undefined, decimals: number, interval: ChartInterval, id: InstrumentId, amount = false): BarInfo {
+export function infoText(bar: Bar, prev: Bar | undefined, decimals: number, interval: ChartInterval, id: InstrumentId, amount = false, kind = ''): BarInfo {
   const p = (v: number) => formatPrice(Math.round(v), decimals);
   const info: BarInfo = {
     date: barDate(bar.start, id, interval),
     prices: [{ label: '開', value: p(bar.open) }, { label: '高', value: p(bar.high) }, { label: '低', value: p(bar.low) }, { label: '收', value: p(bar.close) }],
-    volume: amount ? formatYi(bar.turnover, false) : formatLots(bar.volume),
+    volume: amount ? formatYi(bar.turnover, false) : formatLots(bar.volume, { kind }),
   };
   const prevClose = prev ? Math.round(prev.close) : 0;
   if (prevClose > 0) {

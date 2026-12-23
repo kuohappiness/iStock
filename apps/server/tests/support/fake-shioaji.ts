@@ -48,9 +48,10 @@ export interface FakeShioaji {
   /**
    * 期貨（台指期第 0 段的試讀）：security_type 是 FUT 的商品檔、一檔的資料（照代號）、歷史 K 原樣回這裡放的；沒放就回空的清單、404。
    * 市場不是 TAIFEX、地區不是 TW、少了代號或日期的回 422。
+   * 快照要的商品裡有 FUT 的，原樣回 snapshots（沒放回空的）；infoStatus、snapshotsStatus 設了就回那個狀態碼。
    * 期貨的訂閱與退訂記在 futuresSubscribed（代號|tick 或 bidask，有帶 target_code 的後面加 @月份代號）。
    */
-  futures: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: unknown; subscribeSuccess?: boolean } | null;
+  futures: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: unknown; subscribeSuccess?: boolean; snapshots?: unknown[]; infoStatus?: number; snapshotsStatus?: number } | null;
   futuresSubscribed: Set<string>;
   /** 期貨的歷史 K 請求（原樣記下）。 */
   futuresKbarRequests: unknown[];
@@ -163,6 +164,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const empty = empties.delete(route);
     if (info && url.searchParams.get('security_type') === 'FUT') {
       if (url.searchParams.get('exchange') !== 'TAIFEX' || url.searchParams.get('region') !== 'TW') { bad(res); return; }
+      if (fake.futures?.infoStatus !== undefined) { json(res, fake.futures.infoStatus, { code: 'ERROR', message: 'test' }); return; }
       const one = fake.futures?.info?.[info[1]!];
       if (one === undefined) { json(res, 404, { code: 404, message: 'not found', details: {} }); return; }
       json(res, 200, one);
@@ -234,7 +236,13 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         return;
       }
       case '/api/v1/data/snapshots': {
-        const refs = (body.contracts as { code: string; security_type?: string }[] | undefined) ?? [];
+        const refs = (body.contracts as { code: string; security_type?: string; exchange?: string; target_code?: string }[] | undefined) ?? [];
+        if (refs.some((r) => r.security_type === 'FUT')) {
+          if (fake.futures?.snapshotsStatus !== undefined) { json(res, fake.futures.snapshotsStatus, { code: 'test' }); return; }
+          if (refs.some((r) => r.security_type !== 'FUT' || r.exchange !== 'TAIFEX' || typeof r.target_code !== 'string')) { bad(res); return; }
+          json(res, 200, fake.futures?.snapshots ?? []);
+          return;
+        }
         if (refs.some((r) => r.security_type === 'IND')) {
           if (fake.indexes?.snapshotsStatus !== undefined) { json(res, fake.indexes.snapshotsStatus, { code: 'test' }); return; }
           const codes = new Set(refs.map((r) => r.code));
@@ -357,7 +365,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     send,
     dropStreams() { for (const res of streams) res.destroy(); streams.clear(); },
     heartbeat() { for (const res of streams) res.write(': ping\n\n'); },
-    restart() { for (const res of streams) res.destroy(); streams.clear(); subscribed.clear(); indexSubscribed.clear(); },
+    restart() { for (const res of streams) res.destroy(); streams.clear(); subscribed.clear(); indexSubscribed.clear(); futuresSubscribed.clear(); },
     async close() {
       for (const res of streams) res.destroy();
       streams.clear();

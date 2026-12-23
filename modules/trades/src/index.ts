@@ -11,6 +11,7 @@ const createTrades: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   const table = document.createElement('table');
   table.className = 'tr-table';
   table.innerHTML = '<thead><tr><th>時間</th><th class="num">成交</th><th class="num">單量（股）</th></tr></thead>';
+  const sizeHead = table.querySelector('th:last-child')!;
   const body = document.createElement('tbody');
   table.append(body);
   const empty = document.createElement('p');
@@ -67,7 +68,9 @@ const createTrades: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     if (!current) return;
     const id = current;
     const { trades, gaps } = context.data.tape(id);
-    const d = context.data.quote(id)?.priceDecimals ?? 2;
+    const info = context.data.info(id);
+    const d = info?.priceDecimals ?? 2;
+    sizeHead.textContent = info?.kind === 'future' ? '單量（口）' : '單量（股）';
     if (d !== madeDecimals) { madeDecimals = d; made = new WeakMap(); }
     const gapSet = new Set(gaps);
     const rows: HTMLTableRowElement[] = [];

@@ -41,7 +41,7 @@ D-004 定的寫法（細節見第 6 節）：前後端都用 TypeScript，伺服
 |---|---|---|---|
 | `TWSE` | 臺灣證券交易所（上市） | Asia/Taipei | TWD |
 | `TPEX` | 證券櫃檯買賣中心（上櫃） | Asia/Taipei | TWD |
-| `TAIFEX` | 臺灣期貨交易所（第一版不做） | Asia/Taipei | TWD |
+| `TAIFEX` | 臺灣期貨交易所（目前只有台指期近月 `TXFR1`） | Asia/Taipei | TWD |
 | `SIM` | 模擬行情，第 4 步的骨架用；規則照上市股票 | Asia/Taipei | TWD |
 
 - 代號照交易所的原樣保留，當成文字，不假設是 4 位數字：ETF、權證有 5、6 碼，也有帶英文字母的。
@@ -299,7 +299,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 
 | 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
 |---|---|---|---|---|---|
-| `venue` | 文字 | 是 | 哪個市場 | 依連線 | 依連線 |
+| `venue` | 文字 | 是 | 哪個市場。同一條連線的狀態每個市場各一筆；`ts` 不一樣時各算各的（期貨換月份之前就收不到了，不代表股票也是） | 依連線 | 依連線 |
 | `state` | 列舉 | 是 | `connected` 連著、`reconnecting` 重連中、`down` 斷了 | 依連線事件 | 依連線事件 |
 | `phase` | 列舉 | 否 | 市場現在的階段：`preopen`、`openingAuction`、`continuous`、`closingAuction`、`closed` | `TwStockMarketPhase` | 由 `isTrial`、`isContinuous`、`isClose` 這類欄位推得，待對照 |
 | `usage` | 物件 | 否 | 目前用掉多少額度，名稱同第 3 節的 `quotas`，例如 `{ "subscriptions": 37 }` | `usage()` 有連線數與流量 | 待查 |

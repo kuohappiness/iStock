@@ -1,6 +1,6 @@
 // 五檔面板（docs/tasks/skeleton.md 5b；草案 2.4）：買方價格最高的在上、賣方價格最低的在上，左右並排；試撮時標出來。
 // 試撮的市價單那一檔沒有價格：寫「市價」。手機、電腦都是 P03-F 的樣子（電腦版第 2 段：左下分頁沿用手機的五檔，不另做電腦版）。
-import { formatLots, formatPrice } from '@istock/sdk';
+import { formatLots, formatPrice, volumeUnit } from '@istock/sdk';
 import type { BookLevel, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 
 export const LEVELS = 5;
@@ -45,13 +45,14 @@ const createBook: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement
   let current: InstrumentId | undefined;
   let unwatch = () => {};
   let frame = 0;
-  const lots = (l: BookLevel | undefined) => (l === undefined ? undefined : Math.floor(l.size / 1000));
   const render = () => {
     frame = 0;
     if (!current) return;
+    const info = context.data.info(current);
+    const lots = (l: BookLevel | undefined) => (l === undefined ? undefined : Math.floor(l.size / volumeUnit(info).size));
     const book = context.data.book(current);
     const q = context.data.quote(current);
-    const d = q?.priceDecimals ?? 2;
+    const d = info?.priceDecimals ?? 2;
     const ref = q?.referencePrice;
     const priceText = (l: BookLevel | undefined) => (l === undefined ? '' : l.price === undefined ? '市價' : formatPrice(l.price, d));
     const tone = (e: HTMLElement, l: BookLevel | undefined) => {
@@ -66,8 +67,8 @@ const createBook: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement
     const len = sizeLengths(bids.map(lots), asks.map(lots), Math.max(20, half - 23));
     levels.forEach((lv, i) => {
       const b = bids[i], a = asks[i];
-      lv.bidSize.textContent = b ? formatLots(b.size) : '';
-      lv.askSize.textContent = a ? formatLots(a.size) : '';
+      lv.bidSize.textContent = b ? formatLots(b.size, info) : '';
+      lv.askSize.textContent = a ? formatLots(a.size, info) : '';
       lv.bidPrice.textContent = priceText(b);
       lv.askPrice.textContent = priceText(a);
       tone(lv.bidPrice, b);
