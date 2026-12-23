@@ -1026,7 +1026,7 @@ describe('探針頁：每一份結果只帶這次量的段落', () => {
     assert.deepEqual([second.input.normal.taps, second.dock.moves], [1, 1]);
   });
 
-  test('送出的途中點按不收、再按送出不重複送；送完照常', async () => {
+  test('送出的途中再按送出、又點按：只送一份，下一份不帶送過的樣本', async () => {
     let page;
     page = await openPage({ beforeReply: async (count) => { if (count === 1) { page.tap(); await page.send(); } } });
     page.tap();
@@ -1037,6 +1037,13 @@ describe('探針頁：每一份結果只帶這次量的段落', () => {
     page.tap();
     assert.equal((await page.send()).input.normal.taps, 1);
     assert.equal(page.reports.length, 2);
+  });
+
+  test('送的那一份沒有點按時，送出途中的點按留到下一份', async () => {
+    let page;
+    page = await openPage({ beforeReply: (count) => { if (count === 1) page.tap(); } });
+    assert.equal((await page.send()).input, null);
+    assert.equal((await page.send()).input.normal.taps, 1);
   });
 
   test('送不出去：數字與點按都留著，再按一次是整份', async () => {

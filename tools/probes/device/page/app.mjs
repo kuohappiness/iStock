@@ -248,7 +248,6 @@ $('tap').addEventListener('pointerdown', () => {
 });
 
 function onInput(event) {
-  if (sending) return; // 送出的那一下子不收點按：送過的和新的才分得開
   const handlerStart = performance.now();
   const round = taps;
   const input = event.timeStamp;
