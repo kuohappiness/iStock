@@ -18,10 +18,9 @@ export interface Divider {
 /** 拖把手改的那一塊：在把手的哪一邊、按下去那時多大。 */
 export interface Sized { axis: 'x' | 'y'; at: 'start' | 'end'; size: number }
 
-/** 在 bar 上拖改大小、在 grip 上點兩下回到預設。回傳：拖到一半的停在現在的大小。 */
-export function dragSize<S extends Sized>(bar: HTMLElement, grip: HTMLElement, act: { side(): S | undefined; resize(side: S, size: number): void; reset(side: S): void; done(): void }): () => void {
+/** 在 bar 上拖改大小、在 grip 上點兩下回到預設。回傳：stop 是拖到一半的停在現在的大小、不存；finish 是照放開算（要存）。 */
+export function dragSize<S extends Sized>(bar: HTMLElement, grip: HTMLElement, act: { side(): S | undefined; resize(side: S, size: number): void; reset(side: S): void; done(): void }): { stop(): void; finish(): void } {
   let stop = () => {};
-  /** 拖到一半的照放開算（要存）。 */
   let finish = () => {};
   let tapped = -Infinity;
   // 不讓瀏覽器把拖把手當成手勢：放開時手指還在動，Chromium 會當成慣性滑動，把接下來點別處的那一下吃掉（touch-action: none 擋不住）
@@ -63,7 +62,7 @@ export function dragSize<S extends Sized>(bar: HTMLElement, grip: HTMLElement, a
       act.reset(side);
       act.done();
     };
-    finish = () => { stop(); if (moved) { tapped = -Infinity; act.done(); } };
+    finish = () => { stop(); tapped = -Infinity; if (moved) act.done(); };
     stop = () => {
       stop = finish = () => {};
       if (frame) { cancelAnimationFrame(frame); apply(); }
@@ -79,7 +78,7 @@ export function dragSize<S extends Sized>(bar: HTMLElement, grip: HTMLElement, a
     bar.addEventListener('pointerup', end);
     bar.addEventListener('pointercancel', end);
   });
-  return () => stop();
+  return { stop: () => stop(), finish: () => finish() };
 }
 
 export function createDivider(board: HTMLElement, act: { side(): Side | undefined; resize(side: Side, size: number): void; reset(side: Side): void; done(): void }): Divider {
@@ -92,7 +91,7 @@ export function createDivider(board: HTMLElement, act: { side(): Side | undefine
   bar.append(grip);
   board.append(bar);
 
-  const stop = dragSize(bar, grip, act);
+  const { stop } = dragSize(bar, grip, act);
 
   return {
     place(side) {

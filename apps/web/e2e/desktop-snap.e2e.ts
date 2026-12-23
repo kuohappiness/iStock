@@ -512,6 +512,14 @@ test('拖 K 線與今日走勢中間那一條改寬度：不用解鎖、兩邊�
   near(await width(), 160, 1, '今日走勢至少 160');
   await sameHeight('最窄');
   assert.equal(await hours(), '09,11,13', '寫不下就隔一個寫');
+  // 拖過頭停在底線的，視窗變大時和重新整理後一樣寬
+  await page.setViewportSize({ width: 1936, height: 864 });
+  await afterLayout(page);
+  near(await width(), 160 * (total + 400) / total, 2, '照停下來的比例變寬');
+  await reload();
+  near(await width(), 160 * (total + 400) / total, 2, '重新整理一樣');
+  await page.setViewportSize(VIEW.viewport);
+  await afterLayout(page);
   // 拖離再接回來還是調過的寬度
   await pull(-300);
   near(await width(), 460, 1, '再拉寬');
@@ -555,11 +563,14 @@ test('拖 K 線與今日走勢中間那一條改寬度：不用解鎖、兩邊�
   await page.keyboard.press('Enter');
   await page.locator('.dock-snap-edge').waitFor({ state: 'hidden' });
   await page.mouse.move(s.x - 137, s.y + 200, { steps: 4 });
-  await page.mouse.up();
   await page.waitForTimeout(300);
   near((await share())!, 500 / total, 0.002, '記的是藏起來之前的寬度');
   await page.evaluate(() => { location.hash = '#/'; });
   await slot().waitFor();
+  await page.mouse.move(s.x - 157, s.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await afterLayout(page);
+  near(await width(), 500, 1, '回來時還按著：那一次已經結束');
   await reload();
   near(await width(), 500, 1, '重新整理還在');
   // 點一下、再沿著那一條往下滑：不是點兩下
@@ -586,6 +597,30 @@ test('拖 K 線與今日走勢中間那一條改寬度：不用解鎖、兩邊�
   }, STORE);
   await reload();
   near(await width(), auto, 1, '讀不懂的比例不用');
+  // 拖到一半用鍵盤換到同一組的別頁：記住換頁之前的寬度
+  await addDesktopPanel(page, 'alerts');
+  await setEditing(true);
+  const k = await boxOf('[data-panel="kline"]');
+  await drag((await tabLocator(page, '全部提醒').boundingBox())!, { x: k.x + k.width / 2, y: k.y + k.height / 2 });
+  await tabLocator(page, 'K 線圖').click();
+  await slot().waitFor();
+  await setEditing(false);
+  await afterLayout(page);
+  const [start, tab] = [await width(), await boxOf('.dock-snap-edge')];
+  await tabLocator(page, '全部提醒').focus();
+  await page.mouse.move(tab.x + 3, tab.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(tab.x - 47, tab.y + 200, { steps: 4 });
+  await afterLayout(page);
+  await page.keyboard.press('Enter');
+  await page.locator('[data-panel="kline"]').waitFor({ state: 'hidden' });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  near((await share())! * (await page.locator('[data-panel="alerts"]').evaluate((e) => e.clientWidth)), start + 50, 3, '換頁前的寬度記住了');
+  await tabLocator(page, 'K 線圖').click();
+  await slot().waitFor();
+  await reload();
+  near(await width(), start + 50, 1, '重新整理還在');
   await setEditing(true);
   await page.getByRole('button', { name: '預設版面' }).click();
   await afterLayout(page);

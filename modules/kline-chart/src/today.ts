@@ -11,10 +11,10 @@ import type { InstrumentId, TodaySlot, TodayView, TradingDay } from '@istock/sdk
 
 /** 那一塊多寬（💡 照草稿 P06-C 約 K 線面板的 1/4）：最窄 240、最寬 420，K 線面板窄的時候最多 45%。 */
 export const dockWidth = (width: number): number => Math.round(Math.min(Math.max(240, Math.min(420, width * 0.26)), width * 0.45));
-/** 手動調的寬度：那一塊至少 160，K 線（含價格軸）至少留 260；面板窄到兩個放不下（不到 420）時那一塊 160、最多 45%。 */
+/** 手動調的寬度：那一塊至少 160，K 線（含價格軸）至少留 260。面板窄（約 470 以下）時最寬到自動算的 45%：上限比自動的小，從自動開始往寬拖會先縮一下。 */
 const MANUAL = { min: 160, keep: 260, narrow: 0.45 };
 export const sharedWidth = (width: number, share: number): number => {
-  const most = Math.max(width - MANUAL.keep, Math.min(MANUAL.min, width * MANUAL.narrow));
+  const most = Math.max(width - MANUAL.keep, width * MANUAL.narrow);
   return Math.round(Math.min(Math.max(width * share, MANUAL.min), most));
 };
 /** 落點：K 線右邊約 1/4（至少 160）加上價格軸。 */

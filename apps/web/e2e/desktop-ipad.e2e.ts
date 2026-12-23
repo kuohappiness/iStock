@@ -481,6 +481,20 @@ test('接著今日走勢時，手指拖 K 線與今日走勢中間的把手改�
   assert.ok(near(await width(), auto + 120), `第一根拖到的寬度（${await width()}）`);
   await reload();
   assert.ok(near(await width(), auto + 120), '重新整理還在');
+  // 點一下、再沿著那一條滑，還沒放開第二根就點到：不是點兩下
+  const tap = { ...(await edge()), id: 1 };
+  const slid = { ...tap, y: tap.y + 24 };
+  const other = { ...tap, y: tap.y - 20, id: 2 };
+  await two('touchStart', [tap]);
+  await two('touchEnd', []);
+  await two('touchStart', [tap]);
+  await two('touchMove', [slid]);
+  await two('touchStart', [slid, other]);
+  await two('touchEnd', [slid]);
+  await two('touchEnd', []);
+  await afterLayout(page);
+  assert.ok(near(await width(), auto + 120), `沒有回到自動（${await width()}）`);
+  await page.waitForTimeout(500);
   const at = await edge();
   for (let i = 0; i < 2; i++) { await touch('touchStart', [at]); await touch('touchEnd', []); }
   await afterLayout(page);

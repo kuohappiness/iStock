@@ -112,9 +112,9 @@ export function createSnap(deps: SnapDeps): Snap {
     edge.setAttribute('aria-orientation', 'vertical');
     edge.setAttribute('aria-label', `拖這裡調 K 線與${deps.title}的寬度，點兩下回到自動`);
     frame.append(edge);
-    /** 這次拖完要記的（share 是 undefined：回到自動）。看盤區拖到一半藏起來（鍵盤打開設定、換到別頁）量不到寬度：停在藏起來之前，不蓋掉原本記的。 */
+    /** 這次拖完要記的（share 是 undefined：回到自動）。藏起來時量不到寬度，不算。 */
     let next: { share: number | undefined } | undefined;
-    return dragSize(edge, edge, {
+    const drag = dragSize(edge, edge, {
       // full 是 K 線面板的寬度：拖的時候不會變
       side: () => {
         const share = slot.share?.();
@@ -127,8 +127,16 @@ export function createSnap(deps: SnapDeps): Snap {
         next = { share: slot.share() };
       },
       reset: () => { slot.setShare?.(undefined); next = { share: undefined }; },
-      done: () => { if (next) host.api.updateParameters({ snapShare: next.share }); next = undefined; },
+      done: () => {
+        // 拖超過底線時，那一塊手上還是拖到的比例：換成記的這一個，視窗變大才和重新整理後一樣寬
+        if (next) { slot.setShare?.(next.share); host.api.updateParameters({ snapShare: next.share }); }
+        next = undefined;
+      },
     });
+    // 拖到一半用鍵盤打開設定、換到同一組的別頁：那一條離開畫面，不一定收得到放開。照藏起來之前的寬度記
+    const seen = new ResizeObserver(() => { if (!edge.offsetWidth) drag.finish(); });
+    seen.observe(edge);
+    return () => { seen.disconnect(); drag.stop(); };
   };
   /** 收掉接著的（K 線關掉、拖離、按 ×）。 */
   const detach = (hostId: string) => {
