@@ -96,7 +96,7 @@
 
 Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`、force push 與 `gh`，所以在它的家目錄裝小腳本 `git`、`gh`、`curl`、`wget`，放在 PATH 最前面：先檢查，過了才叫真的那一支。程式在 `tools/cloud-guard/`，測試是 `tests/cloud-guard.test.mjs`。**裝好不等於開放寫入**：開放與否看 [ai-collab.md〈現在到哪一步〉](../plans/ai-collab.md#現在到哪一步)。
 
-**每個新對話都要重裝**，因為環境是全新的。`.agents/environment.json` 請 Antigravity 在對話開始時自動跑安裝（[Remote Agents 文件](https://antigravity.google/docs/remote-agents)；待實測）；沒跑成時，接力卡與 git hook 會說要裝。
+**每個新對話都要重裝**，因為環境是全新的。`.agents/environment.json` 請 Antigravity 在對話開始時自動跑安裝（[Remote Agents 文件](https://antigravity.google/docs/remote-agents)；2026-12-23 在測試倉庫實測：新對話一開始就裝好、在用）；沒跑成時，接力卡與 git hook 會說要裝。
 
 | 要做什麼 | 指令 | 做完會看到 |
 |---|---|---|
@@ -109,6 +109,7 @@ Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`�
 - **沒裝好做的 commit，GitHub 上會紅燈**：`commit-msg` 檢查過了會在訊息最後加一行 `Hook-Check: passed`；committer 是 Gemini、Codex 或 repo 擁有者的名稱（沒裝好時 Gemini 用的就是它）卻沒有這一行，`pre-push` 與 CI 的 `history` 都擋。Claude、GitHub 網頁上做的、git 自己做的合併與 revert、別人寫的 cherry-pick 不用。擋的是不小心，故意自己寫上那一行擋不住。
 - **規則不另抄**：先交給 `.claude/hooks/command-rules.mjs`（和 Claude 的 hook 同一套，含送到 GitHub 的文字過外流掃描），`tools/cloud-guard/rules.mjs` 只加它沒有的（下表）。規則用 `origin/main` 的，不讀工作樹裡的；`main` 更新過、或家目錄那一份被改過，commit 與 push 會先要求重裝。
 - **真的 `gh` 也是一層包裝**：Gemini 雲端的 `gh` 會再從 PATH 找下一個 `gh`，git 的登入程式也是它。所以叫真的 `gh` 時把外層腳本從 PATH 拿掉，不然會互相叫個不停（2026-12-23 實測遇到，推送卡住）；`gh` 自己叫的 git 不給記號，要 commit、push 會被 git hook 擋。
+- **開 PR 要寫 `--head <分支>`**：Gemini 的雲端只抓 `main` 一個分支，推上去之後 `gh pr create` 還是認不出自己的分支，會說要先推送（2026-12-23 實測遇到）。
 - **檢查出錯就擋**：規則在另一個程序跑，當掉、15 秒沒跑完、載入失敗、結果讀不懂都不放行。實測用的 `ISTOCK_GUARD_FAULT=crash`（或 `hang`）會讓檢查故意壞掉，只會多擋。
 - **擋下的訊息**寫原因與怎麼做，不印被擋的內容，也不印設定的值（可能有憑證）。
 - **合併、自動合併、核准這次全擋**；開放寫入時照[第 6 節](../plans/ai-collab.md#6-審查與合併)再決定放行哪幾種。

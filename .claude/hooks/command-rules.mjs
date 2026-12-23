@@ -469,13 +469,17 @@ function inspectGhText(words, state, report) {
   const args = words.slice(2);
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
-    texts.push([`參數 ${i + 1}`, word]);
+    let sent = [[`參數 ${i + 1}`, word]];
     // 參數的名字與值：--name=值、-b值（短參數的值接在後面）、-b 值。
     let flag = word;
     let value;
     if (word.startsWith('--') && word.includes('=')) { flag = word.slice(0, word.indexOf('=')); value = word.slice(flag.length + 1); }
     else if (/^-[A-Za-z]./.test(word) && takes(word.slice(0, 2))) { flag = word.slice(0, 2); value = word.slice(2); }
-    else if (takes(word) && args[i + 1] !== undefined) { value = args[++i]; texts.push([`參數 ${i + 1}`, value]); }
+    else if (takes(word) && args[i + 1] !== undefined) { value = args[++i]; sent.push([`參數 ${i + 1}`, value]); }
+    // 檔名只給 gh 讀檔用，不會送出去：家目錄的路徑（~ 展開後帶使用者名稱）不算外流，內容由 readText 掃。
+    const file = value !== undefined && (api ? flag === '--input' || ['-F', '--field'].includes(flag) && /^[^=]+=@/.test(value) : GH_FILE_FLAGS.has(flag));
+    if (file) sent = [];
+    texts.push(...sent);
     if (value === undefined) continue;
     if (api && ['-F', '--field'].includes(flag) && value.includes('=@')) readText(value.slice(value.indexOf('=@') + 2));
     else if (flag === '--input' || !api && ['-F', '--body-file', '--notes-file'].includes(flag)) readText(value);

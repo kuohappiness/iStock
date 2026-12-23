@@ -85,6 +85,18 @@ describe('gh 的規則', () => {
       assert.equal(found.includes(MAIL) || found.includes(SECRET), false, '訊息不印出被擋的內容');
     });
   }
+  test('檔名只拿來讀檔，家目錄的路徑不算外流；當成文字送出去的照樣擋', () => {
+    const path = `/${'home'}/marvin/report.md`;
+    const comment = ['api', 'repos/a/b/issues/3/comments'];
+    const files = [['pr', 'comment', '3', '--body-file', path], ['pr', 'comment', '3', `--body-file=${path}`], ['pr', 'comment', '3', `-F${path}`], [...comment, '--input', path], [...comment, '-F', `body=@${path}`], [...comment, `--field=body=@${path}`]];
+    for (const argv of files) {
+      const found = gh(argv).join('\n');
+      assert.match(found, /讀不到/, argv.join(' '));
+      assert.doesNotMatch(found, /會公開/, argv.join(' '));
+    }
+    const texts = [['pr', 'comment', '3', '--body', path], ['pr', 'create', '-t', path, '-F', 'ok.md'], [...comment, '-F', `body=see ${path}`], [...comment, '-F', `body=${path} x=@ok.md`]];
+    for (const argv of texts) assert.match(gh(argv).join('\n'), /會公開/, argv.join(' '));
+  });
   test('標準輸入的文字也掃', () => {
     assert.match(gh(['pr', 'comment', '3', '--body-file', '-'], `聯絡 ${MAIL}`).join(), /會公開/);
     assert.deepEqual(gh(['pr', 'comment', '3', '--body-file', '-'], '花了 $5'), []);
