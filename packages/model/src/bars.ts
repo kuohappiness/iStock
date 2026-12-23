@@ -105,6 +105,7 @@ export function bucketStart(start: Micros, interval: Interval, venue: Venue): Mi
  */
 export function mergeBars(bars: readonly Bar[], intervalText: string): Bar[] {
   const interval = parseInterval(intervalText);
+  const daily = interval.unit === 'd' && interval.count === 1;
   const out: Bar[] = [];
   let current: Bar | undefined;
   let turnoverOk = true;
@@ -119,11 +120,12 @@ export function mergeBars(bars: readonly Bar[], intervalText: string): Bar[] {
     if (bar.start <= lastStart) throw new Error('1 分 K 要照時間排好、不重複');
     lastStart = bar.start;
     const venue = parseInstrumentId(bar.instrument).venue;
-    const start = bucketStart(bar.start, interval, venue);
+    // 交易日照 K 棒自己寫的，不重算：臨時休市標在伺服器上，裝置照規則表算會把前一晚的夜盤算成休市的那一天
+    const start = daily ? localToMicros(venue, bar.tradingDay) : bucketStart(bar.start, interval, venue);
     if (current && (current.start !== start || current.instrument !== bar.instrument)) { finish(); current = undefined; }
     if (!current) {
       turnoverOk = bar.turnover !== undefined;
-      current = { ...bar, interval: intervalText, start, tradingDay: marketDays(venue).tradingDayOf(bar.start), turnover: bar.turnover ?? 0 };
+      current = { ...bar, interval: intervalText, start, turnover: bar.turnover ?? 0 };
       if (current.turnover === undefined) delete current.turnover;
       continue;
     }

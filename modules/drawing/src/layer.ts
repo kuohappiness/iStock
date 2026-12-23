@@ -2,7 +2,7 @@
 // 這裡只放：裝置上的線（store，整個 App 一份，sync.ts）、工具列（電腦與 iPad 版，直排貼在 K 線左緣）與一層「轉接」：
 // 畫線的程式（core/，畫、選取、拖、吸附、上一步）要等這一檔有線、或點了工具（Alt＋T 這類快捷鍵）才載入（DR-4-7「沒有線的股票不載入畫線模組的程式」）；
 // 載入過一次之後，之後打開的圖都直接用（不會再下載）。
-// 台指期（TAIFEX）的時段還沒由市場模組提供：不顯示工具列、不畫（backlog，畫線第 1 段 S7）。
+// 哪些市場都能畫：交易分鐘軸照市場模組的時段（期貨的夜盤也算），這裡不認得任何一個市場。
 // 觸控（第 6 段）：工具列按鈕在觸控螢幕上 36 點（style.css）；記下點工具的是手指、筆還是滑鼠（手指與筆畫時出現「取消」「完成」）；
 // 工具列分上下兩組，下半（.dr-extra：顯示藏起來的線，第 5 段加吸附、鎖定、隱藏、刪除全部）在觸控螢幕 1180 寬以下收成一顆「⋯」（P11-O notes）。
 import type { LayerContext, LayerProvider, SurfaceChange, SurfaceData, SurfaceKey, SurfaceLayer, SurfacePointer, SurfaceView } from '@istock/sdk';
@@ -50,7 +50,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   let offStore: (() => void) | undefined;
 
   const desktop = ctx.layout === 'desktop';
-  const enabled = () => venue !== '' && venue !== 'TAIFEX';
+  const enabled = () => venue !== '';
 
   // ── 工具列 ────────────────────────────────────────────────────────
   // 平常只有一顆鉛筆（預設收著）：按了才展開畫線工具，再按一次收起；收著時線照樣畫，但點不到、拖不到（不擋看盤）

@@ -1,5 +1,5 @@
 // 畫線核心的瀏覽器測試頁（畫線第 4 段，docs/tasks/drawing.md DR-4-1～DR-4-6）：K 線面板＋真的畫線模組（modules/drawing 的圖層），
-// 資料是假的（虛構代號 SIM:9101、9102；台指期的 TAIFEX:9901 只看工具列不出現），伺服器換成頁面裡的假伺服器（fake-server.ts）。
+// 資料是假的（虛構代號 SIM:9101、9102；TAIFEX:9901 是期貨：夜盤接日盤、整數點、沒有除權息），伺服器換成頁面裡的假伺服器（fake-server.ts）。
 // 日 K 120 根（從 2026-06-01 起的平日）、週 K 由日 K 合成、5 分 K 是最後三天（由 1 分 K 合成，最後三天的日 K 由分 K 算出來，開高低收對得上）；
 // 第 115 天除息一次（還原的因子 0.9）。設定放在網址的 # 後面（JSON）；測試透過 window.D 讀線在畫面上的位置、假伺服器、效能紀錄。
 import '../../src/markets.ts';
@@ -8,7 +8,7 @@ import { createDrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import type { DrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import { drawPerf } from '../../../../modules/drawing/src/perf.ts';
 import { tuning } from '../../../../modules/drawing/src/tuning.ts';
-import { adjustDailyBars, localToMicros, mergeBars, mergeDailyBars } from '@istock/sdk';
+import { adjustDailyBars, localToMicros, marketDays, mergeBars, mergeDailyBars, parseInstrumentId } from '@istock/sdk';
 import type {
   AlertAccess, Bar, ChartInterval, ChartSurface, CorporateAction, DeviceData, Drawing, InstrumentId, LayerHost, PanelContext, Quote, SettingsAccess, WatchlistAccess,
 } from '@istock/sdk';
@@ -42,7 +42,8 @@ drawPerf.enabled = !!config.perf;
 if (config.actionsRetryMs) tuning.actionsRetryMs = config.actionsRetryMs;
 
 // ── 假的資料 ────────────────────────────────────────────────────────────
-const DECIMALS = 2;
+const isFuture = (id: InstrumentId) => parseInstrumentId(id).venue === 'TAIFEX';
+const decimalsOf = (id: InstrumentId) => (isFuture(id) ? 0 : 2);
 export const days: string[] = [];
 for (let d = new Date(Date.UTC(2026, 5, 1)); days.length < 120; d.setUTCDate(d.getUTCDate() + 1)) {
   if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) days.push(d.toISOString().slice(0, 10));
@@ -50,17 +51,24 @@ for (let d = new Date(Date.UTC(2026, 5, 1)); days.length < 120; d.setUTCDate(d.g
 /** 第 115 天除息（參考價是前一天收盤的 0.9）。 */
 export const EVENT_DAY = 115;
 const MINUTE_DAYS = [117, 118, 119];
+/** 期貨的交易日：扣掉休市日，一樣 120 天、最後一天一樣。 */
+const futureDays: string[] = [];
+for (let day = days.at(-1)!; futureDays.length < 120; day = marketDays('TAIFEX').previous(day)) futureDays.unshift(day);
+const daysOf = (id: InstrumentId) => (isFuture(id) ? futureDays : days);
+/** 那一天盤中每一分鐘的開始：期貨是前一晚 15:00～05:00 接 08:45～13:45，其他是 09:00 起 270 分鐘。 */
+const minutesIn = (id: InstrumentId, day: string): number[] => (isFuture(id)
+  ? marketDays('TAIFEX').sessions(day).flatMap((s) => Array.from({ length: (s.end - s.start) / 60_000_000 }, (_, m) => s.start + m * 60_000_000))
+  : Array.from({ length: 270 }, (_, m) => localToMicros('SIM', day, 9, m, 0)));
 const priceAt = (i: number, seed: number) => 10000 + Math.round(1500 * Math.sin((i + seed) / 9) + 600 * Math.sin((i * 7 + seed) / 5));
 const seedOf = (id: InstrumentId) => (id.endsWith('2') ? 3 : 0);
 
 const oneMinute = (id: InstrumentId, dayIndex: number): Bar[] => {
-  const day = days[dayIndex]!;
+  const day = daysOf(id)[dayIndex]!;
   const base = priceAt(dayIndex, seedOf(id));
   const out: Bar[] = [];
-  for (let m = 0; m < 270; m++) {
+  for (const [m, start] of minutesIn(id, day).entries()) {
     const open = base + Math.round(200 * Math.sin((m + dayIndex * 13) / 23) + 60 * Math.sin(m / 3));
     const close = base + Math.round(200 * Math.sin((m + 1 + dayIndex * 13) / 23) + 60 * Math.sin((m + 1) / 3));
-    const start = localToMicros('SIM', day, 9, m, 0);
     out.push({
       v: 0, type: 'bar', source: 'test', ts: start, instrument: id, interval: '1m', start, tradingDay: day,
       open, close, high: Math.max(open, close) + 5 + (m % 4), low: Math.min(open, close) - 5 - (m % 3), volume: 10 + (m % 9), final: true,
@@ -68,7 +76,7 @@ const oneMinute = (id: InstrumentId, dayIndex: number): Bar[] => {
   }
   return out;
 };
-const dailyRaw = (id: InstrumentId): Bar[] => days.map((day, i) => {
+const dailyRaw = (id: InstrumentId): Bar[] => daysOf(id).map((day, i) => {
   const start = localToMicros('SIM', day, 0, 0, 0);
   if (MINUTE_DAYS.includes(i)) {
     const m = oneMinute(id, i);
@@ -86,6 +94,7 @@ const dailyRaw = (id: InstrumentId): Bar[] => days.map((day, i) => {
   };
 });
 export const actionsOf = (id: InstrumentId): CorporateAction[] => {
+  if (isFuture(id)) return [];
   const prev = dailyRaw(id)[EVENT_DAY - 1]!.close;
   return [{
     v: 0, type: 'corporateAction', source: 'test', ts: localToMicros('SIM', days[EVENT_DAY]!, 0, 0, 0), instrument: id, tradingDay: days[EVENT_DAY]!,
@@ -104,7 +113,7 @@ const quoteOf = (id: InstrumentId): Quote => {
   const bars = dailyRaw(id);
   const last = bars.at(-1)!;
   return {
-    instrument: id, name: id.endsWith('2') ? '測試二' : '測試一', priceDecimals: DECIMALS, referencePrice: bars.at(-2)!.close, last: last.close,
+    instrument: id, name: id.endsWith('2') ? '測試二' : '測試一', priceDecimals: decimalsOf(id), referencePrice: bars.at(-2)!.close, last: last.close,
     open: last.open, high: last.high, low: last.low, volume: last.volume, ts: last.start, fromSnapshot: false, streamed: false, live: true, trial: false,
   };
 };
@@ -115,7 +124,7 @@ const failed: Record<string, number> = {};
 const data: DeviceData = {
   now: () => localToMicros('SIM', days.at(-1)!, 13, 30, 0),
   quote: quoteOf,
-  info: (id) => ({ instrument: id, symbol: id.slice(id.indexOf(':') + 1), name: quoteOf(id).name, kind: 'stock', priceDecimals: DECIMALS }),
+  info: (id) => ({ instrument: id, symbol: id.slice(id.indexOf(':') + 1), name: quoteOf(id).name, kind: isFuture(id) ? 'future' : 'stock', priceDecimals: decimalsOf(id) }),
   search: () => [],
   book: () => undefined,
   tape: () => ({ trades: [], gaps: [] }),

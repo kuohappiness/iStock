@@ -172,8 +172,8 @@ const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text
 export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean, symbol: string): void {
   const decimals = q?.priceDecimals ?? 2;
   const c = change(q?.last, q?.referencePrice);
-  // 指數：股名下方寫漲跌點數（▲▼ 加點數，照漲跌上色），不寫代號（使用者 2026-12-17）；還沒有成交照樣寫代號
-  const points = q?.index && c ? `${c.direction === 'up' ? '▲' : c.direction === 'down' ? '▼' : ''}${formatPrice(Math.abs(c.diff), decimals)}` : undefined;
+  // 指數與期貨：股名下方寫漲跌點數（▲▼ 加點數，照漲跌上色），不寫代號（使用者 2026-12-17）；還沒有成交照樣寫代號
+  const points = (q?.index || q?.future) && c ? `${c.direction === 'up' ? '▲' : c.direction === 'down' ? '▼' : ''}${formatPrice(Math.abs(c.diff), decimals)}` : undefined;
   const codeText = points ?? symbol;
   if (row.code.data !== codeText) row.code.data = codeText;
   const codeBox = row.code.parentElement;

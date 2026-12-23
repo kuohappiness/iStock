@@ -62,11 +62,15 @@
   let newType = $state('');
   let newLink = $state('A');
   let palette: Palette | undefined;
-  const top = $derived(topStatus(state, !phone));
+  /** 正在看的那一檔（群組 A）的市場現在是哪一段盤中（夜盤）：台股休市時頂端寫它，不寫「休市」。 */
+  let session: string | undefined = $state();
+  const syncSession = () => { const id = links.current('A'); session = id === undefined ? undefined : center.openSession(id); };
+  const top = $derived(topStatus(state, !phone, session));
   let phonePage: PhonePage = $state('list');
   let clock = $state('');
   /** 頂端一行的日期與時間：行情時鐘（伺服器的時間推算的），台北時間 2026-12-15 13:43:24（不寫星期；草稿 P10）。 */
   const tick = () => {
+    syncSession();
     const { day, microsOfDay } = localParts(center.now(), 'TWSE');
     const s = Math.floor(microsOfDay / 1_000_000);
     const pad = (n: number) => String(n).padStart(2, '0');
@@ -77,7 +81,9 @@
 
   onMount(() => {
     state = center.connection();
-    const off = center.onConnection((s) => { state = s; });
+    const off = center.onConnection((s) => { state = s; syncSession(); });
+    const offSession = links.onSelect(() => queueMicrotask(syncSession));
+    syncSession();
     // 離開看盤的頁面：等著刪除的群組現在送（第一批 3b）
     const onHash = () => { route = location.hash || '#/'; if (route !== '#/') center.flushGroupDeletes(); };
     window.addEventListener('hashchange', onHash);
@@ -164,7 +170,7 @@
     });
     if (!phone) toast.element.classList.add('alert-toast-desk');
     document.body.append(toast.element);
-    return () => { closed = true; offTopPrefs(); topWidgets?.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); forms?.dispose(); };
+    return () => { closed = true; offTopPrefs(); topWidgets?.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offSession(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); forms?.dispose(); };
   });
 
   /** 手機快捷列的「提醒」：回看盤、換到提醒頁（列出最近 7 天的全部紀錄），這些算看過了。 */

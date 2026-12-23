@@ -704,6 +704,7 @@ MACD（運算模組）的例子：
 | `sessions` 的欄位 | 意思 |
 |---|---|
 | `id` | 名稱，例如 `day`、`night` |
+| `title` | 選填：畫面上寫的名稱，例如「夜盤」「日盤」；一天只有一段的市場不用寫 |
 | `on` | 開盤在哪一天：`same`（不寫就是這個）或 `previous`（夜盤：前一個交易日的晚上） |
 | `open`、`close` | 開盤、收盤 |
 | `lateUntil` | 收盤之後到這個時刻的成交，併進收盤前最後一根 K 棒（延後收盤的那一筆） |
@@ -740,11 +741,13 @@ MACD（運算模組）的例子：
 ```json
 {
   "sessions": [
-    { "id": "night", "on": "previous", "open": "15:00", "close": "29:00", "lateUntil": "29:05", "openingAuction": "14:50" },
-    { "id": "day", "open": "08:45", "close": "13:45", "lateUntil": "13:50", "openingAuction": "08:30" }
+    { "id": "night", "title": "夜盤", "on": "previous", "open": "15:00", "close": "29:00", "lateUntil": "29:05", "openingAuction": "14:50" },
+    { "id": "day", "title": "日盤", "open": "08:45", "close": "13:45", "lateUntil": "13:50", "openingAuction": "08:30" }
   ]
 }
 ```
+
+畫面照這幾段排時間軸：`packages/sdk` 的 `dayAxis` 把一天有交易的分鐘接起來（夜盤 840 分鐘、日盤 300 分鐘），今日走勢、走勢簡圖、頂端的小走勢都用它，模組不寫死幾點開盤。
 
 夜盤沒有寫 `preopen`：換日和開盤都是 15:00。`openingAuction` 只是階段，14:50～15:00 的交易日還是當天。
 

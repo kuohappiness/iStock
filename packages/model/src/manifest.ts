@@ -88,7 +88,7 @@ const market = z.strictObject({
   utcOffset: z.string().regex(/^[+-](?:0\d|1[0-4]):[0-5]\d$/, { error: '時差要寫成 +08:00', abort: true }).optional(),
   currency: z.string().regex(/^[A-Z]{3}$/, '要寫成三個大寫字母，例如 TWD'),
   sessions: z.array(z.strictObject({
-    id: localId, on: z.enum(['same', 'previous']).optional(), open: clock, close: clock, lateUntil: clock, ...auctions,
+    id: localId, title: title.optional(), on: z.enum(['same', 'previous']).optional(), open: clock, close: clock, lateUntil: clock, ...auctions,
   })).min(1),
   holidays: z.strictObject({
     years: z.array(z.int().min(2000).max(2100)),

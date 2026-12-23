@@ -81,6 +81,21 @@ export class TradingDays {
     return own?.day === day ? own.from : startOf(instrument, day);
   }
 
+  /**
+   * 有夜盤的市場現在是不是在盤中，是的話回那一段的名稱（夜盤、日盤）。日曆上開著的，還要對得上伺服器說的交易日：
+   * 第一段從伺服器說的那一刻開始、後面幾段的交易日就是那一天，不然是臨時休市。
+   */
+  openSession(instrument: InstrumentId, now: Micros): string | undefined {
+    const own = this.#own.get(ownDayMarket(instrument) ?? '');
+    if (!own?.told) return undefined;
+    const { venue } = parseInstrumentId(instrument);
+    const session = marketDays(venue).at(now);
+    if (!session || now >= session.end) return undefined;
+    const rules = marketOf(venue).sessions;
+    if (session.id === rules[0]!.id ? session.start !== own.from : session.tradingDay !== own.day) return undefined;
+    return rules.find((s) => s.id === session.id)?.title;
+  }
+
   /** 一筆成交算哪一天的；有夜盤的市場在伺服器說的那幾段裡的照它的，不是照行事曆。 */
   dayOfTrade(instrument: InstrumentId, ts: Micros): TradingDay {
     const own = this.#own.get(ownDayMarket(instrument) ?? '');

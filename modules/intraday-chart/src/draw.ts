@@ -1,11 +1,7 @@
 // 今日走勢圖的幾何（純計算，Node 的測試載得了）：分鐘 → x、價格 → y、均價、開高低標在哪裡、每分鐘的量柱。
 // 圖的樣子照 docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁的「今日走勢圖」。
-import { localParts, parseInstrumentId } from '@istock/sdk';
-import type { InstrumentId, Micros } from '@istock/sdk';
+// 橫軸是那個市場的一整天（SDK 的 dayAxis）：台股 270 分鐘；期貨夜盤接日盤共 1140 分鐘。
 
-/** 💡 台股一般交易時段：09:00 開始，共 270 分鐘（到 13:30）。 */
-export const OPEN_MINUTE = 9 * 60;
-export const SESSION_MINUTES = 270;
 /** 圖的高度（像素）：右上角的總量、價格區、量柱區、時間軸（照草稿 P04）。 */
 export const TOTAL_Y = 11;
 export const PRICE_TOP = 22;
@@ -14,7 +10,7 @@ export const VOL_TOP = 136;
 export const VOL_H = 26;
 export const AXIS_Y = 176;
 export const SVG_H = 182;
-/** 左右留的空：左邊給開盤那一點的圓圈，右邊 13:30 以後留一點。 */
+/** 左右留的空：左邊給開盤那一點的圓圈，右邊收盤以後留一點。 */
 export const LEFT = 12;
 export const RIGHT = 12;
 
@@ -44,7 +40,7 @@ export function fillDims(height: number, axisW = AXIS_W): Dims {
 export const axisWidth = (labels: readonly string[]): number => Math.max(AXIS_W, 14 + 8 * Math.max(0, ...labels.map((l) => l.length)));
 
 /**
- * 指數的上下範圍（指數沒有漲跌停；D-011）：以昨收為中心、上下一樣，放得下今天的高低與現價，至少 ±0.5%，外加一成的空。
+ * 指數與期貨的上下範圍（指數沒有漲跌停；D-011。期貨的漲跌停不顯示）：以昨收（期貨是參考價）為中心、上下一樣，放得下今天的高低與現價，至少 ±0.5%，外加一成的空。
  * 股票、ETF 照舊用漲停到跌停。
  */
 export function indexRange(ref: number, prices: readonly number[]): { hi: number; lo: number } {
@@ -54,11 +50,8 @@ export function indexRange(ref: number, prices: readonly number[]): { hi: number
   return { hi: ref + dev, lo: ref - dev };
 }
 
-/** 一分鐘：開盤後第幾分鐘（09:00 是 0）與那一分鐘的價量。 */
+/** 一分鐘：盤中軸上第幾分鐘（開盤是 0）與那一分鐘的價量。 */
 export interface Minute { m: number; open: number; high: number; low: number; close: number; volume: number }
-
-export const minuteOf = (ts: Micros, instrument: InstrumentId): number =>
-  Math.floor(localParts(ts, parseInstrumentId(instrument).venue).microsOfDay / 60_000_000) - OPEN_MINUTE;
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
 
@@ -81,23 +74,23 @@ export interface Geometry {
   high: { m: number; price: number };
   low: { m: number; price: number };
   last: { m: number; price: number };
-  /** 量柱：x、寬、高、漲（和前一分鐘比）或跌或平。 */
+  /** 量柱：x、寬、高、漲（和前一根比）或跌或平。平常一分鐘一根；一個像素擠進兩三分鐘以上的（期貨）幾分鐘併成一根。 */
   bars: { x: number; w: number; h: number; dir: 'up' | 'down' | 'flat' }[];
 }
 
 /**
- * 算出圖上每樣東西的位置。minutes 要照分鐘排好、不重複；ref 是昨收（參考價）；width 是整張圖的寬。
+ * 算出圖上每樣東西的位置。minutes 要照分鐘排好、不重複；ref 是昨收（參考價）；width 是整張圖的寬；total 是一整天幾分鐘。
  * 💡 均價用每分鐘的收盤價乘量加總、除以總量（成交金額不一定有）。
  * coords 是接在 K 線旁邊時共用的座標（SDK 的 TodayView）：分鐘、價格照它換算，range 就不看了。
  */
-export function geometry(minutes: readonly Minute[], ref: number | undefined, width: number, options: { range?: { hi: number; lo: number }; dims?: Dims; coords?: { x(m: number): number; y(price: number): number } } = {}): Geometry | undefined {
+export function geometry(minutes: readonly Minute[], ref: number | undefined, width: number, options: { total: number; range?: { hi: number; lo: number }; dims?: Dims; coords?: { x(m: number): number; y(price: number): number } }): Geometry | undefined {
   const first = minutes[0];
   const lastMin = minutes.at(-1);
   if (!first || !lastMin) return undefined;
   const d = options.dims ?? DESK_DIMS;
   const plotW = Math.max(1, width - d.left - d.right);
-  const coords = options.coords;
-  const x = (m: number) => r1(coords ? coords.x(m) : d.left + (Math.min(Math.max(m, 0), SESSION_MINUTES) / SESSION_MINUTES) * plotW);
+  const { coords, total } = options;
+  const x = (m: number) => r1(coords ? coords.x(m) : d.left + (Math.min(Math.max(m, 0), total) / total) * plotW);
   let pv = 0, vol = 0;
   const avgs: number[] = [];
   let hi = first, lo = first;
@@ -117,10 +110,11 @@ export function geometry(minutes: readonly Minute[], ref: number | undefined, wi
   const pts = minutes.map((k) => `${x(k.m)},${y(k.close)}`);
   const refY = ref === undefined ? d.priceTop + d.priceH : y(ref);
   const area = `${pts.join(' ')} ${x(lastMin.m)},${refY} ${x(first.m)},${refY}`;
-  const maxVol = Math.max(1, ...minutes.map((k) => k.volume));
+  const columns = volumeColumns(minutes, minutesPerColumn(total, coords ? coords.x(total) - coords.x(0) : plotW));
+  const maxVol = Math.max(1, ...columns.map((k) => k.volume));
   const w = 1;
-  const bars = minutes.map((k, i) => {
-    const prev = i > 0 ? minutes[i - 1]!.close : k.open;
+  const bars = columns.map((k, i) => {
+    const prev = i > 0 ? columns[i - 1]!.close : k.open;
     return { x: x(k.m), w, h: r1(Math.max(k.volume > 0 ? 1 : 0, (k.volume / maxVol) * d.volH)), dir: k.close > prev ? 'up' as const : k.close < prev ? 'down' as const : 'flat' as const };
   });
   return {
@@ -133,6 +127,21 @@ export function geometry(minutes: readonly Minute[], ref: number | undefined, wi
     last: { m: lastMin.m, price: lastMin.close },
     bars,
   };
+}
+
+/** 幾分鐘的量併成一根柱子：一個像素不到 2.5 分鐘的照舊一分鐘一根（台股都是），再擠就併到每根至少一個像素。 */
+export const minutesPerColumn = (total: number, plotW: number): number => (total / plotW < 2.5 ? 1 : Math.ceil(total / plotW));
+
+function volumeColumns(minutes: readonly Minute[], size: number): readonly Pick<Minute, 'm' | 'open' | 'close' | 'volume'>[] {
+  if (size === 1) return minutes;
+  const out: Pick<Minute, 'm' | 'open' | 'close' | 'volume'>[] = [];
+  for (const k of minutes) {
+    const m = Math.floor(k.m / size) * size;
+    const last = out.at(-1);
+    if (last?.m === m) { last.close = k.close; last.volume += k.volume; }
+    else out.push({ m, open: k.open, close: k.close, volume: k.volume });
+  }
+  return out;
 }
 
 /** 一分鐘的價量併進一筆成交（報價比 1 分 K 的推播早到時，最後一分鐘先用報價的價格）。 */

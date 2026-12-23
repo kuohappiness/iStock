@@ -2,8 +2,8 @@
 // 預期值的來源：docs/references/taifex/README.md（期交所的問答與公告、期貨行事曆的搜尋摘錄），不是從說明書算回來的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, barsFromTrades, installedMarkets, kindRules, localTextToMicros, marketDays, mergeBars, microsToLocalText, minuteBarStart, tickRule, venueSchedule, weekday } from '@istock/model';
-import type { Trade } from '@istock/model';
+import { addDays, barsFromTrades, installedMarkets, kindRules, localTextToMicros, marketDays, marketOf, mergeBars, microsToLocalText, minuteBarStart, tickRule, venueSchedule, weekday } from '@istock/model';
+import type { Bar, Trade } from '@istock/model';
 
 const V = 'TAIFEX';
 const days = marketDays(V);
@@ -99,4 +99,16 @@ test('K 棒：跨午夜接著切，收盤那一刻的併進前一根，兩段各
   assert.ok(bars.every((b) => b.tradingDay === '2026-12-28'));
   assert.deepEqual(mergeBars(bars, '60m').map((b) => hm(b.start)), ['2026-12-24T15:00', '2026-12-24T23:00', '2026-12-25T00:00', '2026-12-25T04:00', '2026-12-28T08:45', '2026-12-28T12:45']);
   assert.deepEqual(mergeBars(bars, '1d').map((b) => [hm(b.start), b.open, b.high, b.low, b.close, b.volume]), [['2026-12-28T00:00', 100, 130, 90, 110, 6]]);
+});
+
+test('合 K 棒照每一根自己的交易日：臨時休市前一晚的夜盤，伺服器說算進再下一天，裝置合出來的一樣', () => {
+  // 12-02 臨時休市（規則表上沒有）：12-01 晚上的夜盤與 12-03 的日盤是同一天
+  const bar = (text: string, close: number): Bar => ({ type: 'bar', v: 0, instrument: 'TAIFEX:TXFR1', source: 'test', ts: at(text), interval: '1m', start: at(text), tradingDay: '2026-12-03', open: close, high: close, low: close, close, volume: 1, final: true });
+  const bars = [bar('2026-12-01T15:00:00', 100), bar('2026-12-02T00:00:00', 120), bar('2026-12-03T08:45:00', 90)];
+  assert.deepEqual(mergeBars(bars, '60m').map((b) => [hm(b.start), b.tradingDay]), [['2026-12-01T15:00', '2026-12-03'], ['2026-12-02T00:00', '2026-12-03'], ['2026-12-03T08:45', '2026-12-03']]);
+  assert.deepEqual(mergeBars(bars, '1d').map((b) => [hm(b.start), b.tradingDay, b.open, b.high, b.low, b.close]), [['2026-12-03T00:00', '2026-12-03', 100, 120, 90, 90]]);
+});
+
+test('時段的名稱寫在說明書裡（畫面上的「夜盤」「日盤」）', () => {
+  assert.deepEqual(marketOf(V).sessions.map((s) => s.title), ['夜盤', '日盤']);
 });

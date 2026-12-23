@@ -236,7 +236,7 @@ export function createCore(env: CoreEnv): Core {
   /** 上一下是滑鼠、手指還是筆（工具列或圖上按的）：決定拖的起步門檻、要不要出「取消」「完成」。 */
   let input: SurfacePointer['kind'] = 'mouse';
 
-  const disabled = () => venue === 'TAIFEX' || venue === '';
+  const disabled = () => venue === '';
   /** 能畫、能拖、能改（電腦與 iPad）。 */
   const interactive = () => env.layout === 'desktop' && selectable();
   /** 能點一下選取（手機也可以，選了只能隱藏、刪除）。 */

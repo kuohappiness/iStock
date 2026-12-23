@@ -47,7 +47,7 @@ export interface BarInfo {
 }
 
 /** at 那一根的資訊列（prev 是前一根，沒有就不寫漲跌）。價格是整數（照 decimals 位小數）；還原 K 乘上因子會有小數，先四捨五入到最小單位，漲跌也用四捨五入後的收盤算，和畫面上兩個收盤的差對得上。 */
-export function infoText(bar: Bar, prev: Bar | undefined, decimals: number, interval: ChartInterval, id: InstrumentId, amount = false, kind = ''): BarInfo {
+export function infoText(bar: Bar, prev: Pick<Bar, 'close'> | undefined, decimals: number, interval: ChartInterval, id: InstrumentId, amount = false, kind = ''): BarInfo {
   const p = (v: number) => formatPrice(Math.round(v), decimals);
   const info: BarInfo = {
     date: barDate(bar.start, id, interval),

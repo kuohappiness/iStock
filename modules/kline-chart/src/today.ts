@@ -6,7 +6,7 @@
 // - 價格範圍：自動貼合時把今天的高低也算進去（fit），看歷史時今天的走勢也不會跑到外面。
 // - 橫線：現價線、到價提醒線、十字線的橫線在圖裡只畫到 K 線那一格的右緣，這裡接著畫到價格軸。
 import type { AutoscaleInfo, IChartApi, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, MouseEventParams, PriceFormat, Time } from 'lightweight-charts';
-import { parseInstrumentId, venueSchedule } from '@istock/sdk';
+import { dayAxis } from '@istock/sdk';
 import type { InstrumentId, TodaySlot, TodayView, TradingDay } from '@istock/sdk';
 
 /** 那一塊多寬（💡 照草稿 P06-C 約 K 線面板的 1/4）：最窄 240、最寬 420，K 線面板窄的時候最多 45%。 */
@@ -19,7 +19,7 @@ export const sharedWidth = (width: number, share: number): number => {
 };
 /** 落點：K 線右邊約 1/4（至少 160）加上價格軸。 */
 const ZONE = { ratio: 0.25, min: 160 };
-/** 09:00、13:30 離左右兩邊留的空。 */
+/** 開盤、收盤離左右兩邊留的空。 */
 export const PAD = 10;
 /** 圖表庫兩格之間的分隔線高。 */
 const SEPARATOR = 1;
@@ -36,19 +36,6 @@ export function includeRange(base: AutoscaleInfo | null, range: { high: number; 
   if (!range) return base;
   if (!base?.priceRange) return { ...base, priceRange: { minValue: range.low, maxValue: range.high } };
   return { ...base, priceRange: { minValue: Math.min(base.priceRange.minValue, range.low), maxValue: Math.max(base.priceRange.maxValue, range.high) } };
-}
-
-/** 那一天盤中幾分鐘；休市表上對不起來的（例如模擬行情）用 270。 */
-const lengths = new Map<string, number>();
-function minutesOfDay(id: InstrumentId, day: TradingDay): number {
-  const { venue } = parseInstrumentId(id);
-  const key = `${venue}|${day}`;
-  let n = lengths.get(key);
-  if (n === undefined) {
-    n = venueSchedule(venue).sessions(day).reduce((sum, s) => sum + (s.end - s.start) / 60_000_000, 0) || 270;
-    lengths.set(key, n);
-  }
-  return n;
 }
 
 /** 接過去的一條橫線（實際價格）。 */
@@ -133,7 +120,7 @@ export function createToday(deps: TodayDeps): Today {
     if (!price.height || !width) return { key: '', view: undefined };
     const y0 = candles.priceToCoordinate(0);
     const y1 = candles.priceToCoordinate(1);
-    const minutes = shown.day ? minutesOfDay(shown.instrument, shown.day) : 270;
+    const minutes = dayAxis(shown.instrument, shown.day).total;
     const axisTop = price.height + SEPARATOR + volume.height;
     const next = `${shown.instrument},${minutes},${width},${price.height},${volume.height},${chart.timeScale().height()},${axisWidth()},${y0},${y1},${ticks.join()}`;
     if (next === key && view) return { key, view };

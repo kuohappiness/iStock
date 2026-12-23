@@ -4,15 +4,17 @@
 // - 分時走勢線：高於昨收的部分紅、低於的綠，線和昨收之間填很淡的同色漸層；現價是線最右端的兩層圓圈（實心小圓點外面
 //   一圈半透明的光環，P03-F）。最高、最低標在那一點旁邊；昨收寫在價格軸、開盤不另外標、均價只畫線不寫數字；總量固定寫在右上角。
 // - 下面一排是每分鐘成交量的細柱。
+// - 橫軸照那個市場的時段（SDK 的 dayAxis）。期貨夜盤 15:00 開始、接日盤到 13:45，中間一條虛線，兩邊寫「夜盤」「日盤」，總量改寫在左上角；
+//   期貨沒有漲停、跌停可以寫，上下範圍和指數一樣照今天的高低（台指期第 4 段）。
 // - 電腦版標籤列的「⋯」（docs/tasks/desktop-layout.md 第 4 段）：勾選要不要畫均價線，每台裝置各記（istock.intraday）。
 //   手機沒有「⋯」，一律畫（電腦版關掉的不帶到手機的版面，免得手機上關了卻沒地方打開）。
 // - 接在 K 線今天的 K 棒右邊時（電腦版第 6 段，PanelContext.scale，草稿 P06-C）：分鐘與價格照 K 線交出來的座標畫，和 K 線共用
 //   右邊那條價格軸，所以不畫自己的價格軸；昨收是一條虛線加小字，量柱畫在 K 線的成交量那一段，時間寫在同一條時間軸上。
 //   今天的高低告訴 K 線，價格範圍才放得下；K 線縮放時在同一格跟著重畫。單獨放著時（沒有 scale）和以前一樣。
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播與報價。整張圖最多 0.25 秒重畫一次（只有一張）。
-import { formatLots, formatPrice, formatYi, volumeUnit } from '@istock/sdk';
-import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory, TodayView } from '@istock/sdk';
-import { axisWidth, fillDims, indexRange, geometry, mergePrice, minuteOf, SESSION_MINUTES, TOTAL_Y } from './draw.ts';
+import { dayAxis, formatLots, formatPrice, formatYi, hourLabels, sessionBreaks, twoDigits, volumeUnit } from '@istock/sdk';
+import type { Bar, DayAxis, InstrumentId, Panel, PanelContext, PanelFactory, TodayView } from '@istock/sdk';
+import { axisWidth, fillDims, indexRange, geometry, mergePrice, TOTAL_Y } from './draw.ts';
 import type { Dims, Minute } from './draw.ts';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -27,10 +29,14 @@ const whenIdle = (fn: () => void): (() => void) => {
   const t = setTimeout(fn, 0);
   return () => clearTimeout(t);
 };
-/** 接在 K 線旁邊時，左邊「昨收」那幾個字大約蓋住開盤後幾分鐘。 */
-const REF_LABEL_MINUTES = 60;
+/** 接在 K 線旁邊時，左邊「昨收」那幾個字大約蓋住一整天的幾分之幾（台股是開盤後 60 分鐘）。 */
+const REF_LABEL_SHARE = 60 / 270;
 /** 接在 K 線旁邊時，兩個整點的字（09:00、10:00）至少隔多寬才不會碰在一起（像素；第一個靠左、後面的置中）。 */
 const HOUR_LABEL = 58;
+/** 自己一格時整點只寫兩個數字（09），至少隔這麼寬。 */
+const HOUR_LABEL_SHORT = 26;
+/** 整點的直格線至少隔這麼寬；再擠就只畫有寫字的那幾條（期貨在手機上）。 */
+const HOUR_LINE = 20;
 let uid = 0;
 /** 這台裝置的顯示選項（電腦版）。 */
 const PREFS = 'istock.intraday';
@@ -48,7 +54,7 @@ const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, cls: string, parent
   return e;
 };
 const set = (e: Element, attrs: Record<string, string | number>) => { for (const [k, v] of Object.entries(attrs)) { const s = String(v); if (e.getAttribute(k) !== s) e.setAttribute(k, s); } };
-const toMinute = (b: Bar, id: InstrumentId): Minute => ({ m: minuteOf(b.start, id), open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume });
+const toMinute = (b: Bar, axis: DayAxis): Minute => ({ m: axis.minuteOf(b.start), open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume });
 
 const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
@@ -82,8 +88,39 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   const clipDown = clip('down');
 
   const grid = svgEl('g', 'ic-grid', svg);
-  const hours = [0, 60, 120, 180, 240].map((m) => ({ m, line: svgEl('line', '', grid), label: svgEl('text', 'ic-axis', svg) }));
-  hours.forEach((h, i) => { h.label.textContent = `${i === 0 ? '09' : String(9 + i)}${scale ? ':00' : ''}`; });
+  const hourTexts = svgEl('g', 'ic-hours', svg);
+  /** 每個整點一條直格線與一個字；換到時段不同的市場才重建。 */
+  let hours: { line: SVGLineElement; label: SVGTextElement }[] = [];
+  /** 夜盤與日盤中間的分界與兩邊的名字（一天只有一段的市場沒有）。 */
+  let breaks: { line: SVGLineElement; before: SVGTextElement; after: SVGTextElement }[] = [];
+  let built: DayAxis | undefined;
+  const buildAxis = (axis: DayAxis) => {
+    if (axis === built) return;
+    built = axis;
+    for (const h of hours) { h.line.remove(); h.label.remove(); }
+    for (const b of breaks) for (const e of [b.line, b.before, b.after]) e.remove();
+    hours = axis.hours.map((h) => {
+      const line = svgEl('line', '');
+      grid.prepend(line);
+      const label = svgEl('text', 'ic-axis', hourTexts);
+      label.textContent = `${twoDigits(h.hour)}${scale ? ':00' : ''}`;
+      return { line, label };
+    });
+    breaks = sessionBreaks(axis).map((_, i) => {
+      const name = (n: number) => { const t = svgEl('text', 'ic-session', hourTexts); t.textContent = axis.sessions[n]!.title ?? ''; return t; };
+      return { line: svgEl('line', 'ic-break', grid), before: name(i), after: name(i + 1) };
+    });
+  };
+  /** 總量那幾個字和前一段的名字擠不擠得進 room 這麼寬。要問瀏覽器字多寬，只在字數或寬度變了才問（數字一樣寬）。 */
+  let squeeze = { key: '', off: false };
+  const crowded = (name: SVGTextElement, room: number): boolean => {
+    const key = `${total.textContent.length}|${room}|${svg.classList.contains('blank')}`; // 還沒有走勢時總量藏著，量到的是 0
+    if (key !== squeeze.key) {
+      name.classList.remove('off'); // 藏著的量不到
+      squeeze = { key, off: total.getComputedTextLength() + name.getComputedTextLength() + 6 > room };
+    }
+    return squeeze.off;
+  };
   /** 接在 K 線旁邊時的橫格線：價格軸有刻度的價位。 */
   const tickLines: SVGLineElement[] = [];
   const volG = svgEl('g', 'ic-vols', svg);
@@ -127,6 +164,8 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   let current: InstrumentId | undefined;
   let minutes: Minute[] = [];
   let day: string | undefined;
+  /** 今天的盤中軸：時段照市場模組（這一天和平常不一樣的照那一天）。 */
+  const axisOf = (id: InstrumentId) => dayAxis(id, day);
   let loaded = false;
   let token = 0;
   let width = 0;
@@ -183,38 +222,58 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     // 指數（D-011）：沒有漲跌停，上下以昨收為中心照今天的高低定；總量那裡寫成交金額（億，大盤指數第 3 段）
     const info = context.data.info(id);
     const isIndex = info?.kind === 'index';
+    const isFuture = info?.kind === 'future';
     root.classList.toggle('ic-index', isIndex);
+    root.classList.toggle('ic-future', isFuture);
+    const axis = axisOf(id);
+    buildAxis(axis);
     total.textContent = isIndex ? (q?.turnover === undefined ? '' : `成交金額 ${formatYi(q.turnover)}`)
       : q?.volume === undefined ? '' : `總量 ${formatLots(q.volume, info)} ${volumeUnit(info).name}`;
     root.classList.toggle('stale', q !== undefined && !q.live);
     const ref = q?.referencePrice;
-    // 上下範圍：漲停到跌停（不是股票的沒有漲跌停價，用昨收 ±10%）
+    // 上下範圍：漲停到跌停（指數與期貨照今天的高低；其他不是股票的沒有漲跌停價，用昨收 ±10%）
     const range = ref === undefined ? undefined
-      : isIndex ? indexRange(ref, [...minutes.flatMap((m) => [m.high, m.low]), ...(q?.last === undefined ? [] : [q.last])])
+      : isIndex || isFuture ? indexRange(ref, [...minutes.flatMap((m) => [m.high, m.low]), ...(q?.last === undefined ? [] : [q.last])])
       : { hi: q?.limitUp ?? Math.round(ref * 1.1), lo: q?.limitDown ?? Math.round(ref * 0.9) };
     const d = context.data.info(id)?.priceDecimals ?? 2;
     const dims = shared ? dockDims(shared) : fillDims(H, range ? axisWidth([formatPrice(range.hi, d), formatPrice(range.lo, d)]) : undefined);
     const RIGHT = dims.right;
     if (shared) set(total, { x: width - 8, y: shared.volume.top + 16, 'text-anchor': 'end' });
+    // 有夜盤的：右上角是「日盤」那幾個字，總量寫在左上角
+    else if (breaks.length) set(total, { x: dims.left, y: TOTAL_Y + 3, 'text-anchor': 'start' });
     else set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y + 3, 'text-anchor': 'end' });
     // 共用的座標：價格是實際價格；K 線那邊一根都沒有（剛上市、拿不到歷史）時換算不了，用自己的範圍排進同一段高度
     const unit = 10 ** d;
     const sharedY = shared?.yOf((ref ?? 0) / unit) === undefined ? undefined : (p: number) => shared!.yOf(p / unit)!;
     const ownY = (p: number) => (range ? dims.priceTop + ((range.hi - p) / ((range.hi - range.lo) || 1)) * dims.priceH : dims.priceTop + dims.priceH / 2);
     const coords = shared && { x: (m: number) => shared.xOf(m), y: sharedY ?? ownY };
-    const g = width > 0 ? geometry(minutes, ref, width, { dims, ...(range ? { range } : {}), ...(coords ? { coords } : {}) }) : undefined;
+    const g = width > 0 ? geometry(minutes, ref, width, { total: axis.total, dims, ...(range ? { range } : {}), ...(coords ? { coords } : {}) }) : undefined;
     empty.hidden = g !== undefined || !loaded;
     svg.classList.toggle('blank', !g);
     set(svg, { width: Math.max(1, width), height: H, viewBox: `0 0 ${Math.max(1, width)} ${H}` });
-    // 接在 K 線旁邊時寬度拖得動：整點的字寫不下就隔一個（再不行隔三個）寫，最左的 09:00 一定寫
-    const each = shared ? [1, 2].find((n) => shared.xOf(60 * n) - shared.xOf(0) >= HOUR_LABEL) ?? 4 : 1;
-    for (const h of hours) {
-      h.label.classList.toggle('off', (h.m / 60) % each !== 0);
-      const xv = shared ? shared.xOf(h.m) : dims.left + (h.m / SESSION_MINUTES) * (width - dims.left - RIGHT);
-      set(h.line, { x1: xv, x2: xv, y1: dims.priceTop, y2: dims.volTop + dims.volH });
-      set(h.label, { x: xv, y: dims.axisY, 'text-anchor': h.m === 0 ? 'start' : 'middle' });
-    }
-    if (shared) paintDock(shared, ref, coords!.y, d);
+    // 接在 K 線旁邊時寬度拖得動：整點的字寫不下就隔一個（再不行隔三個）寫，最左的 09:00 一定寫。
+    // 期貨一天 19 個小時，自己一格時也要隔著寫，夜盤、日盤各自從第一個整點數起
+    const xAt = (m: number) => (shared ? shared.xOf(m) : dims.left + (m / axis.total) * (width - dims.left - RIGHT));
+    const labels = hourLabels(axis, xAt, shared ? HOUR_LABEL : HOUR_LABEL_SHORT, breaks.length ? undefined : shared ? [1, 2, 4] : [1]);
+    const dense = xAt(60) - xAt(0) < HOUR_LINE;
+    axis.hours.forEach((h, i) => {
+      const { line, label: text } = hours[i]!;
+      const xv = xAt(h.m);
+      text.classList.toggle('off', !labels.has(h));
+      line.classList.toggle('off', dense && !labels.has(h));
+      set(line, { x1: xv, x2: xv, y1: dims.priceTop, y2: dims.volTop + dims.volH });
+      set(text, { x: xv, y: dims.axisY, 'text-anchor': h.m === 0 ? 'start' : 'middle' });
+    });
+    sessionBreaks(axis).forEach((m, i) => {
+      const b = breaks[i]!;
+      const xv = xAt(m);
+      set(b.line, { x1: xv, x2: xv, y1: shared ? 0 : TOTAL_Y - 8, y2: dims.volTop + dims.volH });
+      set(b.before, { x: xv - 5, y: TOTAL_Y + 3, 'text-anchor': 'end' });
+      set(b.after, { x: xv + 5, y: TOTAL_Y + 3, 'text-anchor': 'start' });
+      // 自己一格又很窄（左欄拖到最窄、iPad）：總量在左上角，會碰到就不寫前一段的名字，分界線與後一段的名字照樣在
+      b.before.classList.toggle('off', !shared && i === 0 && crowded(b.before, xv - 5 - dims.left));
+    });
+    if (shared) paintDock(shared, axis, ref, coords!.y, d, isFuture ? '參考價' : '昨收');
     // 價格軸：沒有成交時也畫（看得出離漲停、跌停多遠）
     else if (range && ref !== undefined) {
       const span = (range.hi - range.lo) || 1;
@@ -264,7 +323,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     }
   };
   /** 接在 K 線旁邊時畫的：價格軸刻度的橫格線（和 K 線的接成一條）、昨收虛線與小字；自己的價格軸不畫。 */
-  const paintDock = (view: TodayView, ref: number | undefined, y: (price: number) => number, d: number) => {
+  const paintDock = (view: TodayView, axis: DayAxis, ref: number | undefined, y: (price: number) => number, d: number, refName: string) => {
     while (tickLines.length < view.ticks.length) { const e = svgEl('line', 'ic-tick'); grid.prepend(e); tickLines.push(e); }
     tickLines.forEach((e, i) => {
       const yv = i < view.ticks.length ? view.yOf(view.ticks[i]!) : undefined;
@@ -282,9 +341,9 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     }
     refLabel!.classList.toggle('off', off);
     if (off) return;
-    refLabel!.textContent = `昨收 ${formatPrice(ref!, d)}`;
+    refLabel!.textContent = `${refName} ${formatPrice(ref!, d)}`;
     // 小字寫在左邊、虛線的另一側：早上（字蓋得到的那一段）走在昨收下面就寫在上面，不壓到線；太靠下面時也寫在上面
-    const early = minutes.filter((k) => k.m < REF_LABEL_MINUTES);
+    const early = minutes.filter((k) => k.m < axis.total * REF_LABEL_SHARE);
     const under = early.reduce((sum, k) => sum + k.close - ref!, 0) < 0;
     set(refLabel!, { x: 8, y: under || yv + 15 > view.price.height ? yv - 5 : yv + 15 });
   };
@@ -300,7 +359,8 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     loaded = false;
     void context.data.intraday(id).then((bars) => {
       if (mine !== token) return;
-      const fetched = bars.filter((b) => b.interval === '1m').map((b) => toMinute(b, id)).filter((k) => k.m >= 0 && k.m <= SESSION_MINUTES);
+      const axis = dayAxis(id, bars.at(-1)?.tradingDay ?? day);
+      const fetched = bars.filter((b) => b.interval === '1m').map((b) => toMinute(b, axis)).filter((k) => k.m >= 0 && k.m <= axis.total);
       // 拿的時候推播已經先到的那幾分鐘留著（比較新）
       const later = minutes.filter((k) => k.m > (fetched.at(-1)?.m ?? -1));
       minutes = [...fetched, ...later];
@@ -315,8 +375,9 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     if (!id || b.interval !== '1m') return;
     if (day !== undefined && b.tradingDay !== day) { minutes = []; }
     day = b.tradingDay;
-    const k = toMinute(b, id);
-    if (k.m < 0 || k.m > SESSION_MINUTES) return;
+    const axis = axisOf(id);
+    const k = toMinute(b, axis);
+    if (k.m < 0 || k.m > axis.total) return;
     const i = minutes.findIndex((x) => x.m >= k.m);
     if (i < 0) minutes.push(k);
     else if (minutes[i]!.m === k.m) minutes[i] = k;
@@ -327,8 +388,9 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     const id = current;
     const q = id ? context.data.quote(id) : undefined;
     if (id && q?.last !== undefined && q.ts !== undefined && q.streamed) {
-      const m = minuteOf(q.ts, id);
-      if (m >= 0 && m <= SESSION_MINUTES) mergePrice(minutes, m, q.last);
+      const axis = axisOf(id);
+      const m = axis.minuteOf(q.ts);
+      if (m >= 0 && m <= axis.total) mergePrice(minutes, m, q.last);
     }
     schedule();
   };

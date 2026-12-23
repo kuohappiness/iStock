@@ -1017,13 +1017,22 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (info) renderInfo(at);
     if (press) renderPress();
   }
+  /**
+   * 期貨今天的漲跌和參考價（前一天的結算價）比，不是前一根的收盤：今天的日 K 與分 K 用報價的參考價，和自選股、報價寫的一樣。
+   * 以前的日子手上沒有那天的結算價，照舊用前一天的收盤。
+   */
+  function futureReference(id: InstrumentId, bar: Bar): number | undefined {
+    if (context.data.info(id)?.kind !== 'future' || chosen.interval === '1w' || chosen.interval === '1mo') return undefined;
+    const q = context.data.quote(id);
+    return q && !q.cached && q.tradingDay === bar.tradingDay ? q.referencePrice : undefined;
+  }
   /** 手機長按那一塊：十字線指到一根時寫那一根，沒指時收起來。 */
   function renderPress() {
     const id = current;
     const at = pointed;
     const bar = at !== undefined ? bars[at] : undefined;
     if (!press || !held || !id || at === undefined || !bar) { press?.hide(); return; }
-    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind));
+    press.show(pressInfo(bar, futureReference(id, bar) ?? referenceClose(bars, at, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind));
     press.element.dataset.start = String(bar.start);
   }
   /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
@@ -1045,7 +1054,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     delete ohlc.dataset.gap;
     if (!id || !bar) { ohlc.replaceChildren(); volLabel.textContent = ''; delete ohlc.dataset.start; delete ohlc.dataset.date; return; }
     const amount = isIndex(id);
-    const x = infoText(bar, at > 0 ? bars[at - 1] : warm.at(-1), decimals, chosen.interval, id, amount, context.data.info(id)?.kind);
+    const settled = chosen.interval === '1d' ? futureReference(id, bar) : undefined;
+    const previous = settled === undefined ? (at > 0 ? bars[at - 1] : warm.at(-1)) : { close: settled };
+    const x = infoText(bar, previous, decimals, chosen.interval, id, amount, context.data.info(id)?.kind);
     const parts: HTMLElement[] = [];
     for (const p of x.prices) parts.push(span('kl-info-label', p.label), span('kl-info-value', p.value));
     if (x.change) {

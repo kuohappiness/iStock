@@ -212,7 +212,7 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
     ...(q.turnover === undefined ? {} : { turnover: q.turnover }),
     ...(info?.kind === 'index' ? { index: true as const } : info?.kind === 'future' ? { future: true as const } : {}),
-    ts: q.dataTs, fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
+    ts: q.dataTs, ...(q.day === undefined ? {} : { tradingDay: q.day }), fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
     ...(limit ? { limit } : {}),
     ...(limits ? limits : {}),
     ...(isRealtime === undefined ? {} : { realtime: isRealtime }),

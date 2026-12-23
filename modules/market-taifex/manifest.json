@@ -2,7 +2,7 @@
   "manifest": 0,
   "id": "istock.market-taifex",
   "name": "期貨市場",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "期交所臺股期貨的交易規則：日盤、夜盤（算進下一個交易日）、休市日、升降單位與契約乘數",
   "core": ">=0 <1",
   "runsOn": ["device", "server"],
@@ -17,8 +17,8 @@
         "utcOffset": "+08:00",
         "currency": "TWD",
         "sessions": [
-          { "id": "night", "on": "previous", "open": "15:00", "close": "29:00", "lateUntil": "29:05", "openingAuction": "14:50" },
-          { "id": "day", "open": "08:45", "close": "13:45", "lateUntil": "13:50", "openingAuction": "08:30" }
+          { "id": "night", "title": "夜盤", "on": "previous", "open": "15:00", "close": "29:00", "lateUntil": "29:05", "openingAuction": "14:50" },
+          { "id": "day", "title": "日盤", "open": "08:45", "close": "13:45", "lateUntil": "13:50", "openingAuction": "08:30" }
         ],
         "holidays": {
           "years": [2026, 2027],

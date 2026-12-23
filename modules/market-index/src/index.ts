@@ -7,7 +7,7 @@
 //   清單裡沒有（還沒拿到、來源沒有指數）時整塊藏著，每秒再找一次，找到就停。
 // - 一直收加權的即時成交（外殼給的 keepLive：不跟著自選股與連動群組換）；字每個畫面最多寫一次，走勢最多一秒畫一次。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { MARKET_INDICES, resolveIndex } from '@istock/sdk';
+import { dayAxis, MARKET_INDICES, resolveIndex } from '@istock/sdk';
 import type { InstrumentId, Widget, WidgetContext, WidgetFactory } from '@istock/sdk';
 import { DayPoints, referenceY, sparkPath, topText } from './core.ts';
 
@@ -71,7 +71,7 @@ const createTopIndex: WidgetFactory<HTMLElement> = (context: WidgetContext<HTMLE
     sparkAt = performance.now();
     if (!id || !line || !refLine) return;
     const q = context.data.quote(id);
-    line.setAttribute('d', sparkPath(points, q?.referencePrice, SPARK_W, SPARK_H));
+    line.setAttribute('d', sparkPath(points, dayAxis(id).total, q?.referencePrice, SPARK_W, SPARK_H));
     const y = referenceY(points, q?.referencePrice, SPARK_H);
     refLine.style.display = y === undefined ? 'none' : '';
     if (y !== undefined) { refLine.setAttribute('y1', String(y)); refLine.setAttribute('y2', String(y)); }
