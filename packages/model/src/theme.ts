@@ -15,8 +15,8 @@ export const THEME_TOKENS = {
   '--chart-volume-up': 'color', '--chart-volume-down': 'color', '--chart-ma': 'color',
   // 均線第 2～8 條（第 1 條是 --chart-ma；docs/tasks/ma-lines.md 3.6）
   '--chart-ma-2': 'color', '--chart-ma-3': 'color', '--chart-ma-4': 'color', '--chart-ma-5': 'color', '--chart-ma-6': 'color', '--chart-ma-7': 'color', '--chart-ma-8': 'color',
-  // 畫線的 5 個顏色（線存 c1～c5，畫線第 5 段、草稿 P11-O 的針筆色）
-  '--draw-1': 'color', '--draw-2': 'color', '--draw-3': 'color', '--draw-4': 'color', '--draw-5': 'color',
+  // 畫線的 8 個顏色（線存 c1～c8；和均線的 8 色同一組、順序不同）
+  '--draw-1': 'color', '--draw-2': 'color', '--draw-3': 'color', '--draw-4': 'color', '--draw-5': 'color', '--draw-6': 'color', '--draw-7': 'color', '--draw-8': 'color',
   '--chart-font': 'font', '--chart-font-size': 'length', '--font-ui': 'font', '--font-num': 'font',
   '--weight-normal': 'weight', '--weight-strong': 'weight', '--weight-bold': 'weight',
   '--fs-base': 'length', '--fs-sm': 'length', '--fs-md': 'length', '--fs-lg': 'length', '--fs-price': 'length',
@@ -55,7 +55,7 @@ export const TOKEN_LABELS: Readonly<Partial<Record<ThemeToken, string>>> = {
   '--chart-bg': 'K 線圖底色', '--chart-text': 'K 線圖刻度的字', '--chart-grid': 'K 線圖格線', '--chart-border': 'K 線圖框線',
   '--chart-up': 'K 線（漲）', '--chart-down': 'K 線（跌）', '--chart-volume-up': '成交量（漲）', '--chart-volume-down': '成交量（跌）', '--chart-ma': '均線（第 1 條）',
   '--chart-ma-2': '均線（第 2 條）', '--chart-ma-3': '均線（第 3 條）', '--chart-ma-4': '均線（第 4 條）', '--chart-ma-5': '均線（第 5 條）', '--chart-ma-6': '均線（第 6 條）', '--chart-ma-7': '均線（第 7 條）', '--chart-ma-8': '均線（第 8 條）',
-  '--draw-1': '畫線（第 1 色）', '--draw-2': '畫線（第 2 色）', '--draw-3': '畫線（第 3 色）', '--draw-4': '畫線（第 4 色）', '--draw-5': '畫線（第 5 色）',
+  '--draw-1': '畫線（第 1 色）', '--draw-2': '畫線（第 2 色）', '--draw-3': '畫線（第 3 色）', '--draw-4': '畫線（第 4 色）', '--draw-5': '畫線（第 5 色）', '--draw-6': '畫線（第 6 色）', '--draw-7': '畫線（第 7 色）', '--draw-8': '畫線（第 8 色）',
 };
 
 /** 設定頁不列取色器的：還沒有畫面在用、改了看不到變化（審查的小 5）。漲停、跌停的底色已經用在自選股的成交價那一格，現在沒有。 */
