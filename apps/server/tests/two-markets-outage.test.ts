@@ -343,10 +343,18 @@ test('夜盤中重開、期貨的清單第一次查不到：補查等重查到�
     again.source.listFails = !back;
     if (!back) again.source.snapshot = () => undefined;
     await again.walk('2026-12-02T15:16:00');
+    if (back) {
+      // 清單在背景查；到了之後的下一個 tick 才補查
+      await again.until(() => again.core.status().markets!.taifex!.instruments > 0);
+      await again.walk('2026-12-02T15:16:30');
+      await again.until(() => again.outages()[0]!.at(-1) !== undefined);
+    }
     await again.done();
     assert.deepEqual([again.outages()[0]!.at(-1), again.side('tx')], back ? ['done', 'met'] : [undefined, 'pending']);
-    if (!back) await again.walk('2026-12-02T15:21:00');
-    await again.done();
+    if (!back) {
+      await again.walk('2026-12-02T15:21:00');
+      await again.until(() => again.outages()[0]!.at(-1) !== undefined);
+    }
     assert.equal(again.outages()[0]!.at(-1), back ? 'done' : 'missed');
     await again.core.stop();
   }

@@ -5,7 +5,12 @@
 // - 兩套排法（第 3 段第 3 點）：自選股直式（tall，預設）與橫式（wide）各一套。shape 是現在用的那一套（tall 不寫），
 //   other 是另一套上一次的樣子（換回去時用；沒換過就不寫）。讀不懂的 other 丟掉（換過去時用那一套的預設）。
 // - 第 3 版（電腦版樣式修正，草稿 P10）：左下那組分頁加「分價」、逐筆照設定出現。第 2 版的照讀（from: 2），
-//   讀進來後由 desktop.ts 補上分價；另一套的樣子（other）丟掉，換過去時用那一套的預設（新的預設就有分價）。
+//   讀進來後由 desktop.ts 補上分價；iPad 第一次就直著打開時，橫放那一份還沒讀進來就要一起存成第 3 版，from 留在存檔裡，轉成橫放時再補；另一套的樣子（other）丟掉，換過去時用那一套的預設（新的預設就有分價）。
+// - iPad 直放（第 7 段）另外記一份：portrait，裡面和外層一樣是 dock、shape、other、folded。外層的那一份是電腦與 iPad 橫放。
+//   兩份各記各的，轉向不會互相蓋掉。folded 是收起了左欄（直放是下方那一塊），存的寬度、高度還是打開時的。
+//   touch 是外層那一份已經換過 iPad 橫放的左欄預設寬度（只換一次）。
+//   都是多加的欄位、版本沒升：第 6 段以前的版本照讀外層那一份，不認得的不看（它存檔時會丟掉直放的那一份）。
+//   只開過直放的 iPad 沒有外層的 dock：舊版讀不到，用它自己的預設。
 // 鎖定與否不存：每次打開都是鎖定的。
 export const LAYOUT_STORE = 'istock.layout.desktop';
 export const LAYOUT_VERSION = 3;
@@ -18,9 +23,14 @@ export const SHAPES: readonly Shape[] = ['tall', 'wide'];
 /** 每一套排法上一次的樣子（dockview 的 toJSON()）。 */
 export type OtherLayouts = Partial<Record<Shape, object>>;
 
+/** 一個方向存的樣子（iPad 直放一份；電腦與 iPad 橫放一份）。shape 沒寫是 tall；from 是還沒補分價的舊版號（只有橫放那一份會有）。 */
+export interface SavedLayout { dock: object; shape?: Shape; other?: OtherLayouts; folded?: boolean; from?: number }
+
 export type StoredLayout =
   | { kind: 'none' }
-  | { kind: 'current'; dock: object; shape?: Shape; other?: OtherLayouts; from?: number }
+  | { kind: 'current'; dock: object; shape?: Shape; other?: OtherLayouts; folded?: boolean; from?: number; touch?: boolean; portrait?: SavedLayout }
+  /** 只存過直放（iPad 第一次就是直著打開）：橫放用預設。 */
+  | { kind: 'portrait'; portrait: SavedLayout }
   | { kind: 'old' }
   | { kind: 'newer' };
 
@@ -29,17 +39,31 @@ export function readLayout(raw: string | null): StoredLayout {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return { kind: 'old' }; }
   if (typeof parsed !== 'object' || parsed === null) return { kind: 'old' };
-  const { v, dock } = parsed as { v?: unknown; dock?: unknown };
+  const { v } = parsed as { v?: unknown };
   if (typeof v !== 'number' || !Number.isInteger(v) || v < OLDEST) return { kind: 'old' };
   if (v > LAYOUT_VERSION) return { kind: 'newer' };
-  if (!isObject(dock)) return { kind: 'old' };
-  const { shape, other } = parsed as { shape?: unknown; other?: unknown };
-  const out: StoredLayout = { kind: 'current', dock };
-  if (shape === 'wide') out.shape = 'wide';
+  const portrait = v === LAYOUT_VERSION ? readOne((parsed as { portrait?: unknown }).portrait) : undefined;
+  const main = readOne(parsed, v === LAYOUT_VERSION);
+  if (!main) return portrait ? { kind: 'portrait', portrait } : { kind: 'old' };
+  const out: StoredLayout = { kind: 'current', ...main };
   if (v < LAYOUT_VERSION) { out.from = v; return out; }
-  if (isObject(other)) {
+  const { from } = parsed as { from?: unknown };
+  if (typeof from === 'number' && Number.isInteger(from) && from >= OLDEST && from < LAYOUT_VERSION) out.from = from;
+  if ((parsed as { touch?: unknown }).touch === true) out.touch = true;
+  if (portrait) out.portrait = portrait;
+  return out;
+}
+
+/** 一個方向的那一份；dock 不是物件的不算。第 2 版的 other、folded 不讀（rest 是 false）。 */
+function readOne(x: unknown, rest = true): SavedLayout | undefined {
+  if (!isObject(x) || !isObject(x.dock)) return undefined;
+  const out: SavedLayout = { dock: x.dock };
+  if (x.shape === 'wide') out.shape = 'wide';
+  if (!rest) return out;
+  if (x.folded === true) out.folded = true;
+  if (isObject(x.other)) {
     const kept: OtherLayouts = {};
-    for (const s of SHAPES) if (s !== (out.shape ?? 'tall') && isObject(other[s])) kept[s] = other[s];
+    for (const s of SHAPES) { const o = x.other[s]; if (s !== (out.shape ?? 'tall') && isObject(o)) kept[s] = o; }
     if (Object.keys(kept).length) out.other = kept;
   }
   return out;
@@ -47,13 +71,18 @@ export function readLayout(raw: string | null): StoredLayout {
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
-/** shape 是 tall、other 是空的就不寫（和只有一套排法時的格式一樣）。 */
-export function writeLayout(dock: object, shape: Shape = 'tall', other: OtherLayouts = {}): string {
+/** shape 是 tall、other 是空的、沒收起來就不寫（和只有一套排法時的格式一樣）。 */
+function writeOne({ dock, shape = 'tall', other = {}, folded, from }: SavedLayout): object {
   const kept = Object.fromEntries(SHAPES.filter((s) => s !== shape && other[s]).map((s) => [s, other[s]]));
-  return JSON.stringify({ v: LAYOUT_VERSION, dock, ...(shape === 'tall' ? {} : { shape }), ...(Object.keys(kept).length ? { other: kept } : {}) });
+  return { dock, ...(shape === 'tall' ? {} : { shape }), ...(Object.keys(kept).length ? { other: kept } : {}), ...(folded ? { folded: true } : {}), ...(from === undefined ? {} : { from }) };
 }
 
-/** 預設左欄的寬度：1536 寬時 256 px，畫面窄的照比例縮（iPad 先照電腦版排，見〈2. 範圍〉），最窄 200。 */
+/** main 是電腦與 iPad 橫放那一份、portrait 是 iPad 直放那一份；至少有一份。 */
+export function writeLayout(main: SavedLayout | undefined, portrait?: SavedLayout, touch = false): string {
+  return JSON.stringify({ v: LAYOUT_VERSION, ...(main ? writeOne(main) : {}), ...(touch ? { touch: true } : {}), ...(portrait ? { portrait: writeOne(portrait) } : {}) });
+}
+
+/** 預設左欄的寬度：1536 寬時 256 px，畫面窄的照比例縮，最窄 200（iPad 另外算：side.ts 的 touchSideWidth）。 */
 export function defaultSideWidth(width: number): number {
   return Math.max(200, Math.min(256, Math.round((width * 256) / 1536)));
 }

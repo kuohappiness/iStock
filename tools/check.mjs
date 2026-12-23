@@ -2,7 +2,7 @@
 // 用法：
 //   node tools/check.mjs            看整個 repo（git 追蹤的檔，內容讀工作樹；CI 用）
 //   node tools/check.mjs --staged   只看暫存區（這次 commit 的內容；.githooks/pre-commit 與 pre-merge-commit 用）
-// 查五件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
+// 查七件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
 //   1. 資訊外流：金鑰、個資、伺服器位址、私人字詞、不能進 repo 的檔（規則在 tools/leak-scan.mjs，D-002）。
 //      --staged 只掃這次 commit 新增或改到的檔，而且一定要有私人字詞清單；看整個 repo 時有清單才比對私人字詞（CI 沒有清單）。
 //   2. 還沒填的空格：數「待填」記號的個數。SETUP.md 還在時只報數字、不擋；SETUP.md 刪掉之後還有空格就擋。
@@ -10,10 +10,13 @@
 //   4. git hook 的執行權限：.githooks/ 底下每一支在 git 裡都要是可執行的模式（100755）。
 //   5. 裝好的套件和鎖檔對不對得上：pnpm-lock.yaml（--staged 時用暫存區的版本）和 node_modules 裡記的不同，就要重新安裝，
 //      不然型別檢查與測試是用舊的套件跑的。從沒裝過套件時只提醒、不擋：這支檢查本身不用套件，沒裝的 clone 也要擋得住金鑰。
+//   6. Windows 的檔名規則（tools/ci-scope.mjs）。
+//   7. --staged 時：要經過外層腳本的雲端（Gemini），這次的 git 有沒有經過它（tools/cloud-guard/）。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { windowsTreeProblems } from './ci-scope.mjs';
+import { hookGuardProblem } from './cloud-guard/paths.mjs';
 import { checkFile, describe, loadWords, wordsProblem } from './leak-scan.mjs';
 import { installState } from './toolchain.mjs';
 
@@ -175,6 +178,10 @@ if (lockfile?.text !== undefined) {
 for (const issue of windowsTreeProblems(files.map((file) => file.path))) {
   add(issue.path, 0, issue.problem, issue.fix);
 }
+
+// 7. 該經過外層腳本的雲端，這次沒經過
+const guard = staged ? hookGuardProblem() : undefined;
+if (guard) problems.push(guard);
 
 const where = staged ? '暫存區' : '整個 repo';
 if (problems.length) {

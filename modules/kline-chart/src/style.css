@@ -104,6 +104,9 @@
 .kl:not(.kl-phone) .kl-tag { font-size: calc(var(--chart-font-size) * 0.92); }
 .kl-flags { font-size: var(--fs-sm); color: var(--warn); }
 .kl-flags:empty { display: none; }
+.kl-narrow > .kl-title { flex-basis: 100%; gap: 12px; }
+.kl-narrow > .kl-title > .kl-actions { margin-right: -4px; }
+.kl-narrow > .kl-flags { flex: 1 1 5em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 兩張 K 線比較（docs/tasks/desktop-layout.md 第 5 段）：股名有兩張時可以點（▾，打開換股清單），固定看一檔時後面標「固定」；
    週期列左邊的連結圖示，同步開著時是重點色 */
@@ -122,6 +125,21 @@
 .kl-head .kl-bar > .kl-link[aria-pressed="true"] { color: var(--accent); }
 .kl-head .kl-bar > button.kl-link[aria-pressed]::after { content: none; }
 @media (hover: hover) { .kl-link:hover { color: var(--text-strong); } .kl-link[aria-pressed="true"]:hover { color: var(--accent); } }
+/* iPad 收起自選股時的 ‹ 股名▾ 代號 › 第幾檔（第 7 段，stepper.ts）：☆ 移到第幾檔後面（草稿 P08） */
+.kl-step { flex: none; width: 36px; height: 36px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: none; color: var(--text); font-size: 20px; line-height: 1; touch-action: manipulation; }
+.kl-step[hidden], .kl-place[hidden] { display: none; }
+.kl-place { color: var(--muted); font-size: var(--fs-sm); }
+.kl-stepping { gap: 14px; }
+.kl-stepping > * { order: 6; }
+.kl-stepping > .kl-prev { order: 1; }
+.kl-stepping > .kl-name { order: 2; }
+.kl-stepping > .kl-code { order: 3; }
+.kl-stepping > .kl-next { order: 4; }
+.kl-stepping > .kl-place { order: 5; }
+@media (pointer: coarse) {
+  .kl-pick-list { max-height: min(60vh, 520px); }
+  .kl-pick-row { min-height: 36px; align-items: center; }
+}
 .kl-head { position: relative; }
 .kl-pick { position: absolute; top: 100%; left: var(--space-xl); z-index: 12; display: flex; flex-direction: column; gap: var(--space-xs); width: 240px; padding: var(--space-sm); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); }
 .kl-pick[hidden] { display: none; }

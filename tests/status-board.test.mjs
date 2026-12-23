@@ -141,7 +141,7 @@ test('狀態行格式不對時報出檔名與原因，不寫檔', () => {
 
 test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了卻忘了 git add roadmap 都擋；add 之後放行；工作樹裡沒 stage 的草稿不影響', { skip: process.platform === 'win32' }, () => {
   const { root, env, git, put } = repo();
-  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/cloud-guard/paths.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     cpSync(join(REPO, path), join(root, path));
   }
@@ -256,7 +256,7 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   const e2e = [
     'app', 'lifecycle', 'kline-live', 'kline-gap', 'kline-intervals', 'styles', 'update', 'search', 'groups', 'alerts',
     'ma-lines', 'phone-watchlist', 'phone-stock', 'watchlist-edit', 'watchlist-live', 'watchlist-star', 'watchlist-notes',
-    'watchlist-auto', 'desktop-layout', 'desktop-watchlist', 'desktop-kline', 'desktop-compare', 'desktop-snap', 'fast-open',
+    'watchlist-auto', 'desktop-layout', 'desktop-watchlist', 'desktop-kline', 'desktop-compare', 'desktop-snap', 'desktop-ipad', 'fast-open',
     'market-index', 'drawing-store', 'surface', 'drawing', 'drawing-tools', 'drawing-touch', 'drawing-app',
   ];
   assert.equal(scripts.e2e, `node --test --test-concurrency=1 ${e2e.map((name) => `apps/web/e2e/${name}.e2e.ts`).join(' ')}`);

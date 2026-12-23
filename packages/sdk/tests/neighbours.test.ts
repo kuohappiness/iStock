@@ -1,7 +1,7 @@
-// 手機個股頁的換檔列：上一檔、下一檔頭尾接起來；不在清單裡或不到兩檔時不顯示。
+// 換上一檔、下一檔：頭尾接起來；不在清單裡或不到兩檔時沒有（手機的換檔列、iPad 收起自選股時 K 線的 ‹ ›）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { neighbours } from '../src/layout/neighbours.ts';
+import { neighbours } from '../src/index.ts';
 
 test('換檔：中間的上一檔、下一檔；第一檔的上一檔是最後一檔、最後一檔的下一檔是第一檔', () => {
   const order = ['S:A', 'S:B', 'S:C'];

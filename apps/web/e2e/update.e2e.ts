@@ -99,10 +99,20 @@ test('到價提醒的推播（第一批 4b）：service worker 照 tag 合成一
   const registrationId = await registration;
   const deliver = (data: Record<string, unknown>) => cdp.send('ServiceWorker.deliverPushMessage', { origin: server.origin, registrationId, data: JSON.stringify(data) });
   const shown = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => ({ tag: n.tag, url: (n.data as { url?: string } | null)?.url ?? null })));
+  // 顯示完才讀：Chromium 正在顯示通知的那一刻有人呼叫 getNotifications，會把剛存的那一筆刪掉，之後永遠讀不到
+  // （一直輪詢 30 次壞 18 次）。所以在 service worker 裡數顯示完的次數，不靠輪詢 getNotifications。
+  const worker = opened.context.serviceWorkers()[0]!;
+  await worker.evaluate(() => {
+    const scope = self as unknown as { registration: ServiceWorkerRegistration; shownCount: number };
+    const show = scope.registration.showNotification.bind(scope.registration);
+    scope.shownCount = 0;
+    scope.registration.showNotification = async (title, options) => { await show(title, options); scope.shownCount++; };
+  });
+  const shownCount = () => worker.evaluate(() => (self as unknown as { shownCount: number }).shownCount);
   // 反斜線開頭的網址瀏覽器會解成別的網站：改開首頁。
   await deliver({ kind: 'alert', title: 'SIM 甲', body: '漲到 10.00', tag: 'alert:a1:2026-12-01', url: '/\\evil.example/x', eventId: 42 });
   // waitForFunction 不等非同步的條件：自己輪詢。
-  // 等不到時寫出卡在哪一步（CI 偶發一次「等不到：通知」，雲端重現不出來）：收到時間記下了就是推播進了 service worker、卡在顯示通知；
+  // 等不到時寫出卡在哪一步：收到時間記下了就是推播進了 service worker、卡在顯示通知；
   // 沒記下就是推播沒送進去。
   const state = () => page.evaluate(async () => {
     const registration = await navigator.serviceWorker.getRegistration();
@@ -113,11 +123,11 @@ test('到價提醒的推播（第一批 4b）：service worker 照 tag 合成一
     const end = Date.now() + 10_000;
     while (!(await check())) { if (Date.now() > end) throw new Error(`等不到：${what}（${JSON.stringify(await state())}）`); await page.waitForTimeout(100); }
   };
-  await until(async () => (await shown()).length > 0, '通知');
+  await until(async () => (await shownCount()) === 1, '通知');
   assert.deepEqual(await shown(), [{ tag: 'alert:a1:2026-12-01', url: '/' }]);
   // 同一個 tag 的重送：還是一則，網址換成新的那一則的。
   await deliver({ kind: 'alert', title: 'SIM 甲', body: '漲到 10.00', tag: 'alert:a1:2026-12-01', url: '/?instrument=SIM%3AA001', eventId: 42 });
-  await until(async () => (await shown())[0]?.url !== '/', '換成新的那一則');
+  await until(async () => (await shownCount()) === 2, '換成新的那一則');
   assert.deepEqual(await shown(), [{ tag: 'alert:a1:2026-12-01', url: '/?instrument=SIM%3AA001' }]);
   const receipts = () => page.evaluate(async () => ((await caches.has('push-receipts')) ? (await (await caches.open('push-receipts')).keys()).map((r) => new URL(r.url).pathname) : []));
   assert.deepEqual(await receipts(), ['/receipts/42']);

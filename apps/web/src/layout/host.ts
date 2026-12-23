@@ -1,7 +1,7 @@
 // 掛上一個面板（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：用 Svelte 的 mount() 掛外框，照說明書載入模組，
 // 交給模組一塊畫面與 PanelContext；關掉時 unmount()，模組的 dispose() 放掉訂閱與畫面。
 import { mount, unmount } from 'svelte';
-import type { ChartSurface, InstrumentId, LayerHost, Panel, PanelContext, PanelFixed, PanelPlace, PanelTab, TodayHost, TodayScale, WidgetHost } from '@istock/sdk';
+import type { ChartSurface, InstrumentId, LayerHost, Panel, PanelContext, PanelFixed, PanelPlace, PanelSwitcher, PanelTab, TodayHost, TodayScale, WidgetHost } from '@istock/sdk';
 import type { DataCenter } from '../data/center.ts';
 import type { Links } from '../links.ts';
 import { showLoadError } from '../load-error.ts';
@@ -33,10 +33,12 @@ export interface FixedStore {
   save(instrument: InstrumentId | undefined): void;
 }
 
-/** 今天那一塊（SDK 的 today.ts，電腦版第 6 段）：today 是版面收 K 線讓出來的位置；scale 是接上去的面板用的共用座標。 */
-export interface TodayDock {
+/** 電腦版的版面給的其他接口。今天那一塊（SDK 的 today.ts，第 6 段）：today 是版面收 K 線讓出來的位置；scale 是接上去的面板用的共用座標。 */
+export interface DockHooks {
   readonly today?: TodayHost<HTMLElement>;
   readonly scale?: TodayScale;
+  /** 自選股收起來時面板自己換檔（PanelContext.switcher，第 7 段）。 */
+  readonly switcher?: PanelSwitcher;
 }
 
 /**
@@ -46,7 +48,7 @@ export interface TodayDock {
  * dock 有 scale 的面板接在一張 K 線上：不掛進連動群組，那張 K 線看哪一檔它就看哪一檔（行情由 K 線訂著）。
  * 固定看一檔的面板不掛進連動群組，那一檔照樣算正在看的（Links.hold）；改回跟著群組時掛回去、換成群組選的那一檔。
  */
-export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps, layout: 'phone' | 'desktop' = 'desktop', tab?: PanelTab, place?: PanelPlace, fixedStore?: FixedStore, onApplies?: (applies: boolean) => void, dock?: TodayDock): MountedPanel {
+export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps, layout: 'phone' | 'desktop' = 'desktop', tab?: PanelTab, place?: PanelPlace, fixedStore?: FixedStore, onApplies?: (applies: boolean) => void, dock?: DockHooks): MountedPanel {
   let current: Panel | undefined;
   const panelType = panelTypes.find((p) => p.id === type);
   const gated = !!panelType?.hideFor?.length;
@@ -108,6 +110,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           ...(fixed ? { fixed } : {}),
           ...(dock?.today ? { today: dock.today } : {}),
           ...(dock?.scale ? { scale: dock.scale } : {}),
+          ...(dock?.switcher ? { switcher: dock.switcher } : {}),
           perf: {
             begin: (instrument, input) => { void deps.recorder.begin(instrument, input); },
             priceWritten: (instrument, ts, at) => deps.recorder.priceWritten(instrument, ts, at),
