@@ -31,7 +31,9 @@ test('各自換日：台股 08:00、夜盤市場 15:00，一個換日不動另�
   assert.deepEqual(h.bars(NIGHT), []);
   assert.deepEqual([h.core.snapshots.get(TW)!.last, h.core.snapshots.get(NIGHT)!.last], [10_100, undefined]);
   assert.deepEqual(generations().map((g, i) => g === before[i]), [true, false, true, false], '只換自己的資料流');
-  assert.deepEqual(h.told.filter(([key]) => key === 'tradingDay'), [['tradingDay', { tradingDay: '2026-12-01' }]]);
+  const night2 = { market: 'nite', tradingDay: '2026-12-02', from: time('2026-12-01T15:00:00'), to: time('2026-12-02T13:45:00'), revision: h.core.marketDays()[0]!.revision };
+  assert.deepEqual(h.told.filter(([key]) => key === 'tradingDay'), [['tradingDay', { tradingDay: '2026-12-01', others: [night2] }]]);
+  assert.deepEqual(h.core.marketDays(), [night2], '連上的裝置在 hello 拿到的');
   assert.equal(h.core.scheduler.status().tradingDay, '2026-12-01', '來源的帳跟著台股');
 
   h.send(trade(NIGHT, '2026-12-01T15:00:01', 10_300));
@@ -45,7 +47,7 @@ test('各自換日：台股 08:00、夜盤市場 15:00，一個換日不動另�
   assert.deepEqual(h.bars(NIGHT), [['12-01T15:00', 10_300, '2026-12-02'], ['12-02T04:59', 10_400, '2026-12-02']], '夜盤的 K 棒跨過台股換日');
   assert.equal(h.core.snapshots.get(NIGHT)!.last, 10_400);
   assert.deepEqual(generations().map((g, i) => g === night[i]), [false, true, false, true]);
-  assert.deepEqual(h.told.filter(([key]) => key === 'tradingDay').at(-1), ['tradingDay', { tradingDay: '2026-12-02' }]);
+  assert.deepEqual(h.told.filter(([key]) => key === 'tradingDay').at(-1), ['tradingDay', { tradingDay: '2026-12-02', others: [night2] }]);
   h.send(trade(TW, '2026-12-02T09:00:01', 10_500), trade(NIGHT, '2026-12-02T08:45:01', 10_600));
   assert.deepEqual([h.bars(TW), h.bars(NIGHT).length], [[['12-02T09:00', 10_500, '2026-12-02']], 3]);
 });
@@ -582,7 +584,8 @@ test('夜盤市場開機時卡住（讀快取一直沒回）：台股照樣開�
   gate.release();
   await h.core.rolled();
   await h.settle();
-  assert.deepEqual(h.told.find(([key]) => key === 'tradingDay'), ['tradingDay', { tradingDay: '2026-12-01' }], '裝置重新拿清單');
+  const told = h.told.find(([key]) => key === 'tradingDay')![1] as { tradingDay: string; others: { tradingDay: string }[] };
+  assert.deepEqual([told.tradingDay, told.others.map((o) => o.tradingDay)], ['2026-12-01', ['2026-12-01']], '裝置重新拿清單');
   assert.deepEqual(h.asked.snapshots, [`12-01T14:50 ${TW}`, `12-01T14:50 ${NIGHT}`]);
   assert.equal(h.core.instrument(NIGHT)?.instrument, NIGHT);
 });

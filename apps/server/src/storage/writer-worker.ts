@@ -73,7 +73,7 @@ function handle(message: WriterRequest): unknown {
     case 'history.minute': return importHistoryBars(market, message.bars, '1m', { replaceCore: message.replaceCore });
     case 'market.meta.get': return getMarketMeta(market, message.key);
     case 'minute.prune': return pruneMinuteBars(market, message.before);
-    case 'days.reassign': return reassignDays(market, message.instruments, message.spans, message.daily);
+    case 'days.reassign': return reassignDays(market, message.instruments, message.spans);
     case 'market.meta.set': setMarketMeta(market, message.key, message.value); return undefined;
     case 'minute.coverage': return minuteCoverage(market, message.instrument, message.from, message.to);
     case 'history.actions': return importCorporateActions(market, message.actions);

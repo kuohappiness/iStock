@@ -101,10 +101,13 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
     // 行情停住：之後沒有新成交、沒有新的 K 棒，畫面變了就是清單到了的關係
     await server.pause();
     await page.waitForTimeout(1500);
-    const rows = await panel(page, 'trades').locator('tbody tr[data-ts]').count();
+    // 價格在程式裡是整數：小數位數從 2 變 0，畫面上就是少了小數點
+    const readRows = () => page.evaluate((sel) => [...document.querySelectorAll<HTMLElement>(`${sel} tbody tr[data-ts]`)].map((tr) => [tr.dataset.ts!, ...[...tr.children].map((td) => td.textContent!)]), '[data-panel="trades"][data-link="A"]');
+    const before = await readRows();
+    assert.ok(before.length > 0, '放行之前就有資料');
     release();
     await page.waitForFunction((sel) => [...document.querySelectorAll(`${sel} tbody tr[data-ts]`)].every((tr) => !tr.children[1]!.textContent!.includes('.')), '[data-panel="trades"][data-link="A"]', { timeout: 10_000 });
-    assert.equal(await panel(page, 'trades').locator('tbody tr[data-ts]').count(), rows, '重畫之後一筆都沒少');
+    assert.deepEqual(await readRows(), before.map((r) => r.map((text, i) => (i === 2 ? String(Number(text.replace('.', ''))) : text))), '重畫之後一筆都沒少，每一列的時間、量、價格都對');
     await page.waitForFunction(() => { const t = document.querySelector<HTMLElement>('[data-panel="kline"][data-link="A"] .kl-tag-last'); return !!t && !t.textContent!.includes('.'); }, undefined, { timeout: 10_000 });
     // 現價框照 K 棒的座標放：K 棒沒有跟著換成 0 位的話，價位差 100 倍，會在圖的外面（藏起來）
     await tag.waitFor({ state: 'visible', timeout: 5_000 });

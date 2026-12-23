@@ -34,6 +34,13 @@ const unmark = (h: Harness, day: string) => h.calendar.unmarkClosed('TAIFEX', da
 const txDay = (h: Harness) => h.core.status().markets!.taifex!.tradingDay;
 /** 缺口的歷史 K 回來了，再走一個 tick（日 K 在 tick 裡合）。查詢要先存帳，電腦忙的時候會比走時鐘慢。 */
 async function filledGap(h: Harness) { await h.until(() => h.core.bars.pending(TX) === undefined); await h.tick(); }
+/** 之後推給畫面的日 K：交易日、收盤價。 */
+function pushedDaily(h: Harness) {
+  const list: [string, number][] = [];
+  const { publish } = h.core.bus;
+  h.core.bus.publish = (data) => { if (data.type === 'bar' && data.interval === '1d') list.push([data.tradingDay, data.close]); return publish.call(h.core.bus, data); };
+  return list;
+}
 /** 標記之後，背景改資料庫的那一半做完。 */
 async function settled(h: Harness) { await h.core.rolled(); await h.settle(); }
 
@@ -140,6 +147,7 @@ async function eveningBefore(t: TestContext, options: Parameters<typeof startTwo
 
 test('颱風：夜盤開始之後才標隔天休市，那一晚改算進再下一個交易日，什麼都不清掉；那天晚上沒有夜盤，再隔天的日盤接著合', async (t) => {
   const h = await eveningBefore(t);
+  const { revision } = h.core.marketDays()[0]!;
   const streams = [`bar|${TX}|regular|1m`, `bar|${TW}|regular|1m`];
   const generations = () => streams.map((s) => h.core.bus.stream(s)?.generation);
   const [before, twDay] = [generations(), h.core.tradingDay];
@@ -154,7 +162,9 @@ test('颱風：夜盤開始之後才標隔天休市，那一晚改算進再下�
   assert.deepEqual(await stored(h), [['12-02T15:00', 10_000, '2026-12-04']]);
   assert.deepEqual(await stored(h, '1m', true), [['12-02T15:00', 10_000, '2026-12-04']], '即時合成的那一份也改');
   assert.deepEqual(generations().map((g, i) => g === before[i]), [false, true], '只換自己的資料流');
-  assert.deepEqual(h.told.filter(([key]) => key === 'tradingDay'), [['tradingDay', { tradingDay: twDay }]], '裝置重新拿清單與快照');
+  assert.deepEqual(h.told.filter(([key]) => key === 'tradingDay'), [['tradingDay', {
+    tradingDay: twDay, others: [{ market: 'taifex', tradingDay: '2026-12-04', from: time('2026-12-02T15:00:00'), to: time('2026-12-04T13:45:00'), revision: revision + 1 }],
+  }]], '裝置重新拿清單、快照與改過歸屬的 K 棒');
 
   h.send(trade(TX, '2026-12-02T21:00:20', 10_250));
   await h.walk('2026-12-03T04:00:00');
@@ -219,9 +229,11 @@ test('隔天已經收完才想到要標：下一個交易日的日 K 加上那�
   h.send(trade(TX, '2026-12-04T08:45:00', 10_100));
   await h.walk('2026-12-04T15:10:00');
   assert.deepEqual((await stored(h, '1d')).map((d) => [d[0], d[1], d[5]]), [['2026-12-03', 10_000, 3], ['2026-12-04', 10_100, 1]]);
+  const pushed = pushedDaily(h);
   mark(h, '2026-12-03');
   await settled(h);
   assert.equal(txDay(h), '2026-12-07', '現在這一天不受影響');
+  assert.deepEqual(pushed, [['2026-12-04', 10_100]], '重合的推給畫面');
   assert.deepEqual(await stored(h, '1d'), [['2026-12-04', 10_000, 10_200, 10_000, 10_100, 4]]);
 });
 
@@ -469,6 +481,40 @@ test('改算時只刪自己合的日 K，交易所公布的留著', async (t) =>
   assert.deepEqual((await stored(h, '1d')).map((d) => [d[0], d[4]]), [['2026-12-04', 10_111]]);
 });
 
+test('收盤前就有交易所的日 K：自己合的不蓋，也不推給畫面', async (t) => {
+  for (const source of ['exchange', undefined]) {
+    const h = await start(t, '2026-12-01T14:59:00');
+    await h.walk('2026-12-01T15:00:01');
+    h.send(trade(TX, '2026-12-01T15:00:01', 10_000));
+    await h.walk('2026-12-02T08:45:01');
+    h.send(trade(TX, '2026-12-02T08:45:00', 10_100));
+    if (source) await h.storage.importDailyBars([{ ...minute('2026-12-02T00:00:00', 10_111), source, interval: '1d' }]);
+    const pushed = pushedDaily(h);
+    await h.walk('2026-12-02T13:55:00');
+    assert.deepEqual((await stored(h, '1d')).map((d) => [d[0], d[4]]), [['2026-12-02', source ? 10_111 : 10_100]]);
+    assert.deepEqual(pushed, source ? [] : [['2026-12-02', 10_100]]);
+    await h.core.stop();
+  }
+});
+
+test('三個多月前的休市日才標：那一晚一樣改到下一個交易日；重開後裝置看得出要重拿', async (t) => {
+  const h = await start(t, '2026-12-07T10:00:00', { viewing: [TW] });
+  await h.storage.importMinuteBars([minute('2026-09-01T21:00:00', 10_000, '2026-09-02'), minute('2026-12-04T08:45:00', 9_800)]);
+  mark(h, '2026-09-02');
+  await settled(h);
+  const read = await h.storage.readBars({ instrument: TX, interval: '1m', from: time('2026-09-01T00:00:00'), to: time('2026-09-04T00:00:00') });
+  assert.deepEqual(read.bars.map((b) => b.tradingDay), ['2026-09-03']);
+  const { revision } = h.core.marketDays()[0]!;
+  await h.core.stop();
+  const seen = [revision];
+  for (const at of ['2026-12-07T10:05:00', '2026-12-07T10:10:00']) {
+    const again = await start(t, at, { dir: h.dir, viewing: [TW] });
+    seen.push(again.core.marketDays()[0]!.revision);
+    await again.core.stop();
+  }
+  assert.equal(new Set(seen).size, 3, '每次啟動都不一樣');
+});
+
 test('剛標完就關：資料庫改完才關；關掉之後再標也不會動到它', async (t) => {
   const first = await eveningBefore(t);
   mark(first, '2026-12-03');
@@ -643,13 +689,37 @@ test('資料庫裡的缺口跟著改日期：從夜盤裡、從兩段中間開�
   const gap = (from: string, to: string): GapRecord => ({ instrument: TX, interval: '1m', tradingDay: '2026-12-04', from: time(from), to: time(to), reason: 'handoff' });
   h.storage.recordGaps([gap('2026-12-02T16:00:00', '2026-12-02T16:05:00'), gap('2026-12-03T06:00:00', '2026-12-03T08:50:00'), gap('2026-12-03T14:00:00', '2026-12-03T15:05:00'), { ...gap('2026-12-03T13:50:00', '2026-12-03T14:30:00'), tradingDay: '2026-12-02' }]);
   const span = (tradingDay: string, from: string, to: string) => ({ tradingDay, from: time(from), to: time(to) });
-  await h.storage.reassignDays([TX], [
+  const { days } = await h.storage.reassignDays([TX], [
     span('2026-12-03', '2026-12-02T15:00:00', '2026-12-03T05:00:00'), span('2026-12-03', '2026-12-03T08:45:00', '2026-12-03T13:45:00'),
     span('2026-12-04', '2026-12-03T15:00:00', '2026-12-04T05:00:00'),
-  ], []);
+  ]);
+  assert.deepEqual(days.map((d) => d.tradingDay).sort(), ['2026-12-03', '2026-12-04']);
   assert.deepEqual((await h.storage.openGaps()).filter((g) => g.instrument === TX).map((g) => [hm(g.from), g.tradingDay]).sort(), [
     ['12-02T16:00', '2026-12-03'], ['12-03T06:00', '2026-12-03'], ['12-03T13:50', '2026-12-02'], ['12-03T14:00', '2026-12-04'],
   ]);
+});
+
+test('改日期只重合伺服器自己合的日 K：來源給的不動；沒有記錯天的一根都不碰', async (t) => {
+  const h = await start(t, '2026-12-05T10:00:00', { viewing: [TW] });
+  const daily = (day: string, close: number, source: string): Bar => ({ ...minute(`${day}T00:00:00`, close), source, interval: '1d' });
+  const span = (tradingDay: string, from: string, to: string) => ({ tradingDay, from: time(from), to: time(to) });
+  const spans = [
+    span('2026-12-02', '2026-12-02T08:45:00', '2026-12-02T13:45:00'), span('2026-12-03', '2026-12-02T15:00:00', '2026-12-03T05:00:00'),
+    span('2026-12-03', '2026-12-03T08:45:00', '2026-12-03T13:45:00'), span('2026-12-04', '2026-12-03T15:00:00', '2026-12-04T05:00:00'), span('2026-12-04', '2026-12-04T08:45:00', '2026-12-04T13:45:00'),
+  ];
+  for (const [source, expected] of [
+    ['core', [['2026-12-02', 1], ['2026-12-03', 10_200]]],
+    ['twse', [['2026-12-02', 1], ['2026-12-03', 2]]],
+  ] as const) {
+    // 12-02 晚上那一根記錯天；12-02 的日 K 寫著看得出來的假數字，沒被重合就還在
+    await h.storage.importMinuteBars([minute('2026-12-02T21:00:00', 10_000, '2026-12-04'), minute('2026-12-03T08:45:00', 10_200)]);
+    await h.storage.importDailyBars([daily('2026-12-02', 1, 'core'), daily('2026-12-03', 2, source)]);
+    const { written, days } = await h.storage.reassignDays([TX], spans);
+    assert.deepEqual(days.map((d) => d.tradingDay).sort(), ['2026-12-03', '2026-12-04']);
+    assert.deepEqual((await stored(h, '1d')).map((b) => [b[0], b[4]]), expected);
+    assert.equal(written.length, expected.some(([, close]) => close === 10_200) ? 1 : 0);
+    assert.deepEqual(await h.storage.reassignDays([TX], spans), { written: [], days: [] }, '對過了就不再改');
+  }
 });
 
 test('颱風過了幾天才由更新程式補進休市日表：重開時那一晚改到下一個交易日，休市那天的日 K 刪掉、下一個交易日的重合', async (t) => {
@@ -675,30 +745,39 @@ test('颱風過了幾天才由更新程式補進休市日表：重開時那一�
   assert.ok(!third.logs.some((l) => l.startsWith('core.day-adopted')), '改好了就不再改');
 });
 
-test('改休市改到一半被強制結束（日 K 重合之前、之後）：下次重開整件重做，下一個交易日的日 K 不會不見', async (t) => {
-  for (const cut of ['importDailyBars', 'reassignDays'] as const) {
-    const h = await start(t, '2026-12-02T14:59:00');
-    await h.walk('2026-12-02T15:00:01');
-    h.send(trade(TX, '2026-12-02T15:00:01', 10_000));
-    await h.walk('2026-12-03T13:51:00');
-    await h.walk('2026-12-04T08:45:01');
-    h.send(trade(TX, '2026-12-04T08:45:01', 9_800));
-    await h.walk('2026-12-04T15:01:00');
+test('標休市或取消，資料庫還沒改就被強制結束：下次重開照新的休市日整件重做，1 分 K、缺口與日 K 對得上', async (t) => {
+  for (const cancel of [false, true]) {
+    const h = await start(t, '2026-12-07T10:00:00', { viewing: [TW], ...(cancel ? { closed: ['2026-12-03'] } : {}) });
+    const was = cancel ? '2026-12-04' : '2026-12-03';
+    await h.storage.importMinuteBars([minute('2026-12-02T21:00:00', 10_000, was), minute('2026-12-04T08:45:00', 9_800)]);
+    // 標著休市時，12-02 晚上到 12-04 日盤是同一天，一個缺口可以跨過去
+    h.storage.recordGaps([{ instrument: TX, interval: '1m', tradingDay: was, from: time('2026-12-02T22:00:00'), to: cancel ? time('2026-12-04T09:00:00') : time('2026-12-02T23:00:00'), reason: 'handoff' }]);
+    await h.storage.importDailyBars([{ ...minute('2026-12-04T00:00:00', 9_800), source: 'core', interval: '1d' }]);
+    await h.storage.flush();
     await h.core.stop();
-    // 那一步起資料庫就不寫了（像程式被結束）；現在這一晚的那一次照做
-    let dead = false;
-    const killed = await start(t, '2026-12-07T06:00:00', {
-      dir: h.dir, closed: ['2026-12-03'],
-      wrapStorage: (storage) => Object.assign(Object.create(storage) as Storage, {
-        importDailyBars: async (...args: Parameters<Storage['importDailyBars']>) => { dead ||= cut === 'importDailyBars'; if (dead) throw new Error('結束了'); return storage.importDailyBars(...args); },
-        reassignDays: async (...args: Parameters<Storage['reassignDays']>) => { dead ||= cut === 'reassignDays' && args[2].length === 1 && args[1].some((s) => s.tradingDay === '2026-12-04'); if (dead) throw new Error('結束了'); return storage.reassignDays(...args); },
-      }),
-    });
-    assert.ok(dead, cut);
-    await killed.core.stop();
-    const again = await start(t, '2026-12-07T06:10:00', { dir: h.dir, closed: ['2026-12-03'] });
-    assert.deepEqual(await stored(again, '1d'), [['2026-12-04', 10_000, 10_000, 9_800, 9_800, 2]], cut);
-    assert.deepEqual((await stored(again)).map(([, , day]) => day), ['2026-12-04', '2026-12-04']);
+    // 標記（或取消）已經存了，K 棒還沒改：和被結束的那一刻一樣
+    const again = await start(t, '2026-12-07T10:10:00', { dir: h.dir, viewing: [TW], ...(cancel ? {} : { closed: ['2026-12-03'] }) });
+    const now = cancel ? '2026-12-03' : '2026-12-04';
+    assert.deepEqual((await stored(again)).map(([, , day]) => day), [now, '2026-12-04'], String(cancel));
+    const gaps = (await again.storage.openGaps()).filter((g) => g.instrument === TX && g.from < time('2026-12-05T00:00:00')).map((g) => [hm(g.from), hm(g.to), g.tradingDay]);
+    assert.deepEqual(gaps, cancel
+      ? [['12-02T22:00', '12-03T13:44', '2026-12-03'], ['12-03T15:00', '12-04T09:00', '2026-12-04']]
+      : [['12-02T22:00', '12-02T23:00', '2026-12-04']], '跨兩天的切開');
+    assert.deepEqual(await stored(again, '1d'), [], '少一段的日 K 不留');
+    await again.core.stop();
+  }
+});
+
+test('收盤後、15:00 前重開才知道昨天休市：今天的日 K 加上前一晚；有缺口的刪掉，不留只有日盤的', async (t) => {
+  for (const gap of [false, true]) {
+    const h = await start(t, '2026-12-07T10:00:00', { viewing: [TW] });
+    await h.storage.importMinuteBars([minute('2026-12-02T21:00:00', 10_000, '2026-12-03'), minute('2026-12-04T08:45:00', 9_800)]);
+    if (gap) h.storage.recordGaps([{ instrument: TX, interval: '1m', tradingDay: '2026-12-03', from: time('2026-12-02T22:00:00'), to: time('2026-12-02T23:00:00'), reason: 'handoff' }]);
+    await h.storage.importDailyBars([{ ...minute('2026-12-04T00:00:00', 9_800), source: 'core', interval: '1d' }]);
+    await h.storage.flush();
+    await h.core.stop();
+    const again = await start(t, '2026-12-04T14:10:00', { dir: h.dir, closed: ['2026-12-03'], viewing: [TW] });
+    assert.deepEqual(await stored(again, '1d'), gap ? [] : [['2026-12-04', 10_000, 10_000, 9_800, 9_800, 2]], String(gap));
     await again.core.stop();
   }
 });
@@ -757,7 +836,7 @@ test('重開時才知道休市：那一晚只有缺口、還沒有 K 棒的，�
   assert.deepEqual((await again.storage.openGaps()).filter((g) => g.instrument === TX && hm(g.from) === '12-02T16:00').map((g) => g.tradingDay), ['2026-12-04']);
 });
 
-test('過了幾天才標休市、又取消：下一個交易日的日 K 跟著加上那一晚、再拿掉；休市那個白天的 1 分 K 不算進去', async (t) => {
+test('過了幾天才標休市、又取消：下一個交易日的日 K 跟著加上那一晚；取消後少一晚，刪掉；休市那個白天的 1 分 K 不算進去', async (t) => {
   const h = await start(t, '2026-12-07T10:00:00', { viewing: [TW] });
   const daily = (day: string, close: number): Bar => ({ ...minute(`${day}T00:00:00`, close), source: 'core', interval: '1d' });
   await h.storage.importMinuteBars([minute('2026-12-02T21:00:00', 10_000, '2026-12-03'), minute('2026-12-03T10:00:00', 11_000), minute('2026-12-04T08:45:00', 9_800)]);
@@ -768,7 +847,7 @@ test('過了幾天才標休市、又取消：下一個交易日的日 K 跟著�
   assert.deepEqual((await stored(h)).map(([, , day]) => day), ['2026-12-04', '2026-12-03', '2026-12-04']);
   unmark(h, '2026-12-03');
   await settled(h);
-  assert.deepEqual(await stored(h, '1d'), [['2026-12-04', 9_800, 9_800, 9_800, 9_800, 1]]);
+  assert.deepEqual(await stored(h, '1d'), [], '12-03 晚上的夜盤沒收到：12-04 不留一根只有日盤的');
   assert.deepEqual((await stored(h)).map(([, , day]) => day), ['2026-12-03', '2026-12-03', '2026-12-04']);
   // 本來就沒有日 K 的（1 分 K 沒收齊）：不寫一根少一段的
   const other = await start(t, '2026-12-07T10:00:00', { viewing: [TW] });

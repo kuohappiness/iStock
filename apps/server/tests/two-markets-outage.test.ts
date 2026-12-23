@@ -308,5 +308,85 @@ test('15:00 斷著換日、清單還沒好就接回：等好了才補查，今�
   await h.walk('2026-12-01T15:01:00');
   await h.done();
   assert.deepEqual(h.outages().map((o) => [o[1], o[5]]), [['2026-12-01', 'skipped'], ['2026-12-02', 'done']]);
-  assert.deepEqual((await h.events()).filter(([, , day]) => day === '2026-12-02').map(([kind, id]) => [kind, id]), [['trigger', 'daily']]);
+  assert.deepEqual((await h.events()).filter(([, , day]) => day === '2026-12-02'), [['trigger', 'daily', '2026-12-02', '12-01T15:00']], '時段從今天開盤算，不接到前一天的');
+});
+
+test('換日時還沒有參考價，斷著的時候才設的漲跌幅提醒：之後才算得出價位，也不當成本來就在盯的', async (t) => {
+  const h = await start(t, '2026-12-01T14:59:30', { only: FUTURE });
+  await h.alert({ op: 'create', alertId: 'before', instrument: FUTURE, condition: 'change.gte', value: 200, daily: false });
+  h.source.dated = (id) => (id === FUTURE ? '2026-12-01' : h.calendar.tradingDayAt('SIM', h.now()));
+  h.source.snapshot = () => ({});
+  await h.walk('2026-12-01T15:00:30');
+  h.state('reconnecting');
+  await h.walk('2026-12-01T15:02:00');
+  await h.alert({ op: 'create', alertId: 'during', instrument: FUTURE, condition: 'change.gte', value: 210, daily: false });
+  assert.equal(h.side('during'), 'unknown');
+  h.source.dated = () => '2026-12-02';
+  await h.walk('2026-12-01T15:12:00');
+  await h.until(() => h.side('before') !== 'unknown');
+  assert.deepEqual([h.side('before'), h.side('during')], ['pending', 'pending'], '參考價到了');
+  h.source.snapshot = () => HIGH;
+  h.state('connected');
+  await h.walk('2026-12-01T15:13:00');
+  await h.done();
+  assert.deepEqual((await h.events()).map(([kind, id]) => [kind, id]).sort(), [['trigger', 'before'], ['trigger', 'tx'], ['unsure', 'during']]);
+});
+
+test('夜盤中重開、期貨的清單第一次查不到：補查等重查到清單才做；一直查不到的，10 分鐘後照樣說「沒補查到」', async (t) => {
+  for (const back of [true, false]) {
+    const h = await start(t, '2026-12-01T22:00:00', { only: FUTURE });
+    await h.core.stop();
+    const again = await start(t, '2026-12-02T15:10:00', { dir: h.dir, setup(s) { s.listFails = true; } });
+    await again.walk('2026-12-02T15:10:20');
+    await again.done();
+    assert.deepEqual(again.outages().map((o) => o.at(-1)), [undefined], '清單還沒有，先排著');
+    again.source.listFails = !back;
+    if (!back) again.source.snapshot = () => undefined;
+    await again.walk('2026-12-02T15:16:00');
+    await again.done();
+    assert.deepEqual([again.outages()[0]!.at(-1), again.side('tx')], back ? ['done', 'met'] : [undefined, 'pending']);
+    if (!back) await again.walk('2026-12-02T15:21:00');
+    await again.done();
+    assert.equal(again.outages()[0]!.at(-1), back ? 'done' : 'missed');
+    await again.core.stop();
+  }
+});
+
+test('兩個市場的補查結果交錯回來：同一次接回的「沒補查到」只推一則；併在一起的幾段裡有一段還沒推過的照推', async (t) => {
+  for (const third of [false, true]) {
+    const h = await start(t, '2026-12-01T10:00:00', { core: { alertBackfillTimeoutMs: 90_000 } });
+    h.source.snapshot = (id) => (id === TW ? undefined : {});
+    h.source.stuck = [FUTURE]; // 期貨的一直不回，等到逾時；台股的馬上回查不到
+    const tw = () => h.outages().filter(([market, , , , , backfill]) => market === '台股' && backfill !== undefined).map((o) => o.at(-1));
+    const stretches = [['10:01:00', '10:01:20'], ['10:01:30', '10:01:50'], ...(third ? [['10:02:00', '10:02:20']] : [])] as const;
+    for (const [i, [from, to]] of stretches.entries()) {
+      if (i === 2) h.source.snapshot = () => ({}); // 第三段台股查到了，不推；期貨的第二、三段併成一次
+      h.state('reconnecting');
+      await h.beat(`2026-12-01T${from}`);
+      h.state('connected');
+      await h.beat(`2026-12-01T${to}`);
+      await h.until(() => tw().length === i + 1);
+    }
+    assert.deepEqual(tw(), third ? ['missed', 'missed', 'done'] : ['missed', 'missed']);
+    await h.beat('2026-12-01T10:06:00');
+    await h.until(() => h.outages().every((o) => o.at(-1) !== undefined));
+    const told = () => h.titles.filter((s) => s.startsWith('中斷期間的提醒沒辦法補查')).length;
+    await h.until(() => told() >= (third ? 3 : 2));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(told(), third ? 3 : 2, h.titles.join('；'));
+  }
+});
+
+test('15:00 換日的那一刻剛好接回、兩天都查不到：前一天與今天各推一則', async (t) => {
+  const h = await start(t, '2026-12-01T13:40:00', { only: FUTURE });
+  h.source.snapshot = () => undefined;
+  h.state('reconnecting');
+  await h.walk('2026-12-01T14:59:30');
+  h.state('connected');
+  h.set('2026-12-01T15:00:00');
+  await h.tick();
+  await h.walk('2026-12-01T15:01:00');
+  await h.done();
+  assert.deepEqual(h.outages().map(([, day, from, to, , backfill]) => [day, from, to, backfill]), [['2026-12-01', '12-01T13:40', '12-01T15:00', 'missed'], ['2026-12-02', '12-01T15:00', '12-01T15:00', 'missed']]);
+  assert.equal(h.titles.filter((s) => s.startsWith('中斷期間的提醒沒辦法補查')).length, 2, h.titles.join('；'));
 });

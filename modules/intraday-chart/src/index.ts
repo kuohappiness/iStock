@@ -307,8 +307,6 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   const onBar = (b: Bar) => {
     const id = current;
     if (!id || b.interval !== '1m') return;
-    // 晚到的前一天的不要：有夜盤的市場換日就開盤，兩天的可能交錯
-    if (day !== undefined && b.tradingDay < day) return;
     if (day !== undefined && b.tradingDay !== day) { minutes = []; }
     day = b.tradingDay;
     const k = toMinute(b, id);
@@ -333,7 +331,11 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   applyPrefs();
   // K 線縮放、換股：在 K 線畫那一格的同時重畫（不等 0.25 秒），兩邊同一格動
   const offScale = scale?.onChange(() => paint());
-  const offStale = context.data.onStale((_scope, touches) => { if (current && touches(current)) load(current); });
+  const offStale = context.data.onStale((_scope, touches, clear) => {
+    if (!current || !touches(current)) return;
+    if (clear) { minutes = []; day = undefined; schedule(); }
+    load(current);
+  });
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (!scale && (root.clientWidth !== width || root.clientHeight !== height)) schedule(); }) : undefined;
   resize?.observe(root);
 

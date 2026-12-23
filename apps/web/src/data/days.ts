@@ -1,9 +1,9 @@
 // 裝置上「現在是哪一個交易日」（docs/tasks/taifex-futures.md 第 3 段），不碰 DOM、不碰網路，Node 的測試直接跑。
-// 伺服器的協定只送主要市場的交易日（hello、tradingDay、商品清單）。有夜盤的市場前一晚就換日，不能跟著它：
-// 那種市場自己記一個，從它的快照、K 棒與提醒的紀錄學；還沒學到之前照市場規則的行事曆算。資料中心照算的那一天拿過資料的，
-// 算的那一天也記著（assume）：之後收到別天的才知道要重拿。
+// 主要市場的跟著 hello、tradingDay 與商品清單。有夜盤的市場前一晚就換日，不能跟著它：伺服器在 hello 與 tradingDay 的 others 裡另外說
+// （臨時休市標在伺服器上，裝置自己算不準）。只有兩個地方不等伺服器說：連上之前照市場規則的行事曆算；換日途中新的一天的快照、
+// K 棒先推來時往後換。
 import { localToMicros, marketDays, marketOf, parseInstrumentId } from '@istock/sdk';
-import type { InstrumentId, Micros, TradingDay } from '@istock/sdk';
+import type { InstrumentId, MarketDayInfo, Micros, TradingDay } from '@istock/sdk';
 
 /** 有夜盤的市場規則的 id；其他的跟著主要市場，是 undefined。 */
 export function ownDayMarket(instrument: InstrumentId): string | undefined {
@@ -11,20 +11,20 @@ export function ownDayMarket(instrument: InstrumentId): string | undefined {
   return market.sessions.some((s) => s.previous) ? market.rules.id : undefined;
 }
 
-/** 這個交易日的分 K 從什麼時候開始拿：當天 00:00；有夜盤的市場從前一晚的第一段開盤。 */
-export function minutesFrom(instrument: InstrumentId, day: TradingDay): Micros {
+/** 一個有夜盤的市場。told：伺服器說過（或推來過）的，不是照行事曆算的；to 與 revision 只有伺服器說的才有。 */
+interface OwnDay { day: TradingDay; told: boolean; from: Micros; to?: Micros; revision?: number }
+
+/** 照行事曆，這個交易日的分 K 從什麼時候開始：當天 00:00；有夜盤的市場從前一晚的第一段開盤。 */
+function startOf(instrument: InstrumentId, day: TradingDay): Micros {
   const { venue } = parseInstrumentId(instrument);
   return Math.min(localToMicros(venue, day), marketDays(venue).startsAt(day));
 }
-
-/** 一個有夜盤的市場：learned 是收到過的，不然是照行事曆算的；instrument 是那個市場的一檔。 */
-interface OwnDay { day: TradingDay; learned: boolean; instrument: InstrumentId }
 
 export class TradingDays {
   #main: TradingDay | undefined;
   readonly #own = new Map<string, OwnDay>();
 
-  /** 主要市場的交易日（協定送來的）。 */
+  /** 主要市場的交易日。 */
   get main(): TradingDay | undefined { return this.#main; }
 
   /** 主要市場往前換；已經是這一天或更早的不換。回傳有沒有換。 */
@@ -34,58 +34,57 @@ export class TradingDays {
     return true;
   }
 
-  /** 主要市場照伺服器這一次說的（重拿整份時：手上從別處學到的不算）。 */
-  resetMain(day: TradingDay): void { this.#main = day; }
-
-  /** 這一檔的市場往前換；已經是這一天或更早的不換。照行事曆算的那一天不算數，收到哪一天就是哪一天。回傳有沒有換。 */
-  advance(instrument: InstrumentId, day: TradingDay): boolean {
-    const market = ownDayMarket(instrument);
-    if (market === undefined) return this.advanceMain(day);
-    const before = this.#own.get(market);
-    if (before?.learned && day <= before.day) return false;
-    this.#own.set(market, { day, learned: true, instrument });
-    return before?.day !== day;
+  /**
+   * 伺服器說這個有夜盤的市場現在是哪一天：照它的，也可能往回換（取消臨時休市）。
+   * 回傳手上的還能不能用：undefined 是能用；moved 是換了日；redo 是伺服器上的 K 棒改過歸屬（或往回換），手上的都不算。
+   */
+  tell(info: MarketDayInfo): 'moved' | 'redo' | undefined {
+    const before = this.#own.get(info.market);
+    this.#own.set(info.market, { day: info.tradingDay, told: true, from: info.from, to: info.to, revision: info.revision });
+    if (!before) return undefined;
+    if ((before.revision !== undefined && before.revision !== info.revision) || (before.told && info.tradingDay < before.day)) return 'redo';
+    // 一樣的日子、開始得比裝置算的早：先拿的少了一段
+    return before.day !== info.tradingDay || info.from < before.from ? 'moved' : undefined;
   }
 
-  /** 收到過的這一檔的交易日；還沒收到過是 undefined。 */
+  /** 有夜盤的市場推來了這一天的資料：比現在晚的就往後換。回傳有沒有換了日。 */
+  advance(instrument: InstrumentId, day: TradingDay): boolean {
+    const market = ownDayMarket(instrument)!;
+    const before = this.#own.get(market);
+    if (before?.told && day <= before.day) return false;
+    this.#own.set(market, { day, told: true, from: startOf(instrument, day), ...(before?.revision === undefined ? {} : { revision: before.revision }) });
+    return before !== undefined && before.day !== day;
+  }
+
+  /** 伺服器說過（推來過）的這一檔的交易日；還沒有是 undefined。 */
   known(instrument: InstrumentId): TradingDay | undefined {
     const market = ownDayMarket(instrument);
     if (market === undefined) return this.#main;
     const own = this.#own.get(market);
-    return own?.learned ? own.day : undefined;
+    return own?.told ? own.day : undefined;
   }
 
-  /** 照著拿資料的那一天：收到過的，或照行事曆算、已經拿去用的。都沒有是 undefined。 */
-  used(instrument: InstrumentId): TradingDay | undefined {
+  /** 這一檔現在的交易日；有夜盤的市場伺服器還沒說時照行事曆算（記著，之後才知道手上的能不能用）。主要市場不猜。 */
+  today(instrument: InstrumentId, now: Micros): TradingDay | undefined {
     const market = ownDayMarket(instrument);
-    return market === undefined ? this.#main : this.#own.get(market)?.day;
+    if (market === undefined) return this.#main;
+    const own = this.#own.get(market);
+    if (own?.told) return own.day;
+    const day = marketDays(parseInstrumentId(instrument).venue).current(now);
+    if (own?.day !== day) this.#own.set(market, { day, told: false, from: startOf(instrument, day) });
+    return day;
   }
 
-  /** 這一檔要照哪一天拿資料；有夜盤的市場還沒收到過時照行事曆算，記著這一天。主要市場不猜。 */
-  assume(instrument: InstrumentId, now: Micros): TradingDay | undefined {
-    const market = ownDayMarket(instrument);
-    if (market !== undefined && !this.#own.has(market)) this.#own.set(market, { day: marketDays(parseInstrumentId(instrument).venue).current(now), learned: false, instrument });
-    return this.used(instrument);
+  /** 這個交易日的分 K 從什麼時候開始拿；今天的照伺服器說的。 */
+  minutesFrom(instrument: InstrumentId, day: TradingDay): Micros {
+    const own = this.#own.get(ownDayMarket(instrument) ?? '');
+    return own?.day === day ? Math.min(own.from, startOf(instrument, day)) : startOf(instrument, day);
   }
 
-  /** 重新連上：斷線期間照行事曆已經換了日的市場，各回一檔與新的那一天（伺服器的協定不送它們的交易日）。 */
-  overdue(now: Micros): { instrument: InstrumentId; day: TradingDay }[] {
-    return [...this.#own.values()].flatMap(({ day, instrument }) => {
-      const current = marketDays(parseInstrumentId(instrument).venue).current(now);
-      return current > day ? [{ instrument, day: current }] : [];
-    });
-  }
-
-  /** 先照行事曆換到這一天；伺服器說的不一樣時照伺服器的。 */
-  presume(instrument: InstrumentId, day: TradingDay): void {
-    const market = ownDayMarket(instrument);
-    if (market !== undefined) this.#own.set(market, { day, learned: false, instrument });
-  }
-
-  /** 這一檔的交易日；有夜盤的市場還沒收到過時照行事曆算，主要市場不猜（undefined）。 */
-  of(instrument: InstrumentId, now: Micros): TradingDay | undefined {
-    const known = this.known(instrument);
-    if (known !== undefined || ownDayMarket(instrument) === undefined) return known;
-    return marketDays(parseInstrumentId(instrument).venue).current(now);
+  /** 一筆成交算哪一天的；有夜盤的市場在伺服器說的那幾段裡的照它的，不是照行事曆。 */
+  dayOfTrade(instrument: InstrumentId, ts: Micros): TradingDay {
+    const own = this.#own.get(ownDayMarket(instrument) ?? '');
+    if (own?.to !== undefined && ts >= own.from && ts <= own.to) return own.day;
+    return marketDays(parseInstrumentId(instrument).venue).tradingDayOf(ts);
   }
 }

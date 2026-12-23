@@ -217,6 +217,7 @@ export type MinuteInterval = `${number}m`;
 export type ChartInterval = MinuteInterval | '1d' | '1w' | '1mo';
 /** onStale 的範圍：minute 是分 K（連上之後），all 是全部的週期（換日之後）。 */
 export type StaleScope = 'minute' | 'all';
+export type StaleListener = (scope: StaleScope, touches: (instrument: InstrumentId) => boolean, clear: boolean) => void;
 export type DataOrigin = 'memory' | 'idb' | 'network';
 
 export interface SeriesResult {
@@ -304,9 +305,10 @@ export interface DeviceData {
   barFor(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean, at: Micros): Bar | undefined;
   /**
    * 已經拿到的 K 線可能少了一段：連上之後（分 K）、換日之後（全部）。開著的那種圖重新拿一次。
-   * 每個市場各自換日：touches 說這一檔有沒有受影響，沒有的不用重拿。
+   * 每個市場各自換日：touches 說這一檔有沒有受影響，沒有的不用重拿。clear 是手上的已經是別天的（換日就開盤的市場）：
+   * 先清掉再拿，新的一天還沒有成交時也不留前一天的。
    */
-  onStale(listener: (scope: StaleScope, touches: (instrument: InstrumentId) => boolean) => void): () => void;
+  onStale(listener: StaleListener): () => void;
   /** 有新的除權息事件（還原的圖要重畫）。 */
   onAction(instrument: InstrumentId, listener: () => void): () => void;
   /**

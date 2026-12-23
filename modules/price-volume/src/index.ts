@@ -88,8 +88,6 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
 
   const onBar = (b: Bar) => {
     if (b.interval !== '1m') return;
-    // 晚到的前一天的不要：有夜盤的市場換日就開盤，兩天的可能交錯
-    if (day !== undefined && b.tradingDay < day) return;
     if (day !== undefined && b.tradingDay !== day) minutes = new Map();
     day = b.tradingDay;
     addMinute(minutes, b);
@@ -115,7 +113,11 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
   // 藏著（別的分頁）時不量高度：再顯示時捲到現價那一列
   const shown = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (list.clientHeight > 0 && scrollToCurrent) schedule(); }) : undefined;
   shown?.observe(list);
-  const offStale = context.data.onStale((_scope, touches) => { if (current && touches(current)) load(current); });
+  const offStale = context.data.onStale((_scope, touches, clear) => {
+    if (!current || !touches(current)) return;
+    if (clear) { minutes = new Map(); day = undefined; schedule(); }
+    load(current);
+  });
   const offTab = context.tab?.onVisibility((shown) => { if (shown && pending) load(pending); }) ?? (() => {});
 
   return {

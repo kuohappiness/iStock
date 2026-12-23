@@ -127,10 +127,11 @@ function addToDay(q: QuoteState, t: Trade): void {
   if (t.cumTurnover !== undefined) q.turnover = t.cumTurnover;
 }
 
-/** 寫進一筆即時成交。試撮只改成交價與試撮的標記，不改開高低與量。比手上的資料舊（重送的）不用。 */
-export function applyTrade(q: QuoteState, t: Trade): boolean {
-  // 夜盤的成交算進下一個交易日，不能看日期
-  const day = marketDays(parseInstrumentId(t.instrument).venue).tradingDayOf(t.ts);
+/**
+ * 寫進一筆即時成交。試撮只改成交價與試撮的標記，不改開高低與量。比手上的資料舊（重送的）不用。
+ * day 是這一筆的交易日：夜盤的成交算進下一個交易日，不能看日期（資料中心給伺服器說的那一天）。
+ */
+export function applyTrade(q: QuoteState, t: Trade, day: TradingDay = marketDays(parseInstrumentId(t.instrument).venue).tradingDayOf(t.ts)): boolean {
   if (q.cached) {
     // 手上是開 App 先畫的那一份：開高低量不接著用（可能是更早的），參考價同一天才留；之後只更新成交價，等快照補齊
     if (q.day !== day) q.referencePrice = undefined;

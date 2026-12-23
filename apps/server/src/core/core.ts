@@ -43,7 +43,7 @@ import type { DrawingService } from './drawings.ts';
 import type { UserSettingsService } from './user-settings.ts';
 import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
-import type { WatchlistAlways } from '@istock/model';
+import type { MarketDayInfo, WatchlistAlways } from '@istock/model';
 import { createAlertService, SLEEP_GAP_MICROS } from './alerts.ts';
 import type { AlertService } from './alerts.ts';
 import { createStaleWatch } from './stale.ts';
@@ -132,6 +132,8 @@ export interface Core {
   readonly scheduler: Scheduler;
   /** 主要市場的交易日。 */
   readonly tradingDay: TradingDay | undefined;
+  /** 主要市場以外的市場現在的交易日（hello 與 tradingDay 帶給裝置）；只跑主要市場時是空的。 */
+  marketDays(): MarketDayInfo[];
   start(): Promise<void>;
   /** 行情時鐘走到現在：換日、收完 K 棒、刷新快照、退訂保留過期的、回補、市場狀態。 */
   tick(): Promise<void>;
@@ -491,8 +493,16 @@ export function createCore(options: CoreOptions): Core {
     });
     return day;
   };
-  /** 裝置只認一個交易日：哪個市場換日都送主要市場的，收到就重新拿清單與快照。 */
-  const announce = () => bus.broadcast('tradingDay', { tradingDay: primary.tradingDay });
+  /** 主要市場以外的市場現在的交易日（只跑主要市場時是空的）。 */
+  const marketDays = (): MarketDayInfo[] => allDays.slice(1).flatMap((day) => {
+    const info = day.info();
+    return info ? [{ market: marketOf(day.venue).rules.id, ...info }] : [];
+  });
+  /** 哪個市場換日都送：裝置收到就重新拿清單與快照，其他市場的交易日也照這一則的。 */
+  const announce = () => {
+    const others = marketDays();
+    bus.broadcast('tradingDay', { tradingDay: primary.tradingDay, ...(others.length ? { others } : {}) });
+  };
 
   primary = createDay(venue);
   allDays = [primary];
@@ -582,7 +592,7 @@ export function createCore(options: CoreOptions): Core {
       watching: (id) => sourceState === 'connected' && dayOf(id).phaseAt(clock.now()) === 'open',
       connected: () => sourceState === 'connected',
       ...sessionsOf(primary),
-      others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, settling: () => day.rolling, ...sessionsOf(day) })),
+      others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, ready: () => day.ready, ...sessionsOf(day) })),
     },
     quota: () => subscriptions.baseLimit,
     // 補查（4c 第 2 點）：只查那幾檔的快照，併進快照之後回傳有回來的那幾檔。
@@ -713,6 +723,7 @@ export function createCore(options: CoreOptions): Core {
     mode: (instrument) => subscriptions.mode(instrument),
     watchlistLive,
     instrument,
+    marketDays,
     instrumentList: () => allDays.flatMap((day) => [...day.instruments.values()]),
 
     status: () => ({

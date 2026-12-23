@@ -31,7 +31,7 @@ export type WriterRequest = { id: number } & (
   | { type: 'history.bars'; bars: Bar[] }
   | { type: 'history.minute'; bars: Bar[]; replaceCore: boolean }
   | { type: 'minute.prune'; before: TradingDay }
-  | { type: 'days.reassign'; instruments: InstrumentId[]; spans: DaySpan[]; daily: Micros[] }
+  | { type: 'days.reassign'; instruments: InstrumentId[]; spans: DaySpan[] }
   | { type: 'market.meta.get'; key: string }
   | { type: 'market.meta.set'; key: string; value: string | undefined }
   | { type: 'minute.coverage'; instrument: InstrumentId; from: Micros; to: Micros }
