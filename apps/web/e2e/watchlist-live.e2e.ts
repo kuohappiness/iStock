@@ -136,13 +136,19 @@ test('WL-2-4 裝置只訂正在看的群組：開 App 時只訂第一組；換�
   assert.deepEqual([...new Set(watchSubs())].sort(), ids(1), '只訂第一組（沒有把每一組都訂下來）');
   assert.deepEqual(sent.find((m) => m.type === 'watchlist.viewing'), { type: 'watchlist.viewing', groups: ['g1'] });
 
+  const clicked = received.length;
   await tab('第三組').click();
   await waitFor(async () => JSON.stringify(await rowIds()) === JSON.stringify(ids(21)), '畫面換到第三組');
   await waitFor(async () => sent.some((m) => m.type === 'unsubscribe' && m.purpose === 'watchlist'), '退掉第一組');
   const unsub = sent.filter((m) => m.type === 'unsubscribe' && m.purpose === 'watchlist').flatMap((m) => m.instruments as string[]);
   assert.deepEqual([...unsub].sort(), ids(1));
   assert.deepEqual(sent.filter((m) => m.type === 'watchlist.viewing').at(-1), { type: 'watchlist.viewing', groups: ['g3'] });
-  // 退訂送出去之後，第一組的快照資料流不再推過來（模擬行情一直有成交；等 3 秒）
+  // 伺服器處理完退訂之後，第一組的快照資料流不再推過來（模擬行情一直有成交；等 3 秒）。退訂剛送出去時，伺服器還沒收到、
+  // 已經在路上的那一筆照樣會到，不算。裝置先退再訂，所以等伺服器回第三組都訂好了，前面的退訂一定處理完了
+  await waitFor(async () => {
+    const acked = new Set(received.slice(clicked).filter((m) => m.type === 'subscribed').flatMap((m) => (m.streams as { stream: string }[]).map((x) => x.stream)));
+    return ids(21).every((id) => acked.has(`snapshot|${id}|regular`));
+  }, '伺服器回第三組訂好了');
   const mark = received.length;
   await new Promise((r) => setTimeout(r, 3000));
   const first = new Set(ids(1).map((id) => `snapshot|${id}|regular`));
