@@ -25,10 +25,10 @@
 
 ## 開始工作前
 
-- **誰能寫**：現在只有 Claude 改這個 repo，Gemini 和 Codex 只讀、只審查。分工、換手與什麼時候開放，見 [AI 協作流程〈現在到哪一步〉](docs/plans/ai-collab.md#現在到哪一步)（[D-017](docs/decisions/D-017.md)）。
+- **誰能寫**：Claude。Gemini 的雲端只能寫使用者同意的那 2～3 件第 4 步小工作，其他只讀；Codex 只讀、只審查。哪幾件、分工與換手，見 [AI 協作流程〈現在到哪一步〉](docs/plans/ai-collab.md#現在到哪一步)（[D-017](docs/decisions/D-017.md)）。
 - 先讀 `docs/roadmap.md` 的〈現在在哪裡〉；開工改檔、取決定編號前跑 `node tools/in-flight.mjs`，和別的 PR 重疊的那段等那邊合併或談定再做，其餘照做（[docs/workflow.md〈開工前先看〉](docs/workflow.md#開工前先看)）。
 - 新的 clone 先跑一次 `git config core.hooksPath .githooks`，提交前的檢查才會跑（Claude 的雲端開場會自動設）。
-- 接手 PR：跑 `node tools/relay.mjs <PR 編號>`，照卡片的下一個工作包做，不重讀整份規格；每包驗收過了才提交，訊息最後寫 `Step:`、`Next:`（[寫法](docs/plans/ai-collab.md#4-工作包與接力卡)）。第 3 步過關前，接手別人開的 PR 不合併，留給使用者。
+- 接手 PR：跑 `node tools/relay.mjs <PR 編號>`，照卡片的下一個工作包做，不重讀整份規格；每包驗收過了才提交，訊息最後寫 `Step:`、`Next:`（[寫法](docs/plans/ai-collab.md#4-工作包與接力卡)）。第 4 步過關前，接手別人開的 PR 不合併，留給使用者。
 - 在使用者的電腦還是雲端做，照 [docs/agents/quality.md〈本機或雲端〉](docs/agents/quality.md#本機或雲端)判斷。
 - 先載入對應的 skill：設計討論用 `discuss`、寫決定用 `decision`、寫或審程式用 `code-quality`。
 
