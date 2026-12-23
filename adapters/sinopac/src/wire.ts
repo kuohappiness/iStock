@@ -9,8 +9,8 @@
 // - 價格：SSE 是文字（"48.35" 逐字換成 4835，沒有誤差），快照與歷史 K 是數字（四捨五入到小數位數）；不在升降單位上的記警告。
 // - 數量：整股的推播、快照、歷史 K 是張，乘上 lotSize 換成股；盤中零股（intraday_odd）本來就是股。
 // - 歷史 K 標在 K 棒結束的時間，換成開始（減一根的長度）。
-import { kindRules, localTextToMicros, MICROS_PER_MINUTE, normalizePrice, tickRule } from '@istock/sdk';
-import type { Bar, Book, BookLevel, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, SourceUsage, Trade, TradingDay, Venue } from '@istock/sdk';
+import { kindRules, localParts, localTextToMicros, MICROS_PER_MINUTE, normalizePrice, tickRule } from '@istock/sdk';
+import type { Bar, Book, BookLevel, Instrument, InstrumentDay, InstrumentId, MarketDays, Micros, Snapshot, SourceUsage, Trade, TradingDay, Venue } from '@istock/sdk';
 
 export const SOURCE = 'sinopac';
 
@@ -40,9 +40,9 @@ export const isAllowed = (method: string, path: string): boolean => PATTERNS.som
 
 // ── 形狀 ─────────────────────────────────────────────────────────────
 
-export type WireExchange = 'TSE' | 'OTC';
-/** 商品種類：股票（含 ETF）與指數（大盤指數第 1 段）；期貨等台指期接上時再加。 */
-export type WireSecurityType = 'STK' | 'IND';
+export type WireExchange = 'TSE' | 'OTC' | 'TAIFEX';
+/** 商品種類：股票（含 ETF）、指數（大盤指數第 1 段）與期貨（台指期第 3 段）。 */
+export type WireSecurityType = 'STK' | 'IND' | 'FUT';
 
 /** agent_harness：官方的下單鎖（AGENT_HARNESS.md〈Execution procedure〉第 1 點列的欄位；只讀這三個）。 */
 export interface WireInfo { version?: string; simulation: boolean; agent_harness?: { enabled?: boolean; mode?: string; bootstrap?: string | null } | null }
@@ -65,9 +65,12 @@ export interface WireContractInfo {
   limit_down?: number | null;
   update_date?: string | null;
   day_trade?: string | null;
+  /** 期貨的連續合約（TXFR1）現在對應的月份代號。 */
+  target_code?: string | null;
 }
 
-export interface WireContractRef { security_type: WireSecurityType; exchange: WireExchange; code: string; region?: 'TW' }
+/** target_code 只有期貨的連續合約帶。 */
+export interface WireContractRef { security_type: WireSecurityType; exchange: WireExchange; code: string; region?: 'TW'; target_code?: string }
 
 /** 快照（數字的價格；量是張）。回應是這個的陣列；region 沒有或是 TW 的是台股。 */
 export interface WireSnapshot {
@@ -100,7 +103,7 @@ export interface WireKBarsRequest { contract: WireContractRef; start: TradingDay
 export interface WireKBars { datetime: string[]; Open: number[]; High: number[]; Low: number[]; Close: number[]; Volume: number[]; Amount: number[] }
 
 /** 訂閱與退訂：一次一檔一種；quote_type 是官方的列舉（Tick、BidAsk…）。 */
-export interface WireSubscribe { security_type: WireSecurityType; exchange: WireExchange; code: string; quote_type: 'Tick' | 'BidAsk' | 'Quote'; intraday_odd: boolean }
+export interface WireSubscribe { security_type: WireSecurityType; exchange: WireExchange; code: string; quote_type: 'Tick' | 'BidAsk' | 'Quote'; intraday_odd: boolean; target_code?: string }
 
 /** SSE 的成交（事件名稱 tick_stk）：價格是文字，日期與時間分成兩欄。 */
 export interface WireTick {
@@ -138,8 +141,8 @@ export const SSE_BIDASK = 'bidask_stk';
 
 // ── 代號 ─────────────────────────────────────────────────────────────
 
-export const venueOf = (exchange: WireExchange): Venue => (exchange === 'OTC' ? 'TPEX' : 'TWSE');
-export const exchangeOf = (venue: Venue): WireExchange | undefined => (venue === 'TWSE' ? 'TSE' : venue === 'TPEX' ? 'OTC' : undefined);
+export const venueOf = (exchange: WireExchange): Venue => (exchange === 'OTC' ? 'TPEX' : exchange === 'TAIFEX' ? 'TAIFEX' : 'TWSE');
+export const exchangeOf = (venue: Venue): WireExchange | undefined => (venue === 'TWSE' ? 'TSE' : venue === 'TPEX' ? 'OTC' : venue === 'TAIFEX' ? 'TAIFEX' : undefined);
 export const instrumentId = (exchange: WireExchange, code: string): InstrumentId => `${venueOf(exchange)}:${code}`;
 
 // ── 指數（大盤指數第 1 段，docs/tasks/market-index.md、D-011）────────────────────
@@ -244,6 +247,134 @@ const splitId = (id: InstrumentId): { venue: Venue; symbol: string } => {
   const at = id.indexOf(':');
   return { venue: id.slice(0, at) as Venue, symbol: id.slice(at + 1) };
 };
+
+// ── 期貨（台指期第 3 段，docs/tasks/taifex-futures.md、D-010）────────────────────
+// 第 0 段試過（docs/tasks/results/taifex-futures.md）：
+// - 訂閱、快照與歷史 K 都用連續合約 TXFR1，另外帶它現在對應的月份代號 target_code；漏了會回成功卻沒有推播。
+//   結算日的夜盤起 target_code 換成下一個月；到期的月份還留在清單裡，換約只看 TXFR1 的 target_code。
+// - 推播是 tick_fop、bidask_fop，代號寫 TXFR1 或月份代號，沒有市場與零股的欄位；價格是文字、量是口。
+// - 歷史 1 分 K 含夜盤，查的範圍照日曆日切。
+// 💡 還沒在盤中核對、照官方文件寫的（futures-probe 會看）：漲跌 price_chg 是和今天的參考價比；成交金額是「價格 × 口」，沒有乘契約乘數。
+
+export interface FuturesEntry {
+  /** 標準代號；冒號後面就是永豐的代號。 */
+  instrument: InstrumentId;
+  symbol: string;
+  /** 給人看的名稱（使用者 2026-12-16 定）。 */
+  name: string;
+  /** 月份代號的樣子：月份字母（A～L 是 1～12 月）加年份的最後一碼。 */
+  month: RegExp;
+}
+/** 只開近月連續合約；次月與單一月份不開放。 */
+export const FUTURES: readonly FuturesEntry[] = [
+  { instrument: 'TAIFEX:TXFR1', symbol: 'TXFR1', name: '台指期', month: /^TXF[A-L][0-9]$/ },
+];
+export const SSE_FUTURES_TICK = 'tick_fop';
+export const SSE_FUTURES_BIDASK = 'bidask_fop';
+const futureRules = () => kindRules('TAIFEX', 'future')!;
+/** 成交金額（價格 × 口）換成元的倍數。 */
+const futureMultiplier = () => futureRules().multiplier ?? 1;
+
+/** 期貨的成交：漲跌（price_chg）和方向（chg_type：1 漲停、2 漲、3 平、4 跌、5 跌停）多了，零股少了。 */
+export type WireFuturesTick = Omit<WireTick, 'intraday_odd' | 'exchange'> & { open?: string; high?: string; low?: string; price_chg?: string | number; chg_type?: number };
+export type WireFuturesBidAsk = Omit<WireBidAsk, 'intraday_odd' | 'exchange'>;
+
+export const futuresCode = (entry: FuturesEntry): string => splitId(entry.instrument).symbol;
+
+/** 期貨的商品：代號、名稱用 FUTURES 的，其他照市場規則。 */
+export function futuresInstrument(entry: FuturesEntry, ts: Micros): Instrument {
+  const { lotSize, tickRule: rule } = futureRules();
+  return {
+    type: 'instrument', v: 0, source: SOURCE, ts, instrument: entry.instrument, symbol: entry.symbol, venue: splitId(entry.instrument).venue, name: entry.name,
+    kind: 'future', currency: 'TWD', priceDecimals: tickRule(rule).decimals, lotSize, tickRule: rule,
+  };
+}
+
+/** 成交價減漲跌：那一筆那天的參考價。漲跌超過成交價的兩成（漲跌幅最多一成）、或不是數字的不用。 */
+export function futuresReference(close: string | number | undefined, change: string | number | undefined, chgType?: number): number | undefined {
+  const last = wireAmount(close);
+  const raw = typeof change === 'number' ? change : typeof change === 'string' && change.trim() !== '' ? Number(change) : NaN;
+  if (last === undefined || !(last > 0) || !Number.isFinite(raw) || Math.abs(raw) > last / 5) return undefined;
+  const size = Math.abs(raw);
+  const signed = chgType === 1 || chgType === 2 ? size : chgType === 4 || chgType === 5 ? -size : chgType === 3 ? 0 : raw;
+  return wirePrice(last - signed, futureRules().tickRule, []);
+}
+
+export interface FuturesReference { tradingDay: TradingDay; price: number; limitUp?: number; limitDown?: number }
+
+/**
+ * 商品資料的參考價屬於哪個交易日：15:00 換日時不知道永豐換了沒有，所以和快照對照，對不出來就不說是今天的
+ * （寧可晚一點由推播的漲跌補，也不拿昨天的參考價當今天的）。
+ * - 快照已經是今天的：成交價減漲跌就是今天的參考價。
+ * - 快照還是前一天的（今天還沒成交）：商品資料的參考價和前一天的不一樣、而且是那天或之後更新的，就是今天的。
+ */
+export function futuresDayReference(info: WireContractInfo, snapshot: WireSnapshot | undefined, days: MarketDays, now: Micros): FuturesReference | undefined {
+  const rule = futureRules().tickRule;
+  const today = days.current(now);
+  const listed = wirePrice(info.reference ?? undefined, rule, []);
+  const ts = snapshot && wireTime(snapshot.datetime);
+  const implied = snapshot && futuresReference(snapshot.close, snapshot.change_price);
+  if (ts === undefined || implied === undefined) return undefined;
+  const day = days.tradingDayOf(ts);
+  const reference = (tradingDay: TradingDay, price: number): FuturesReference => {
+    const out: FuturesReference = { tradingDay, price };
+    if (price !== listed) return out;
+    const up = wirePrice(info.limit_up ?? undefined, rule, []);
+    const down = wirePrice(info.limit_down ?? undefined, rule, []);
+    if (up !== undefined) out.limitUp = up;
+    if (down !== undefined) out.limitDown = down;
+    return out;
+  };
+  const updated = (info.update_date ?? '').slice(0, 10).replaceAll('/', '-');
+  if (day < today && listed !== undefined && listed > 0 && listed !== implied && updated >= localParts(ts, 'TAIFEX').day) return reference(today, listed);
+  return reference(day, implied);
+}
+
+export const futuresDay = (instrument: InstrumentId, r: FuturesReference, ts: Micros): InstrumentDay => ({
+  type: 'instrumentDay', v: 0, source: SOURCE, ts, instrument, tradingDay: r.tradingDay, referencePrice: r.price,
+  ...(r.limitUp === undefined ? {} : { limitUp: r.limitUp }), ...(r.limitDown === undefined ? {} : { limitDown: r.limitDown }),
+});
+
+/** 期貨的成交（推播寫的是月份代號，標準代號由呼叫的人給）。 */
+export function toFuturesTrade(t: WireFuturesTick, id: InstrumentId, warnings: Warning[]): Trade | undefined {
+  const { lotSize, tickRule: rule } = futureRules();
+  const trade = toTrade({ ...t, intraday_odd: false }, 'TAIFEX', lotSize, rule, warnings);
+  if (!trade) return undefined;
+  trade.instrument = id;
+  if (trade.cumTurnover !== undefined) trade.cumTurnover *= futureMultiplier();
+  return trade;
+}
+
+export function toFuturesBook(b: WireFuturesBidAsk, id: InstrumentId, warnings: Warning[]): Book | undefined {
+  const { lotSize, tickRule: rule } = futureRules();
+  const book = toBook({ ...b, intraday_odd: false }, 'TAIFEX', lotSize, rule, warnings);
+  if (book) book.instrument = id;
+  return book;
+}
+
+/**
+ * 期貨的快照：交易日照它的時間算（夜盤算下一個交易日），參考價由成交價減漲跌反推；反推不出來時用已經知道的那一天的，
+ * 都沒有就標成更早的一天（核心只收今天的，不會拿去用；不丟掉，免得整份是空的被當成來源出問題）。
+ */
+export function toFuturesSnapshot(s: WireSnapshot, id: InstrumentId, known: FuturesReference | undefined, days: MarketDays, warnings: Warning[]): Snapshot | undefined {
+  const { lotSize, tickRule: rule } = futureRules();
+  const snap = toSnapshot(s, '', 0, lotSize, rule, warnings);
+  if (!snap) return undefined;
+  snap.instrument = id;
+  if (snap.turnover !== undefined) snap.turnover *= futureMultiplier();
+  const day = days.tradingDayOf(snap.ts);
+  const reference = futuresReference(s.close, s.change_price) ?? (known?.tradingDay === day ? known.price : undefined);
+  if (reference === undefined) warnings.push({ code: 'snapshot.reference-stale', message: '' });
+  return { ...snap, tradingDay: reference === undefined ? days.previous(day) : day, referencePrice: reference ?? known?.price ?? snap.last ?? 0 };
+}
+
+/** 期貨的歷史 1 分 K：成交金額換成元。 */
+export function toFuturesBars(id: InstrumentId, k: WireKBars, days: MarketDays, warnings: Warning[]): Bar[] {
+  const { lotSize, tickRule: rule } = futureRules();
+  const bars = toBars(id, rule, k, lotSize, (ts) => days.tradingDayOf(ts), warnings);
+  for (const bar of bars) if (bar.turnover !== undefined) bar.turnover *= futureMultiplier();
+  return bars;
+}
 
 // ── 換算 ─────────────────────────────────────────────────────────────
 

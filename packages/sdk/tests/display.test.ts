@@ -1,7 +1,7 @@
 // 畫面上寫的代號與量那一格（src/display.ts）：預期值是手寫的字面值。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatQuoteVolume, formatYi, shownSymbol } from '../src/index.ts';
+import { formatLots, formatQuoteVolume, formatYi, shownSymbol, volumeUnit } from '../src/index.ts';
 import type { InstrumentId } from '../src/index.ts';
 
 test('shownSymbol：有商品資料照 symbol（指數 TAIEX），沒有或空的退回代碼冒號後面那段', () => {
@@ -25,7 +25,13 @@ test('成交金額寫成億（大盤指數的量欄）：100 億以上整數、�
   assert.equal(formatYi(undefined), '—');
 });
 
-test('量那一格：指數寫成交金額（億），股票寫張', () => {
+test('量的單位：期貨是口、不換算；其他的（清單還沒到也一樣）一張 1,000 股，不足一張捨去', () => {
+  assert.deepEqual([volumeUnit({ kind: 'future' }), volumeUnit({ kind: 'etf' }), volumeUnit(undefined)], [{ name: '口', size: 1 }, { name: '張', size: 1000 }, { name: '張', size: 1000 }]);
+  assert.deepEqual([formatLots(85_321, { kind: 'future' }), formatLots(85_321, { kind: 'stock' }), formatLots(85_321), formatLots(undefined, { kind: 'future' })], ['85,321', '85', '85', '—']);
+});
+
+test('量那一格：指數寫成交金額（億），期貨寫口，股票寫張', () => {
+  assert.equal(formatQuoteVolume({ volume: 85_321, turnover: 1e12, future: true }), '85,321');
   assert.equal(formatQuoteVolume({ volume: 1_234_000, turnover: 999_000_000_000 }), '1,234');
   assert.equal(formatQuoteVolume({ volume: 1_234_000, turnover: 123_400_000_000, index: true }), '1,234億');
   assert.equal(formatQuoteVolume({ volume: 1_234_000, index: true }), '—');

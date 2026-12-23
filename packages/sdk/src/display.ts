@@ -14,8 +14,10 @@ export function change(last: number | undefined, reference: number | undefined):
 export const formatChange = (diff: number, decimals: number): string => `${diff > 0 ? '+' : ''}${formatPrice(diff, decimals)}`;
 export const formatPct = (pct: number): string => `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`;
 
-/** 量（股）寫成張（💡 一張 1,000 股，不足一張的捨去），加千分位。 */
-export const formatLots = (shares: number | undefined): string => (shares === undefined ? '—' : Math.floor(shares / 1000).toLocaleString('en-US'));
+/** 量在畫面上的單位：期貨是口（資料就是口），其他是張（資料是股，💡 一張 1,000 股）。info 是商品清單的那一筆，還沒到時當成張。 */
+export const volumeUnit = (info: { kind: string } | undefined): { name: '張' | '口'; size: number } => (info?.kind === 'future' ? { name: '口', size: 1 } : { name: '張', size: 1000 });
+/** 量寫成畫面上的單位（不足一個單位的捨去），加千分位。沒給 info 是張。 */
+export const formatLots = (amount: number | undefined, info?: { kind: string }): string => (amount === undefined ? '—' : Math.floor(amount / volumeUnit(info).size).toLocaleString('en-US'));
 
 /**
  * 成交金額（元）寫成億：100 億以上寫整數，以下寫到小數一位，加千分位（大盤指數的量欄，大盤指數第 3 段）。unit 為 false 時不加「億」。
@@ -28,9 +30,9 @@ export function formatYi(yuan: number | undefined, unit = true): string {
   return `${yi.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}${unit ? '億' : ''}`;
 }
 
-/** 量那一格：指數寫成交金額（億），其他寫張。 */
-export const formatQuoteVolume = (q: { volume: number | undefined; turnover?: number | undefined; index?: true } | undefined): string =>
-  (q?.index ? formatYi(q.turnover) : formatLots(q?.volume));
+/** 量那一格：指數寫成交金額（億），期貨寫口，其他寫張。 */
+export const formatQuoteVolume = (q: { volume: number | undefined; turnover?: number | undefined; index?: true; future?: true } | undefined): string =>
+  (q?.index ? formatYi(q.turnover) : formatLots(q?.volume, q?.future ? { kind: 'future' } : undefined));
 
 /** 時間點寫成那個市場的當地時間 HH:MM（seconds 為 true 時 HH:MM:SS）。 */
 export function formatClock(ts: Micros, instrument: InstrumentId, seconds = false): string {

@@ -57,6 +57,7 @@ test('大盤指數（大盤指數第 3 段）：量那一格寫成交金額（�
   assert.equal(infoText(b, undefined, 2, '1d', ID, true).volume, '3,457');
   assert.equal(infoText(bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), undefined, 2, '1d', ID, true).volume, '—');
   assert.equal(infoText(b, undefined, 2, '1d', ID).volume, '7', '股票照張');
+  assert.equal(infoText(b, undefined, 0, '1d', ID, false, 'future').volume, '7,000', '期貨是口');
 });
 
 test('成交量那一格的高度：指數畫成交金額（億），沒有成交金額畫 0；股票畫量', () => {

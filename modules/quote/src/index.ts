@@ -3,7 +3,7 @@
 // 標題列留一塊位置（instrumentActions）給別的模組的小元件（自選股的 ☆，自選股第 3 段）：這裡只留位置、換股票時告訴它，不認得它的規則。
 // 標題下面也留一整行（instrumentNote，自選股第 4 段的備註）；沒有模組放東西時那一行是空的、不佔高度。
 // 價格寫進畫面在 requestAnimationFrame 的回呼裡，寫完回報效能紀錄（價格延遲用回呼開始時的 performance.now()）。
-import { change, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, shownSymbol } from '@istock/sdk';
+import { change, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, shownSymbol, volumeUnit } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 
 const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
@@ -63,10 +63,11 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const id = current;
     if (!id) return;
     const q = context.data.quote(id);
-    const d = q?.priceDecimals ?? 2;
+    const info = context.data.info(id);
+    const d = info?.priceDecimals ?? 2;
     const fmt = (v: number | undefined) => (v === undefined ? '—' : formatPrice(v, d));
     name.textContent = q?.name ?? '';
-    symbol.textContent = shownSymbol(id, context.data.info(id));
+    symbol.textContent = shownSymbol(id, info);
     const lastText = fmt(q?.last);
     const dot = lastText.indexOf('.');
     // 手機：小數那一段小一號（整數與小數分兩段寫，整段的字還是成交價）
@@ -101,9 +102,9 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     low.textContent = fmt(q?.low);
     ref.textContent = fmt(q?.referencePrice);
     // 指數寫成交金額（億，大盤指數第 3 段）
-    const label = q?.index ? '金額（億）' : '量（張）';
+    const label = q?.index ? '金額（億）' : `量（${volumeUnit(info).name}）`;
     if (volumeLabel.textContent !== label) volumeLabel.textContent = label;
-    volume.textContent = q?.index ? formatYi(q.turnover, false) : formatLots(q?.volume);
+    volume.textContent = q?.index ? formatYi(q.turnover, false) : formatLots(q?.volume, info);
     time.textContent = q?.ts === undefined ? '—' : formatClock(q.ts, id, true);
     root.classList.toggle('stale', q !== undefined && !q.live);
     const notes: string[] = [];

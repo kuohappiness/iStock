@@ -4,6 +4,7 @@
 // - 一檔的商品資料：TXFR1（查不到時改查它的月份代號）的 dataset 與欄位的名稱和型別（不回值）。
 // - 歷史 K：最近 7 天 TXFR1 的 1 分 K 有幾根、第一根與最後一根的時間、每個小時各幾根（看有沒有夜盤），不回價格與量。
 // - 推播：訂 TXFR1 的成交與五檔一段時間，數每種事件收到幾個、第一個事件的欄位名稱和型別，時間到退訂（失敗再送一次）。
+// - 參考價、累計量、成交金額與成交的時間是不是轉接器以為的那樣（futures-facts.ts），只回一不一樣。
 // 名稱、錯誤、分頁、K 棒與推播的數法在 probe-kit.ts（和 index-probe 共用）；價格、量一律不回，也不寫進 log。
 import type { ShioajiClient } from '@istock/adapter-sinopac';
 import { errorOf, fieldsOf, KNOWN_EXCHANGES, pageContracts, probeBarsOf, probeQuotes } from './probe-kit.ts';
@@ -81,6 +82,8 @@ export async function probeBars(client: Pick<ShioajiClient, 'post'>, code: strin
 export async function probeStream(
   client: Pick<ShioajiClient, 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
   code: string, target: string | null, seconds: number, sleep: (ms: number) => Promise<void>, skip?: string,
+  /** 退訂前再問一次：轉接器這段時間也訂了就不退（退了會把它的一起退掉）。 */
+  keep?: () => string | undefined,
 ): Promise<StreamSummary> {
   const withTarget = target && target !== 'other' ? target : undefined;
   const subs = (['Tick', 'BidAsk'] as const).map((quote) => ({
@@ -89,6 +92,6 @@ export async function probeStream(
   }));
   const codes = new Map([[code, code], ...(withTarget ? [[withTarget, withTarget] as [string, string]] : [])]);
   // 期貨的回覆照原本的形狀（不多出 byKey；獨立查核第 1 輪 8）
-  const { byKey: _byKey, ...rest } = await probeQuotes(client, tap, subs, codes, seconds, sleep, skip);
+  const { byKey: _byKey, ...rest } = await probeQuotes(client, tap, subs, codes, seconds, sleep, skip, keep);
   return rest;
 }

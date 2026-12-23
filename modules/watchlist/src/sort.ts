@@ -21,7 +21,8 @@ export function sortValue(id: InstrumentId, q: Quote | undefined, key: SortKey, 
   // 今天還沒成交（格子裡寫的是參考價）算沒有值，排在最後（price-cell.ts）
   if (key === 'last') return q.last;
   // 指數的量那一格寫成交金額（億），和股票的張比不了：照量排時當成沒有值，排在最後（大盤指數第 3 段）
-  if (key === 'volume') return q.index ? undefined : q.volume;
+  // 期貨的量是口：照畫面上寫的數字和股票的張比
+  if (key === 'volume') return q.index ? undefined : q.future && q.volume !== undefined ? q.volume * 1000 : q.volume;
   if (q.last === undefined || q.referencePrice === undefined || q.referencePrice === 0) return undefined;
   return key === 'diff' ? q.last - q.referencePrice : (q.last - q.referencePrice) / q.referencePrice;
 }

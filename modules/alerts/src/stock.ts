@@ -117,7 +117,7 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
     if (!id) return;
     const today = context.alerts.tradingDay(id);
     const q = context.data.quote(id);
-    const d = q?.priceDecimals ?? 2;
+    const d = context.data.info(id)?.priceDecimals ?? 2;
     const order = { waiting: 0, triggered: 1, off: 2 };
     const alerts = context.alerts.list().filter((a) => a.instrument === id && !hiddenAlert(a.id))
       .map((a) => ({ a, state: stockAlertState(a, today) }))

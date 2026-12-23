@@ -87,4 +87,7 @@ test('照量排序：指數那一格寫成交金額，當成沒有值排在最�
   const ids = ['SIM:IX', 'SIM:A', 'SIM:B'];
   assert.deepEqual(sortIds(ids, { key: 'volume', dir: 'desc' }, (id) => q[id]), ['SIM:B', 'SIM:A', 'SIM:IX']);
   assert.deepEqual(sortIds(ids, { key: 'volume', dir: 'asc' }, (id) => q[id]), ['SIM:A', 'SIM:B', 'SIM:IX']);
+  // 期貨的量是口：照畫面上的數字比（4 口排在 3 張和 5 張中間）
+  const withFuture: Record<string, Quote> = { ...q, 'SIM:F': { ...quote(100, 100, 4), future: true } };
+  assert.deepEqual(sortIds([...ids, 'SIM:F'], { key: 'volume', dir: 'desc' }, (id) => withFuture[id]), ['SIM:B', 'SIM:F', 'SIM:A', 'SIM:IX']);
 });

@@ -112,10 +112,9 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   const eventRows = new Map<number, { li: HTMLLIElement; sig: string }>();
 
   const nameOf = (id: InstrumentId) => {
-    const q = context.data.quote(id);
-    // 報價還沒有名稱時主程式用代碼頂著：當成還沒有
-    const name = q?.name && q.name !== id ? q.name : '';
-    return { symbol: shownSymbol(id, context.data.info(id)), name, decimals: q?.priceDecimals ?? 2 };
+    // 都看商品清單，不看報價：期貨 15:00 換日後可能還沒有報價
+    const info = context.data.info(id);
+    return { symbol: shownSymbol(id, info), name: info?.name ?? '', decimals: info?.priceDecimals ?? 2 };
   };
 
   const symbolButton = (id: InstrumentId, parent: HTMLElement) => {
@@ -269,7 +268,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   };
   add.addEventListener('click', () => { if (current) context.alerts.openEditor(current); });
 
-  // 名稱與小數位數來自報價：清單比報價早到時，等到名稱有了再畫一次（只看還沒有名稱的那幾檔）。
+  // 名稱與小數位數來自商品清單：提醒比它早到時，等到有了再畫一次（只看還沒有名稱的那幾檔；清單到了資料中心會通知）。
   let unwatch = () => {};
   let waitingFor = '';
   /** 換了要等的那幾檔就回 true。 */

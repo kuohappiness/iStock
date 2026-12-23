@@ -34,6 +34,7 @@ import { INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinop
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@istock/sdk';
 import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/model';
+import type { MarketDays } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
@@ -46,6 +47,7 @@ import type { AdapterHost, CommandHost } from '../server.ts';
 import { SLEEP_GAP_MICROS } from '../core/alerts.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
 import { dayComplete } from './minute.ts';
+import { createTickFacts, futuresFacts } from './futures-facts.ts';
 import { FUTURES_PROBE_MAX_SECONDS, probeBars, probeContracts, probeInfo, probeStream } from './futures-probe.ts';
 import { checkIndexes, createIndexCapture } from './index-check.ts';
 import { fitReply, INDEX_PROBE_MAX_SECONDS, probeIndexes } from './index-probe.ts';
@@ -96,6 +98,8 @@ export interface SinopacServerOptions {
   scanRoots?: { home: string; temp: string };
   /** check-secrets 與 check-secrets-tokens 的次數（測試用；預設 SECRET_CHECKS）。 */
   secretChecks?: { capacity: number; refillMs: number; runNeeds: number };
+  /** 伺服器有開期貨市場才給：期貨的交易日（核心的行事曆）；沒給就不接期貨。 */
+  futures?: { days: MarketDays } | undefined;
   /** 每 10 秒取樣資源（第 8 段的量測）。 */
   measure?: boolean;
   repoRoot?: string;
@@ -204,7 +208,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       };
       source = createSinopacSource({
         emit: track, systemNow, secret: host.secret, programDir: dir, privateDir: dir, production: options.production,
-        today: () => taipeiDay(), log: host.log,
+        today: () => taipeiDay(), log: host.log, futures: options.futures,
         ...(options.port === undefined ? {} : { port: options.port }),
         onRaw: (event) => {
           if (recording) {
@@ -216,8 +220,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             }
           }
           const code = /"code"\s*:\s*"([^"]{1,20})"/.exec(event.data)?.[1];
-          if (code && event.event === 'tick_stk') seen.tick.add(code);
-          if (code && event.event === 'bidask_stk') seen.bidask.add(code);
+          if (code && (event.event === 'tick_stk' || event.event === 'tick_fop')) seen.tick.add(code);
+          if (code && (event.event === 'bidask_stk' || event.event === 'bidask_fop')) seen.bidask.add(code);
           // 試讀看的只是原始推播：它出錯不能擋住行情（丟出去會被當成串流斷了）。
           try { probeTap?.(event); } catch { /* 試讀的結果少一筆 */ }
           try { indexCapture.add(event, systemNow()); } catch { /* 核對少一筆 */ }
@@ -495,8 +499,16 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             const bars = await probeBars(s.client, 'TXFR1', target, addDays(today, -7), today);
             const connected = downSince === undefined;
             const mode = s.adapter.mode;
-            const skip = mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
-            const stream = await probeStream(s.client, (listener) => { probeTap = listener; }, 'TXFR1', target, seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
+            const days = options.futures?.days ?? marketDays('TAIFEX');
+            const ticks = createTickFacts(days, systemNow);
+            const tap = (listener: typeof probeTap) => { probeTap = (event) => { ticks.add(event); listener?.(event); }; };
+            const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); t.unref?.(); });
+            // 轉接器訂著台指期時不自己訂退（試讀結束的退訂會把核心訂的一起退掉）：只看它收到的。
+            const live = () => (s.adapter.liveFutures.size > 0 ? '轉接器正在訂台指期' : undefined);
+            const off = mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
+            if (!off && live()) { tap(undefined); await sleep(seconds * 1000); }
+            const stream = await probeStream(s.client, tap, 'TXFR1', target, seconds, sleep, off ?? live(), live);
+            const facts = await futuresFacts(s.client, 'TXFR1', target, days, systemNow(), ticks);
             host.log.info('sinopac.futures-probe', {
               contractsOk: contracts.ok, found: Object.keys(contracts.found).length, monthCount: contracts.monthCount, infoOk: info.ok, bars: bars.count,
               tick: stream.subscribed.Tick?.ok ?? false, bidask: stream.subscribed.BidAsk?.ok ?? false,
@@ -504,7 +516,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               skipped: stream.skipped !== undefined,
               events: Object.values(stream.events).reduce((a, b) => a + b, 0), matched: stream.matched,
             });
-            return { connected, mode, contracts, info, bars, stream };
+            return { connected, mode, contracts, info, bars, stream, facts };
           } finally { probing = false; probeTap = undefined; }
         },
 

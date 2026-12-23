@@ -153,12 +153,14 @@ async function serve(): Promise<number> {
     console.error(USAGE);
     return 2;
   }
-  let source: Pick<ServerOptions, 'createAdapter' | 'commands' | 'venue'>;
+  const calendar = createCalendar(holidayTables());
+  let source: Pick<ServerOptions, 'createAdapter' | 'commands' | 'venue' | 'otherVenues'>;
   if (sinopac) {
     const server = createSinopacServer({
       dataDir: dataDir.dir,
       platform,
       production: values['sinopac-simulation'] !== true,
+      futures: { days: calendar.days('TAIFEX') },
       record: typeof values.record === 'string' ? values.record : undefined,
       measure: values.measure === true,
       serviceLogDir: typeof values['service-log-dir'] === 'string' ? values['service-log-dir'] : undefined,
@@ -186,7 +188,7 @@ async function serve(): Promise<number> {
       const kbars = createKbars(host, { exchangeBusy, minuteBusy: () => minute.busy() || indexes.busy() });
       kbarsRef.busy = kbars.busy;
       return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbars.commands, ...minute.commands, ...indexes.commands };
-    }, venue: 'TWSE' };
+    }, venue: 'TWSE', otherVenues: ['TAIFEX'] };
   } else {
     source = { createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }), venue: 'SIM' };
   }
@@ -195,7 +197,7 @@ async function serve(): Promise<number> {
     platform,
     clock,
     ...source,
-    calendar: createCalendar(holidayTables()),
+    calendar,
     quota: subscriptionLimit,
     port,
     vault,

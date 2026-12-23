@@ -105,7 +105,8 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   lastTag.className = 'kl-tag kl-tag-last num';
   layer.append(lastTag);
   if (toggle) lastTag.setAttribute('aria-pressed', String(shown.last));
-  const lines = new Map<string, { line: IPriceLine | undefined; tag: HTMLButtonElement; level: number; bell?: HTMLButtonElement }>();
+  /** decimals：畫的時候幾位小數；商品清單晚到、位數變了就重做（價位的實際價格與文字都不一樣）。 */
+  const lines = new Map<string, { line: IPriceLine | undefined; tag: HTMLButtonElement; level: number; decimals: number; bell?: HTMLButtonElement }>();
   // 現價的點狀橫線和標籤同色（漲跌對參考價，不是最後一根 K 棒的紅綠）：顏色從標籤算好的樣式拿，不寫死
   let lastLine: IPriceLine | undefined;
   /** 上次交給現價線的價格與顏色。 */
@@ -192,7 +193,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     // 等待中的提醒（這一檔、啟用、今天的價位算得出來）
     const want = new Map(id ? context.alerts.list().filter((a) => a.instrument === id && a.enabled && a.level !== undefined).map((a) => [a.id, shownLevel(a.condition, a.level!)]) : []);
     for (const [alertId, x] of lines) {
-      if (want.get(alertId) === x.level && !!x.line === alertShown(alertId)) continue;
+      if (want.get(alertId) === x.level && x.decimals === d && !!x.line === alertShown(alertId)) continue;
       if (x.line) candles.removePriceLine(x.line);
       x.tag.remove();
       x.bell?.remove();
@@ -209,7 +210,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       tag.setAttribute('aria-label', `到價提醒 ${tag.textContent}，點了修改`);
       tag.addEventListener('click', (e) => { e.stopPropagation(); const cur = deps.current(); if (cur) context.alerts.openEditor(cur, alertId); });
       layer.append(tag);
-      const x: { line: IPriceLine | undefined; tag: HTMLButtonElement; level: number; bell?: HTMLButtonElement } = { line, tag, level };
+      const x: { line: IPriceLine | undefined; tag: HTMLButtonElement; level: number; decimals: number; bell?: HTMLButtonElement } = { line, tag, level, decimals: d };
       {
         tag.hidden = !on;
         const bell = document.createElement('button');

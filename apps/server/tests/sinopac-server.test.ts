@@ -17,9 +17,10 @@ import type { Core } from '../src/core/core.ts';
 import type { Storage } from '../src/storage/storage.ts';
 import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
+import type { FuturesFacts } from '../src/sources/futures-facts.ts';
 import { countApps, createSinopacServer, skipInScan, taipeiDay } from '../src/sources/sinopac.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
-import { addDays } from '@istock/model';
+import { addDays, marketDays } from '@istock/model';
 import { at, DAY } from './harness.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
 
@@ -30,7 +31,7 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core } = {}) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = extra.repoRoot ?? mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
@@ -53,6 +54,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   const server = createSinopacServer({
     dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
     ...(extra.secretChecks ? { secretChecks: extra.secretChecks } : {}),
+    ...(extra.futures ? { futures: { days: marketDays('TAIFEX') } } : {}),
     ...(extra.serviceLogDir ? { serviceLogDir: extra.serviceLogDir } : {}),
     source: {
       pin, platform, listenerPollMs: 20,
@@ -243,6 +245,40 @@ test('台指期第 0 段：futures-probe 找到 TXFR1 的月份代號、帶著�
   // 跑完可以再跑；秒數超過上限是錯誤
   await assert.rejects(Promise.resolve(commands['futures-probe']!({ seconds: 301 })), /秒數/);
   await assert.rejects(Promise.resolve(commands['futures-probe']!({ seconds: 0 })), /秒數/);
+});
+
+test('台指期第 3 段：轉接器正在訂台指期時，futures-probe 不自己訂、不退掉它的，只看它收到的；另外核對參考價與成交的時間，價格與量不回', async (t) => {
+  const { fake, server, adapter, commands } = await setup(t, { futures: true });
+  const now = new Date(Date.now() + 8 * 3_600_000).toISOString();
+  const [today, clock] = [now.slice(0, 10), now.slice(11, 19)];
+  fake.futures = {
+    contracts: futuresList(), info: { TXFR1: { code: 'TXFR1', exchange: 'TAIFEX', dataset: 'TW/FUT', reference: 87654, target_code: 'TXFL6', update_date: `${addDays(today, -1).replaceAll('-', '/')}` } },
+    snapshots: [{ region: 'TW', code: 'TXFR1', exchange: 'TAIFEX', datetime: `${today}T${clock}`, close: 87664, change_price: 10, total_volume: 0, total_amount: 0 }],
+  };
+  adapter.start();
+  await until(() => server.source?.adapter.mode === 'ok');
+  assert.ok((await adapter.subscribe('TAIFEX:TXFR1', 'trade')).ok);
+  const running = commands['futures-probe']!({ seconds: 1 }) as Promise<FuturesProbe & { facts: FuturesFacts }>;
+  await until(() => fake.futuresKbarRequests.length === 1);
+  await new Promise((r) => setTimeout(r, 100));
+  const tick = { code: 'TXFL6', date: today, close: '87700', price_chg: '46', chg_type: 2, volume: 1, total_volume: 1 };
+  fake.send('tick_fop', { ...tick, time: clock, simtrade: true });
+  fake.send('tick_fop', { ...tick, date: addDays(today, 1), time: clock, simtrade: true });
+  const got = await running;
+  assert.deepEqual([got.stream.skipped, got.stream.subscribed, got.stream.unsubscribed], ['轉接器正在訂台指期', {}, {}]);
+  assert.deepEqual([...fake.futuresSubscribed], ['TXFR1|tick@TXFL6'], '核心訂的還在');
+  assert.deepEqual([got.facts.reference.snapshot, got.facts.reference.updatedDaysAgo], ['same', 1]);
+  assert.deepEqual([got.facts.ticks.count, got.facts.ticks.trial, got.facts.ticks.ahead], [2, 2, 1]);
+  const text = JSON.stringify(got);
+  for (const x of ['87654', '87664', '87700']) assert.ok(!text.includes(x), `不回 ${x}`);
+  // 試讀途中轉接器才訂的：試讀結束也不退
+  await adapter.unsubscribe('TAIFEX:TXFR1', 'trade');
+  await until(() => fake.futuresSubscribed.size === 0);
+  const second = commands['futures-probe']!({ seconds: 1 }) as Promise<FuturesProbe>;
+  await until(() => fake.futuresSubscribed.size === 2);
+  assert.ok((await adapter.subscribe('TAIFEX:TXFR1', 'trade')).ok);
+  assert.deepEqual((await second).stream.skipped, undefined);
+  assert.ok(fake.futuresSubscribed.has('TXFR1|tick@TXFL6'));
 });
 
 test('台指期第 0 段：futures-probe 收不到或出錯時照樣兩種都送退訂（被拒的那一種標成多半沒訂上），錯誤只回狀態碼與列過的錯誤碼', async (t) => {

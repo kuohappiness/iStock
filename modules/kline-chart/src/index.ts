@@ -25,7 +25,7 @@
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
-import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
+import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf, volumeUnit } from '@istock/sdk';
 import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
@@ -1023,7 +1023,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const at = pointed;
     const bar = at !== undefined ? bars[at] : undefined;
     if (!press || !held || !id || at === undefined || !bar) { press?.hide(); return; }
-    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id)));
+    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind));
     press.element.dataset.start = String(bar.start);
   }
   /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
@@ -1045,7 +1045,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     delete ohlc.dataset.gap;
     if (!id || !bar) { ohlc.replaceChildren(); volLabel.textContent = ''; delete ohlc.dataset.start; delete ohlc.dataset.date; return; }
     const amount = isIndex(id);
-    const x = infoText(bar, at > 0 ? bars[at - 1] : warm.at(-1), decimals, chosen.interval, id, amount);
+    const x = infoText(bar, at > 0 ? bars[at - 1] : warm.at(-1), decimals, chosen.interval, id, amount, context.data.info(id)?.kind);
     const parts: HTMLElement[] = [];
     for (const p of x.prices) parts.push(span('kl-info-label', p.label), span('kl-info-value', p.value));
     if (x.change) {
@@ -1054,7 +1054,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       c.dataset.dir = x.change.dir;
       parts.push(c, span(`kl-info-pct${dir}`, x.change.pct));
     }
-    parts.push(span('kl-info-label', amount ? '金額' : '量'), span('kl-info-value', x.volume), ...(amount && x.volume === '—' ? [] : [span('kl-info-label', amount ? '億' : '張')]));
+    parts.push(span('kl-info-label', amount ? '金額' : '量'), span('kl-info-value', x.volume), ...(amount && x.volume === '—' ? [] : [span('kl-info-label', amount ? '億' : volumeUnit(context.data.info(id)).name)]));
     ohlc.replaceChildren(...parts);
     // 給測試讀的：寫的是哪一根（日期不寫在畫面上）、是不是十字線指到的（沒指時是最後一根）
     ohlc.dataset.start = String(bar.start);
@@ -1321,7 +1321,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     }
     if (painted) await painted;
     if (my !== token) return; // 已經換成別的了（被蓋掉）
-    decimals = context.data.quote(id)?.priceDecimals ?? 2;
+    decimals = context.data.info(id)?.priceDecimals ?? 2;
     cancelRedraw();
     bars = result.bars;
     warm = result.warmup ?? [];
@@ -1482,7 +1482,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       unwatchQuote();
       unwatchQuote = context.data.watch([id], () => {
         // 商品清單晚到、小數位數和畫的時候不一樣（台指期沒有小數）：整張照新的位數重畫
-        const known = context.data.quote(id)?.priceDecimals;
+        const known = context.data.info(id)?.priceDecimals;
         if (current === id && shown.startsWith(`${id}|`) && known !== undefined && known !== decimals) {
           decimals = known;
           applyPriceFormat();
