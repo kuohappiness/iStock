@@ -221,7 +221,7 @@ export function createCore(options: CoreOptions): Core {
         bus.renew(instrumentStreams(instrument, kind));
         if (kind === 'trade') {
           subscribedAt.set(instrument, clock.now());
-          dayOf(instrument).bars.liveStarted(instrument, clock.now());
+          dayOf(instrument).liveStarted(instrument, clock.now());
           // 訂到之前的成交本來就收不到：行情停了的偵測不比這一檔。
           stale.forget(instrument);
         }
@@ -325,8 +325,9 @@ export function createCore(options: CoreOptions): Core {
     bus.publish(data);
     // 裝置上方顯示來源的狀態（docs/tasks/skeleton.md 5a 第 2 點）：變了才推。連上時的那一份在 hello 裡。
     if (previous !== data.state) bus.broadcast('source', { state: data.state });
-    if (previous === 'connected' && data.state !== 'connected') {
-      log?.warn('core.source-down', { source: data.source, state: data.state });
+    // 啟動時第一次說的就是沒連上：那之前先訂到的也停收。
+    if ((previous === 'connected' || previous === undefined) && data.state !== 'connected') {
+      if (previous) log?.warn('core.source-down', { source: data.source, state: data.state });
       // 說的是主要市場以外的那一個（期貨換約時從更早就收不到了）：那個時間只算它的，其他市場從現在起。
       const only = others.get(data.venue);
       const now = clock.now();
@@ -336,7 +337,7 @@ export function createCore(options: CoreOptions): Core {
       log?.info('core.source-reconnected', { source: data.source });
       const subscribed = new Set(subscriptions.units().map((u) => u.instrument));
       bus.renewWhere((stream) => subscribed.has(stream.split('|')[1] ?? ''));
-      for (const instrument of activeTrades()) dayOf(instrument).bars.liveStarted(instrument, data.ts);
+      for (const instrument of activeTrades()) dayOf(instrument).liveStarted(instrument, data.ts);
     }
   }
   /** 核心自己改來源狀態（判定行情停了、恢復）：照轉接器送來的同樣處理。 */
@@ -672,7 +673,7 @@ export function createCore(options: CoreOptions): Core {
     log?.warn('core.clock-gap', { seconds: Math.round((wall - last.system) / 1_000_000) });
     for (const instrument of activeTrades()) {
       dayOf(instrument).bars.liveStopped(instrument, last.now);
-      dayOf(instrument).bars.liveStarted(instrument, now);
+      dayOf(instrument).liveStarted(instrument, now);
     }
   };
   const tickClock = (now: Micros) => { const wall = systemNow(); noteSleep(now, wall); lastTick = { system: wall, now }; };

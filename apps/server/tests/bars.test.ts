@@ -318,6 +318,51 @@ test('3-4 收盤後重開（延後收盤的時間裡、過了之後都一樣）�
   }
 });
 
+test('3-4 收盤後重開、來源晚幾秒才連上（先走過收盤、再開始收）：水位已經是 13:29 的不用補；水位在中間的只補後面那一段，一次就好', () => {
+  for (const [last, expected] of [['13:29:00', []], ['11:00:00', [{ from: t('11:01:00'), to: t('13:29:00') }]]] as const) {
+    const { s, gaps } = synthWithGaps();
+    s.resumeAfter(ID, t(last));
+    s.tick(t('17:30:00'));
+    s.liveStarted(ID, t('17:30:10'));
+    s.liveStopped(ID, t('17:50:00'));
+    s.liveStarted(ID, t('17:55:00'));
+    assert.deepEqual(gaps, expected, last);
+  }
+});
+
+test('3-4 收盤後重開、資料庫裡只有缺口沒有水位（一根都還沒寫就重開）：不當成收過了，開始收時從開盤補', () => {
+  const { s, gaps } = synthWithGaps();
+  s.addPending({ instrument: ID, tradingDay: DAY, from: t('09:00:00'), to: t('10:05:00') });
+  s.tick(t('17:30:00'));
+  s.liveStarted(ID, t('17:30:10'));
+  assert.deepEqual(gaps, [{ from: t('09:00:00'), to: t('13:29:00') }]);
+});
+
+test('3-4 來源沒連上時訂到的（開始之後馬上停）：說連上時從真的缺的那一分鐘算；一直沒連上的，收盤時整天記成缺口', () => {
+  // 盤中重開（水位 09:30）→ 10:00:10 訂到、還沒連上 → 10:02:05 說連上 → 10:03 第一筆。
+  const a = synthWithGaps();
+  a.s.resumeAfter(ID, t('09:30:00'));
+  a.s.liveStarted(ID, t('10:00:10'));
+  a.s.liveStopped(ID, t('10:00:10'));
+  a.s.liveStarted(ID, t('10:02:05'));
+  a.s.trade(trade('10:03:00', 10000, 1000));
+  assert.deepEqual(a.gaps, [{ from: t('09:31:00'), to: t('10:03:00') }]);
+  // 開盤前就斷著，收盤後才連上：收盤時記一次，連上時不再記。
+  const b = synthWithGaps();
+  b.s.liveStarted(ID, t('08:00:00'));
+  b.s.liveStopped(ID, t('08:00:00'));
+  b.s.tick(t('14:00:02'));
+  b.s.liveStarted(ID, t('14:05:00'));
+  assert.deepEqual(b.gaps, [{ from: t('09:00:00'), to: t('13:29:00') }]);
+  // 收盤後第一次收、那時還沒連上：整天只記一次。
+  const c = synthWithGaps();
+  c.s.liveStarted(ID, t('17:30:00'));
+  c.s.liveStopped(ID, t('17:30:00'));
+  c.s.liveStarted(ID, t('17:30:10'));
+  c.s.tick(t('17:30:11'));
+  assert.deepEqual(c.gaps, [{ from: t('09:00:00'), to: t('13:29:00') }]);
+});
+
 test('3-4 停掉時保留最早缺資料的那一分鐘：還在等第一筆就停、停了兩次、重開後第一筆之前就停', () => {
   // 09:04:30 開始收（09:00 起缺）→ 09:10 停 → 09:12 再開始 → 09:15:10 第一筆：缺口從 09:00 起。
   const a = synthWithGaps();
