@@ -25,7 +25,7 @@
 
 ## 開始工作前
 
-- **誰能寫**：現在只有 Claude；Gemini 的寫入暫停，和 Codex 一樣只讀、只審查。分工、換手與什麼時候恢復，見 [AI 協作流程〈現在到哪一步〉](docs/plans/ai-collab.md#現在到哪一步)（[D-017](docs/decisions/D-017.md)）。
+- **誰能寫**：現在只有 Claude；Gemini 的寫入暫停，和 Codex 一樣只讀。審查也暫時由沒參與的 Claude 新代理做，不叫另外兩家（圓桌例外，照常回答、留言）。分工、換手與什麼時候恢復，見 [AI 協作流程〈現在到哪一步〉](docs/plans/ai-collab.md#現在到哪一步)（[D-017](docs/decisions/D-017.md)）。
 - 先讀 `docs/roadmap.md` 的〈現在在哪裡〉；開工改檔、取決定編號前跑 `node tools/in-flight.mjs`，和別的 PR 重疊的那段等那邊合併或談定再做，其餘照做（[docs/workflow.md〈開工前先看〉](docs/workflow.md#開工前先看)）。
 - 新的 clone 先跑一次 `git config core.hooksPath .githooks`，提交前的檢查才會跑（Claude 的雲端開場會自動設）。
 - 接手 PR：跑 `node tools/relay.mjs <PR 編號>`，照卡片的下一個工作包做，不重讀整份規格；每包驗收過了才提交，訊息最後寫 `Step:`、`Next:`（[寫法](docs/plans/ai-collab.md#4-工作包與接力卡)）。接手別人開的 PR 不合併，留給使用者。
@@ -51,7 +51,7 @@
 ## 實作與 Git
 
 - 所有改動都開分支、走 PR，不直接推 `main`。
-- 合併：一般文件檢查全綠就自動合併；一般程式由 GitHub 上的 Codex 審過（最多兩輪）、沒有 P0／P1 才自動合併；規則檔、核心規格、高風險範圍、檢查工具、hook、workflow、skill 一定先問使用者，拿不準的算高風險（細節與例外見 [AI 協作流程〈審查與合併〉](docs/plans/ai-collab.md#6-審查與合併)）。
+- 合併：一般文件檢查全綠就自動合併；一般程式由 GitHub 上的 Codex 審過（最多兩輪）、沒有 P0／P1 才自動合併（暫時由 Claude 自己審的這段期間，先問使用者）；規則檔、核心規格、高風險範圍、檢查工具、hook、workflow、skill 一定先問使用者，拿不準的算高風險（細節與例外見 [AI 協作流程〈審查與合併〉](docs/plans/ai-collab.md#6-審查與合併)）。
 - 測試或功能要延後時，照 [docs/agents/quality.md〈測試分兩類〉](docs/agents/quality.md#測試分兩類) 記進 backlog 的技術債表，不能只是沒做。
 
 ## Review guidelines
