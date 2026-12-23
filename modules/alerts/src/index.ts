@@ -217,7 +217,8 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     const state = context.alerts.state();
     loading.hidden = state === 'ready';
     loading.textContent = state === 'failed' ? '讀不到提醒（連上伺服器之後會再讀）。' : '載入中⋯';
-    const day = context.alerts.tradingDay();
+    // 「今天」照那一檔的市場；沒有商品的紀錄照主要市場
+    const dayOf = (id: InstrumentId | undefined) => context.alerts.tradingDay(id);
     const alerts = context.alerts.list();
     const snapshot = context.alerts.snapshotMode();
     // 沒有商品的紀錄（沒補查到）用哪一檔的市場算時間：清單裡的第一檔
@@ -228,6 +229,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     reconcile(eventList, events.map((e) => {
       seenEvents.add(e.id);
       const name = e.instrument ? nameOf(e.instrument) : undefined;
+      const day = dayOf(e.instrument);
       const sig = JSON.stringify([e, venue, day, name]);
       let row = eventRows.get(e.id);
       if (row?.sig !== sig) { row = { li: buildEvent(e, venue, day), sig }; eventRows.set(e.id, row); }
@@ -245,7 +247,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     reconcile(list, shownAlerts.map((a) => {
       seenAlerts.add(a.id);
       const snap = snapshot.has(a.instrument);
-      const status = alertStatus(a, day, snap);
+      const status = alertStatus(a, dayOf(a.instrument), snap);
       const sig = JSON.stringify([a, status, snap, nameOf(a.instrument)]);
       let row = alertRows.get(a.id);
       // 正在往左滑、或滑開著的那一列先不重建（換掉會讓手勢斷掉）；收回之後下一次再畫

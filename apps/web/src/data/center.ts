@@ -7,11 +7,12 @@
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
 import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
-  Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, Micros,
-  Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
+  Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, MarketDayInfo, Micros,
+  Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleListener, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   GroupLive, WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
+import { ownDayMarket, TradingDays } from './days.ts';
 import { UserSettingsStore } from './user-settings.ts';
 import { Pins, planViewing } from './viewing.ts';
 import * as api from './api.ts';
@@ -61,7 +62,8 @@ interface DailyMemory { bars: Bar[]; actions: CorporateAction[]; tradingDay: Tra
 interface MinuteMemory { bars: Bar[]; days: number; tradingDay: TradingDay; from: Micros }
 /** fetched：只有從伺服器拿到的（到拿的那一刻為止是完整的）；memory：再併進推來的（畫圖用）。 */
 interface MinuteLoaded { fetched: MinuteMemory; memory: MinuteMemory }
-interface MinuteLoading { days: number; tradingDay: TradingDay; token: string; promise: Promise<MinuteLoaded> }
+/** epoch：開始拿的時候那個市場換過幾次日（#ownEpoch）。 */
+interface MinuteLoading { days: number; tradingDay: TradingDay; token: string; epoch: number; promise: Promise<MinuteLoaded> }
 /** 💡 斷線後重新連上，今天的整段重拿，從前一個交易日最後一根往前這麼多開始（收完之後晚到的成交改的是前面幾根；第一批第 1 段）。 */
 export const MINUTE_TAIL_MARGIN = 5 * MICROS_PER_MINUTE;
 /** 💡 重新連上之後要分 K 時，最多等連上之前就在拿的那一份這麼久（毫秒）。 */
@@ -94,7 +96,16 @@ export class DataCenter implements DeviceData {
   readonly #options: CenterOptions;
   readonly #connection: Connection;
   #state: ConnectionState = { device: 'connecting', source: null, market: null };
-  #tradingDay: TradingDay | undefined;
+  /** 現在的交易日：主要市場的與各個有夜盤的市場的（days.ts）。 */
+  readonly #days = new TradingDays();
+  /** 伺服器還跑別的市場（hello、tradingDay 帶了 others）。 */
+  #othersRun = false;
+  /** 有夜盤的市場換過幾次日（或伺服器改過 K 棒的歸屬）：那之前就在拿的不留，換回同一天也一樣。 */
+  readonly #ownEpoch = new Map<string, number>();
+  /** hello 說換了日的市場：訂閱重送之後（#onOpen）才叫圖重拿。 */
+  readonly #staleOnOpen = new Set<string>();
+  /** 抓不到、先用了裝置上存著的日 K 的（只記有夜盤的市場的）：連上之後（#onOpen）叫圖重拿。 */
+  readonly #offlineDaily = new Set<InstrumentId>();
   #refreshedAt: Micros | undefined;
   #snapshotVersion = 0;
   #pendingSnapshot = false;
@@ -166,7 +177,7 @@ export class DataCenter implements DeviceData {
    */
   #minuteEpoch = 0;
   readonly #minuteGen = new Map<InstrumentId, number>();
-  readonly #staleListeners = new Set<(scope: StaleScope) => void>();
+  readonly #staleListeners = new Set<StaleListener>();
   readonly #watchers = new Set<{ ids: ReadonlySet<InstrumentId>; fn: (changed: ReadonlySet<InstrumentId>) => void }>();
   readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
   readonly #barListeners = new Map<InstrumentId, Set<(bar: Bar) => void>>();
@@ -201,6 +212,8 @@ export class DataCenter implements DeviceData {
     api.setUnauthorizedHandler(options.onUnauthorized);
     this.alerts = new AlertStore({
       fetch: () => api.alerts(),
+      ownDay: (id) => (ownDayMarket(id) === undefined ? undefined : this.#today(id)),
+      othersRun: () => this.#othersRun,
       send: (opId, command) => this.#connection.send({ type: 'alert.command', opId, command }),
     });
     let storage: Storage | undefined;
@@ -346,7 +359,8 @@ export class DataCenter implements DeviceData {
     }
   }
 
-  get tradingDay(): TradingDay | undefined { return this.#tradingDay; }
+  /** 主要市場的交易日。 */
+  get tradingDay(): TradingDay | undefined { return this.#days.main; }
 
   #settingsLoad = 0;
   #settingsApplied = 0;
@@ -514,22 +528,29 @@ export class DataCenter implements DeviceData {
     if (document.visibilityState === 'hidden') { this.#pendingSnapshot = true; return; }
     this.#pendingSnapshot = false;
     let result: Awaited<ReturnType<typeof api.snapshots>> | typeof REOPENED;
+    // 拿的途中有夜盤的市場換了日、或伺服器改過歸屬：那個市場的這一份是改之前的，不用（通知來的時候已經排了下一份）
+    const epochs = new Map(this.#ownEpoch);
+    const before = (id: InstrumentId) => (epochs.get(ownDayMarket(id) ?? '') ?? 0) !== this.#epochOf(id);
     // 失敗了（連不上、逾時）：留著「要重拿」，下次切回前景再拿；排在後面的一份成功時會清掉（第 4 輪）
     try { result = await this.#unlessReopened(api.snapshots()); } catch (error) { this.#pendingSnapshot = true; throw error; }
     // 拿的途中重新連上了：不等舊的那一個（連上時已經排了一次，不讓它卡在後面）
     if (this.#stopped || result === REOPENED) return;
     const { snapshots, refreshedAt } = result;
     if (refreshedAt !== undefined) this.#refreshedAt = Math.max(this.#refreshedAt ?? refreshedAt, refreshedAt);
-    for (const s of snapshots) this.#applySnapshot(s, false);
+    // 先整份看完再用：第一檔可能就讓那個市場換日（還沒連上、先照行事曆猜的），同一份的其他幾檔不是舊的
+    for (const s of snapshots.filter((x) => !before(x.instrument))) this.#applySnapshot(s, false, false);
     // 伺服器的整份到了：開 App 先畫、伺服器沒有的（例如下市了）不再畫
     for (const [id, q] of this.#quotes) if (q.cached) { this.#quotes.delete(id); this.#dirty.add(id); }
     this.#schedule();
   }
 
   /** streamed：即時推來的（WebSocket）、剛發生的；重新拿的整份（HTTP）與訂閱時補送的那一份不算。 */
-  #applySnapshot(s: Snapshot, streamed: boolean): void {
-    if (this.#tradingDay !== undefined && s.tradingDay < this.#tradingDay) return;
-    this.#advanceDay(s.tradingDay);
+  #applySnapshot(s: Snapshot, streamed: boolean, pushed = true): void {
+    const day = this.#days.known(s.instrument);
+    if (day !== undefined && s.tradingDay < day) return;
+    // 有夜盤的市場只有推來的照順序到；重新拿的可能是取消臨時休市之前的，比伺服器說的晚也不換日
+    if (!pushed && day !== undefined && s.tradingDay > day && ownDayMarket(s.instrument) !== undefined) return;
+    this.#advanceDay(s.tradingDay, s.instrument);
     const q = this.#quote(s.instrument);
     if (applySnapshot(q, s)) { q.streamed = streamed; this.#changed(s.instrument); }
   }
@@ -603,36 +624,97 @@ export class DataCenter implements DeviceData {
     this.#minuteEpoch++;
     // 走勢簡圖拿過的今天 1 分 K 在斷線期間沒有接上：丟掉，畫面收到 onStale 再拿一次
     this.#intraday.clear();
-    this.#stale('minute');
+    const moved = new Set(this.#staleOnOpen);
+    this.#staleOnOpen.clear();
+    // 連上之前先用了存著的日 K 的那幾檔（有夜盤的市場）：日 K 也要重拿
+    const offline = new Set(this.#offlineDaily);
+    this.#offlineDaily.clear();
+    this.#stale('minute', (id) => !moved.has(ownDayMarket(id) ?? '') && !offline.has(id));
+    if (offline.size) this.#stale('all', (id) => !moved.has(ownDayMarket(id) ?? '') && offline.has(id));
+    for (const market of moved) this.#stale('all', (id) => ownDayMarket(id) === market, true);
   }
 
-  #stale(scope: StaleScope): void {
-    for (const fn of this.#staleListeners) fn(scope);
+  #stale(scope: StaleScope, touches: (instrument: InstrumentId) => boolean = () => true, clear = false): void {
+    for (const fn of this.#staleListeners) fn(scope, touches, clear);
   }
 
   /**
-   * 交易日往前換（改 #tradingDay 的唯一入口：商品清單、快照、hello、tradingDay 四個地方都走這裡；第二輪審查 R2-M1）。
+   * 交易日往前換（商品清單、快照、hello、tradingDay 四個地方都走這裡；第二輪審查 R2-M1）。給 instrument 的是推來了那一檔的資料：
+   * 有夜盤的市場自己換日，期貨 15:00 換日時台股的分 K 與圖不動（docs/tasks/taifex-futures.md 第 3 段）。
    * 第一次知道交易日時只記下來。換日時：分 K 的記憶體丟掉（新的一天先到的 1 分 K 留著：伺服器換日要先做幾件事才送 tradingDay，
    * 新的一天的成交可能先到），開著的圖全部重拿。報價的開高低收量帶著自己的交易日，昨天的不會組成今天的 K 棒（state.ts）。
    * 回傳是不是換了日。
    */
-  #advanceDay(day: TradingDay): boolean {
-    const before = this.#tradingDay;
-    if (before !== undefined && day <= before) return false;
-    this.#tradingDay = day;
+  #advanceDay(day: TradingDay, instrument?: InstrumentId): boolean {
+    const own = instrument === undefined ? undefined : ownDayMarket(instrument);
+    if (own !== undefined) {
+      if (!this.#days.advance(instrument!, day)) return false;
+      this.#dropDay(day, own);
+      this.alerts.ownDayChanged();
+      this.#stale('all', (id) => ownDayMarket(id) === own, true);
+      return true;
+    }
+    const before = this.#days.main;
+    if (!this.#days.advanceMain(day)) return false;
     this.alerts.setTradingDay(day);
     if (before === undefined) { this.#dayKnown(); return false; }
-    this.#minuteEpoch++;
-    for (const [id, memory] of this.#minute) this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
-    this.#minute.clear();
-    this.#minuteStale.clear();
-    for (const [id, pushed] of this.#minutePushed) {
+    this.#dropDay(day, undefined);
+    this.#stale('all', (id) => ownDayMarket(id) === undefined);
+    return true;
+  }
+
+  /** 這個市場（undefined 是主要市場與跟著它的）換到 day 了：手上別天的分 K 丟掉。 */
+  #dropDay(day: TradingDay, own: string | undefined): void {
+    const touches = (id: InstrumentId) => ownDayMarket(id) === own;
+    if (own !== undefined) {
+      this.#ownEpoch.set(own, (this.#ownEpoch.get(own) ?? 0) + 1);
+      for (const key of this.#intraday.keys()) if (touches(key.slice(0, key.lastIndexOf('|')))) this.#intraday.delete(key);
+      // 換日之前送出的日 K：不等它，不然換日之後才問的也拿到那一份（收盤前拿的，少了剛收完的那一根）
+      for (const id of this.#dailyLoading.keys()) if (touches(id)) this.#dailyLoading.delete(id);
+      // 換日之前推來的報價不再算剛推來的：商品清單重拿時會再通知一次，走勢圖不把它畫進新的一天
+      for (const [id, q] of this.#quotes) if (touches(id)) q.streamed = false;
+    }
+    for (const [id, memory] of this.#minute) if (touches(id)) {
+      this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
+      this.#minute.delete(id);
+    }
+    for (const id of this.#minuteStale.keys()) if (touches(id)) this.#minuteStale.delete(id);
+    for (const [id, pushed] of this.#minutePushed) if (touches(id)) {
       const today = pushed.filter((b) => b.tradingDay >= day);
       if (today.length) this.#minutePushed.set(id, today);
       else this.#minutePushed.delete(id);
     }
-    this.#stale('all');
-    return true;
+  }
+
+  /**
+   * 伺服器說別的市場（有夜盤的）現在是哪一天：照它的，臨時休市標記、取消都是。和手上的不一樣的，丟掉、叫開著的圖重拿。
+   * opening：這是 hello，訂閱還沒重送，圖等 #onOpen 再拿（先拿的話連上之後又要拿一次）。
+   */
+  #marketDays(others: readonly MarketDayInfo[] | undefined, opening: boolean): void {
+    this.#othersRun = !!others?.length;
+    for (const info of others ?? []) {
+      const how = this.#days.tell(info);
+      if (!how) continue;
+      const touches = (id: InstrumentId) => ownDayMarket(id) === info.market;
+      this.#dropDay(info.tradingDay, info.market);
+      if (how === 'redo') {
+        for (const id of this.#daily.keys()) if (touches(id)) this.#daily.delete(id);
+        // 推來的那幾根記的是改之前的日子，重拿的才對；報價等重拿的快照（比手上的舊也要用）
+        for (const id of this.#minutePushed.keys()) if (touches(id)) this.#minutePushed.delete(id);
+        for (const id of this.#quotes.keys()) if (touches(id)) { this.#quotes.set(id, emptyQuote(id)); this.#changed(id); }
+      }
+      this.alerts.ownDayChanged();
+      if (opening) this.#staleOnOpen.add(info.market);
+      else this.#stale('all', touches, true);
+    }
+  }
+
+  /** 這一檔現在的交易日；主要市場的還沒收到過是 undefined，有夜盤的市場照行事曆算。 */
+  #today(id: InstrumentId): TradingDay | undefined { return this.#days.today(id, this.now()); }
+
+  /** 同上，還沒收到過時用裝置的日期。 */
+  #todayOrGuess(id: InstrumentId): TradingDay {
+    return this.#today(id) ?? localParts(this.now(), parseInstrumentId(id).venue).day;
   }
 
   /** 這次連上之後還沒交回手機收到推播的時間。 */
@@ -650,6 +732,7 @@ export class DataCenter implements DeviceData {
     switch (m.type) {
       case 'hello':
         this.clock.hello(m.now);
+        this.#marketDays(m.others, true);
         {
           // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）。
           // 開 App 時連不上、商品清單沒拿到的，連上時補拿（第三輪審查 R3-M1）。
@@ -690,8 +773,10 @@ export class DataCenter implements DeviceData {
       case 'tradingDay':
         // 伺服器換日做完了：重拿商品清單與快照。不看是不是這一則才換的日：伺服器換日做到一半時（交易日先換、清單與快照後換）
         // 連上的裝置，已經從商品清單、hello 或快照知道新的一天，手上的清單與快照還是前一天的（第三輪審查 R3-S1）。
+        this.#marketDays(m.others, false);
         this.#advanceDay(m.tradingDay);
-        if (m.tradingDay === this.#tradingDay) {
+        // 主要市場自己還在換日時，伺服器說的是前一天、手上可能已經知道新的一天：別的市場換了日，照樣重拿。
+        if (m.tradingDay === this.#days.main || m.others?.length) {
           void this.#loadInstruments().catch(() => undefined);
           void this.#reloadSnapshots().catch(() => undefined);
         }
@@ -757,7 +842,7 @@ export class DataCenter implements DeviceData {
         if (!addTrade(tape, generation, t)) return;
         this.#positions.set(stream, { stream, generation, seq: t.seq ?? 0 });
         const q = this.#quote(t.instrument);
-        if (applyTrade(q, t)) q.streamed = true;
+        if (applyTrade(q, t, this.#days.dayOfTrade(t.instrument, t.ts))) q.streamed = true;
         this.#changed(t.instrument);
         this.#formingChanged(t.instrument);
         return;
@@ -777,6 +862,9 @@ export class DataCenter implements DeviceData {
       case 'bar': {
         const bar = data as Bar;
         if (bar.interval !== '1m') return;
+        // 有夜盤的市場換日就開盤：新的一天的第一根比伺服器說換日早到
+        const own = ownDayMarket(bar.instrument) !== undefined;
+        if (own) this.#advanceDay(bar.tradingDay, bar.instrument);
         const memory = this.#minute.get(bar.instrument);
         if (memory) upsertBar(memory.bars, bar);
         else if (this.#wanted(bar.instrument)) {
@@ -785,6 +873,8 @@ export class DataCenter implements DeviceData {
           if (pushed) upsertBar(pushed, bar);
           else this.#minutePushed.set(bar.instrument, [bar]);
         }
+        // 晚到的前一天的只進記憶體：開著的走勢與分價是今天的
+        if (own && bar.tradingDay !== this.#today(bar.instrument)) return;
         for (const fn of this.#barListeners.get(bar.instrument) ?? []) fn(bar);
         return;
       }
@@ -799,8 +889,9 @@ export class DataCenter implements DeviceData {
 
   #formingChanged(id: InstrumentId): void {
     const listeners = this.#barListeners.get(id);
-    if (!listeners?.size || this.#tradingDay === undefined) return;
-    const forming = this.#forming(id, this.#tradingDay);
+    const today = listeners?.size ? this.#today(id) : undefined;
+    if (!listeners?.size || today === undefined) return;
+    const forming = this.#forming(id, today);
     if (forming) for (const fn of listeners) fn(forming);
   }
 
@@ -866,7 +957,9 @@ export class DataCenter implements DeviceData {
     this.#minuteGen.set(id, (this.#minuteGen.get(id) ?? 0) + 1);
   }
 
-  #minuteToken(id: InstrumentId): string { return `${this.#minuteEpoch}:${this.#minuteGen.get(id) ?? 0}`; }
+  #minuteToken(id: InstrumentId): string { return `${this.#minuteEpoch}:${this.#minuteGen.get(id) ?? 0}:${this.#epochOf(id)}`; }
+  /** 有夜盤的市場換過幾次日；主要市場的一直是 0（換日看交易日就知道）。 */
+  #epochOf(id: InstrumentId): number { return this.#ownEpoch.get(ownDayMarket(id) ?? '') ?? 0; }
 
   preload(id: InstrumentId): void {
     if (!this.#info.has(id)) return;
@@ -1314,7 +1407,7 @@ export class DataCenter implements DeviceData {
     return () => set.delete(fn);
   }
 
-  onStale(fn: (scope: StaleScope) => void): () => void {
+  onStale(fn: StaleListener): () => void {
     this.#staleListeners.add(fn);
     return () => this.#staleListeners.delete(fn);
   }
@@ -1379,7 +1472,7 @@ export class DataCenter implements DeviceData {
   // ---- K 線 ----
 
   async series(id: InstrumentId, interval: ChartInterval, adjusted: boolean, warmup = 0): Promise<SeriesResult> {
-    const today = this.#tradingDay ?? localParts(this.now(), parseInstrumentId(id).venue).day;
+    const today = this.#todayOrGuess(id);
     if (isMinute(interval)) {
       const { memory, origin } = await this.#loadMinute(id, minuteDays(interval));
       return { bars: buildSeries({ instrument: id, interval, adjusted: false, daily: [], actions: [], minute: memory.bars, today }), origin };
@@ -1396,8 +1489,8 @@ export class DataCenter implements DeviceData {
    * 同一檔、同一個交易日同時要的共用一個請求；拿到的放著 💡 60 秒（捲回來不再拿），之後的價格由畫面自己用 quote() 接。
    */
   intraday(id: InstrumentId): Promise<Bar[]> {
-    if (this.#tradingDay === undefined && !this.#dayResolved) return this.#dayReady.then(() => this.intraday(id));
-    const today = this.#tradingDay ?? localParts(this.now(), parseInstrumentId(id).venue).day;
+    if (this.#days.known(id) === undefined && !this.#dayResolved) return this.#dayReady.then(() => this.intraday(id));
+    const today = this.#todayOrGuess(id);
     const onlyToday = (bars: readonly Bar[]) => bars.filter((b) => b.tradingDay === today);
     const memory = this.#minute.get(id);
     if (memory && memory.tradingDay === today) return Promise.resolve(onlyToday(memory.bars));
@@ -1405,9 +1498,9 @@ export class DataCenter implements DeviceData {
     const cached = this.#intraday.get(key);
     if (cached && (cached.at === undefined || performance.now() - cached.at < INTRADAY_KEEP_MS)) return cached.promise;
     const entry: { promise: Promise<Bar[]>; at: number | undefined } = { at: undefined, promise: Promise.resolve([]) };
-    entry.promise = api.bars(id, '1m', this.#dayStart(id, today)).then(
+    entry.promise = api.bars(id, '1m', this.#days.minutesFrom(id, today)).then(
       (res) => { entry.at = performance.now(); return onlyToday(res.bars); },
-      (error: unknown) => { this.#intraday.delete(key); throw error; },
+      (error: unknown) => { if (this.#intraday.get(key) === entry) this.#intraday.delete(key); throw error; },
     );
     // 放太多（自選股很長、一直捲）就丟掉最舊的
     if (this.#intraday.size >= INTRADAY_LIMIT) { const oldest = this.#intraday.keys().next().value; if (oldest !== undefined) this.#intraday.delete(oldest); }
@@ -1424,7 +1517,7 @@ export class DataCenter implements DeviceData {
       // 二分找那一桶（1 分 K 是排好的；不每收到一根就整檔掃一次，backlog 技術債 R4-N5、第一批 B1-1-7）。
       return minuteBarAt(bars, interval as MinuteInterval, at, venue);
     }
-    const today = this.#tradingDay;
+    const today = this.#today(id);
     const memory = this.#daily.get(id);
     if (!today || !memory) return undefined;
     const forming = this.#forming(id, today);
@@ -1437,11 +1530,12 @@ export class DataCenter implements DeviceData {
    * 和手上的、這條連線上推來的併在一起。拿的這段時間裡斷過線、換過日、退訂過的照舊不留（見 #minuteEpoch）。
    */
   #loadMinute(id: InstrumentId, days: number): Promise<{ memory: MinuteMemory; origin: DataOrigin }> {
-    const today = this.#tradingDay ?? '';
+    const today = this.#today(id) ?? '';
     const fresh = !this.bypassCache;
     const have = this.#minute.get(id);
     if (fresh && have && have.tradingDay === today && have.days >= days) return Promise.resolve({ memory: have, origin: 'memory' });
     const token = this.#minuteToken(id);
+    const epoch = this.#epochOf(id);
     const loading = this.#minuteLoading.get(id);
     const reusable = fresh && loading && loading.tradingDay === today && loading.token === token ? loading : undefined;
     if (reusable && reusable.days >= days) return reusable.promise.then(({ memory }) => ({ memory, origin: 'network' as const }));
@@ -1454,7 +1548,8 @@ export class DataCenter implements DeviceData {
         else {
           // 斷線、連上之前就在拿的那一份（例如重新整理時圖先拿，連上之後又要一次）：等它拿完，它會放進 #minuteStale，這裡只拿今天的。
           // 💡 最多等 5 秒：那一份卡住（請求沒有逾時）時不讓新的圖一直空白，整份重拿。
-          if (loading && loading.tradingDay === today) {
+          // 改歸屬之前就在拿的（有夜盤的市場）不會放進去，不等它。
+          if (loading && loading.tradingDay === today && loading.epoch === epoch) {
             let timer: ReturnType<typeof setTimeout> | undefined;
             await Promise.race([loading.promise.catch(() => undefined), new Promise((r) => { timer = setTimeout(r, MINUTE_WAIT_MS); })]);
             clearTimeout(timer);
@@ -1463,7 +1558,7 @@ export class DataCenter implements DeviceData {
         }
       }
       // 💡 交易日換成日曆天：多抓一些（連假），再由 buildSeries 留最後 N 個交易日。
-      const from = this.#dayStart(id, addDays(today || localParts(this.now(), parseInstrumentId(id).venue).day, -Math.ceil(days * 1.6 + 10)));
+      const from = this.#days.minutesFrom(id, addDays(today || localParts(this.now(), parseInstrumentId(id).venue).day, -Math.ceil(days * 1.6 + 10)));
       let bars: Bar[];
       if (base && base.from <= from) bars = base.bars.slice();
       else if (base) {
@@ -1479,10 +1574,10 @@ export class DataCenter implements DeviceData {
       for (const b of [...(current?.bars ?? []), ...pushed]) if (b.tradingDay <= today) upsertBar(memory.bars, b);
       if (current && current.tradingDay === today) { memory.from = Math.min(memory.from, current.from); memory.days = Math.max(memory.days, current.days); }
       // 拿的這段時間裡斷過線、換過日、退訂過（編號變了），或現在沒有即時訂閱的不留：中間的推播沒收到，記憶體裡的會不完整。
-      if (token === this.#minuteToken(id) && this.#wanted(id) && this.#state.device === 'open' && this.#tradingDay === today) {
+      if (token === this.#minuteToken(id) && this.#wanted(id) && this.#state.device === 'open' && this.#today(id) === today) {
         this.#minute.set(id, memory);
         this.#minutePushed.delete(id);
-      } else if (!this.#minute.has(id) && this.#wanted(id) && this.#tradingDay === today && fetched.bars.length) {
+      } else if (!this.#minute.has(id) && this.#wanted(id) && this.#today(id) === today && epoch === this.#epochOf(id) && fetched.bars.length) {
         // 拿到的到那一刻為止是完整的，缺的只有之後的推播：先放著，下一次要這一檔時只拿今天的（例如重新整理時圖先拿、連上之後又要一次）。
         // 放的是沒併推播的那一份：推來的可能是斷線之後才接上的，中間有缺。
         // 已經放著的那一份比較新（最後一根比較晚）就不蓋掉。
@@ -1491,7 +1586,7 @@ export class DataCenter implements DeviceData {
       }
       return { fetched, memory };
     };
-    const entry: MinuteLoading = { days: Math.max(days, reusable?.days ?? 0), tradingDay: today, token, promise: run() };
+    const entry: MinuteLoading = { days: Math.max(days, reusable?.days ?? 0), tradingDay: today, token, epoch, promise: run() };
     if (fresh) {
       this.#minuteLoading.set(id, entry);
       void entry.promise.catch(() => undefined).finally(() => { if (this.#minuteLoading.get(id) === entry) this.#minuteLoading.delete(id); });
@@ -1514,49 +1609,56 @@ export class DataCenter implements DeviceData {
     return { bars: [...stale.bars.filter((b) => b.start < tail), ...res.bars], days: stale.days, tradingDay: today, from: stale.from };
   }
 
-  #dayStart(id: InstrumentId, day: TradingDay): Micros {
-    return localToMicros(parseInstrumentId(id).venue, day);
-  }
-
   #loadDaily(id: InstrumentId): Promise<{ memory: DailyMemory; origin: DataOrigin }> {
-    const today = this.#tradingDay ?? '';
+    const today = this.#today(id) ?? '';
     const have = this.#daily.get(id);
     if (!this.bypassCache && !this.skipMemory && have && have.tradingDay === today) return Promise.resolve({ memory: have, origin: 'memory' });
     const loading = this.#dailyLoading.get(id);
     if (loading && !this.bypassCache && !this.skipMemory) return loading;
+    const epoch = this.#epochOf(id);
     const task = (async () => {
       const cache = this.bypassCache ? undefined : this.#options.cache;
       const stored = await cache?.get(id).catch(() => undefined);
       // 指數的歷史是伺服器收盤後才往前補的（同一個交易日的晚上就有）：存起來的那一份不直接用，每次打開 App 第一次讀時整份重抓（兩檔各兩千多根）。
-      const isIndex = this.#info.get(id)?.kind === 'index';
-      if (stored && stored.tradingDay === today && !isIndex) {
+      // 有夜盤的市場也是：臨時休市在伺服器上改過歸屬時，存起來的可能多一天、少一晚，這台那時沒連著就不知道。
+      const own = ownDayMarket(id) !== undefined;
+      const whole = this.#info.get(id)?.kind === 'index' || own;
+      if (stored && stored.tradingDay === today && !whole) {
         const memory = { bars: stored.bars, actions: stored.actions, tradingDay: today };
         this.#daily.set(id, memory);
         return { memory, origin: 'idb' as const };
       }
-      // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年；指數的歷史會往前長，整份重抓）。除權息整份重拿（一檔一年幾筆）。
+      // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年；上面說的那兩種整份重抓）。除權息整份重拿（一檔一年幾筆）。
       const base = stored ?? (this.bypassCache ? undefined : have);
-      const { fromDay, keep } = dailyFetchPlan(base?.bars, today, isIndex);
-      // 指數今天存過那一份：💡 10 秒抓不到（連不上、網路半通）就先用它，不存進記憶體（下一次讀再抓一次）。
-      const fallback = stored && stored.tradingDay === today ? stored : undefined;
+      const { fromDay, keep } = dailyFetchPlan(base?.bars, today, whole);
+      // 整份重抓的今天存過那一份：💡 10 秒抓不到（連不上、網路半通）就先用它，不存進記憶體（下一次讀再抓一次）。
+      // 有夜盤的市場 15:00 就換日，沒連上時打開的常常是前一個交易日存的：也先用，連上再整份重拿（#onOpen）。
+      const opens = this.#opens;
+      const older = own && stored?.tradingDay !== today;
+      const fallback = stored && (stored.tradingDay === today || (older && this.#state.device !== 'open')) ? stored : undefined;
       let fetched;
       try {
         const signal = fallback ? AbortSignal.timeout(10_000) : undefined;
-        fetched = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay), undefined, signal), api.actions(id)]);
+        fetched = await Promise.all([api.bars(id, '1d', localToMicros(parseInstrumentId(id).venue, fromDay), undefined, signal), api.actions(id, signal)]);
       } catch (error) {
         if (!fallback) throw error;
+        // 抓的途中連上了：#onOpen 已經過了，自己叫圖再拿一次（那一次再抓不到就不叫）
+        if (own && opens === this.#opens) this.#offlineDaily.add(id);
+        else if (own) setTimeout(() => { if (!this.#stopped) this.#stale('all', (x) => x === id); }, 0);
         return { memory: { bars: fallback.bars, actions: fallback.actions, tradingDay: today }, origin: 'idb' as const };
       }
       const [res, actions] = fetched;
       const merged = [...keep, ...res.bars];
       const memory = { bars: merged, actions: actions.actions, tradingDay: today };
+      // 拿的時候換了日、或伺服器改過歸屬（有夜盤的市場）：不留，下一次再拿
+      if (epoch !== this.#epochOf(id)) return { memory, origin: 'network' as const };
       this.#daily.set(id, memory);
       if (this.#options.cache) {
         await this.#options.cache.put({ instrument: id, bytes: encodeBars(merged), actions: actions.actions, tradingDay: today, lastUsed: Date.now() }).catch(() => undefined);
         void this.#options.cache.evict(this.#watchlistIds, Date.now()).catch(() => undefined);
       }
       return { memory, origin: 'network' as const };
-    })().finally(() => this.#dailyLoading.delete(id));
+    })().finally(() => { if (this.#dailyLoading.get(id) === task) this.#dailyLoading.delete(id); });
     this.#dailyLoading.set(id, task);
     return task;
   }

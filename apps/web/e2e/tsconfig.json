@@ -5,5 +5,5 @@
     "lib": ["esnext", "dom", "dom.iterable"],
     "types": ["node"]
   },
-  "include": ["."]
+  "include": [".", "../tests/center-days.test.ts"]
 }

@@ -9,7 +9,7 @@
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay, UserSettingChange, UserSettingResult, UserSettings, DeletedDrawingsResponse, DrawingsResponse } from '@istock/model';
-import type { BarQuery, BarRow, DaySpan, GapRecord, InstrumentCache, LastClose, MinuteCoverage, Watermark } from './market-db.ts';
+import type { BarQuery, BarRow, DaySpan, GapRecord, InstrumentCache, LastClose, MinuteCoverage, ReassignResult, Watermark } from './market-db.ts';
 import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import type { DrawingApplied, DrawingEnvelope } from './drawings-db.ts';
 import { lockDir } from './lock.ts';
@@ -96,8 +96,8 @@ export interface Storage {
   importMinuteBars(bars: readonly Bar[], options?: { replaceCore?: boolean }): Promise<{ written: number; replaced: number; kept: number }>;
   /** 刪掉 before 這一天以前的 1 分 K（每一種來源；docs/tasks/minute-kbars.md 3.9 只留最近一年）；回刪掉的根數。 */
   pruneMinuteBars(before: TradingDay): Promise<number>;
-  /** 1 分 K 與缺口改算成別的交易日（臨時休市標在夜盤開始之後），刪掉那幾天自己合的日 K；回刪掉的那幾根。先 flush()：排著的不會改。 */
-  reassignDays(instruments: readonly InstrumentId[], spans: readonly DaySpan[], daily: readonly Micros[]): Promise<{ instrument: InstrumentId; start: Micros }[]>;
+  /** 休市日改了：存著的 1 分 K、缺口與自己合的日 K 照 spans 重新對一次，一檔一次做完（market-db.ts reassignDays）。先 flush()：排著的不會改。 */
+  reassignDays(instruments: readonly InstrumentId[], spans: readonly DaySpan[]): Promise<ReassignResult>;
   /** market.sqlite 裡跟著行情一起的進度（D-005 第 1 點：刪掉 market.sqlite 就跟著不見，重抓）。key 不能是 format。 */
   getMarketMeta(key: string): Promise<string | undefined>;
   setMarketMeta(key: string, value: string | undefined): Promise<void>;
@@ -133,9 +133,10 @@ export interface Storage {
   applyDrawing(envelope: DrawingEnvelope, now: Micros): Promise<DrawingApplied>;
   purgeDrawings(now: Micros): Promise<number>;
   closedDays(): Promise<ClosedDay[]>;
-  markClosed(day: ClosedDay): Promise<void>;
-  /** 取消標記；回傳有沒有那一筆。 */
-  unmarkClosed(venue: string, tradingDay: string): Promise<boolean>;
+  /** 幾個市場一起標、一起取消：都存進去，或都沒有。 */
+  markClosed(days: readonly ClosedDay[]): Promise<void>;
+  /** 取消標記；回傳有沒有任何一筆。 */
+  unmarkClosed(venues: readonly string[], tradingDay: string): Promise<boolean>;
   pushSubscriptions(deviceId?: string): Promise<PushSubscriptionRecord[]>;
   savePushSubscription(subscription: PushSubscriptionRecord): Promise<boolean>;
   deletePushSubscription(endpoint: string): Promise<boolean>;
@@ -432,7 +433,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     importDailyBars: (bars) => request({ type: 'history.bars', bars: [...bars] }),
     importMinuteBars: (bars, minuteOptions) => request({ type: 'history.minute', bars: [...bars], replaceCore: minuteOptions?.replaceCore === true }),
     pruneMinuteBars: (before) => request({ type: 'minute.prune', before }),
-    reassignDays: (instruments, spans, daily) => request({ type: 'days.reassign', instruments: [...instruments], spans: [...spans], daily: [...daily] }),
+    reassignDays: (instruments, spans) => request({ type: 'days.reassign', instruments: [...instruments], spans: [...spans] }),
     getMarketMeta: (key) => request({ type: 'market.meta.get', key }),
     setMarketMeta: (key, value) => request({ type: 'market.meta.set', key, value }),
     minuteCoverage: (instrument, from, to) => request({ type: 'minute.coverage', instrument, from, to }),
@@ -479,8 +480,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     applyDrawing: (envelope, now) => request({ type: 'drawings.apply', envelope, now }),
     purgeDrawings: (now) => request({ type: 'drawings.purge', now }),
     closedDays: () => request({ type: 'closed.list' }),
-    markClosed: (day) => request({ type: 'closed.mark', day }),
-    unmarkClosed: (venue, tradingDay) => request({ type: 'closed.unmark', venue, tradingDay }),
+    markClosed: (days) => request({ type: 'closed.mark', days }),
+    unmarkClosed: (venues, tradingDay) => request({ type: 'closed.unmark', venues, tradingDay }),
     pushSubscriptions: (deviceId) => request({ type: 'push.list', deviceId }),
     savePushSubscription: (subscription) => request({ type: 'push.save', subscription }),
     deletePushSubscription: (endpoint) => request({ type: 'push.delete', endpoint }),

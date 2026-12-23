@@ -115,7 +115,7 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
     frame = 0;
     const id = current;
     if (!id) return;
-    const today = context.alerts.tradingDay();
+    const today = context.alerts.tradingDay(id);
     const q = context.data.quote(id);
     const d = q?.priceDecimals ?? 2;
     const order = { waiting: 0, triggered: 1, off: 2 };

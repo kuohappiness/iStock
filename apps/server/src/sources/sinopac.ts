@@ -50,6 +50,7 @@ import { FUTURES_PROBE_MAX_SECONDS, probeBars, probeContracts, probeInfo, probeS
 import { checkIndexes, createIndexCapture } from './index-check.ts';
 import { fitReply, INDEX_PROBE_MAX_SECONDS, probeIndexes } from './index-probe.ts';
 import type { ResourceRow } from './resources.ts';
+import { isTw } from './tw.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
 /**
@@ -141,7 +142,7 @@ export function createHistoryKeeper(options: { dir: string; enabled: boolean; no
     keep(request: HistoryBarRequest, bars: readonly Bar[]) {
       const now = nowMs();
       const day = taipeiDay(now);
-      if (!options.enabled || request.interval !== '1m' || request.start !== day || request.end !== day || !bars.length) return;
+      if (!options.enabled || request.interval !== '1m' || request.start !== day || request.end !== day || !bars.length || !isTw(request.instrument)) return;
       // 收盤後（台股 14:00）的那一份才是整天的。
       if (now * 1000 < (marketDays('TWSE').sessions(day).at(-1)?.lateEnd ?? Infinity)) return;
       load(day);
@@ -296,7 +297,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       /** 即時合成的那一份存一份（只在記憶體，重開就沒了）：收盤後自動存（--measure 時），compare-bars 也先存。 */
       const saveLive = (day: string) => {
         const all: Record<string, Bar[]> = {};
-        for (const id of host.core.bars.instruments()) all[id] = host.core.bars.liveBars(id);
+        for (const id of host.core.bars.instruments().filter(isTw)) all[id] = host.core.bars.liveBars(id);
         if (!Object.values(all).some((b) => b.length)) return;
         mkdirSync(measureDir, { recursive: true });
         writeFileSync(liveFile(day), JSON.stringify({ outages: [...outages, ...(downSince === undefined ? [] : [[downSince, systemNow()]])], bars: all }));
@@ -605,7 +606,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
 
         'watch-top': (args) => {
           const n = typeof args.n === 'number' && Number.isInteger(args.n) && args.n > 0 && args.n <= 200 ? args.n : 100;
-          const ranked = host.core.instrumentList()
+          const ranked = host.core.instrumentList().filter((i) => isTw(i.instrument))
             .map((i) => ({ id: i.instrument, volume: host.core.snapshots.get(i.instrument)?.volume ?? 0 }))
             .filter((x) => x.volume > 0)
             .sort((a, b) => b.volume - a.volume)
@@ -638,7 +639,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           try { saveLive(day); } catch { /* 存不了照樣比 */ }
           let saved: { outages: [number, number][]; bars: Record<string, Bar[]> };
           try { saved = JSON.parse(readFileSync(liveFile(day), 'utf8')) as typeof saved; } catch { throw new AdminError('沒有即時合成的 1 分 K（伺服器在盤中重開過、也沒存到）'); }
-          const ids = Object.keys(saved.bars).filter((id) => saved.bars[id]!.length > 0);
+          // 存下來的那一份可能是舊版寫的：讀回來也只挑台股。
+          const ids = Object.keys(saved.bars).filter((id) => isTw(id) && saved.bars[id]!.length > 0);
           compareJob.running = true;
           compareJob.done = 0;
           compareJob.total = ids.length;

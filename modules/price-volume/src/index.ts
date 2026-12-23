@@ -113,7 +113,11 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
   // 藏著（別的分頁）時不量高度：再顯示時捲到現價那一列
   const shown = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (list.clientHeight > 0 && scrollToCurrent) schedule(); }) : undefined;
   shown?.observe(list);
-  const offStale = context.data.onStale(() => { if (current) load(current); });
+  const offStale = context.data.onStale((_scope, touches, clear) => {
+    if (!current || !touches(current)) return;
+    if (clear) { minutes = new Map(); day = undefined; schedule(); }
+    load(current);
+  });
   const offTab = context.tab?.onVisibility((shown) => { if (shown && pending) load(pending); }) ?? (() => {});
 
   return {

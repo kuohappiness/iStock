@@ -398,7 +398,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       case 'instruments': {
         // 商品清單（名稱、小數位數）：網頁 App 開的時候拿一次，換日時再拿（5a）。
         const instruments = core.instrumentList().map((i) => ({ instrument: i.instrument, symbol: i.symbol, name: i.name, kind: i.kind, priceDecimals: i.priceDecimals, tickRule: i.tickRule }));
-        await binary(req, res, Buffer.from(JSON.stringify({ tradingDay: core.tradingDay ?? null, instruments })), deviceId, extra, 'application/json; charset=utf-8');
+        await binary(req, res, Buffer.from(JSON.stringify({ tradingDay: core.announcedDay ?? null, instruments })), deviceId, extra, 'application/json; charset=utf-8');
         return;
       }
       case 'actions': {

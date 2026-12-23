@@ -12,7 +12,8 @@
 //   （docs/tasks/skeleton.md 5b）。可以重抓：伺服器換日時從參考價看出來，以前的由歷史資料的來源補（第一版）。
 import type { DatabaseSync } from 'node:sqlite';
 import type { Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
-import { localToMicros } from '@istock/model';
+import { localToMicros, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/model';
+import { dailyFromMinutes } from '../core/daily.ts';
 import { FormatTooNewError, inTransaction, readFormat } from './format.ts';
 
 export const MARKET_FORMAT = 2;
@@ -201,12 +202,19 @@ export function rowToBar(row: Record<string, unknown>): Bar {
   return bar;
 }
 
-export interface Watermark { instrument: InstrumentId; interval: string; lastStart: Micros }
+export interface Watermark {
+  instrument: InstrumentId;
+  interval: string;
+  lastStart: Micros;
+  /** 那一根只收到一部分（收到一半斷線）：重開時從那一根開始補，不是下一根。 */
+  incomplete?: true;
+}
 
 /** 每條資料流已經寫到哪一根（重開時從這裡補到現在）。 */
 export function readWatermarks(db: DatabaseSync): Watermark[] {
-  return (db.prepare('SELECT instrument, interval, last_start FROM watermark').all() as { instrument: string; interval: string; last_start: number }[])
-    .map((r) => ({ instrument: r.instrument, interval: r.interval, lastStart: Number(r.last_start) }));
+  return (db.prepare(`SELECT w.instrument, w.interval, w.last_start, b.incomplete FROM watermark w
+    LEFT JOIN bar b ON b.instrument = w.instrument AND b.interval = w.interval AND b.start = w.last_start`).all() as { instrument: string; interval: string; last_start: number; incomplete: number | null }[])
+    .map((r) => ({ instrument: r.instrument, interval: r.interval, lastStart: Number(r.last_start), ...(r.incomplete ? { incomplete: true as const } : {}) }));
 }
 
 /** 還沒補好的缺口。 */
@@ -427,29 +435,84 @@ export function importCorporateActions(db: DatabaseSync, actions: readonly Corpo
 /** 一段時間裡的 1 分 K 屬於哪個交易日：[from, to)。 */
 export interface DaySpan { tradingDay: TradingDay; from: Micros; to: Micros }
 
+/** reassignDays 改了什麼：written 是重合、寫進去的日 K；days 是哪幾檔的哪幾天變了。 */
+export interface ReassignResult { written: Bar[]; days: { instrument: InstrumentId; tradingDay: TradingDay }[] }
+
 /**
- * 臨時休市標在（或取消在）夜盤開始之後：這幾檔、這幾段時間裡的 1 分 K（正式的與即時合成的）與缺口改算成新的交易日；
- * daily 這幾個時間點上伺服器自己合的日 K 少了（或多了）一晚，刪掉重合。回傳刪掉的那幾根。
+ * 休市日改了（標記、取消、更新帶來新的表）：這幾檔存著的 1 分 K（正式的與即時合成的）、還沒補好的缺口與伺服器自己合的日 K，照 spans
+ * （一段時間裡每個交易日的每一段，照時間排）重新對一次。只有真的記錯天的才改；一檔一個交易，中途被結束就整件沒做，下次照樣看得出來。
+ * - 跨兩個交易日的缺口切開；整段都在休市的那個白天的不動。
+ * - 1 分 K 或缺口變了的那幾天，伺服器自己合的日 K（收盤後才會有）刪掉重合：每一段都有 1 分 K、沒有缺口的才寫回去，不留少一段的。
  */
-export function reassignDays(db: DatabaseSync, instruments: readonly InstrumentId[], spans: readonly DaySpan[], daily: readonly Micros[]): { instrument: InstrumentId; start: Micros }[] {
-  const updates = [
-    `UPDATE bar SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? AND trading_day <> ?`,
-    `UPDATE bar_live SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? AND trading_day <> ?`,
-  ].map((sql) => db.prepare(sql));
-  // 缺口從兩段中間開始、補到後面那一段的（夜盤收了才斷線），算後面那一段的；整段都在休市的那個白天的不動，不算別天的缺口。
-  const gaps = db.prepare(`UPDATE gap SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND from_start >= ? AND from_start < ? AND to_start >= ? AND trading_day <> ?`);
-  const drop = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = '1d' AND start = ? AND source = 'core'`);
-  const dropped: { instrument: InstrumentId; start: Micros }[] = [];
-  inTransaction(db, () => {
-    for (const instrument of instruments) {
-      spans.forEach(({ tradingDay, from, to }, i) => {
-        for (const update of updates) update.run(tradingDay, instrument, from, to, tradingDay);
-        gaps.run(tradingDay, instrument, spans[i - 1]?.to ?? from, to, from, tradingDay);
-      });
-      for (const start of daily) if (Number(drop.run(instrument, start).changes)) dropped.push({ instrument, start });
-    }
-  });
-  return dropped;
+export function reassignDays(db: DatabaseSync, instruments: readonly InstrumentId[], spans: readonly DaySpan[]): ReassignResult {
+  const tables = ['bar', 'bar_live'].map((table) => ({
+    wrong: db.prepare(`SELECT DISTINCT trading_day AS day FROM ${table} WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? AND trading_day <> ?`),
+    fix: db.prepare(`UPDATE ${table} SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? AND trading_day <> ?`),
+  }));
+  const gaps = db.prepare(`SELECT id, trading_day, from_start, to_start, reason, created_at FROM gap WHERE resolved_at IS NULL AND interval = '1m' AND instrument = ?`);
+  const dropGap = db.prepare('DELETE FROM gap WHERE id = ?');
+  const addGap = db.prepare(`INSERT INTO gap (instrument, interval, trading_day, from_start, to_start, reason, created_at) VALUES (?, '1m', ?, ?, ?, ?, ?)`);
+  const dropDaily = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = '1d' AND start = ? AND source = 'core'`);
+  const addDaily = db.prepare(`INSERT INTO bar (instrument, interval, start, trading_day, ts, open, high, low, close, volume, turnover, adjusted, source, incomplete)
+    VALUES (?, '1d', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'core', 0)`);
+  const minutes = db.prepare(`SELECT * FROM bar WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? ORDER BY start`);
+  const result: ReassignResult = { written: [], days: [] };
+  for (const instrument of instruments) {
+    const changed = new Set<TradingDay>();
+    const written: Bar[] = [];
+    inTransaction(db, () => {
+      for (const { tradingDay, from, to } of spans) {
+        for (const { wrong, fix } of tables) {
+          const days = wrong.all(instrument, from, to, tradingDay) as { day: string }[];
+          if (!days.length) continue;
+          for (const { day } of days) changed.add(day);
+          changed.add(tradingDay);
+          fix.run(tradingDay, instrument, from, to, tradingDay);
+        }
+      }
+      for (const g of gaps.all(instrument) as { id: number; trading_day: string; from_start: number; to_start: number; reason: string; created_at: number }[]) {
+        const pieces = gapPieces({ from: Number(g.from_start), to: Number(g.to_start) }, spans);
+        if (!pieces.length || (pieces.length === 1 && pieces[0]!.tradingDay === g.trading_day)) continue;
+        changed.add(g.trading_day);
+        dropGap.run(g.id);
+        for (const piece of pieces) {
+          changed.add(piece.tradingDay);
+          addGap.run(instrument, piece.tradingDay, piece.from, piece.to, g.reason, g.created_at);
+        }
+      }
+      const open = changed.size ? gaps.all(instrument) as { from_start: number; to_start: number }[] : [];
+      for (const day of [...changed].sort()) {
+        // 本來就沒有自己合的（沒收齊、或有比較優先的）：不寫。
+        if (!Number(dropDaily.run(instrument, localToMicros(parseInstrumentId(instrument).venue, day)).changes)) continue;
+        const sessions = spans.filter((s) => s.tradingDay === day);
+        // 整段落在已經取消的那一晚的缺口（留著，標錯了取消時用得到）不算。
+        const missing = open.some((g) => sessions.some((s) => Number(g.from_start) < s.to && Number(g.to_start) >= s.from));
+        if (!sessions.length || missing) continue;
+        const each = sessions.map((s) => (minutes.all(instrument, s.from, s.to) as Record<string, unknown>[]).map(rowToBar));
+        const bar = each.every((list) => list.length) ? dailyFromMinutes(each.flat(), day, sessions.map((s) => ({ start: s.from, end: s.to }))) : undefined;
+        if (!bar) continue;
+        addDaily.run(instrument, bar.start, day, bar.ts, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.turnover ?? null);
+        written.push(bar);
+      }
+    });
+    result.written.push(...written);
+    for (const tradingDay of changed) result.days.push({ instrument, tradingDay });
+  }
+  return result;
+}
+
+/** 一個缺口照交易日切開：沒碰到任何一段的是空的。從兩段中間開始、補到後面那一段的，算後面那一段的。 */
+function gapPieces(gap: { from: Micros; to: Micros }, spans: readonly DaySpan[]): DaySpan[] {
+  const pieces: DaySpan[] = [];
+  for (const s of spans) {
+    if (gap.from >= s.to || gap.to < s.from) continue;
+    const last = pieces.at(-1);
+    const to = Math.min(gap.to, s.to - MICROS_PER_MINUTE);
+    if (last?.tradingDay === s.tradingDay) last.to = to;
+    else pieces.push({ tradingDay: s.tradingDay, from: last ? s.from : gap.from, to });
+  }
+  if (pieces.length) pieces.at(-1)!.to = gap.to;
+  return pieces;
 }
 
 export interface MinuteCoverage {

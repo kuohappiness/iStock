@@ -406,6 +406,7 @@ test('手機：App 開著時觸發，快捷列上方浮出提示（股票、條�
     await p.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A003"]').waitFor();
     await page.goto('/');
     await showAlertsTab();
+    await items().first().waitFor(); // 清單還沒到就數會少算
     const toast = p.locator('.alert-toast');
     const settled = async () => {
       let last = -1;

@@ -236,7 +236,11 @@ export function createBus(options: BusOptions = {}): Bus {
           : undefined;
       if (latestKey !== undefined) {
         const at = this.#latest.get(latestKey);
-        if (at !== undefined && this.#items[at]) { this.#items[at] = undefined; this.#live--; }
+        if (at !== undefined && this.#items[at]) {
+          // 通知換成新的，位置不動：說的是伺服器現在的樣子，早一點知道沒關係；往後挪的話，換日的通知會排到新的一天的成交後面。
+          if (item.type === 'control') { this.#items[at] = item; return; }
+          this.#items[at] = undefined; this.#live--;
+        }
         this.#latest.set(latestKey, this.#items.length);
       }
       if (item.type === 'data' && isEvent(item.data)) {

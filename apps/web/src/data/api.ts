@@ -60,7 +60,8 @@ export const settings = () => json<UserSettings>('/api/settings', { signal: Abor
 /** 畫的線（畫線第 2 段的 GET /api/drawings）：💡 10 秒拿不到就當成連不上。 */
 export const drawings = () => json<DrawingsResponse>('/api/drawings', { signal: AbortSignal.timeout(10_000) });
 export const deletedDrawings = () => json<DeletedDrawingsResponse>('/api/drawings/deleted', { signal: AbortSignal.timeout(10_000) });
-export const actions = (instrument: InstrumentId) => json<ActionsResponse>(`/api/actions?instrument=${encodeURIComponent(instrument)}`);
+/** 💡 30 秒拿不到就當成連不上（一檔一年幾筆，卡住時不讓一起拿的日 K 一直等）。 */
+export const actions = (instrument: InstrumentId, signal: AbortSignal = AbortSignal.timeout(30_000)) => json<ActionsResponse>(`/api/actions?instrument=${encodeURIComponent(instrument)}`, { signal });
 
 /** 💡 全市場快照 30 秒拿不完就當成連不上（卡住時不擋後面排著的重拿；PR #234 第 2 輪 5）。 */
 export async function snapshots(): Promise<{ snapshots: Snapshot[]; refreshedAt: Micros | undefined }> {

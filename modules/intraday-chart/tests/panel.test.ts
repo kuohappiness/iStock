@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros } from '@istock/sdk';
-import type { Bar, InstrumentId, PanelContext, TodayScale, TodayView } from '@istock/sdk';
+import type { Bar, InstrumentId, PanelContext, StaleListener, TodayScale, TodayView } from '@istock/sdk';
 import { panels } from '../src/index.ts';
 
 class FakeElement {
@@ -56,12 +56,14 @@ const bar = (instrument: InstrumentId, close: number) => ({
 
 function setup(scale?: TodayScale) {
   const waiting = new Map<InstrumentId, (bars: Bar[]) => void>();
+  let push = (_: Bar) => {};
+  let stale: StaleListener = () => {};
   const element = new FakeElement();
   const panel = panels.intraday({
     element, layout: 'phone', ...(scale ? { scale } : {}),
     data: {
       quote: () => ({ referencePrice: 10_000, priceDecimals: 2, live: true }), info: () => undefined,
-      watch: () => () => {}, onBar: () => () => {}, onStale: () => () => {},
+      watch: () => () => {}, onBar: (_id: InstrumentId, fn: (b: Bar) => void) => { push = fn; return () => {}; }, onStale: (fn: StaleListener) => { stale = fn; return () => {}; },
       intraday: (id: InstrumentId) => new Promise<Bar[]>((done) => { waiting.set(id, done); }),
     },
   } as unknown as PanelContext<HTMLElement>);
@@ -71,6 +73,9 @@ function setup(scale?: TodayScale) {
     panel,
     shown: () => !empty.hidden,
     blank: () => svg.classes.has('blank'),
+    push(b: Bar) { push(b); run(frames); },
+    /** 這一檔的市場換日了。 */
+    stale(id: InstrumentId, clear: boolean) { stale('all', (x) => x === id, clear); run(frames); },
     /** 那一檔的 1 分 K 到了，畫出來。 */
     async arrive(id: InstrumentId, bars: Bar[]) { run(idle); waiting.get(id)!(bars); await Promise.resolve(); await Promise.resolve(); run(frames); },
   };
@@ -129,4 +134,22 @@ test('接在 K 線旁邊時：今天的高低告訴 K 線（實際價格）；�
   assert.equal(s.blank(), false);
   s.panel.dispose();
   assert.equal(fits.at(-1), undefined);
+});
+
+test('換日就開盤的市場換日：先清掉前一天的，新的一天還沒有成交也不留；台股換日前一天的留到第一根', async () => {
+  for (const clear of [true, false]) {
+    const fits: ({ high: number } | undefined)[] = [];
+    const s = setup({ instrument: () => A, onInstrument: () => () => {}, view: () => view(A), onChange: () => () => {}, fit: (r) => { fits.push(r); } });
+    s.panel.setInstrument(A);
+    await s.arrive(A, [bar(A, 10_100)]);
+    assert.equal(fits.at(-1)!.high, 102);
+    s.stale(B, clear);
+    assert.equal(fits.at(-1)!.high, 102, '別的市場的不動');
+    s.stale(A, clear);
+    await s.arrive(A, []);
+    assert.equal(fits.at(-1)?.high, clear ? undefined : 102);
+    s.push({ ...bar(A, 9_000), tradingDay: '2026-12-02' });
+    assert.equal(fits.at(-1)!.high, 91);
+    s.panel.dispose();
+  }
 });

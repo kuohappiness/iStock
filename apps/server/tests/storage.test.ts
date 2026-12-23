@@ -9,6 +9,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
+import { localToMicros } from '@istock/model';
 import type { Bar } from '@istock/model';
 import type { BarRow } from '../src/storage/market-db.ts';
 import { createBus } from '../src/core/bus.ts';
@@ -40,6 +41,16 @@ const until = async (cond: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
   while (!cond()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 2)); }
 };
+
+test('水位帶「那一根只收到一部分」：只看同一個週期的那一根（夜盤 00:00 的 1 分 K 和日 K 的開始時間一樣）', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t), flushEveryMs: 5 });
+  t.after(() => storage.close());
+  const midnight = minuteBar(0, { start: localToMicros('SIM', DAY), incomplete: true });
+  storage.enqueueBars([{ table: 'bar', bar: midnight }, { table: 'bar', bar: { ...midnight, interval: '1d', incomplete: undefined } as never }]);
+  await storage.flush();
+  const marks = (await storage.watermarks()).filter((w) => w.instrument === ID).map((w) => [w.interval, w.incomplete ?? false]).sort();
+  assert.deepEqual(marks, [['1d', false], ['1m', true]]);
+});
 
 test('3-9 寫進去的收完的 K 棒，重開後讀出來一樣；兩個檔都是 WAL；收到結束的訊號時佇列裡的都寫完', async (t) => {
   const dir = tempDir(t);

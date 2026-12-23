@@ -43,7 +43,7 @@ import type { DrawingService } from './drawings.ts';
 import type { UserSettingsService } from './user-settings.ts';
 import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
-import type { WatchlistAlways } from '@istock/model';
+import type { MarketDayInfo, WatchlistAlways } from '@istock/model';
 import { createAlertService, SLEEP_GAP_MICROS } from './alerts.ts';
 import type { AlertService } from './alerts.ts';
 import { createStaleWatch } from './stale.ts';
@@ -132,11 +132,20 @@ export interface Core {
   readonly scheduler: Scheduler;
   /** 主要市場的交易日。 */
   readonly tradingDay: TradingDay | undefined;
+  /** 告訴裝置的主要市場交易日（hello、商品清單、換日通知都用這個）：和別的市場一起換到一半時是前一天的，換好才變。 */
+  readonly announcedDay: TradingDay | undefined;
+  /** 主要市場以外的市場現在的交易日（hello 與 tradingDay 帶給裝置）；只跑主要市場時是空的。 */
+  marketDays(): MarketDayInfo[];
   start(): Promise<void>;
   /** 行情時鐘走到現在：換日、收完 K 棒、刷新快照、退訂保留過期的、回補、市場狀態。 */
   tick(): Promise<void>;
   /** 等每個市場還在做的換日、臨時休市的改算、日 K 做完（start() 不等別的市場的）。 */
   rolled(): Promise<void>;
+  /**
+   * 使用者要標記或取消休市日之前（server.ts）：先把要重對資料庫的起點存好，存不進去就丟錯、這一次不要改。回傳的在行事曆改好
+   * （或沒改成）之後叫一次。
+   */
+  expectDayChange(venues: readonly Venue[], day: TradingDay): Promise<() => void>;
   /** 這台裝置這個用途要的那幾檔。 */
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
@@ -438,6 +447,8 @@ export function createCore(options: CoreOptions): Core {
     await scheduler.start();
   };
 
+  /** 主要市場最後一次換好的那一天。 */
+  let readyDay: TradingDay | undefined;
   /** 全市場快照的版本：每個市場刷新都往上加。 */
   let version = 0;
   const createDay = (dayVenue: Venue, cacheId?: string): MarketDay => {
@@ -475,6 +486,7 @@ export function createCore(options: CoreOptions): Core {
         alerts.reassignDay(from, to, (id) => dayOf(id) === day);
       },
       dayReady(first) {
+        if (isPrimary) readyDay = primary.tradingDay;
         // 畫的線的每日整理（啟動與每次換日）：清掉刪除超過 30 天的（docs/tasks/drawing.md 第 2 段第 5 點）。不等它：失敗下次換日再清。
         if (isPrimary) void drawings.purge().catch((error: unknown) => log?.error('drawings.purge-failed', error));
         // 告訴連著的裝置換日了：重新拿全市場快照（換日之後每一檔先是只有參考價的那一份）。
@@ -491,8 +503,21 @@ export function createCore(options: CoreOptions): Core {
     });
     return day;
   };
-  /** 裝置只認一個交易日：哪個市場換日都送主要市場的，收到就重新拿清單與快照。 */
-  const announce = () => bus.broadcast('tradingDay', { tradingDay: primary.tradingDay });
+  /** 主要市場以外的市場現在的交易日（只跑主要市場時是空的）。 */
+  const marketDays = (): MarketDayInfo[] => allDays.slice(1).flatMap((day) => {
+    const info = day.info();
+    return info ? [{ market: marketOf(day.venue).rules.id, ...info }] : [];
+  });
+  /** 哪個市場換日都送：裝置收到就重新拿清單與快照，其他市場的交易日也照這一則的。 */
+  const announce = () => {
+    const others = marketDays();
+    bus.broadcast('tradingDay', { tradingDay: announcedDay(), ...(others.length ? { others } : {}) });
+  };
+  /**
+   * 告訴裝置的主要市場交易日。它自己還在換日、別的市場先叫裝置重拿時（電腦睡醒，兩個市場一起換）：新的一天等它換好才說，
+   * 不然裝置會先拿到還是前一天的清單與快照。只跑主要市場時就是現在的交易日。
+   */
+  const announcedDay = () => (allDays.length > 1 && primary.rolling && readyDay !== undefined ? readyDay : primary.tradingDay);
 
   primary = createDay(venue);
   allDays = [primary];
@@ -563,6 +588,15 @@ export function createCore(options: CoreOptions): Core {
   const userSettings = createUserSettingsService({ storage, log });
   const drawings = createDrawingService({ storage, systemNow, log });
 
+  /** 到價提醒看中斷用的（4c）：每個市場照自己的時段。since 與回傳的都是系統時鐘的，換成行情時鐘找。 */
+  const sessionsOf = (day: MarketDay) => ({
+    phase: () => day.alertPhase(clock.now()),
+    openAt: (since: Micros) => {
+      const ahead = clock.now() - systemNow();
+      const open = day.openAfter(since + ahead);
+      return open === undefined ? undefined : open - ahead;
+    },
+  });
   const alerts: AlertService = createAlertService({
     storage,
     systemNow,
@@ -575,14 +609,13 @@ export function createCore(options: CoreOptions): Core {
       mode: (id) => subscriptions.mode(id),
       // 盤中而且來源連著（「改用快照」只在這時計時、推；來源斷線歸 4c）。
       watching: (id) => sourceState === 'connected' && dayOf(id).phaseAt(clock.now()) === 'open',
-      phase: () => primary.phaseAt(clock.now()),
       connected: () => sourceState === 'connected',
-      openAt: () => primary.openAt(clock.now()),
+      ...sessionsOf(primary),
+      others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, ready: () => day.ready, ...sessionsOf(day) })),
     },
     quota: () => subscriptions.baseLimit,
     // 補查（4c 第 2 點）：只查那幾檔的快照，併進快照之後回傳有回來的那幾檔。
     backfill: (ids) => snapshots.query(ids),
-    backfillGroups: (ids) => byMarket(ids).map((x) => x.ids),
     timers,
     venue,
     ...(options.sleepGapMicros === undefined ? {} : { sleepGapMicros: options.sleepGapMicros }),
@@ -657,6 +690,7 @@ export function createCore(options: CoreOptions): Core {
     get adapter() { return adapter; },
     get scheduler() { return scheduler!; },
     get tradingDay() { return primary.tradingDay; },
+    get announcedDay() { return announcedDay(); },
 
     async start() {
       const now = clock.now();
@@ -688,6 +722,18 @@ export function createCore(options: CoreOptions): Core {
     },
 
     tick,
+    /** 休市日要改之前：每個市場先把要重對的起點存好（market-day.ts 的 expectChange）；有一個存不進去就丟錯、不要改。 */
+    async expectDayChange(venues, day) {
+      const release: (() => void)[] = [];
+      const done = () => { for (const fn of release.splice(0)) fn(); };
+      try {
+        for (const target of allDays) if (venues.includes(target.venue)) release.push(await target.expectChange(day));
+      } catch (error) {
+        done();
+        throw error;
+      }
+      return done;
+    },
     async rolled() { await Promise.allSettled(allDays.flatMap((day) => [day.rolling, day.pending.reassigned(), day.pending.daily()])); },
 
     setDemand(device, purpose, list) {
@@ -709,6 +755,7 @@ export function createCore(options: CoreOptions): Core {
     mode: (instrument) => subscriptions.mode(instrument),
     watchlistLive,
     instrument,
+    marketDays,
     instrumentList: () => allDays.flatMap((day) => [...day.instruments.values()]),
 
     status: () => ({

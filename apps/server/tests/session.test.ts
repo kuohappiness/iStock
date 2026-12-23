@@ -62,6 +62,11 @@ test('4a 先後順序：hello 是第一則；每條資料流的 subscribed 在�
   const { cookie } = await s.pair();
   const ws = await connected(s, cookie);
   assert.equal(ws.messages[0]!.type, 'hello');
+  assert.ok(!('others' in ws.messages[0]!), '只跑一個市場：和以前一樣，不多寫一欄');
+  const other = { market: 'taifex', tradingDay: '2026-12-02', from: 1, to: 2, revision: 3 };
+  s.core.marketDays = () => [other];
+  assert.deepEqual((await connected(s, cookie)).messages[0]!.others, [other]);
+  s.core.marketDays = () => [];
   const id = s.sim.market.instruments[4]!.id;
   await subscribe(s, ws, id);
   await s.advance(60_000);

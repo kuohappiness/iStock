@@ -1362,8 +1362,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   // 連上之後（分 K）、換日之後（全部），手上的 K 線可能少了一段：重新拿（資料中心已經丟掉不完整的那份；審查 R1-M2）。
   // 拿不到的那一次（R1-S2）也在連上之後重試：圖是空的，任何週期都重拿。
-  const offStale = context.data.onStale((scope) => {
-    if (!current) return;
+  const offStale = context.data.onStale((scope, touches) => {
+    if (!current || !touches(current)) return;
     if (scope === 'all' || isMinuteMode(chosen) || shown === '') void load(undefined, true);
   });
 
@@ -1481,6 +1481,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       offBar = context.data.onBar(id, onBar);
       unwatchQuote();
       unwatchQuote = context.data.watch([id], () => {
+        // 商品清單晚到、小數位數和畫的時候不一樣（台指期沒有小數）：整張照新的位數重畫
+        const known = context.data.quote(id)?.priceDecimals;
+        if (current === id && shown.startsWith(`${id}|`) && known !== undefined && known !== decimals) {
+          decimals = known;
+          applyPriceFormat();
+          cancelRedraw();
+          if (bars.length) redraw();
+        }
         tags.update();
         // 商品清單晚到、這一檔原來是指數：成交量那一格改畫成交金額、標籤跟著換
         if (current === id && shown.startsWith(`${id}|`) && isIndex(id) !== volumeAmount) { drawVolume(id); renderLegend(); }

@@ -17,6 +17,7 @@
 //   （那幾分鐘本來就在交接分鐘或缺口裡，等歷史 K）。停掉之後才到、但屬於已經在收的那一分鐘的（晚到的）照樣算進去。
 import { localParts, marketDays, MICROS_PER_MINUTE, MICROS_PER_SECOND, minuteBarOf, parseInstrumentId } from '@istock/model';
 import type { Bar, InstrumentId, MarketDays, Micros, SessionTime, Trade, TradingDay, Venue } from '@istock/model';
+import { inSessions } from './daily.ts';
 
 export type BarChange = 'forming' | 'final' | 'late' | 'history';
 
@@ -109,7 +110,7 @@ interface State {
   cumTurnoverMinute?: Micros | undefined;
   /** 即時資料停掉的時間（斷線、退訂）；下一次開始時從這裡算缺口。 */
   stoppedAt?: Micros | undefined;
-  /** 伺服器重開前已經寫進資料庫的最後一根的下一分鐘（水位）。 */
+  /** 伺服器重開前已經寫進資料庫的最後一根的下一分鐘（水位）；那一根只收到一部分時是它自己。 */
   resumeFrom?: Micros | undefined;
   /** 收盤後已經把缺的那一段記成缺口了。 */
   closed?: boolean;
@@ -139,8 +140,8 @@ export interface BarSynthesizer {
   liveStarted(instrument: InstrumentId, at: Micros): void;
   /** 這一檔的即時成交停了（斷線、退訂）：形成中的那一根標成不完整。 */
   liveStopped(instrument: InstrumentId, at: Micros): void;
-  /** 伺服器重開：資料庫裡已經寫到 lastStart 那一根，之後從下一分鐘算缺口。 */
-  resumeAfter(instrument: InstrumentId, lastStart: Micros): void;
+  /** 伺服器重開：資料庫裡已經寫到 lastStart 那一根，之後從下一分鐘算缺口；那一根只收到一部分（incomplete）的從它自己算。 */
+  resumeAfter(instrument: InstrumentId, lastStart: Micros, incomplete?: boolean): void;
   /** 交接分鐘已經結束、可以去查歷史 K 的範圍。 */
   readyBackfills(now: Micros): Backfill[];
   /**
@@ -265,7 +266,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
         // 一直在收的：原本那一天收盤時記的「停在收盤」不算（缺的那一段已經在 pending 裡）。
         if (st.receiving) st.stoppedAt = undefined;
         /** 這一段時間碰不碰得到新的時段。 */
-        const overlaps = (from: Micros, to: Micros) => st.sessions.some((s) => from < s.lateEnd && to >= s.start);
+        const overlaps = (from: Micros, to: Micros) => st.sessions.some((s) => from < s.end && to >= s.start);
         // 原本等的、要補的整段都在休市的那個白天：不用了。
         if (st.awaiting !== undefined && !overlaps(st.awaiting, now)) st.awaiting = undefined;
         if (st.pending && !overlaps(st.pending.from, st.pending.to)) {
@@ -409,10 +410,10 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       }
     },
 
-    resumeAfter(instrument, lastStart) {
+    resumeAfter(instrument, lastStart, incomplete = false) {
       if (day === undefined) return;
       const st = state(instrument);
-      st.resumeFrom = lastStart + MICROS_PER_MINUTE;
+      st.resumeFrom = incomplete ? lastStart : lastStart + MICROS_PER_MINUTE;
     },
 
     readyBackfills(now) {
@@ -462,6 +463,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       const covered = new Set<Micros>();
       for (const bar of history) {
         if (bar.instrument !== range.instrument || bar.interval !== '1m' || bar.start < range.from || bar.start > range.to) continue;
+        // 兩段中間的、不屬於這一天的（來源照日期給，臨時休市它不知道）不收。
+        if (!inSessions(bar.start, st.sessions)) continue;
         const { incomplete: _drop, seq: _seq, ...rest } = bar;
         // 交易日照核心的：來源不知道使用者標的臨時休市。
         const final: Bar = { ...rest, tradingDay: day, final: true };

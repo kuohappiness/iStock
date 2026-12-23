@@ -425,3 +425,18 @@ test('保留區：裝置訂著的時候每一筆都留，滿了只留最近的�
   assert.deepEqual(seqs(bus.replay(stream, generation, 4)), [5, 6, 7]);
   assert.equal(seqs(bus.replay(stream, generation, 3)), 'reset');
 });
+
+test('裝置收得慢：同一種通知換成新的，留在原來的位置，排在之後才來的資料前面', () => {
+  const bus = createBus();
+  const c = bus.attach();
+  c.subscribe('trade|SIM:A|regular');
+  bus.publish(trade('SIM:A', 1));
+  bus.broadcast('tradingDay', { n: 1 });
+  bus.publish(trade('SIM:A', 2));
+  bus.broadcast('source', { state: 'connected' });
+  bus.broadcast('tradingDay', { n: 2 });
+  assert.equal(c.size, 4);
+  assert.deepEqual(c.take().map((i) => (i.type === 'data' ? i.data.ts : i.type === 'control' ? [i.key, i.message] : i.type)), [1, ['tradingDay', { n: 2 }], 2, ['source', { state: 'connected' }]]);
+  bus.broadcast('tradingDay', { n: 3 });
+  assert.equal(c.take().length, 1, '拿走之後再來的照樣送');
+});

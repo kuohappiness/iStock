@@ -413,22 +413,26 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     },
     // 到價提醒最近幾段行情中斷（4c；只有時段與推了什麼，沒有價格）。
     'alert-outages': () => core.alerts.outages().map((o) => ({
-      day: o.tradingDay, index: o.index, from: o.restart ? null : microsToLocalText(o.from, options.venue), to: o.to === undefined ? null : microsToLocalText(o.to, options.venue),
+      day: o.tradingDay, ...(o.market === undefined ? {} : { market: o.market }), index: o.index, from: o.restart ? null : microsToLocalText(o.from, options.venue), to: o.to === undefined ? null : microsToLocalText(o.to, options.venue),
       seconds: o.to === undefined ? null : Math.round((o.to - o.from) / 1_000_000), restart: o.restart, slept: o.slept, pushed: o.pushed, backfill: o.backfill ?? null,
     })),
     // 休市日的標記與取消：只認這台伺服器的市場（R1-S8）。
     'mark-closed': async (args) => {
       const { targets, day } = closedDayArgs(args);
-      for (const venue of targets) options.calendar.markClosed(venue, day);
-      for (const venue of targets) await storage.markClosed({ venue, tradingDay: day, markedAt: systemNow() });
-      return { marked: true };
+      return changeClosedDay(targets, day, async () => {
+        const markedAt = systemNow();
+        await storage.markClosed(targets.map((venue) => ({ venue, tradingDay: day, markedAt })));
+        for (const venue of targets) options.calendar.markClosed(venue, day);
+        return { marked: true };
+      });
     },
     'unmark-closed': async (args) => {
       const { targets, day } = closedDayArgs(args);
-      for (const venue of targets) options.calendar.unmarkClosed(venue, day);
-      let unmarked = false;
-      for (const venue of targets) unmarked = (await storage.unmarkClosed(venue, day)) || unmarked;
-      return { unmarked };
+      return changeClosedDay(targets, day, async () => {
+        const unmarked = await storage.unmarkClosed(targets, day);
+        for (const venue of targets) options.calendar.unmarkClosed(venue, day);
+        return { unmarked };
+      });
     },
     'sim.hold': simOnly((args) => {
       const on = args.on !== false;
@@ -474,6 +478,19 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   }
 
   /** mark-closed、unmark-closed 的參數。沒寫市場就是在跑的每一個：臺北市停止上班，台股和期貨同一天休市。 */
+  /**
+   * 休市日一次改一個（兩條管理連線同時標記、取消時，存著的和記憶體裡的才會一樣），每一個照順序：核心把要重對的起點存好、標記存好、
+   * 才改記憶體。前面有一步存不進去，指令就失敗，記憶體裡的不動。
+   */
+  let closedDayQueue: Promise<unknown> = Promise.resolve();
+  function changeClosedDay<T>(targets: readonly Venue[], day: string, change: () => Promise<T>): Promise<T> {
+    const run = closedDayQueue.then(async () => {
+      const done = await core.expectDayChange(targets, day);
+      try { return await change(); } finally { done(); }
+    });
+    closedDayQueue = run.catch(() => undefined);
+    return run;
+  }
   function closedDayArgs(args: Record<string, unknown>): { targets: readonly Venue[]; day: string } {
     const targets = args.venue === undefined ? venues : venues.filter((v) => v === args.venue);
     if (!targets.length) throw new AdminError('市場只能是這台伺服器的市場');

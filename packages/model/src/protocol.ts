@@ -246,10 +246,15 @@ export type Purpose = 'viewing' | 'recent' | 'preload' | 'watchlist';
 export type LiveMode = 'realtime' | 'snapshot' | 'none';
 /** 設成一直即時的群組加起來幾檔、比名額多幾檔（watchlist.live）。 */
 export interface WatchlistAlways { count: number; over: number }
+/**
+ * 主要市場以外、自己換日的市場（有夜盤的期貨）現在的交易日。市場規則的 id 是 market；from、to 是這個交易日第一段開盤與最後一段收盤
+ * （臨時休市標在伺服器上，裝置自己算的可能不對）。revision 和上次的不一樣（改過 K 棒的歸屬、或伺服器重開過）：交易日一樣也要重拿。
+ */
+export interface MarketDayInfo { market: string; tradingDay: TradingDay; from: Micros; to: Micros; revision: number }
 export interface StreamPosition { stream: string; generation: string; seq: number }
 
 export type ServerMessage =
-  | { type: 'hello'; protocol: number; tradingDay: TradingDay | null; now: Micros; source: SourceStatus['state'] | null; market: string | null }
+  | { type: 'hello'; protocol: number; tradingDay: TradingDay | null; now: Micros; source: SourceStatus['state'] | null; market: string | null; others?: MarketDayInfo[] }
   | { type: 'source'; state: SourceStatus['state'] }
   | { type: 'subscribed'; streams: StreamPosition[] }
   | { type: 'data'; stream: string; generation: string; data: Trade | Book | Bar | Snapshot | SourceStatus }
@@ -263,7 +268,11 @@ export type ServerMessage =
    */
   | { type: 'watchlist.live'; notRealtime: Record<string, number>; always: WatchlistAlways }
   | { type: 'market.state'; state: string }
-  | { type: 'tradingDay'; tradingDay: TradingDay }
+  /**
+   * 有一個市場換日（或重拿清單）了：tradingDay 是主要市場換好的那一天，others 是其他市場的（只跑主要市場時沒有）。主要市場換好才送；
+   * 其他市場換日（或臨時休市改了交易日）的當下先送一次，清單、快照與存著的 K 棒好了再送一次。
+   */
+  | { type: 'tradingDay'; tradingDay: TradingDay; others?: MarketDayInfo[] }
   | { type: 'corporateAction'; action: CorporateAction }
   | { type: 'watchlist.result'; opId: string; result: CommandResult }
   | { type: 'watchlist.change'; change: WatchlistChange }

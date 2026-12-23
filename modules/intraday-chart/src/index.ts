@@ -336,7 +336,11 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   applyPrefs();
   // K 線縮放、換股：在 K 線畫那一格的同時重畫（不等 0.25 秒），兩邊同一格動
   const offScale = scale?.onChange(() => paint());
-  const offStale = context.data.onStale(() => { if (current) load(current); });
+  const offStale = context.data.onStale((_scope, touches, clear) => {
+    if (!current || !touches(current)) return;
+    if (clear) { minutes = []; day = undefined; schedule(); }
+    load(current);
+  });
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (!scale && (root.clientWidth !== width || root.clientHeight !== height)) schedule(); }) : undefined;
   resize?.observe(root);
 

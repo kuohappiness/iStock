@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Alert, AlertCommand, AlertEvent, AlertsResponse } from '@istock/sdk';
 import { AlertStore, SEEN_STORE } from '../src/data/alerts.ts';
+import type { AlertStoreDeps } from '../src/data/alerts.ts';
 import { noteText, rejectText } from '@istock/sdk';
 
 const memory = new Map<string, string>();
@@ -20,12 +21,13 @@ const event = (id: number, extra: Partial<AlertEvent> = {}): AlertEvent => ({
   id, alertId: 'a', instrument: 'SIM:A001', tradingDay: '2026-12-01', kind: 'trigger', recvTs: 0, late: 'no', via: 'trade', push: 'pending', createdAt: 0, ...extra,
 });
 
-function setup(response: Partial<AlertsResponse> = {}) {
+function setup(response: Partial<AlertsResponse> = {}, deps: Partial<AlertStoreDeps> = {}) {
   const sent: [string, AlertCommand][] = [];
   let reply: AlertsResponse = { tradingDay: '2026-12-01', alerts: [], events: [], snapshotMode: [], ...response };
   let connected = true;
   let fetchHook: (() => void) | undefined;
   const store = new AlertStore({
+    ...deps,
     fetch: async () => { const r = reply; fetchHook?.(); return r; },
     send: (opId, command) => { if (!connected) return false; sent.push([opId, command]); return true; },
   });
@@ -185,4 +187,28 @@ test('第一批 4d 提示與拒絕原因：每個代碼寫的是它自己的事'
     tooManyInstruments: /額度/, staleRevision: /另一台裝置/, unknownAlert: /刪掉/, alertExists: /已經設好/, alreadyMet: /已經是這個價位/, whatever: /再試一次/,
   };
   for (const [code, word] of Object.entries(codes)) assert.match(rejectText(code), word, code);
+});
+
+test('交易日照市場分：期貨的問資料中心，它的紀錄不改台股的今天；伺服器還跑別的市場時，沒寫商品的也不改', async () => {
+  memory.clear();
+  const TX = 'TAIFEX:TXFR1';
+  let others = true;
+  const s = setup({}, { ownDay: (id) => (id === TX ? '2026-12-02' : undefined), othersRun: () => others });
+  await s.store.load();
+  const missed = (id: number): AlertEvent => { const { alertId: _a, instrument: _i, ...rest } = event(id, { kind: 'noBackfill', tradingDay: '2026-12-02' }); return rest; };
+  s.store.applyEvent(event(3, { instrument: TX, tradingDay: '2026-12-02' }));
+  s.store.applyEvent(missed(4));
+  assert.deepEqual([s.store.tradingDay(), s.store.tradingDay('SIM:A001'), s.store.tradingDay(TX)], ['2026-12-01', '2026-12-01', '2026-12-02']);
+  others = false;
+  s.store.applyEvent(missed(5));
+  assert.equal(s.store.tradingDay(), '2026-12-02', '只跑台股的照舊');
+});
+
+test('拿清單的途中換了日：晚回的那一份還是前一天的，不把今天蓋回昨天', async () => {
+  memory.clear();
+  const s = setup();
+  await s.store.load();
+  s.fetchHook = () => { s.store.setTradingDay('2026-12-02'); };
+  await s.store.load();
+  assert.equal(s.store.tradingDay(), '2026-12-02');
 });

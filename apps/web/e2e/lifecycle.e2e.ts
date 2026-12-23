@@ -76,6 +76,53 @@ test('5-7 伺服器重開（換世代）：逐筆面板標出缺口', async () =
   await panel(page, 'trades').locator('tr[data-gap]').first().waitFor({ timeout: 15_000 });
 });
 
+test('商品清單比畫面晚到、小數位數和預設的不一樣（台指期沒有小數）：逐筆與 K 線改用清單寫的重畫', async () => {
+  // 模擬行情都是 2 位小數：把清單的回應扣住，放行時改成 0 位
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route('**/api/instruments', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { instruments: { priceDecimals: number }[] };
+    for (const i of body.instruments) i.priceDecimals = 0;
+    await held;
+    // 放行之後就收掉攔截：還在路上的那一個可能已經被放掉了
+    await route.fulfill({ response, json: body }).catch(() => undefined);
+  });
+  const price = panel(page, 'trades').locator('tbody tr[data-ts]').first().locator('td').nth(1);
+  const tag = panel(page, 'kline').locator('.kl-tag-last');
+  try {
+    await page.reload();
+    await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
+    await showTab(page, '逐筆');
+    await price.waitFor({ timeout: 15_000 });
+    await tag.waitFor({ state: 'visible', timeout: 15_000 });
+    assert.match(await price.textContent() ?? '', /\.\d{2}$/, '清單還沒到：先照 2 位寫');
+    assert.match(await tag.textContent() ?? '', /\.\d{2}$/);
+    // 行情停住：之後沒有新成交、沒有新的 K 棒，畫面變了就是清單到了的關係
+    await server.pause();
+    await page.waitForTimeout(1500);
+    // 價格在程式裡是整數：小數位數從 2 變 0，畫面上就是少了小數點
+    const readRows = () => page.evaluate((sel) => [...document.querySelectorAll<HTMLElement>(`${sel} tbody tr[data-ts]`)].map((tr) => [tr.dataset.ts!, ...[...tr.children].map((td) => td.textContent!)]), '[data-panel="trades"][data-link="A"]');
+    const before = await readRows();
+    assert.ok(before.length > 0, '放行之前就有資料');
+    release();
+    await page.waitForFunction((sel) => [...document.querySelectorAll(`${sel} tbody tr[data-ts]`)].every((tr) => !tr.children[1]!.textContent!.includes('.')), '[data-panel="trades"][data-link="A"]', { timeout: 10_000 });
+    assert.deepEqual(await readRows(), before.map((r) => r.map((text, i) => (i === 2 ? String(Number(text.replace('.', ''))) : text))), '重畫之後一筆都沒少，每一列的時間、量、價格都對');
+    await page.waitForFunction(() => { const t = document.querySelector<HTMLElement>('[data-panel="kline"][data-link="A"] .kl-tag-last'); return !!t && !t.textContent!.includes('.'); }, undefined, { timeout: 10_000 });
+    // 現價框照 K 棒的座標放：K 棒沒有跟著換成 0 位的話，價位差 100 倍，會在圖的外面（藏起來）
+    await tag.waitFor({ state: 'visible', timeout: 5_000 });
+    const values = await panel(page, 'kline').locator('.kl-info-value').allTextContents();
+    assert.ok(values.length >= 4 && values.slice(0, 4).every((v) => !v.includes('.')), `開高低收沒有小數：${values.join(' ')}`);
+  } finally {
+    release();
+    await page.unroute('**/api/instruments');
+    await server.resume();
+  }
+  await page.reload();
+  await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
+  await showTab(page, '逐筆');
+});
+
 test('5-11 伺服器關掉後重開 App：外殼照常出來、顯示連不上；Cache Storage 只有外殼與用過的模組', async () => {
   await server.stop();
   await page.reload();
@@ -99,7 +146,8 @@ test('5-11 伺服器關掉後重開 App：外殼照常出來、顯示連不上�
   await page.route('**/api/instruments', async (route) => {
     const response = await route.fetch();
     await new Promise((r) => setTimeout(r, 2500));
-    await route.fulfill({ response });
+    // 等的時候測試已經收掉攔截的，那一個由瀏覽器自己送出去了
+    await route.fulfill({ response }).catch(() => undefined);
   });
   try {
     await server.restart('10:10');

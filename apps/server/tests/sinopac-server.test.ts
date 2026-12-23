@@ -675,3 +675,33 @@ test('大盤指數第 3 段：伺服器留著今天的指數推播，index-check
   const entry = lines.filter((l) => l.event === 'sinopac.index-check').at(-1);
   assert.deepEqual(entry?.fields, { events: 5, dropped: 0, history: 1 });
 });
+
+test('watch-top、compare-bars 只挑台股：台指期的成交量再大也不訂、有即時 K 棒也不比、不向永豐查（台指期第 3 段）', async (t) => {
+  const bar = (instrument: string) => ({ type: 'bar', v: 0, instrument, source: 'core', interval: '1m', tradingDay: DAY, ts: at('09:01:00'), start: at('09:00:00'), open: 10, high: 10, low: 10, close: 10, volume: 1 });
+  const ids = ['TWSE:00001', 'TAIFEX:TXFR1', 'TPEX:00002'];
+  const volumes: Record<string, number> = { 'TWSE:00001': 10, 'TAIFEX:TXFR1': 9_000, 'TPEX:00002': 20 };
+  let demand: string[] = [];
+  const asked: string[] = [];
+  const core = {
+    tradingDay: DAY,
+    instrumentList: () => ids.map((instrument) => ({ instrument })),
+    snapshots: { get: (id: string) => ({ volume: volumes[id] }) },
+    setDemand: (_device: string, _level: string, list: string[]) => { demand = list; },
+    bars: { instruments: () => ids, liveBars: (id: string) => [bar(id)] },
+    scheduler: { request: async (r: { key: string }) => { asked.push(r.key.split('|')[1]!); return { ok: true, value: [] }; } },
+  } as unknown as Core;
+  const { commands } = await setup(t, { core });
+  assert.deepEqual(await commands['watch-top']!({ n: 2 }), { chosen: 2 });
+  assert.deepEqual(demand, ['TPEX:00002', 'TWSE:00001']);
+  assert.deepEqual(await commands['compare-bars']!({}), { running: true, done: 0, total: 2 });
+  await until(() => asked.length >= 2);
+  assert.deepEqual(asked.sort(), ['TPEX:00002', 'TWSE:00001']);
+  // 重開過、只剩存下來的那一份，而且是舊版寫的（裡面有期貨）
+  asked.length = 0;
+  const old = await setup(t, { core: { ...core, bars: { instruments: () => ids, liveBars: () => [] } } as unknown as Core });
+  mkdirSync(join(old.dir, 'measure'), { recursive: true });
+  writeFileSync(join(old.dir, 'measure', `live-bars-${DAY}.json`), JSON.stringify({ outages: [], bars: Object.fromEntries(ids.map((id) => [id, [bar(id)]])) }));
+  assert.deepEqual(await old.commands['compare-bars']!({}), { running: true, done: 0, total: 2 });
+  await until(() => asked.length >= 2);
+  assert.deepEqual(asked.sort(), ['TPEX:00002', 'TWSE:00001']);
+});

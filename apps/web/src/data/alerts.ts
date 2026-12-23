@@ -15,6 +15,10 @@ export interface AlertStoreDeps {
   fetch(): Promise<AlertsResponse>;
   /** 送出去了回 true（沒連上回 false）。 */
   send(opId: string, command: AlertCommand): boolean;
+  /** 自己換日的市場（有夜盤的）這一檔現在的交易日；跟著主要市場的是 undefined。 */
+  ownDay?(instrument: InstrumentId): TradingDay | undefined;
+  /** 伺服器另外還跑別的市場：沒寫商品的紀錄看不出是哪個市場的。 */
+  othersRun?(): boolean;
 }
 
 /** 主程式接上的（設提醒的視窗、這台有沒有開通知）。 */
@@ -129,7 +133,9 @@ export class AlertStore implements AlertAccess {
     const index = this.#events.findIndex((e) => e.id === event.id);
     if (index >= 0) this.#events = this.#events.map((e, i) => (i === index ? event : e));
     else this.#events = [event, ...this.#events].sort((a, b) => b.id - a.id);
-    if (this.#tradingDay === undefined || event.tradingDay > this.#tradingDay) this.#tradingDay = event.tradingDay;
+    // 別的市場的交易日由資料中心管，不能拿來推主要市場的今天
+    const elsewhere = event.instrument ? this.#deps.ownDay?.(event.instrument) !== undefined : this.#deps.othersRun?.() === true;
+    if (!elsewhere && (this.#tradingDay === undefined || event.tradingDay > this.#tradingDay)) this.#tradingDay = event.tradingDay;
   }
 
   applyMode(snapshotMode: readonly InstrumentId[]): void {
@@ -139,11 +145,17 @@ export class AlertStore implements AlertAccess {
     this.#emit();
   }
 
+  /** 主要市場換日了。 */
   setTradingDay(day: TradingDay): void {
+    // 清單正在拿的：那一份可能是換日之前的，回來之後再換一次，不蓋回昨天
+    this.#during?.push(() => { if (this.#tradingDay === undefined || day > this.#tradingDay) this.#tradingDay = day; });
     if (this.#tradingDay !== undefined && day <= this.#tradingDay) return;
     this.#tradingDay = day;
     this.#emit();
   }
+
+  /** 自己換日的市場換了日：畫面重畫（ownDay 變了）。 */
+  ownDayChanged(): void { this.#emit(); }
 
   applyResult(opId: string | null, result: AlertCommandResult): void {
     if (opId === null) return;
@@ -157,7 +169,9 @@ export class AlertStore implements AlertAccess {
   list(): readonly Alert[] { return this.#alerts; }
   events(): readonly AlertEvent[] { return this.#events; }
   snapshotMode(): ReadonlySet<InstrumentId> { return this.#snapshotMode; }
-  tradingDay(): TradingDay | undefined { return this.#tradingDay; }
+  tradingDay(instrument?: InstrumentId): TradingDay | undefined {
+    return (instrument === undefined ? undefined : this.#deps.ownDay?.(instrument)) ?? this.#tradingDay;
+  }
 
   command(command: AlertCommand): Promise<AlertCommandResult> {
     const key = JSON.stringify(command);
