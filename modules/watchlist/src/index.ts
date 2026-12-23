@@ -23,7 +23,7 @@ import { createAutoBar, isAuto, shownGroups } from './auto.ts';
 import { DESK_SPARK_W, deskHead, deskRow, updateDeskRow } from './desk.ts';
 import type { DeskRow } from './desk.ts';
 import { createDeskMenu } from './desk-menu.ts';
-import { loadPrefs, onPrefs, savePrefs } from './desk-prefs.ts';
+import { loadPrefs, onPrefs, savePrefs, shownPrefs } from './desk-prefs.ts';
 import type { DeskPrefs, PrefsStore } from './desk-prefs.ts';
 import { rowDrag } from './drag.ts';
 import { EditCore, isRemoveKey, itemReason, MAX_ITEMS, pickHow } from './edit-core.ts';
@@ -55,6 +55,9 @@ export const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP_PX = 10;
 /** 這台裝置的 localStorage（沒有的環境是 undefined）。 */
 const deviceStore = (): PrefsStore | undefined => { try { return localStorage; } catch { return undefined; } };
+
+/** 電腦版每個面板現在的排序（面板的 key → 排序）：換排法時面板重建，建好再接著排。 */
+const keptSort = new Map<string, SortState>();
 
 interface Row {
   id: InstrumentId;
@@ -120,10 +123,13 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   quickButton.setAttribute('aria-controls', `wl-add-${++addRowSeq}`);
   quickButton.title = '新增個股';
   quickButton.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path class="wl-plus-star" d="M6.5 1.4L8.0 5.2L12.0 5.4L8.9 8.0L9.9 11.9L6.5 9.7L3.1 11.9L4.1 8.0L1.0 5.4L5.0 5.2Z"/><path d="M13 9.8v5.4M10.3 12.5h5.4"/></svg>';
+  const roomy = context.place?.roomy === true;
   const deskMenu = phone ? undefined : createDeskMenu((pick) => {
     if (pick.kind === 'edit') { setEditing(true); return; }
     if (pick.kind === 'arrange') { savePrefs(deviceStore(), { arrange: pick.value }); return; }
-    savePrefs(deviceStore(), { [pick.value]: !prefs[pick.value] });
+    // 比較寬的一塊（iPad 直放）的漲跌、成交量另外記
+    const key = roomy && pick.value === 'diff' ? 'roomyDiff' : roomy && pick.value === 'volume' ? 'roomyVolume' : pick.value;
+    savePrefs(deviceStore(), { [key]: !prefs[pick.value] });
   });
   bar.append(tabs, ...(phone ? [] : [quickButton, deskMenu!.button]), editButton);
   const form = document.createElement('form');
@@ -207,10 +213,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   scroller.setAttribute('aria-label', '自選股（上下鍵切換）');
   const table = document.createElement('table');
   table.className = 'wl-table';
-  let sort: SortState;
-  const onSort = (key: SortKey) => { sort = nextSort(sort, key); head2.setSort(sort); scroller.scrollTop = 0; if (!phone) scroller.scrollLeft = 0; reorder(); renderSortBar(); };
+  // 換排法（iPad 轉向、直式橫式）時面板會重建：排序到一半的留著（只活在這一頁，重新整理就回原本的順序）
+  let sort: SortState = phone ? undefined : keptSort.get(context.key);
+  const onSort = (key: SortKey) => { sort = nextSort(sort, key); if (!phone) keptSort.set(context.key, sort); head2.setSort(sort); scroller.scrollTop = 0; if (!phone) scroller.scrollLeft = 0; reorder(); renderSortBar(); };
   // 表頭：手機照草稿 P04（phone.ts）、電腦照草稿 P07（desk.ts），都能點欄名排序
-  const head2 = phone ? phoneHead(onSort) : deskHead(onSort);
+  const head2 = phone ? phoneHead(onSort) : deskHead(onSort, roomy ? { volume: '總量' } : {});
+  if (sort) head2.setSort(sort);
   table.classList.add(phone ? 'wl-phone-table' : 'wl-desk-table');
   const thead = document.createElement('thead');
   thead.append(head2.row);
@@ -226,7 +234,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   hbar.append(thumb);
   const empty = document.createElement('p');
   empty.className = 'wl-empty';
-  empty.textContent = phone ? '還沒有自選股：點右上角的編輯圖示加入。' : '還沒有自選股：用上面的搜尋（Ctrl+K）加入。';
+  empty.textContent = phone ? '還沒有自選股：點右上角的編輯圖示加入。' : `還沒有自選股：用上面的搜尋${window.matchMedia('(pointer: coarse)').matches ? '' : '（Ctrl+K）'}加入。`;
   scroller.append(table, empty);
   // 手機排序中：「存成這個順序」把畫面上的順序存成群組的順序（第 1 段第 6 點）
   const sortBar = document.createElement('div');
@@ -278,7 +286,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
   let groupId: string | undefined;
   // ---- 電腦版的設定：排列與要顯示的欄位（desk-prefs.ts，每台裝置各記；同一頁的自選股面板一起換）----
-  let prefs: DeskPrefs = loadPrefs(phone ? undefined : deviceStore());
+  let prefs: DeskPrefs = shownPrefs(loadPrefs(phone ? undefined : deviceStore()), roomy);
   /** 橫式：版面有給位置接口（電腦版）才換得了。 */
   const horizontal = () => !phone && !!context.place && prefs.arrange === 'h';
   deskMenu?.canArrange(!!context.place);
@@ -286,11 +294,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const before = prefs;
     prefs = next;
     root.classList.toggle('wl-h', horizontal());
+    root.classList.toggle('wl-roomy', roomy);
     root.classList.toggle('wl-col-spark', !phone && prefs.spark);
     root.classList.toggle('wl-col-diff', !phone && prefs.diff);
     root.classList.toggle('wl-col-vol', !phone && prefs.volume);
     // 股名以外打開的欄加起來的寬度（style.css 的 .wl-desk-table）：成交 70（放得下 5 位數加兩位小數）、幅度 64，走勢 72、漲跌 56、量 70（指數寫「3,457億」）
-    if (!phone) root.style.setProperty('--wl-cols-w', `${70 + 64 + (prefs.spark ? 72 : 0) + (prefs.diff ? 56 : 0) + (prefs.volume ? 70 : 0)}px`);
+    if (!phone) root.style.setProperty('--wl-cols-w', `${70 + 64 + (prefs.spark ? 72 : 0) + (prefs.diff ? (roomy ? 68 : 56) : 0) + (prefs.volume ? 70 : 0)}px`);
     deskMenu?.render(prefs);
     // 換到那一種排列的位置（已經在那裡的版面不動）
     context.place?.shape(horizontal() ? 'wide' : 'tall');
@@ -299,7 +308,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (before.spark !== prefs.spark) renderRows();
     else if (before.arrange !== prefs.arrange) highlight(true);
   };
-  const offPrefs = phone ? () => {} : onPrefs((p) => applyPrefs(p, false));
+  const offPrefs = phone ? () => {} : onPrefs((p) => applyPrefs(shownPrefs(p, roomy), false));
   const viewer = context.watchlist.viewer();
   // 面板被藏起來（手機切到個股頁、電腦切到設定頁：外層 display:none，大小變 0）時告訴主程式沒在看（自選股第 2 段，審查 R3）
   const shown = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => {
@@ -407,7 +416,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 代號照商品清單（清單比自選股晚到時，到了才是 TAIEX；第 3 輪 M1）
     const symbol = shownSymbol(row.id, context.data.info(row.id));
     if (row.phone) updatePhoneRow(row.phone, q, alerted.has(row.id), symbol);
-    else updateDeskRow(row.desk!, q, alerted.has(row.id), symbol);
+    else updateDeskRow(row.desk!, q, alerted.has(row.id), symbol, roomy);
     // 跳價（手機與電腦一樣，第一批第 5 段、電腦版第 3 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、
     // 重新連上時重拿的整份，不是試撮）、成交價變了時；成交價底下一條細線、走勢簡圖的圓點加光環，過一下拿掉。
     // 自選股大多沒訂逐筆（fromSnapshot），價格靠伺服器由成交算出、即時推來的快照，照樣要閃（審查 S1）。
@@ -697,7 +706,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     void core.saveOrder(order, groupRevision).then((r) => {
       saveSort.disabled = false;
       // 存好了：群組的順序就是畫面上的順序，排序回到預設（表頭不再標著排序中）
-      if (r.ok && !disposed) { sort = undefined; head2?.setSort(sort); renderSortBar(); }
+      if (r.ok && !disposed) { sort = undefined; keptSort.delete(context.key); head2?.setSort(sort); renderSortBar(); }
     });
   });
 

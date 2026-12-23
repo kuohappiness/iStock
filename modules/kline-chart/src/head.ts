@@ -12,6 +12,9 @@
 import { change, formatClock, formatPrice, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, PanelContext } from '@istock/sdk';
 
+/** 標題列比這個窄（像素）就把試撮、快照那段字移到下一行：放得下股名、價格與「固定」，再加那段字就放不下。 */
+const NARROW_PX = 640;
+
 /** 第 5 段：標題列上兩張 K 線用的東西（index.ts 照張數、同步開關、固定與否叫 setTools）。 */
 export interface HeadTools {
   /** 股名能不能點（打開換股清單）。 */
@@ -25,6 +28,8 @@ export interface HeadTools {
 export interface KlineHead {
   /** 標題列（index.ts 把週期列接在裡面的最後）。 */
   readonly element: HTMLElement;
+  /** 標題那一行（股名、價格；收起自選股時的 ‹ › 接在裡面，stepper.ts）。 */
+  readonly title: HTMLElement;
   /** 標題下面那一行（備註）。 */
   readonly note: HTMLElement;
   /** 股名（有兩張時是換股的按鈕；換股清單接在它旁邊）。 */
@@ -54,6 +59,14 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   const pct = el('span', 'kl-pct num', title);
   // 價格不是一般的成交時寫出來（和原本的報價面板一樣）：試撮、用快照（幾點幾分的）、資料不是即時的
   const flags = el('span', 'kl-flags', title);
+  // K 線那一塊窄（例如 1536 寬左右並排兩張）：這段字移到下一行、週期列的左邊，不和股名搶位置
+  const narrow = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+    const on = element.clientWidth > 0 && element.clientWidth < NARROW_PX;
+    if (element.classList.contains('kl-narrow') === on) return;
+    element.classList.toggle('kl-narrow', on);
+    if (on) title.after(flags); else title.append(flags);
+  }) : undefined;
+  narrow?.observe(element);
   const note = el('div', 'kl-note');
   // 連結圖示（兩個環扣在一起）：週期列的左邊
   const link = el('button', 'kl-link', element) as HTMLButtonElement;
@@ -96,6 +109,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     if (q?.fromSnapshot && q.ts !== undefined) notes.push(`快照 ${formatClock(q.ts, id)}`);
     if (q && !q.live) notes.push('資料不是即時的');
     put(flags, notes.join('・'));
+    if (flags.title !== flags.textContent) flags.title = flags.textContent ?? '';
     if (pendingPerf && q?.last !== undefined) {
       pendingPerf = false;
       context.perf.priceWritten(id, q.ts, startedAt);
@@ -105,6 +119,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
 
   return {
     element,
+    title,
     note,
     name,
     link,
@@ -128,6 +143,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
       schedule();
     },
     dispose() {
+      narrow?.disconnect();
       widgets.dispose();
       noteWidgets.dispose();
       unwatch();

@@ -3,8 +3,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Page, Route } from 'playwright';
-import { formatPrice } from '@istock/sdk';
-import { addDesktopPanel, addToWatchlist, afterLayout, alertTabCount, at, closeTab, launchBrowser, pairedPage, showTab, simTrades, startServer, symbols, tabLocator } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, afterLayout, alertTabCount, closeTab, launchBrowser, pairedPage, showTab, startServer, symbols, tabLocator, triggerAlertOn, withoutPriceVolume } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const };
@@ -68,45 +67,7 @@ async function dragTab(p: Page, title: string, to: { x: number; y: number }): Pr
 /** 自選股那一列的成交價（獨立的來源：伺服器送到自選股的價格）。 */
 const rowPrice = async (id: string) => Number((await page.locator(`[data-panel="watchlist"] tr[data-instrument="${id}"] td:nth-child(3)`).textContent() ?? '').replace(/,/g, ''));
 
-/** 設提醒的視窗：送出；伺服器回了提示（這台沒開通知）時按「完成」。 */
-async function submitAlert(): Promise<void> {
-  const editor = page.locator('dialog.alert-editor');
-  await editor.locator('.ae-submit').click();
-  await page.waitForFunction(() => {
-    const d = document.querySelector('dialog.alert-editor') as HTMLDialogElement;
-    return !d.open || d.querySelector('.ae-submit')?.textContent === '完成' || d.querySelector('.ae-submit')?.textContent === '還是要設';
-  });
-  if (await editor.evaluate((d) => (d as HTMLDialogElement).open) && await editor.locator('.ae-submit').textContent() === '完成') await editor.locator('.ae-submit').click();
-}
-
-/** 觸發一則提醒（照 alerts.e2e.ts 的做法）：停住行情，用自選股的右鍵設「漲到之後第一筆比現在高的成交」，把時鐘跳過去；等左下「到價提醒」標籤出現數字。 */
-async function triggerAlert(id: string): Promise<void> {
-  const editor = page.locator('dialog.alert-editor');
-  const paused = await server.pause();
-  try {
-    const counts = (t: { trial?: boolean; session?: string }) => !t.trial && (t.session ?? 'regular') === 'regular';
-    let ceiling = Math.max(...simTrades(server.instruments, id, Math.max(at('09:00:00'), paused - 15_000_000), paused).filter(counts).map((t) => t.price));
-    const later = simTrades(server.instruments, id, paused + 1, paused + 60 * 60_000_000).filter(counts);
-    await page.locator(`[data-panel="watchlist"] tr[data-instrument="${id}"]`).click({ button: 'right' });
-    await page.locator('.wl-menu .wl-menu-alert').click();
-    await editor.waitFor({ state: 'visible' });
-    let next: { ts: number; price: number } | undefined;
-    for (let attempt = 0; ; attempt++) {
-      next = later.find((t) => t.price > ceiling);
-      assert.ok(next, `之後 60 分鐘裡有比 ${ceiling} 高的成交`);
-      await editor.locator('.ae-value').fill(formatPrice(next.price, 2));
-      await submitAlert();
-      if (!await editor.evaluate((d) => (d as HTMLDialogElement).open)) break;
-      const shown = /現在已經是這個價位（([\d.]+)）/.exec(await editor.locator('.ae-message').textContent() ?? '')?.[1];
-      if (!shown || attempt >= 2) assert.fail('設提醒的視窗沒關');
-      ceiling = Math.max(ceiling, Math.round(Number(shown) * 100));
-    }
-    await server.admin('sim.clock', { action: 'jump', ts: next.ts + 1_000_000 });
-  } finally {
-    await server.resume();
-  }
-  await page.waitForFunction(() => !!document.querySelector('.dv-tab .dock-badge'), undefined, { timeout: 15_000 });
-}
+const triggerAlert = (id: string) => triggerAlertOn(page, server, id);
 
 test('DL-1-1 沒有存檔時打開 1536×864：左欄 256 上下兩塊、右邊 K 線；沒有分頁標題列與外框（只留左下那組分頁的標籤）', async () => {
   const [wl, intra, kl] = [await box(page, 'watchlist'), await box(page, 'intraday'), await box(page, 'kline')];
@@ -238,19 +199,8 @@ test('草稿 P10：第 2 版的存檔（還沒有分價）照讀、左下那組�
   const own = await pairedPage(browser, server, VIEW);
   try {
     const p = own.page;
-    const saved = JSON.parse((await stored(p))!) as { v: number; dock: { grid: { root: unknown }; panels: Record<string, { contentComponent: string }> } };
-    const pv = Object.keys(saved.dock.panels).find((k) => saved.dock.panels[k]!.contentComponent === 'price-volume')!;
-    delete saved.dock.panels[pv];
-    const walk = (node: { type: string; data: unknown }) => {
-      if (node.type === 'leaf') {
-        const leaf = node.data as { views: string[]; activeView?: string };
-        leaf.views = leaf.views.filter((v) => v !== pv);
-        if (leaf.activeView === pv && leaf.views[0]) leaf.activeView = leaf.views[0];
-      } else for (const child of node.data as { type: string; data: unknown }[]) walk(child);
-    };
-    walk(saved.dock.grid.root as { type: string; data: unknown });
-    saved.v = 2;
-    await p.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE, JSON.stringify(saved)] as const);
+    const old = withoutPriceVolume((await stored(p))!);
+    await p.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE, old] as const);
     await reload(p);
     assert.deepEqual(await headers(p), [['今日走勢', '五檔', '到價提醒', '分價']], '補上分價（加在那一組的最後）');
     assert.equal(await p.locator('.dv-tab.dv-active-tab', { hasText: '今日走勢' }).count(), 1, '正在看的那一頁不換');

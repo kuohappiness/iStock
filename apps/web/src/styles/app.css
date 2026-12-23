@@ -63,6 +63,14 @@ input::placeholder { color: var(--muted); }
 .dt-right .pt-text { overflow: hidden; text-overflow: ellipsis; }
 .top-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; padding: 0; border: none; border-radius: var(--radius-sm); background: none; color: var(--muted); }
 .top-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* iPad（第 7 段）：手指點得到的大小；按住看說明時不跳出系統的選單、不選字 */
+@media (pointer: coarse) { .top-icon { width: 36px; height: 36px; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; } .desk-top .search-open { height: 32px; } }
+.side-toggle { margin-left: calc(-1 * var(--space-sm)); }
+.side-toggle[aria-pressed="true"] { color: var(--accent); }
+.side-toggle:disabled { opacity: 0.35; }
+.desk-top[data-form="portrait"] { grid-template-columns: minmax(0, 1fr) auto; }
+.desk-top[data-form="portrait"] > .dt-search-off { display: none; }
+.press-hint { position: fixed; z-index: 60; padding: var(--space-xs) var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font-size: var(--fs-sm); white-space: nowrap; pointer-events: none; }
 @media (hover: hover) { .top-icon:hover { color: var(--text); background: none; } }
 .settings-open[aria-current="page"] { color: var(--accent); }
 /* 編輯版面時頂端一行下面多一條：加面板、預設版面 */
@@ -414,5 +422,20 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .panel-body > .panel-skip { display: none; padding: var(--space-md) var(--space-lg); color: var(--muted); font-size: var(--fs-sm); }
 .panel-body.panel-skipped > .panel-skip { display: block; }
 .panel-body.panel-skipped > :not(.panel-skip) { display: none !important; }
+/* iPad 調左欄寬度、直放下方高度的把手（第 7 段，layout/divider.ts）：蓋在 dockview 那一條分隔線上，中間的小把手按得到的範圍大。
+   位置（left 或 bottom）由程式寫，這裡把它往線的兩邊各攤一半。觸控時 dockview 的分隔線放到它下面 */
+.dock-frame { position: relative; width: 100%; height: 100%; }
+.dock-touch .dv-split-view-container .dv-sash-container .dv-sash { z-index: 7; }
+.dock-divider { position: absolute; z-index: 8; touch-action: none; user-select: none; -webkit-user-select: none; }
+.dock-divider[hidden] { display: none; }
+.dock-divider[data-axis="x"] { top: 0; bottom: 0; width: 8px; margin: 0 -4px; cursor: ew-resize; }
+.dock-divider[data-axis="y"] { left: 0; right: 0; height: 8px; margin: -4px 0; cursor: ns-resize; }
+.dock-divider-grip { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center; }
+.dock-divider[data-axis="x"] > .dock-divider-grip { width: 24px; height: 72px; }
+.dock-divider[data-axis="y"] > .dock-divider-grip { width: 72px; height: 24px; }
+.dock-divider-grip::before { content: ''; border-radius: var(--radius-pill); background: var(--muted); opacity: 0.6; }
+.dock-divider[data-axis="x"] > .dock-divider-grip::before { width: 4px; height: 36px; }
+.dock-divider[data-axis="y"] > .dock-divider-grip::before { width: 36px; height: 4px; }
+.dock-divider.dragging > .dock-divider-grip::before { background: var(--accent); opacity: 1; }
 /* 這一檔用不到的分頁標籤（D-011：指數沒有五檔、分價、逐筆）：dockview 的標籤也是 flex，hidden 要另外寫 */
 .dv-groupview .dv-tab[hidden] { display: none; }

@@ -29,6 +29,7 @@ import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/s
 import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
+import { createStepper } from './stepper.ts';
 import { chartDate, infoText, tickLabel, volumeValue } from './info.ts';
 import { axisTime, blend, createPressBox, pressInfo, referenceClose } from './press.ts';
 import { lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
@@ -1044,7 +1045,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     delete ohlc.dataset.gap;
     if (!id || !bar) { ohlc.replaceChildren(); volLabel.textContent = ''; delete ohlc.dataset.start; delete ohlc.dataset.date; return; }
     const amount = isIndex(id);
-    const x = infoText(bar, at > 0 ? bars[at - 1] : undefined, decimals, chosen.interval, id, amount);
+    const x = infoText(bar, at > 0 ? bars[at - 1] : warm.at(-1), decimals, chosen.interval, id, amount);
     const parts: HTMLElement[] = [];
     for (const p of x.prices) parts.push(span('kl-info-label', p.label), span('kl-info-value', p.value));
     if (x.change) {
@@ -1283,7 +1284,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (press?.shown) { held = false; chart.clearCrosshairPosition(); press.hide(); }
     const want = chosen;
     // 日、週、月多要範圍以前的幾根給線暖機（分 K 不給，docs/tasks/ma-lines.md 3.5）
-    const need = isMinuteMode(want) ? 0 : warmupFor(lines, infos);
+    // 至少多一根：圖上最早那一根的漲跌要和它的前一根比
+    const need = isMinuteMode(want) ? 0 : Math.max(1, warmupFor(lines, infos));
     // 開始拿就記下（拿的途中加了更長的線，看得出這次拿的不夠、要再拿一次）
     warmRequested = need;
     let result;
@@ -1366,10 +1368,17 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   });
 
   // 電腦版：同一頁的別張 K 線（第 5 段）。股名點了換股（固定看那一檔），連結圖示打開、關掉同步。
-  const picker = head && context.fixed ? createStockPicker(context, head.name, (id, e) => {
-    context.fixed?.set(id, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false });
+  // 只有一張、自選股收著時（第 7 段）：股名旁邊 ‹ ›，點股名是換檔，不固定。
+  const stepper = head && context.switcher ? createStepper(context, head.title, () => current) : undefined;
+  const fixedNow = () => context.fixed?.current() !== undefined;
+  const stepping = () => context.switcher?.active() === true && !fixedNow();
+  const picker = head && context.fixed ? createStockPicker(context, head.name, () => (stepping() && syncGroup.count() < 2 ? current : undefined), (id, e) => {
+    const input = { timeStamp: e.timeStamp, kind: 'pointer', repeat: false } as const;
+    if (id && stepping() && syncGroup.count() < 2) context.select(id, input);
+    else context.fixed?.set(id, input);
     refreshHead();
   }) : undefined;
+  const offSwitcher = context.switcher?.onChange(() => refreshHead());
   if (head && picker) {
     head.element.append(picker.element);
     head.name.addEventListener('click', () => { if (picker.isOpen()) picker.close(); else { closeMore(); closeDots(); closeLines(); picker.open(); } });
@@ -1377,9 +1386,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   function refreshHead() {
     if (!head) return;
     const many = syncGroup.count() >= 2;
-    const fixedNow = context.fixed?.current() !== undefined;
-    head.setTools({ pickable: !!picker && (many || fixedNow), fixed: fixedNow, link: many ? syncGroup.on() : undefined });
-    if (!many && !fixedNow) picker?.close();
+    const fixed = fixedNow();
+    const pickable = many || fixed || stepping();
+    head.setTools({ pickable: !!picker && pickable, fixed, link: many ? syncGroup.on() : undefined });
+    if (!pickable) picker?.close();
+    stepper?.update(stepping());
   }
   head?.link.addEventListener('click', () => { if (member) syncGroup.setOn(!syncGroup.on(), member); });
   /** 右邊價格軸至少多寬（同步中和別張一樣寬；sync.ts 的 axes）。 */
@@ -1463,6 +1474,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       if (id === current) return;
       current = id;
       head?.setInstrument(id);
+      stepper?.update(stepping());
       today?.instrumentChanged(id);
       offBar();
       offAction();
@@ -1485,6 +1497,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       if (member) syncGroup.leave(member);
       member = undefined;
       picker?.dispose();
+      offSwitcher?.();
+      stepper?.dispose();
       syncResize?.disconnect();
       cancelAnimationFrame(resizeFrame);
       window.removeEventListener('pointerup', onRelease);

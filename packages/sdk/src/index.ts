@@ -15,6 +15,7 @@ export * from './display.ts';
 export * from './frame.ts';
 export * from './indicator.ts';
 export * from './indices.ts';
+export * from './neighbours.ts';
 export * from './surface.ts';
 export * from './today.ts';
 
@@ -559,6 +560,19 @@ export interface PanelContext<Element = object> {
    * 接上、拖離時面板都重新建立，所以一個面板從頭到尾有或沒有，不會中途變。
    */
   readonly scale?: TodayScale;
+  /**
+   * 版面把自選股收起來時（iPad 收起左欄，電腦版第 7 段），要這個面板自己在標題列換檔（K 線圖的 ‹ 股名▾ ›）。
+   * 不會收的版面、手機是 undefined。
+   */
+  readonly switcher?: PanelSwitcher;
+}
+
+/** 版面告訴面板現在要不要自己換檔（PanelContext.switcher）。面板不認得版面為什麼收、收了哪一塊。 */
+export interface PanelSwitcher {
+  /** 現在要自己換檔嗎（自選股收著）。 */
+  active(): boolean;
+  /** 收起、打開時叫；回傳的函式取消。 */
+  onChange(listener: () => void): () => void;
 }
 
 /**
@@ -593,6 +607,11 @@ export interface PanelPlace {
    * 還原了才存（例如自選股編輯時群組管理放得下一行，完成後還原）。版面沒有這個能力時是 undefined。
    */
   widen?(width?: number): void;
+  /**
+   * 這一種排法給這個面板比較寬的一塊（iPad 直放時 K 線下面的左半，電腦版第 7 段）：面板可以多放幾欄，多放什麼是面板自己的設定。
+   * 換排法時面板會重新建立，所以一個面板從頭到尾不變；沒有寫是照平常的寬度。
+   */
+  readonly roomy?: boolean;
 }
 
 /** 面板的分頁標籤（PanelContext.tab）：版面畫標籤，面板只給內容。 */

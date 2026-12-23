@@ -2,6 +2,7 @@
 // 固定種子的模擬行情、Playwright 的 Chromium。伺服器的資料夾是每次自己的暫存資料夾；行情時鐘用管理通道控制（sim.clock）。
 // 先跑 pnpm build:web：伺服器送的是 apps/web/dist。
 import '../../server/src/markets.ts';
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, BrowserContextOptions, Locator, Page } from 'playwright';
-import { localToMicros } from '@istock/sdk';
+import { formatPrice, localToMicros } from '@istock/sdk';
 import type { InstrumentId, Micros, Trade } from '@istock/sdk';
 import { createMarket, DEFAULT_CONFIG } from '../../../adapters/sim/src/index.ts';
 import { connectAdmin } from '../../server/src/admin/client.ts';
@@ -285,4 +286,62 @@ export const symbols = (n: number, from = 1) => Array.from({ length: n }, (_, i)
 export async function toggleLines(kline: Locator): Promise<void> {
   await kline.locator('.kl-dots').click();
   await kline.locator('.kl-lines-toggle').click();
+}
+
+/** 設提醒的視窗：送出；伺服器回了提示（這台沒開通知）時按「完成」。 */
+async function submitAlert(page: Page): Promise<void> {
+  const editor = page.locator('dialog.alert-editor');
+  await editor.locator('.ae-submit').click();
+  await page.waitForFunction(() => {
+    const d = document.querySelector('dialog.alert-editor') as HTMLDialogElement;
+    return !d.open || d.querySelector('.ae-submit')?.textContent === '完成' || d.querySelector('.ae-submit')?.textContent === '還是要設';
+  });
+  if (await editor.evaluate((d) => (d as HTMLDialogElement).open) && await editor.locator('.ae-submit').textContent() === '完成') await editor.locator('.ae-submit').click();
+}
+
+/** 觸發一則提醒（電腦版；照 alerts.e2e.ts 的做法）：停住行情，用自選股的右鍵設「漲到之後第一筆比現在高的成交」，把時鐘跳過去；等左下「到價提醒」標籤出現數字。 */
+export async function triggerAlertOn(page: Page, server: E2EServer, id: InstrumentId): Promise<void> {
+  const editor = page.locator('dialog.alert-editor');
+  const paused = await server.pause();
+  try {
+    const counts = (t: { trial?: boolean; session?: string }) => !t.trial && (t.session ?? 'regular') === 'regular';
+    let ceiling = Math.max(...simTrades(server.instruments, id, Math.max(at('09:00:00'), paused - 15_000_000), paused).filter(counts).map((t) => t.price));
+    const later = simTrades(server.instruments, id, paused + 1, paused + 60 * 60_000_000).filter(counts);
+    await page.locator(`[data-panel="watchlist"] tr[data-instrument="${id}"]`).click({ button: 'right' });
+    await page.locator('.wl-menu .wl-menu-alert').click();
+    await editor.waitFor({ state: 'visible' });
+    let next: { ts: number; price: number } | undefined;
+    for (let attempt = 0; ; attempt++) {
+      next = later.find((t) => t.price > ceiling);
+      assert.ok(next, `之後 60 分鐘裡有比 ${ceiling} 高的成交`);
+      await editor.locator('.ae-value').fill(formatPrice(next.price, 2));
+      await submitAlert(page);
+      if (!await editor.evaluate((d) => (d as HTMLDialogElement).open)) break;
+      const shown = /現在已經是這個價位（([\d.]+)）/.exec(await editor.locator('.ae-message').textContent() ?? '')?.[1];
+      if (!shown || attempt >= 2) assert.fail('設提醒的視窗沒關');
+      ceiling = Math.max(ceiling, Math.round(Number(shown) * 100));
+    }
+    await server.admin('sim.clock', { action: 'jump', ts: next.ts + 1_000_000 });
+  } finally {
+    await server.resume();
+  }
+  await page.waitForFunction(() => !!document.querySelector('.dv-tab .dock-badge'), undefined, { timeout: 15_000 });
+}
+
+/** 電腦版版面的存檔退回第 2 版的樣子：拿掉分價那一頁（草稿 P10 才有），版本改成 2。 */
+export function withoutPriceVolume(raw: string): string {
+  interface Node { type: string; data: unknown }
+  const saved = JSON.parse(raw) as { v: number; dock: { grid: { root: Node }; panels: Record<string, { contentComponent: string }> } };
+  const pv = Object.keys(saved.dock.panels).find((k) => saved.dock.panels[k]!.contentComponent === 'price-volume')!;
+  delete saved.dock.panels[pv];
+  const walk = (node: Node) => {
+    if (node.type === 'leaf') {
+      const leaf = node.data as { views: string[]; activeView?: string };
+      leaf.views = leaf.views.filter((v) => v !== pv);
+      if (leaf.activeView === pv && leaf.views[0]) leaf.activeView = leaf.views[0];
+    } else for (const child of node.data as Node[]) walk(child);
+  };
+  walk(saved.dock.grid.root);
+  saved.v = 2;
+  return JSON.stringify(saved);
 }
