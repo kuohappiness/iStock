@@ -419,3 +419,23 @@ test('開著期貨的圖、還沒收到過它的快照：換日之後第一次�
   assert.deepEqual(h.stale, [], '同一天的不再重拿');
   h.center.stop();
 });
+
+test('換日之前送出、還沒回來的日 K：換日之後另外拿，不等那一份', async (t) => {
+  const daily = (instrument: string, day: string): Bar => ({ ...bar(instrument, `${day}T00:00:00`, day), interval: '1d' });
+  const h = await open(t, '2026-12-23T14:59:50');
+  h.bars.set(`${TX} 1d`, [daily(TX, '2026-12-22')]);
+  h.bars.set(`${TW} 1d`, [daily(TW, '2026-12-22')]);
+  let release = () => {};
+  h.gate.bars = new Promise((r) => { release = r; });
+  const read = async (id: string) => (await h.center.series(id, '1d', false)).bars.map((b) => b.tradingDay);
+  const early = [read(TX), read(TW)];
+  await new Promise((r) => setTimeout(r, 5));
+  h.bars.set(`${TX} 1d`, [daily(TX, '2026-12-22'), daily(TX, '2026-12-23')]);
+  h.announce('2026-12-23', futures('2026-12-24'));
+  const later = [read(TX), read(TW)];
+  release();
+  await Promise.all(early);
+  assert.deepEqual(await later[0], ['2026-12-22', '2026-12-23']);
+  assert.equal(h.asked.filter((a) => a === `${TW} 1d`).length, 1, '台股沒換日，共用同一個');
+  assert.deepEqual(await read(TX), ['2026-12-22', '2026-12-23']);
+});

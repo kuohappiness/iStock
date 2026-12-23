@@ -480,12 +480,14 @@ export function reassignDays(db: DatabaseSync, instruments: readonly InstrumentI
           addGap.run(instrument, piece.tradingDay, piece.from, piece.to, g.reason, g.created_at);
         }
       }
-      const open = new Set((changed.size ? gaps.all(instrument) as { trading_day: string }[] : []).map((g) => g.trading_day));
+      const open = changed.size ? gaps.all(instrument) as { from_start: number; to_start: number }[] : [];
       for (const day of [...changed].sort()) {
         // 本來就沒有自己合的（沒收齊、或有比較優先的）：不寫。
         if (!Number(dropDaily.run(instrument, localToMicros(parseInstrumentId(instrument).venue, day)).changes)) continue;
         const sessions = spans.filter((s) => s.tradingDay === day);
-        if (!sessions.length || open.has(day)) continue;
+        // 整段落在已經取消的那一晚的缺口（留著，標錯了取消時用得到）不算。
+        const missing = open.some((g) => sessions.some((s) => Number(g.from_start) < s.to && Number(g.to_start) >= s.from));
+        if (!sessions.length || missing) continue;
         const each = sessions.map((s) => (minutes.all(instrument, s.from, s.to) as Record<string, unknown>[]).map(rowToBar));
         const bar = each.every((list) => list.length) ? dailyFromMinutes(each.flat(), day) : undefined;
         if (!bar) continue;

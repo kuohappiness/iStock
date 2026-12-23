@@ -338,8 +338,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
      * 不算，只看最新價（設之前碰過的分不出來）；只改「每天重新啟用」這種不重記基準的照樣算。
      */
     armed: Map<string, number>;
-    /** 這一段開始時就有、開著的提醒（id → 第幾版）：之中換日才定邊的，這裡有、沒改過的才算本來就在盯（onDay）。 */
-    known: Map<string, number>;
+    /** 這一段開始時就有、開著的提醒：之中換日才定邊的，這裡有的才算本來就在盯（onDay）。改過、刪掉再用同一個 id 建立的是另一份紀錄。 */
+    known: Set<AlertRecord>;
     /** 同一次接回的（幾個市場一起）是同一個：「沒補查到」只推一則。換日拆開的那一段各自一個。 */
     ended?: string;
     sentTo: Set<string>;
@@ -933,7 +933,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     // 中斷之中才設、才改過的不算。
     for (const record of armedToday) {
       const t = trackOf(record.instrument);
-      for (const o of t.outage ? [t.outage, ...t.queue] : t.queue) if (o.tradingDay === day && o.known.get(record.id) === record.revision) o.armed.set(record.id, baseSeq.get(record.id) ?? 0);
+      for (const o of t.outage ? [t.outage, ...t.queue] : t.queue) if (o.tradingDay === day && o.known.has(record)) o.armed.set(record.id, baseSeq.get(record.id) ?? 0);
     }
     for (const id of [...lastPrice.keys()]) if (mine(id)) lastPrice.delete(id);
     for (const id of [...lastTs.keys()]) if (mine(id)) lastTs.delete(id);
@@ -1242,12 +1242,10 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const n = (t.count.get(day) ?? 0) + 1;
     t.count.set(day, n);
     const armed = new Map<string, number>();
-    const known = new Map<string, number>();
-    for (const record of alerts.values()) {
-      if (!record.enabled || trackOf(record.instrument) !== t) continue;
-      known.set(record.id, record.revision);
-      if (record.side === 'pending') armed.set(record.id, baseSeq.get(record.id) ?? 0);
-    }
+    const known = new Set<AlertRecord>();
+    for (const record of alerts.values()) if (record.enabled && trackOf(record.instrument) === t) known.add(record);
+    // 還在等快照對價位的、等第一筆的不算：價位是之後才定的。
+    for (const list of index.values()) for (const record of list) if (known.has(record) && record.side === 'pending') armed.set(record.id, baseSeq.get(record.id) ?? 0);
     const o: OutageState = {
       tradingDay: day, index: n, from, restart: how.restart, slept: how.slept, pushed: 'none', armed, known, sentTo: new Set(), inSession: how.inSession, quiet: false,
       ...(t.id ? { market: t.id } : {}), tag: `alert-outage:${t.id ? `${t.id}:` : ''}${day}:${n}`,
@@ -1328,7 +1326,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   /** 只記、不推地結束一段（換日了，前一天的那段補查不了）。 */
   const closeOutage = (t: OutageTrack, o: OutageState, now: Micros) => {
     o.to = now;
-    o.ended = `day:${t.id}:${now}`;
+    // 醒來時幾個市場都換了日：前一天那段是同一次中斷，只推一則。
+    o.ended = `day:${o.tradingDay}:${now}`;
     t.outage = undefined;
     log?.info('alert.outage-end', { ...marketOf(t), index: o.index, seconds: Math.round((now - o.from) / 1_000_000), pushed: o.pushed, restart: false });
     queueRecheck(t, o);
@@ -1340,7 +1339,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     pumpRecheck(t);
   };
   /** 那個市場的清單還沒好的先排著，每次 tick 再看；接回 READY_WAIT_MICROS 之後還沒好就不等了（查不到的照樣寫「沒補查到」）。 */
-  const canRecheck = (t: OutageTrack) => t.queue.length > 0 && (!t.ready || t.ready() || systemNow() - t.queue.at(-1)!.to! >= READY_WAIT_MICROS);
+  const canRecheck = (t: OutageTrack) => t.queue.length > 0 && (!t.ready || t.ready() || systemNow() - t.queue[0]!.to! >= READY_WAIT_MICROS);
   const pumpRecheck = (t: OutageTrack) => {
     if (t.rechecking || !canRecheck(t)) return;
     t.rechecking = true;

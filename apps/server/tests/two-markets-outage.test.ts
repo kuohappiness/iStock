@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import type { Storage } from '../src/storage/storage.ts';
 import { FUTURE, hm, startTwo, time, trade, TW } from './support/two-markets.ts';
 
 /** 兩檔各設一條 10,200（FUTURE、TW 都可以只留一檔）；快照的最高到過 10,250。 */
@@ -313,7 +314,7 @@ test('15:00 斷著換日、清單還沒好就接回：等好了才補查，今�
 
 test('換日時還沒有參考價，斷著的時候才設的漲跌幅提醒：之後才算得出價位，也不當成本來就在盯的', async (t) => {
   const h = await start(t, '2026-12-01T14:59:30', { only: FUTURE });
-  await h.alert({ op: 'create', alertId: 'before', instrument: FUTURE, condition: 'change.gte', value: 200, daily: false });
+  for (const alertId of ['before', 'again']) await h.alert({ op: 'create', alertId, instrument: FUTURE, condition: 'change.gte', value: 200, daily: false });
   h.source.dated = (id) => (id === FUTURE ? '2026-12-01' : h.calendar.tradingDayAt('SIM', h.now()));
   h.source.snapshot = () => ({});
   await h.walk('2026-12-01T15:00:30');
@@ -321,6 +322,8 @@ test('換日時還沒有參考價，斷著的時候才設的漲跌幅提醒：�
   await h.walk('2026-12-01T15:02:00');
   await h.alert({ op: 'create', alertId: 'during', instrument: FUTURE, condition: 'change.gte', value: 210, daily: false });
   assert.equal(h.side('during'), 'unknown');
+  await h.alert({ op: 'delete', alertId: 'again', revision: 0 });
+  await h.alert({ op: 'create', alertId: 'again', instrument: FUTURE, condition: 'change.gte', value: 200, daily: false });
   h.source.dated = () => '2026-12-02';
   await h.walk('2026-12-01T15:12:00');
   await h.until(() => h.side('before') !== 'unknown');
@@ -329,7 +332,7 @@ test('換日時還沒有參考價，斷著的時候才設的漲跌幅提醒：�
   h.state('connected');
   await h.walk('2026-12-01T15:13:00');
   await h.done();
-  assert.deepEqual((await h.events()).map(([kind, id]) => [kind, id]).sort(), [['trigger', 'before'], ['trigger', 'tx'], ['unsure', 'during']]);
+  assert.deepEqual((await h.events()).map(([kind, id]) => [kind, id]).sort(), [['trigger', 'before'], ['trigger', 'tx'], ['unsure', 'again'], ['unsure', 'during']], '刪掉再用同一個 id 建立的（again）也是中斷之中才設的');
 });
 
 test('夜盤中重開、期貨的清單第一次查不到：補查等重查到清單才做；一直查不到的，10 分鐘後照樣說「沒補查到」', async (t) => {
@@ -387,7 +390,7 @@ test('兩個市場的補查結果交錯回來：同一次接回的「沒補查�
 
 test('15:00 換日的那一刻剛好接回、兩天都查不到：前一天與今天各推一則', async (t) => {
   const h = await start(t, '2026-12-01T13:40:00', { only: FUTURE });
-  h.source.snapshot = () => undefined;
+  h.source.snapshot = (id) => (id === FUTURE ? undefined : {}); // 台股也回空的話，來源整個停掉
   h.state('reconnecting');
   await h.walk('2026-12-01T14:59:30');
   h.state('connected');
@@ -397,4 +400,144 @@ test('15:00 換日的那一刻剛好接回、兩天都查不到：前一天與�
   await h.done();
   assert.deepEqual(h.outages().map(([, day, from, to, , backfill]) => [day, from, to, backfill]), [['2026-12-01', '12-01T13:40', '12-01T15:00', 'missed'], ['2026-12-02', '12-01T15:00', '12-01T15:00', 'missed']]);
   assert.equal(h.titles.filter((s) => s.startsWith('中斷期間的提醒沒辦法補查')).length, 2, h.titles.join('；'));
+});
+
+test('15:00 換日時清單查不到、手上還是前一天的：補查等今天的清單查到、漲跌幅的價位換好才做', async (t) => {
+  const h = await start(t, '2026-12-01T14:50:00', { only: 'none' });
+  await h.alert({ op: 'create', alertId: 'change', instrument: FUTURE, condition: 'change.gte', value: 200, daily: true });
+  h.source.snapshot = () => ({});
+  h.source.listFails = true;
+  await h.walk('2026-12-01T14:59:30');
+  h.state('reconnecting');
+  await h.walk('2026-12-01T15:00:00');
+  h.source.snapshot = () => HIGH;
+  h.state('connected');
+  await h.walk('2026-12-01T15:00:20');
+  await h.done();
+  assert.deepEqual(h.outages().filter(([, day]) => day === '2026-12-02').map((o) => o.at(-1)), [undefined], '還在等清單');
+  h.source.listFails = false;
+  await h.walk('2026-12-01T15:01:00'); // 半分鐘就再查一次，不等 10 分鐘
+  await h.until(() => h.side('change') !== 'unknown');
+  await h.walk('2026-12-01T15:01:30');
+  await h.done();
+  assert.deepEqual([h.outages().at(-1)!.at(-1), h.side('change')], ['done', 'met']);
+});
+
+test('清單重查到了、快照與提醒還沒換好：補查再等一下', async (t) => {
+  const h = await start(t, '2026-12-01T22:00:00', { only: FUTURE });
+  await h.core.stop();
+  let open = () => {};
+  const loaded = new Promise<void>((r) => { open = r; });
+  let gated = false;
+  const again = await start(t, '2026-12-02T15:10:00', {
+    dir: h.dir, setup(s) { s.listFails = true; },
+    wrapStorage: (storage) => Object.assign(Object.create(storage) as Storage, { loadSnapshots: async (...args: Parameters<Storage['loadSnapshots']>) => { if (gated && args[1] === 'taifex') await loaded; return storage.loadSnapshots(...args); } }),
+  });
+  gated = true;
+  again.source.listFails = false;
+  await again.beat('2026-12-02T15:11:00');
+  await again.until(() => again.core.status().markets!.taifex!.instruments > 0);
+  await again.beat('2026-12-02T15:12:00');
+  assert.deepEqual(again.outages().map((o) => o.at(-1)), [undefined]);
+  open();
+  await again.until(() => again.logs.some((l) => l.startsWith('core.instruments-loaded')));
+  await again.beat('2026-12-02T15:13:00');
+  await again.done();
+  assert.deepEqual([again.outages()[0]!.at(-1), again.side('tx')], ['done', 'met']);
+});
+
+test('清單查得到、裡面沒有期貨：不用等，馬上補查；換日那一次查不到、重查才知道沒有的也一樣', async (t) => {
+  for (const failsFirst of [false, true]) {
+    const h = await start(t, '2026-12-01T22:00:00', { only: FUTURE });
+    await h.core.stop();
+    const again = await start(t, '2026-12-02T15:10:00', { dir: h.dir, setup(s) { s.listed = [TW]; s.listFails = failsFirst; } });
+    again.source.listFails = false;
+    await again.walk('2026-12-02T15:11:00');
+    await again.until(() => again.logs.some((l) => l.startsWith('core.instruments-none-listed')));
+    await again.walk('2026-12-02T15:12:00');
+    await again.done();
+    assert.notEqual(again.outages()[0]!.at(-1), undefined, String(failsFirst));
+    await again.core.stop();
+  }
+});
+
+test('清單一直查不到、又斷了一次：先斷的那一段照樣 10 分鐘後說「沒補查到」，不跟著後面的延', async (t) => {
+  const h = await start(t, '2026-12-01T22:00:00', { only: FUTURE });
+  await h.core.stop();
+  const again = await start(t, '2026-12-02T15:10:00', { dir: h.dir, setup(s) { s.listFails = true; } });
+  again.source.snapshot = () => undefined;
+  await again.walk('2026-12-02T15:18:00');
+  again.state('reconnecting');
+  await again.walk('2026-12-02T15:18:10');
+  again.state('connected');
+  await again.walk('2026-12-02T15:21:00');
+  await again.until(() => again.outages()[0]!.at(-1) !== undefined);
+  assert.equal(again.outages()[0]!.at(-1), 'missed');
+});
+
+test('兩個市場都在盤中睡著、隔天開盤後才醒：前一天「沒補查到」只推一則', async (t) => {
+  const h = await start(t, '2026-12-01T10:00:00');
+  await h.walk('2026-12-01T10:01:00');
+  await h.tick('2026-12-02T09:30:00');
+  await h.walk('2026-12-02T09:31:00');
+  await h.done();
+  const yesterday = h.outages().filter(([, day]) => day === '2026-12-01');
+  assert.deepEqual(yesterday.map(([market, , , , , backfill]) => [market, backfill]), [['台股', 'missed'], ['taifex', 'missed']]);
+  assert.equal(h.titles.filter((s) => s.startsWith('中斷期間的提醒沒辦法補查')).length, 1, h.titles.join('；'));
+});
+
+test('只有還在等第一筆的「破當日低」：斷到隔天開盤前才接回，不說「沒補查到」', async (t) => {
+  const h = await start(t, '2026-12-01T09:30:00', { only: 'none' });
+  h.source.snapshot = () => ({});
+  await h.alert({ op: 'create', alertId: 'low', instrument: TW, condition: 'day.low', value: 0, daily: false });
+  await h.done();
+  h.state('reconnecting');
+  await h.walk('2026-12-01T09:31:00');
+  await h.tick('2026-12-02T08:30:00');
+  h.state('connected');
+  await h.walk('2026-12-02T08:31:00');
+  await h.done();
+  assert.deepEqual(h.outages().filter(([market]) => market === '台股').map((o) => [o[1], o.at(-1)]), [['2026-12-01', 'skipped']]);
+  assert.ok(!h.titles.some((s) => s.startsWith('中斷期間的提醒沒辦法補查')), h.titles.join('；'));
+});
+
+test('15:00 第一筆成交到的時候清單還沒查好：先告訴裝置換到哪一天，成交才跟著到', async (t) => {
+  const h = await start(t, '2026-12-02T14:59:50', { only: 'none', closed: ['2026-12-03'] });
+  h.told.length = 0;
+  const release = h.holdList();
+  const order: string[] = [];
+  const { publish, broadcast } = h.core.bus;
+  h.core.bus.publish = (data) => { if (data.type === 'trade') order.push('trade'); return publish.call(h.core.bus, data); };
+  h.core.bus.broadcast = (key, message) => { if (key === 'tradingDay') order.push((message as { others: { tradingDay: string }[] }).others[0]!.tradingDay); broadcast.call(h.core.bus, key, message); };
+  h.set('2026-12-02T15:00:00');
+  h.send(trade(FUTURE, '2026-12-02T15:00:00', 10_100));
+  assert.deepEqual(order, ['2026-12-04', 'trade']);
+  release();
+  await h.core.rolled();
+});
+
+test('換日時清單查不到，之後查到了、參考價還是前一天的：補查不等參考價；夜盤中標了臨時休市改算到別天，也照樣馬上補查', async (t) => {
+  const h = await start(t, '2026-12-02T14:50:00', { only: FUTURE });
+  h.source.snapshot = () => ({});
+  h.source.listFails = true;
+  h.source.dated = (id) => (id === FUTURE ? '2026-12-02' : h.calendar.tradingDayAt('SIM', h.now()));
+  await h.walk('2026-12-02T14:59:30');
+  h.state('reconnecting');
+  await h.walk('2026-12-02T15:00:10');
+  h.source.listFails = false;
+  h.state('connected');
+  await h.walk('2026-12-02T15:01:00');
+  await h.until(() => h.core.status().markets!.taifex!.instrumentsFailure === undefined);
+  await h.walk('2026-12-02T15:01:30');
+  await h.done();
+  assert.deepEqual([h.core.status().markets!.taifex!.referencesMissing !== undefined, h.outages().at(-1)!.at(-1)], [true, 'done']);
+
+  h.calendar.markClosed('TAIFEX', '2026-12-03');
+  await h.settle();
+  h.state('reconnecting');
+  await h.walk('2026-12-02T15:03:00');
+  h.state('connected');
+  await h.walk('2026-12-02T15:04:00');
+  await h.done();
+  assert.deepEqual([h.outages().at(-1)![1], h.outages().at(-1)!.at(-1)], ['2026-12-04', 'done']);
 });

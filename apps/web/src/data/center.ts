@@ -658,6 +658,8 @@ export class DataCenter implements DeviceData {
     if (own !== undefined) {
       this.#ownEpoch.set(own, (this.#ownEpoch.get(own) ?? 0) + 1);
       for (const key of this.#intraday.keys()) if (touches(key.slice(0, key.lastIndexOf('|')))) this.#intraday.delete(key);
+      // 換日之前送出的日 K：不等它，不然換日之後才問的也拿到那一份（收盤前拿的，少了剛收完的那一根）
+      for (const id of this.#dailyLoading.keys()) if (touches(id)) this.#dailyLoading.delete(id);
     }
     for (const [id, memory] of this.#minute) if (touches(id)) {
       this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
@@ -683,7 +685,7 @@ export class DataCenter implements DeviceData {
       const touches = (id: InstrumentId) => ownDayMarket(id) === info.market;
       this.#dropDay(info.tradingDay, info.market);
       if (how === 'redo') {
-        for (const id of [...this.#daily.keys(), ...this.#dailyLoading.keys()]) if (touches(id)) { this.#daily.delete(id); this.#dailyLoading.delete(id); }
+        for (const id of this.#daily.keys()) if (touches(id)) this.#daily.delete(id);
         // 推來的那幾根記的是改之前的日子，重拿的才對；報價等重拿的快照（比手上的舊也要用）
         for (const id of this.#minutePushed.keys()) if (touches(id)) this.#minutePushed.delete(id);
         for (const id of this.#quotes.keys()) if (touches(id)) { this.#quotes.set(id, emptyQuote(id)); this.#changed(id); }
