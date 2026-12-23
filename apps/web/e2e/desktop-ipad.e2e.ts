@@ -487,10 +487,14 @@ test('標題列窄的時候股名整個看得到，快照那段字移到下一�
     const chart = await box('.kl-chart', p);
     await p.mouse.move(chart.x + 200, chart.y + 150);
     const first = await p.locator('.kl-chart').getAttribute('data-first-start');
-    // 拉過頭：最早那幾根停在圖的右緣
-    for (let i = 0; i < 8; i++) { await p.mouse.wheel(-1500, 0); await afterLayout(p); }
+    // 拉過頭：最早那幾根停在圖的右緣。滾到指得到為止，不寫死次數：剛換完股票的頭幾個畫面圖還在畫，前幾次滾動會落空（CI 上滾 8 次還沒到底）
     const right = chart.x + chart.width - await p.evaluate(() => (document.querySelector('.kl-chart table tr td:last-child') as HTMLElement).clientWidth);
-    for (let x = 1; x < 24 && await p.locator('.kl-ohlc').getAttribute('data-start') !== first; x += 2) { await p.mouse.move(right - x, chart.y + 150); await afterLayout(p); }
+    const pointed = async () => (await p.locator('.kl-ohlc').getAttribute('data-start')) === first;
+    for (let round = 0; round < 30 && !await pointed(); round++) {
+      await p.mouse.wheel(-1500, 0);
+      await afterLayout(p);
+      for (let x = 1; x < 24 && !await pointed(); x += 2) { await p.mouse.move(right - x, chart.y + 150); await afterLayout(p); }
+    }
     assert.equal(await p.locator('.kl-ohlc').getAttribute('data-start'), first, '指到最早那一根');
     assert.match((await p.locator('.kl-info-pct').textContent()) ?? '', /^[+−-]?\d+\.\d\d%$/);
   } finally { await pc.context.close(); }
