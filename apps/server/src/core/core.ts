@@ -57,6 +57,8 @@ const WATCHLIST_DEVICE = 'watchlist';
 const ALERTS_DEVICE = 'alerts';
 /** 關機時等每一件事最多幾毫秒（真實時間）：等不到就往下做，排著的 K 棒照樣寫完、儲存照樣關。 */
 const STOP_WAIT_MS = 5_000;
+/** 💡 主要市場以外的，離收盤剩多久以內就不換過去看行情停了沒（pickSubject）。 */
+const SUBJECT_TAIL_MICROS = 15 * 60_000_000;
 /** 等 promise 最多 ms 毫秒；逾時回 false（promise 本身不會停下，結果丟掉）。 */
 async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -325,7 +327,10 @@ export function createCore(options: CoreOptions): Core {
     if (previous !== data.state) bus.broadcast('source', { state: data.state });
     if (previous === 'connected' && data.state !== 'connected') {
       log?.warn('core.source-down', { source: data.source, state: data.state });
-      for (const instrument of activeTrades()) dayOf(instrument).bars.liveStopped(instrument, data.ts);
+      // 說的是主要市場以外的那一個（期貨換約時從更早就收不到了）：那個時間只算它的，其他市場從現在起。
+      const only = others.get(data.venue);
+      const now = clock.now();
+      for (const instrument of activeTrades()) dayOf(instrument).bars.liveStopped(instrument, only && dayOf(instrument) !== only ? now : data.ts);
     } else if (previous !== undefined && previous !== 'connected' && data.state === 'connected') {
       // 重連：這個來源的每一檔換世代，K 棒從第一筆即時成交開始交接。
       log?.info('core.source-reconnected', { source: data.source });
@@ -335,7 +340,7 @@ export function createCore(options: CoreOptions): Core {
     }
   }
   /** 核心自己改來源狀態（判定行情停了、恢復）：照轉接器送來的同樣處理。 */
-  const sourceStatusAt = (state: SourceStatus['state'], ts: Micros): SourceStatus => ({ type: 'sourceStatus', v: 0, source: adapter.source, ts, venue, state });
+  const sourceStatusAt = (state: SourceStatus['state'], ts: Micros): SourceStatus => ({ type: 'sourceStatus', v: 0, source: adapter.source, ts, venue: (subject ?? primary).venue, state });
 
   /**
    * 判定停了之後恢復（收到資料、收盤後放掉、換日）：轉接器說連著才改回連著。時間用現在的行情時鐘，不用那筆資料自己的時間
@@ -396,15 +401,20 @@ export function createCore(options: CoreOptions): Core {
       if (attempt === 1) staleLastTs = lastLiveTs === undefined ? undefined : Math.min(lastLiveTs, now);
       if (sourceState === 'connected') setSource(sourceStatusAt('reconnecting', Math.min(lastLiveTs ?? now, now)));
       // 轉接器重連時丟錯：記一行，不往上丟（查詢回來的那條路沒有人接）。
-      try { adapter.recover?.({ attempt, evidence }); } catch (error) {
+      try { adapter.recover?.({ attempt, evidence, ...(subject && subject !== primary ? { secondary: true } : {}) }); } catch (error) {
         log?.warn('core.source-recover-failed', { source: adapter.source, code: (error as { code?: unknown } | undefined)?.code });
       }
     },
   });
 
-  /** 現在看哪個市場。換了市場：前一個還沒恢復的放掉（不讓「重連中」掛著），後一個從頭看。收盤前試撮還算盤中。 */
+  /**
+   * 現在看哪個市場。換了市場：前一個還沒恢復的放掉（不讓「重連中」掛著），後一個從頭看。收盤前試撮還算盤中。
+   * 主要市場收盤後，快收盤的別的市場不換過去看（期貨的 13:30～13:45）：結算日到期的月份 13:30 就停了，會看成行情停了，
+   * 那時重連、重啟會撞上主要市場收盤後的快照。
+   */
   const pickSubject = (now: Micros) => {
-    const next = allDays.find((day) => day.isContinuous(now) || (day === subject && day.days.phase(now) === 'closingAuction'));
+    const worth = (day: MarketDay) => day === primary || day === subject || day.days.at(now)!.end - now > SUBJECT_TAIL_MICROS;
+    const next = allDays.find((day) => (day.isContinuous(now) && worth(day)) || (day === subject && day.days.phase(now) === 'closingAuction'));
     if (next === subject) return;
     if (stale.reset()) staleEnd('closed');
     subject = next;

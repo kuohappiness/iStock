@@ -276,7 +276,7 @@ const futureRules = () => kindRules('TAIFEX', 'future')!;
 const futureMultiplier = () => futureRules().multiplier ?? 1;
 
 /** 期貨的成交：漲跌（price_chg）和方向（chg_type：1 漲停、2 漲、3 平、4 跌、5 跌停）多了，零股少了。 */
-export type WireFuturesTick = Omit<WireTick, 'intraday_odd' | 'exchange'> & { price_chg?: string | number; chg_type?: number };
+export type WireFuturesTick = Omit<WireTick, 'intraday_odd' | 'exchange'> & { open?: string; high?: string; low?: string; price_chg?: string | number; chg_type?: number };
 export type WireFuturesBidAsk = Omit<WireBidAsk, 'intraday_odd' | 'exchange'>;
 
 export const futuresCode = (entry: FuturesEntry): string => splitId(entry.instrument).symbol;

@@ -190,6 +190,13 @@ test('清單裡沒有那個市場的商品：台股照常，不會每 30 秒重�
   assert.equal(h.asked.lists.length, 2);
 });
 
+test('夜盤市場的清單一直查不到：越隔越久、最多半小時一次，不吃光台股的流量', async (t) => {
+  const h = await startTwo(t, '2026-12-01T09:00:00', { viewing: [TW], setup(s) { s.listed = [TW]; } });
+  h.source.listFails = true;
+  await h.walk('2026-12-01T13:30:00');
+  assert.ok(h.asked.lists.length >= 6 && h.asked.lists.length <= 14, `${h.asked.lists.length} 次`);
+});
+
 test('參考價各看各的：夜盤市場的還沒換好，不影響台股的（反過來也是）', async (t) => {
   for (const late of [NIGHT, TW]) {
     const other = late === TW ? NIGHT : TW;

@@ -46,6 +46,8 @@ const SNAPSHOT_FLUSH_MICROS = 250_000;
 /** 商品清單查不到時，多久再查（毫秒；每次加倍，最多 5 分鐘）。 */
 const INSTRUMENTS_RETRY_MS = 30_000;
 const INSTRUMENTS_RETRY_MAX_MS = 300_000;
+/** 主要市場以外的：每查一次都算一整份清單的流量，一直查不到時不能吃掉主要市場的。 */
+const OTHER_INSTRUMENTS_RETRY_MAX_MS = 30 * 60_000;
 /**
  * 清單有了、當天的參考價還沒有（換日時來源的商品資料還是前一天的：換日那一刻的 shioaji 是這樣，之後會不會自己換 💡 還不知道，〈平台事實〉）：
  * 開盤前請轉接器重新登入一次（relogin，一天成功一次，條件見 askRelogin），再前 REFERENCES_FAST_TRIES 次每 10 分鐘再查，之後每 30 分鐘，到收盤為止
@@ -443,7 +445,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     if (!instruments.size) {
       if (listed) preparedDay = day;
       if (!instrumentsFailure) return;
-      instrumentsRetryMs = Math.min(instrumentsRetryMs * 2, INSTRUMENTS_RETRY_MAX_MS);
+      instrumentsRetryMs = Math.min(instrumentsRetryMs * 2, primary ? INSTRUMENTS_RETRY_MAX_MS : OTHER_INSTRUMENTS_RETRY_MAX_MS);
       nextInstrumentsAt = systemNow() + instrumentsRetryMs * 1000;
       return;
     }

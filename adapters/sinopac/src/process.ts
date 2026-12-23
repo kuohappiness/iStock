@@ -193,8 +193,11 @@ export interface ShioajiProcess {
   stop(): Promise<void>;
   /** 今天的重啟次數歸零，沒在跑就馬上啟動（使用者要求時）。 */
   restart(): void;
-  /** 結束正在跑的那一個，照當掉的路重啟（算一次重啟）；沒在跑、到了上限或間隔還沒到回 false。nowMs 是系統時鐘（毫秒）。 */
-  recycle(nowMs: number): boolean;
+  /**
+   * 結束正在跑的那一個，照當掉的路重啟（算一次重啟）；沒在跑、到了上限或間隔還沒到回 false。nowMs 是系統時鐘（毫秒）。
+   * keep：今天的次數要留下幾次給別的用。
+   */
+  recycle(nowMs: number, keep?: number): boolean;
   readonly state: ShioajiState;
 }
 
@@ -367,14 +370,14 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       options.log?.info('sinopac.restart-requested');
       if (!child) launch();
     },
-    recycle(nowMs) {
+    recycle(nowMs, keep = 0) {
       const proc = child;
       if (stopping || !proc || proc.exitCode !== null || proc.pid === undefined) return false;
       const saved = readState();
       const day = options.today();
       const { restarts } = todayCounts(saved, day);
       const { recycles = 0, recycledAt } = todayRecycles(saved, day);
-      if (restarts >= MAX_RESTARTS_PER_DAY - 1 || recycles >= RECYCLES_PER_DAY || (recycledAt !== undefined && nowMs - recycledAt < RECYCLE_GAP_MS)) return false;
+      if (restarts >= MAX_RESTARTS_PER_DAY - 1 || recycles >= RECYCLES_PER_DAY - keep || (recycledAt !== undefined && nowMs - recycledAt < RECYCLE_GAP_MS)) return false;
       writeState({ ...saved, day, restarts, starts: todayCounts(saved, day).starts, recycles: recycles + 1, recycledAt: nowMs });
       options.log?.warn('sinopac.recycle', { recyclesToday: recycles + 1 });
       options.platform.kill(proc.pid);

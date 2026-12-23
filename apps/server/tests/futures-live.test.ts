@@ -79,12 +79,12 @@ test('夜盤行情停了卻沒斷線：快照的量變大、成交卻沒來，�
   let volume = 5;
   const recovered: string[] = [];
   const h = await startTwo(t, '2026-12-01T22:00:00', { night: FUTURE, setup(s) { s.snapshot = (id) => (id === FUTURE ? { volume, last: 10_000, high: 10_000, low: 10_000, open: 10_000 } : { volume: 5 }); } });
-  h.core.adapter.recover = (r) => { recovered.push(r.evidence); };
+  h.core.adapter.recover = (r) => { recovered.push(`${r.evidence}${r.secondary ? '，不是主要市場' : ''}`); };
   h.send(trade(FUTURE, '2026-12-01T22:00:00', 10_000));
   h.asked.snapshots.length = 0;
   for (let i = 1; i <= 8 && h.core.status().source === 'connected'; i++) { volume += 5; await h.tick(minute('2026-12-01', 22, Math.floor(i / 2), i % 2 ? 30 : 0)); await h.core.stale.idle(); }
   assert.equal(h.core.status().source, 'reconnecting');
-  assert.deepEqual(recovered, ['missed']);
+  assert.deepEqual(recovered, ['missed，不是主要市場']);
   assert.ok(h.asked.snapshots.every((s) => s.endsWith(` ${FUTURE}`)), h.asked.snapshots.join('；'));
   // 台股的資料（收盤後不該有）不算恢復
   h.send(trade(TW, '2026-12-01T22:04:30', 10_000));
@@ -138,12 +138,70 @@ test('換著看哪個市場：08:50 期貨停了，09:00 台股開盤就放掉�
   assert.equal(h.core.status().source, 'reconnecting');
   await run(half(8, 52) + 1, half(9, 0));
   assert.equal(h.core.status().source, 'connected', '開始看台股：前一個放掉');
+  const recovered: unknown[] = [];
+  h.core.adapter.recover = (r) => { recovered.push(r.secondary); };
   await h.tick('2026-12-02T13:20:00');
   h.send(trade(TW, '2026-12-02T13:20:00', 10_000));
   await run(half(13, 20) + 1, half(13, 24), (at) => h.send(trade(FUTURE, at, 10_000)));
   assert.equal(h.core.status().source, 'reconnecting');
+  assert.deepEqual([recovered.length > 0, recovered.every((x) => x === undefined)], [true, true], '台股停了');
   await run(half(13, 24) + 1, half(13, 29), (at) => h.send(trade(FUTURE, at, 10_000)));
   assert.equal(h.core.status().source, 'reconnecting', '收盤前試撮還算台股的');
   await run(half(13, 29) + 1, half(13, 31), (at) => h.send(trade(FUTURE, at, 10_000)));
   assert.equal(h.core.status().source, 'connected');
+});
+
+test('結算日 13:30 到期的月份停了、快照的量還在變：13:30～13:45 不看期貨，不會重連；15:00 起照樣看', async (t) => {
+  let volume = 5;
+  const h = await startTwo(t, '2026-12-16T13:25:00', { night: FUTURE, setup(s) { s.snapshot = () => ({ volume, last: 10_000 }); } });
+  const recovered: string[] = [];
+  h.core.adapter.recover = () => { recovered.push(new Date(h.now() / 1000 + 8 * 3600_000).toISOString().slice(11, 16)); };
+  const run = async (from: string, to: string) => {
+    h.send(trade(FUTURE, from, 10_000));
+    for (let ts = time(from) + 15_000_000; ts < time(to); ts += 15_000_000) { volume += 5; h.set(new Date(ts / 1000 + 8 * 3600_000).toISOString().slice(0, 19)); await h.tick(); await h.core.stale.idle(); }
+  };
+  await run('2026-12-16T13:29:55', '2026-12-16T13:45:00');
+  assert.deepEqual(recovered, []);
+  await h.walk('2026-12-16T15:00:30');
+  await h.core.rolled();
+  await run('2026-12-16T15:01:00', '2026-12-16T15:05:00');
+  assert.ok(recovered.length > 0, '夜盤照樣看');
+});
+
+test('快收盤的那 15 分鐘：已經在看期貨的接著看；台股到收盤前剛開程式也看', async (t) => {
+  for (const [start, id, secondary] of [['2026-12-02T04:40:00', FUTURE, true], ['2026-12-02T13:17:00', TW, undefined]] as const) {
+    let volume = 5;
+    const h = await startTwo(t, start, { night: FUTURE, setup(s) { s.snapshot = () => ({ volume, last: 10_000 }); } });
+    const recovered: unknown[] = [];
+    h.core.adapter.recover = (r) => { recovered.push(r.secondary); };
+    const run = async (minutes: number, send: boolean) => {
+      for (const end = h.now() + minutes * 60_000_000; h.now() < end;) {
+        volume += 5;
+        h.set(new Date((h.now() + 30_000_000) / 1000 + 8 * 3600_000).toISOString().slice(0, 19));
+        if (send) h.send(trade(id, new Date(h.now() / 1000 + 8 * 3600_000).toISOString().slice(0, 19), 10_000));
+        await h.tick();
+        await h.core.stale.idle();
+      }
+    };
+    await run(id === FUTURE ? 7 : 1, true);
+    assert.deepEqual(recovered, []);
+    await run(5, false);
+    assert.deepEqual([recovered.length > 0, recovered.every((x) => x === secondary)], [true, true], id);
+  }
+});
+
+test('來源說期貨從昨晚就收不到了（盤中才發現換約）：只有期貨從那時起算缺，台股從現在起', async (t) => {
+  const h = await startTwo(t, '2026-12-02T08:50:00', { night: FUTURE });
+  const both = async (at: string) => { h.set(at); h.send(trade(TW, at, 10_000), trade(FUTURE, at, 10_000)); await h.tick(); };
+  await h.walk('2026-12-02T09:00:00');
+  for (const at of ['2026-12-02T09:00:30', '2026-12-02T09:01:20', '2026-12-02T09:02:10']) await both(at);
+  assert.equal(h.core.bars.pending(TW), undefined, '台股從開盤就收著');
+  const status = (venue: string, ts: number, state: 'reconnecting' | 'connected') => ({ type: 'sourceStatus' as const, v: 0 as const, source: 'fake', ts, venue, state });
+  h.send(status('TAIFEX', time('2026-12-01T15:00:00'), 'reconnecting'), status('SIM', h.now(), 'reconnecting'));
+  assert.equal(h.core.status().source, 'reconnecting');
+  h.send(status('SIM', h.now(), 'connected'), status('TAIFEX', h.now(), 'connected'));
+  await both('2026-12-02T09:03:00');
+  await both('2026-12-02T09:03:50');
+  assert.equal(h.core.bars.pending(TW)!.from, time('2026-12-02T09:02:00'));
+  assert.equal(h.core.bars.pending(FUTURE)!.from, time('2026-12-01T15:00:00'));
 });

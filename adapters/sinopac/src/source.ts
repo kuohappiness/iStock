@@ -23,7 +23,7 @@ import { createShioajiClient } from './client.ts';
 import type { ShioajiClient } from './client.ts';
 import { SHIOAJI_PINS } from './pins.ts';
 import type { ShioajiPin } from './pins.ts';
-import { buildEnv, createShioajiProcess, findDotEnv } from './process.ts';
+import { buildEnv, createShioajiProcess, findDotEnv, RECYCLES_PER_DAY } from './process.ts';
 import type { ShioajiEnvOptions, ShioajiProcess, ShioajiState } from './process.ts';
 import { currentPlatform } from './platform/index.ts';
 import type { Listener, SinopacPlatform } from './platform/index.ts';
@@ -349,13 +349,14 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     },
     recover(request) {
       if (!running) return;
+      // 期貨停了（夜盤）一天最多重啟一次，其餘的次數留給台股：重啟救不回來時，不能讓台股早上沒得用。
       if (request.attempt <= 1) missed = 0;
       if (request.evidence === 'missed') missed++;
       if (request.evidence === 'missed' && missed >= 2 && proc) {
         // 重啟做不成（寫狀態檔、結束程序丟錯）就退回只重開 SSE。結束程序丟錯時今天的次數已經算了一次（保守，不重試）。
         // log 只記錯誤代碼，訊息可能帶路徑。
         let restarted = false;
-        try { restarted = proc.recycle(nowMs()); } catch (error) {
+        try { restarted = proc.recycle(nowMs(), request.secondary ? RECYCLES_PER_DAY - 1 : 0); } catch (error) {
           options.log?.warn('sinopac.recover', { action: 'restart-failed', attempt: request.attempt, code: (error as { code?: unknown } | undefined)?.code });
         }
         if (restarted) {

@@ -56,6 +56,8 @@ const MONTH_CHECK_NEAR_MS = 30_000;
 /** 💡 股票的清單有幾成是今天的，就當成今天那一份（有幾檔的商品資料沒有日期；和核心看參考價換好了沒同一個比例）。 */
 const STOCKS_CURRENT = 0.9;
 const MONTH_NEAR_MICROS = 10 * 60_000_000;
+/** 💡 重連時期貨的訂閱被拒絕幾次以內當成還沒好、接著再試；之後每次看換約時再試。 */
+const FUTURES_REFUSALS = 6;
 /** 💡 期貨的成交時間比現在晚多少以內照收（電腦的時鐘慢幾分鐘時還收得到）；再多就是來源的時間寫錯。 */
 export const FUTURES_AHEAD_MICROS = 10 * 60_000_000;
 
@@ -189,6 +191,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const byId = new Map<InstrumentId, Known>();
   /** 訂著的（商品|種類）：SSE 重新連上時重送。 */
   const subs = new Map<string, { k: Known; kind: LiveKind }>();
+  /** 重連後來源不收的期貨訂閱（商品|種類）→ 從什麼時候起（訂到了才拿掉）；這次連上之後被拒絕幾次。 */
+  const refused = new Map<string, Micros>();
+  let futuresRefusals = 0;
   let loading: Promise<AdapterResult<Listed>> | undefined;
   let loadingFutures: Promise<AdapterResult<Listed>> | undefined;
   let monthTimer: unknown;
@@ -209,10 +214,14 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const healthMs = options.healthMs ?? HEALTH_MS;
 
   const note = (list: Warning[]) => { for (const w of list) warnings.set(w.code, (warnings.get(w.code) ?? 0) + 1); };
-  const status = (state: 'connected' | 'reconnecting' | 'down', ts = options.systemNow()) => {
+  const refusedSince = (): Micros | undefined => { const all = [...refused].flatMap(([key, since]) => (key.endsWith('|trade') ? [since] : [])); return all.length ? Math.min(...all) : undefined; };
+  /** futuresSince：期貨從更早以前就收不到了（換約、訂閱被拒絕著）。先說期貨的：核心照第一則記每個市場從什麼時候起沒收到。 */
+  const status = (state: 'connected' | 'reconnecting' | 'down', futuresSince = state === 'connected' ? undefined : refusedSince()) => {
     // shioaji 還在恢復和永豐的連線時，本機的 SSE 接好了也不算連上。
     if (state === 'connected' && upstreamDown) return;
-    for (const venue of sourceVenues(futures !== undefined)) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts, venue, state });
+    const now = options.systemNow();
+    if (futuresSince !== undefined) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: futuresSince, venue: 'TAIFEX', state });
+    for (const venue of sourceVenues(futures !== undefined)) if (futuresSince === undefined || venue !== 'TAIFEX') options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: now, venue, state });
   };
 
   const checkMode = (): Promise<ModeCheck> => {
@@ -276,6 +285,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     const commit = () => {
       for (const map of [known, byId]) for (const [key, k] of map) if (!k.future) map.delete(key);
       for (const k of fresh) { known.set(k.code, k); byId.set(k.instrument, k); }
+      if (futures && instruments.length) stockList = { instruments, days };
     };
     contracts.forEach((c, i) => {
       const info = infos[i];
@@ -442,10 +452,13 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       const entry = subs.get(key);
       if (!entry) continue;
       const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(entry.k, entry.kind));
-      if (result.ok) continue;
+      if (result.ok) { refused.delete(key); continue; }
       const code = adapterError(result.error).error.code;
       if (code === 'unknownInstrument' || code === 'quotaExceeded' || code === 'invalidRequest') {
-        subs.delete(key);
+        // 期貨每個月換約都要重訂一次，新的月份剛好訂不到不能就此不訂：先當成還沒好再試幾次；還是不行（或本來就被拒絕著）就不擋股票，看換約時順便再試。
+        if (entry.k.future && !refused.has(key) && ++futuresRefusals < FUTURES_REFUSALS) failed.push(key);
+        else if (entry.k.future) refused.set(key, refused.get(key) ?? options.systemNow());
+        else subs.delete(key);
         note([{ code: 'resubscribe.rejected', message: '' }]);
       } else {
         failed.push(key);
@@ -473,7 +486,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
         options.emit(futuresDay(k.instrument, reference, trade.ts));
       }
       if (trade.cumVolume !== undefined) {
-        const day = k.future.totals.add(trade.ts, { volume: trade.cumVolume, turnover: trade.cumTurnover });
+        const price = (value: string | undefined) => wirePrice(value, k.tickRule, []);
+        const day = k.future.totals.add(trade.ts, { volume: trade.cumVolume, turnover: trade.cumTurnover, open: price(t.open), high: price(t.high) ?? trade.price, low: price(t.low) ?? trade.price });
         trade.cumVolume = day.volume;
         if (day.turnover !== undefined) trade.cumTurnover = day.turnover;
       }
@@ -571,7 +585,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!running) return;
       status('reconnecting');
       retry();
-    }, () => { armSilence(); settle(stream, [...subs.keys()]); }, () => {
+    }, () => { armSilence(); futuresRefusals = 0; settle(stream, [...subs.keys()]); }, () => {
       if (!marketInChunk && ++quietChunks >= 2) heartbeatSeen = true;
       marketInChunk = false;
       armSilence();
@@ -601,9 +615,23 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     if (running) healthTimer = timers.setTimeout(() => { void checkHealth(); }, healthMs);
   };
 
+  /** 重連時被拒絕的期貨訂閱再試一次；訂到了就說期貨從那時起斷過，核心照斷線補。 */
+  const retryRefused = async () => {
+    for (const [key, since] of [...refused]) {
+      const entry = subs.get(key);
+      if (!entry) { refused.delete(key); continue; }
+      const stream = closeStream;
+      if (!running || !stream) return;
+      const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(entry.k, entry.kind));
+      if (!result.ok || closeStream !== stream || !refused.delete(key) || entry.kind !== 'trade') continue;
+      status('reconnecting', since);
+      status('connected');
+    }
+  };
   /** 期貨換約了沒：訂著才看，只查那一檔的商品資料。 */
   const checkMonths = async (days: MarketDays) => {
     monthTimer = undefined;
+    await retryRefused();
     for (const entry of FUTURES) {
       const old = byId.get(entry.instrument)?.future;
       if (!old || !liveCodes('FUT').has(futuresCode(entry))) continue;
@@ -704,6 +732,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     },
     async unsubscribe(instrument: InstrumentId, kind: LiveKind): Promise<void> {
       subs.delete(`${instrument}|${kind}`);
+      refused.delete(`${instrument}|${kind}`);
       const k = lookup(instrument);
       // 停了（關機）：shioaji 跟著結束，不用一個一個退（排在限速後面只會讓關機多等）。指數的五檔本來就沒訂。
       if (!k || !running || (k.securityType === 'IND' && kind === 'book')) return;
@@ -719,7 +748,6 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       // 空的清單是 shioaji 還在登入、還沒下載好商品資料：回「還沒連上」讓核心等一下再查；回空的會讓排程器整天停掉查詢。
       if (result.ok && result.value.instruments.length === 0) return fail('disconnected', 'empty contract list');
       if (!futures || !result.ok) return result;
-      stockList = result.value;
       // 期貨讀不到：股票是剛讀的就先回股票的；股票早就有了的（這一次是期貨要的）照實說失敗，核心很快會再查。
       const more = await loadFutures(futures);
       if (!more.ok) return kept ? more : result;
@@ -757,11 +785,11 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
           if (k.future) {
             const snap = toFuturesSnapshot(s, k.instrument, k.future.reference, futures!, list);
             if (!snap) continue;
-            const day = k.future.totals.add(snap.ts, { volume: snap.volume, turnover: snap.turnover });
+            const day = k.future.totals.add(snap.ts, snap as Snapshot & { turnover: number | undefined });
             snap.volume = day.volume;
             if (day.turnover !== undefined) snap.turnover = day.turnover;
-            // 日盤重算過的，開盤價是日盤的：不帶，核心留著夜盤開盤的那一個。
-            if (day.restarted) delete snap.open;
+            // 日盤重新算過的，來源的開高低只有日盤的：換成整個交易日的。夜盤的開盤價不知道（沒收到過）就不帶。
+            if (day.restarted) for (const field of ['open', 'high', 'low'] as const) if (day[field] === undefined) delete snap[field]; else snap[field] = day[field];
             out.push(snap);
             continue;
           }

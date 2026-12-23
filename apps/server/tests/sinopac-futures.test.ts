@@ -42,7 +42,7 @@ async function setup(t: { after(fn: () => Promise<void> | void): void }, now: nu
   return { fake, adapter, received, trades: () => of<Trade>('trade'), books: () => of<Book>('book'), refs: () => of<InstrumentDay>('instrumentDay'), statuses: () => of<SourceStatus>('sourceStatus') };
 }
 const until = async (check: () => boolean, what = '') => {
-  const end = Date.now() + 3_000;
+  const end = Date.now() + 10_000;
   while (!check()) {
     if (Date.now() > end) throw new Error(`等太久：${what}`);
     await new Promise((r) => setTimeout(r, 5));
@@ -244,7 +244,8 @@ test('換約：開盤之後才看到的，那之前沒收到：狀態從 15:00 �
   s.fake.futures = { ...s.fake.futures, info: info('TXFA7', 30100, '2026/12/16') };
   await until(() => s.fake.futuresSubscribed.has('TXFR1|tick@TXFA7') && s.statuses().at(-1)!.state === 'connected' && s.statuses().length > before);
   const down = s.statuses().slice(before)[0]!;
-  assert.deepEqual([down.state, down.ts], ['reconnecting', on('2026-12-16', '15:00:00')]);
+  assert.deepEqual([down.venue, down.state, down.ts], ['TAIFEX', 'reconnecting', on('2026-12-16', '15:00:00')]);
+  assert.ok(s.statuses().slice(before).every((x) => x === down || x.ts === on('2026-12-16', '15:02:00')), '只有期貨往回說');
   assert.equal(s.statuses().at(-1)!.ts, on('2026-12-16', '15:02:00'));
 });
 
@@ -291,9 +292,9 @@ test('快照：夜盤的算下一個交易日，參考價由漲跌反推；沒�
   assert.equal((await s.adapter.snapshots([TX])).ok, false);
 });
 
-test('累計量：日盤從 0 重算的把夜盤的加回去、開盤價不用日盤的；沒有重算的照來源', async (t) => {
+test('累計量：日盤從 0 重算的把夜盤的加回去，開高低也是整個交易日的；沒有重算的照來源', async (t) => {
   const s = await setup(t, on('2026-12-16', '04:59:59'));
-  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-16T04:59:58', 30050, 50, { total_volume: 700, total_amount: 7000 })] };
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-16T04:59:58', 30050, 50, { open: 29900, high: 30500, low: 29800, total_volume: 700, total_amount: 7000 })] };
   await live(s);
   assert.ok((await s.adapter.snapshots([TX])).ok);
   s.fake.clock.set(on('2026-12-16', '08:46:00'));
@@ -304,7 +305,8 @@ test('累計量：日盤從 0 重算的把夜盤的加回去、開盤價不用�
   s.fake.futures = { ...s.fake.futures, snapshots: [row('2026-12-16T08:45:59', 30062, 62, { total_volume: 950, total_amount: 9500 })] };
   const snap = await s.adapter.snapshots([TX]);
   assert.ok(snap.ok);
-  assert.deepEqual([snap.value[0]!.volume, snap.value[0]!.turnover, snap.value[0]!.open], [1650, 16500 * 200, undefined]);
+  const got = snap.value[0]!;
+  assert.deepEqual([got.volume, got.turnover, got.open, got.high, got.low], [1650, 16500 * 200, 29900, 30500, 29800]);
 });
 
 test('歷史 1 分 K：從前一晚夜盤那天查起，只回要的那個交易日的；夜盤算下一個交易日；成交金額是元', async (t) => {
@@ -327,16 +329,15 @@ test('歷史 1 分 K：從前一晚夜盤那天查起，只回要的那個交易
   assert.deepEqual(asked.slice(1).map((r) => [r.start, r.end]), [['2026-11-13', '2026-12-12'], ['2026-12-13', '2026-12-14']]);
 });
 
-test('接上核心走一次結算日的 15:00：台股與期貨都有清單；換日、換約、開盤的參考價、K 棒與換約前漏掉的那段', async (t) => {
-  const fake = await startFakeShioaji({ start: on('2026-12-16', '14:40:00'), day: '2026-12-16', instruments: 12 });
+/** 接上核心：台股與期貨一起跑，時鐘自己撥。 */
+async function withCore(t: { after(fn: () => Promise<void> | void): void }, start: string, futures: NonNullable<Awaited<ReturnType<typeof startFakeShioaji>>['futures']>) {
+  const day = '2026-12-16';
+  const fake = await startFakeShioaji({ start: on(day, start), day, instruments: 12 });
   t.after(() => fake.close());
-  fake.futures = {
-    contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T13:29:59', 30050, 50, { total_volume: 900 })],
-    kbars: { datetime: ['2026-12-16 08:46:00'], Open: [30000], High: [30000], Low: [30000], Close: [30000], Volume: [1], Amount: [30000] },
-  };
+  fake.futures = futures;
   const now = () => fake.clock.now();
   const calendar = createCalendar(holidayTables());
-  const dir = tempDir(t);
+  const dir = tempDir(t as never);
   const storage = await openTestStorage({ dir, flushEveryMs: 5, systemNow: now });
   const quick = { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, Math.min(ms, 20)), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
   const timers = manualTimers(now);
@@ -344,12 +345,23 @@ test('接上核心走一次結算日的 15:00：台股與期貨都有清單；�
     createAdapter: (emit) => createSinopacAdapter({
       client: createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 }), expectSimulation: true, emit, systemNow: now, timers: quick, silenceMs: 1e9, futures: { days: calendar.days('TAIFEX') },
     }),
-    clock: { kind: 'manual', now }, venue: 'TWSE', otherVenues: ['TAIFEX'], calendar, storage, quota: 10, systemNow: now, timers, sleepGapMicros: 3600_000_000,
+    clock: { kind: 'manual', now }, venue: 'TWSE', otherVenues: ['TAIFEX'], calendar, storage, quota: 10, systemNow: now, timers, sleepGapMicros: 24 * 3600_000_000,
   });
   closeBeforeRemoving(dir, () => core.stop());
-  const go = async (time: string) => { fake.clock.set(on('2026-12-16', time)); timers.fire(); await core.tick(); await core.rolled(); await core.snapshots.idle(); };
   await core.start();
   await core.rolled();
+  // 很忙的電腦：連上與清單晚一點才好，先等到，不然下面撥時鐘時還沒東西可刷新
+  await until(() => core.status().source === 'connected' && core.instrument(TX) !== undefined && core.instrument(STOCK) !== undefined, '連上、有清單');
+  // 計時器不響：核心拿它當來源沒回應的期限，很忙的電腦上還在路上的訂閱、快照會被當成逾時
+  const go = async (time: string) => { fake.clock.set(on(day, time)); await core.tick(); await core.rolled(); await core.snapshots.idle(); };
+  return { fake, core, go };
+}
+
+test('接上核心走一次結算日的 15:00：台股與期貨都有清單；換日、換約、開盤的參考價、K 棒與換約前漏掉的那段', async (t) => {
+  const { fake, core, go } = await withCore(t, '14:40:00', {
+    contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T13:29:59', 30050, 50, { total_volume: 900 })],
+    kbars: { datetime: ['2026-12-16 08:46:00'], Open: [30000], High: [30000], Low: [30000], Close: [30000], Volume: [1], Amount: [30000] },
+  });
   core.setDemand('d1', 'viewing', [TX, STOCK]);
   await until(() => fake.futuresSubscribed.size === 2 && core.status().source === 'connected', '訂到');
   assert.deepEqual([core.instrument(TX)?.name, core.instrument(STOCK)?.venue, core.status().markets?.taifex?.instruments], ['台指期', 'TWSE', 1]);
@@ -361,7 +373,7 @@ test('接上核心走一次結算日的 15:00：台股與期貨都有清單；�
   assert.deepEqual([core.status().markets?.taifex?.tradingDay, core.tradingDay], ['2026-12-17', '2026-12-16']);
   assert.equal(core.snapshots.get(TX), undefined);
   fake.clock.set(on('2026-12-16', '15:02:10'));
-  fake.futures = { ...fake.futures, info: info('TXFA7', 30100, '2026/12/16') };
+  fake.futures = { ...fake.futures!, info: info('TXFA7', 30100, '2026/12/16') };
   await until(() => fake.futuresSubscribed.has('TXFR1|tick@TXFA7') && core.status().source === 'connected', '換約');
   fake.send('tick_fop', { ...tick('2026-12-16', '15:02:10', 30160, 60, { total_volume: 40 }), code: 'TXFA7' });
   await until(() => core.snapshots.get(TX)?.last === 30160);
@@ -374,4 +386,123 @@ test('接上核心走一次結算日的 15:00：台股與期貨都有清單；�
   assert.deepEqual([gap.from, gap.to >= on('2026-12-16', '15:02')], [on('2026-12-16', '15:00'), true], '15:00 起漏掉的等歷史 K 補');
   assert.equal(core.snapshots.get(STOCK)!.tradingDay, '2026-12-16', '台股不動');
   assert.deepEqual(fake.violations, []);
+});
+
+test('接上核心：日盤重新算累計，刷新快照（只訂成交的、沒有人訂的）之後開高低還是整個交易日的', async (t) => {
+  for (const watched of [true, false]) {
+    const { fake, core, go } = await withCore(t, '04:30:00', { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-16T04:29:58', 30050, 50, { open: 29900, high: 30500, low: 29800, total_volume: 70000 })] });
+    const shown = () => { const x = core.snapshots.get(TX)!; return [x.open, x.high, x.low, x.last, x.volume]; };
+    if (watched) { core.setDemand('d1', 'watchlist', [TX]); await until(() => fake.futuresSubscribed.size === 1, '訂到'); }
+    await go('04:36:00');
+    await until(() => core.snapshots.get(TX)?.last === 30050, '夜盤的快照');
+    fake.clock.set(on('2026-12-16', '08:49:59'));
+    if (watched) {
+      fake.send('tick_fop', tick('2026-12-16', '08:49:58', 30100, 100, { open: '30080', high: '30120', low: '30070', total_volume: 500 }));
+      await until(() => core.snapshots.get(TX)?.last === 30100, '日盤的成交');
+    }
+    fake.futures = { ...fake.futures!, snapshots: [row('2026-12-16T08:49:58', 30100, 100, { open: 30080, high: 30120, low: 30070, total_volume: 500 })] };
+    await go('08:50:01');
+    await until(() => core.snapshots.get(TX)?.last === 30100, '刷新');
+    assert.deepEqual(shown(), [29900, 30500, 29800, 30100, 70500], watched ? '只訂成交' : '沒有人訂');
+  }
+});
+
+test('換約重訂被來源拒絕：不會就此不訂；先不擋股票，之後訂到了說期貨斷過', async (t) => {
+  let refuse = 0;
+  const fake = await startFakeShioaji({ start: on('2026-12-16', '14:50:00'), day: '2026-12-16', instruments: 12 });
+  t.after(() => fake.close());
+  const real = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
+  const client: typeof real = { ...real, post: async (path, body) => (path.endsWith('/subscribe') && (body as { target_code?: string }).target_code === 'TXFA7' && (body as { quote_type: string }).quote_type === 'Tick' && refuse-- > 0
+    ? { ok: false, error: { kind: 'http', status: 404, code: 'NOT_FOUND', message: 'test' } } as never : real.post(path, body)) };
+  // drop：還被拒絕著時本機的串流斷了一次
+  for (const [times, held, drop] of [[3, false, false], [40, true, false], [40, true, true]] as const) {
+    /** 看換約的那一條停著（隔 30 秒或 5 分鐘看一次的計時器不再響）：只剩重連會再訂。 */
+    let watching = true;
+    const timers = { setTimeout: (fn: () => void, ms: number) => setTimeout(() => { if (![30_000, 5 * 60_000].includes(ms) || watching) fn(); }, Math.min(ms, 20)), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
+    const s = await setup(t, on('2026-12-16', '14:50:00'), { client, systemNow: () => fake.clock.now(), timers });
+    fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T13:28:58', 30050, 50)] };
+    fake.futuresSubscribed.clear();
+    fake.clock.set(on('2026-12-16', '14:50:00'));
+    await live(s);
+    assert.ok((await s.adapter.subscribe(STOCK, 'trade')).ok);
+    const before = s.statuses().length;
+    refuse = times;
+    fake.clock.set(on('2026-12-16', '14:55:00'));
+    fake.futures = { ...fake.futures, info: info('TXFA7', 30100, '2026/12/16') };
+    await until(() => s.statuses().slice(before).some((x) => x.state === 'connected'), '股票先連上');
+    assert.equal(fake.futuresSubscribed.has('TXFR1|tick@TXFA7'), !held);
+    fake.clock.set(on('2026-12-16', '15:01:00'));
+    if (drop) {
+      watching = false;
+      await new Promise((r) => setTimeout(r, 60));
+      // 第一次重連還是被拒絕：還是從最早那時起
+      for (const again of [8, 0]) {
+        refuse = again;
+        const from = s.statuses().length;
+        fake.dropStreams();
+        await until(() => s.statuses().length > from && s.statuses().at(-1)!.state === 'connected', '斷線、再連上');
+        const down = s.statuses().slice(from);
+        assert.deepEqual([down[0]!.venue, down[0]!.ts, down[1]!.venue, down[1]!.ts], ['TAIFEX', on('2026-12-16', '14:55:00'), 'TWSE', on('2026-12-16', '15:01:00')], '斷線前就收不到的一起說');
+      }
+    }
+    await until(() => fake.futuresSubscribed.has('TXFR1|tick@TXFA7'), '之後訂到');
+    if (held) {
+      await until(() => s.statuses().filter((x) => x.venue === 'TAIFEX' && x.state === 'connected').length > 2, '再說連上');
+      const down = s.statuses().findLast((x) => x.venue === 'TAIFEX' && x.state === 'reconnecting')!;
+      assert.equal(down.ts, on('2026-12-16', '14:55:00'), '從被拒絕那時起');
+      // 訂到之後再斷線：從現在起
+      const from = s.statuses().length;
+      fake.dropStreams();
+      fake.futuresSubscribed.clear();
+      // 又被拒絕幾次：重新算次數，照樣先再試幾次才說連上
+      refuse = 3;
+      await until(() => s.statuses().length > from && s.statuses().at(-1)!.state === 'connected', '再斷線、再連上');
+      assert.ok(fake.futuresSubscribed.has('TXFR1|tick@TXFA7'));
+      assert.ok(s.statuses().slice(from).every((x) => x.ts === on('2026-12-16', '15:01:00')));
+    }
+    s.adapter.stop();
+  }
+});
+
+test('推播的高低：有帶的照用，沒帶的照成交價記', async (t) => {
+  const s = await setup(t, on('2026-12-16', '04:59:00'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [] };
+  await live(s);
+  s.fake.send('tick_fop', tick('2026-12-16', '04:58:58', 30000, 0, { open: undefined, high: '30300', low: '29900', total_volume: 600 }));
+  for (const close of [30200, 29700, 30050]) s.fake.send('tick_fop', tick('2026-12-16', '04:58:59', close, close - 30000, { open: undefined, high: undefined, low: undefined, total_volume: 700 }));
+  await until(() => s.trades().length === 4);
+  s.fake.clock.set(on('2026-12-16', '08:46:00'));
+  s.fake.futures = { ...s.fake.futures, snapshots: [row('2026-12-16T08:45:59', 30062, 62, { total_volume: 50 })] };
+  const snap = await s.adapter.snapshots([TX]);
+  assert.ok(snap.ok);
+  assert.deepEqual([snap.value[0]!.open, snap.value[0]!.high, snap.value[0]!.low], [undefined, 30300, 29700]);
+});
+
+test('股票清單先回空的（還沒下載好）：不當成今天的那一份，下一次照樣讀', async (t) => {
+  let empty = true;
+  const fake = await startFakeShioaji({ start: on('2026-12-16', '10:00:00'), day: '2026-12-16', instruments: 12 });
+  t.after(() => fake.close());
+  const real = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
+  const client: typeof real = { ...real, get: async (path, query) => {
+    const answer = await real.get<{ contracts?: unknown[] }>(path, query);
+    return (empty && answer.ok && answer.value?.contracts ? { ok: true, value: { ...answer.value, contracts: [], total: 0 } } : answer) as never;
+  } };
+  const s = await setup(t, on('2026-12-16', '10:00:00'), { client, systemNow: () => fake.clock.now() });
+  fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T09:59:58', 30050, 50)] };
+  assert.equal((await s.adapter.instruments()).ok, false);
+  empty = false;
+  const list = await s.adapter.instruments();
+  assert.ok(list.ok && list.value.instruments.length > 10);
+});
+
+test('白天重開過、沒查過整份清單：15:00 查清單不再把股票一檔一檔重讀', async (t) => {
+  const s = await setup(t, on('2026-12-16', '10:00:00'));
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T09:59:58', 30050, 50)] };
+  assert.ok((await s.adapter.snapshots([STOCK])).ok);
+  const stocks = () => s.fake.requests.filter((r) => r.path.endsWith('/info') && r.query?.security_type === 'STK').length;
+  const before = stocks();
+  s.fake.clock.set(on('2026-12-16', '15:00:00'));
+  const list = await s.adapter.instruments();
+  assert.ok(list.ok && list.value.instruments.length > 10);
+  assert.equal(stocks(), before);
 });

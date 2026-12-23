@@ -334,6 +334,32 @@ test('行情停了（docs/tasks/stale-feed.md 3.5）：這一段第 2 次 missed
   assert.equal(kills.length, 2);
 });
 
+test('期貨停了（夜盤）一天最多重啟 shioaji 一次，之後只重開 SSE；台股停了照樣能重啟', async (t) => {
+  let now = 1_000_000;
+  const actions: unknown[] = [];
+  const kills: number[] = [];
+  const platform: SinopacPlatform = { ...currentPlatform(), kill: (pid) => { kills.push(pid); try { process.kill(pid); } catch { /* 已經結束 */ } } };
+  const { source } = await setup(t, {
+    nowMs: () => now, platform,
+    log: { info: (event, fields) => { if (event === 'sinopac.recover') actions.push(fields?.action); }, warn: (event, fields) => { if (event === 'sinopac.recover') actions.push(fields?.action); } },
+  });
+  source.start();
+  const running = () => source.state.kind === 'process' && source.state.process.kind === 'running';
+  await until(running, 60_000);
+  /** 停了一段：第 2 次 missed 時做了什麼。 */
+  const outage = async (secondary: boolean) => {
+    now += 11 * 60_000;
+    for (const attempt of [1, 2]) source.recover({ attempt, evidence: 'missed', ...(secondary ? { secondary } : {}) });
+    if (actions.at(-1) === 'restart') {
+      await until(() => source.state.kind === 'process' && source.state.process.kind === 'restarting');
+      await until(running, 60_000);
+    }
+    return actions.at(-1);
+  };
+  assert.deepEqual([await outage(true), await outage(true), await outage(false)], ['restart', 'stream', 'restart']);
+  assert.equal(kills.length, 2);
+});
+
 test('換日後參考價還是前一天的：relogin() 重啟 shioaji（和行情停了共用一天 3 次、隔 10 分鐘的上限）；沒在跑時回 false', async (t) => {
   let now = 1_000_000;
   const infos: { event: string; fields?: Record<string, unknown> }[] = [];
