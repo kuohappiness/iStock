@@ -114,3 +114,19 @@ test('第 5 段：通道兩條邊之間填色的多邊形（上面那條由左�
   assert.deepEqual(fillPolygon(parts), [0, 10, 100, 20, 100, 60, 0, 50]);
   assert.equal(fillPolygon(parts.slice(0, 1)), undefined);
 });
+
+test('比實際的一個點還細的線畫淡一點（最淡 60%）；2 倍螢幕上 0.5 點剛好是一個點，不變淡', () => {
+  const alphas = (ratio: number, width: number, alpha: number) => {
+    const set: number[] = [];
+    const ctx = new Proxy({}, { get: () => () => undefined, set: (_t, name, value) => { if (name === 'globalAlpha') set.push(value as number); return true; } });
+    const b = new Batches();
+    b.begin();
+    b.add('#111', width, 'solid', alpha, [0, 10, 100, 30]);
+    b.flush({ context: ctx as CanvasRenderingContext2D, pixelRatio: { x: ratio, y: ratio }, width: 300, height: 600, view: view() });
+    return set;
+  };
+  assert.deepEqual(alphas(1, 0.5, 1), [0.6, 1], '100% 縮放：畫完把透明度放回 1');
+  assert.deepEqual(alphas(1.5, 0.5, 1), [0.75, 1], '150% 縮放');
+  assert.deepEqual(alphas(2, 0.5, 0.5), [0.5, 1], '200% 縮放：只有原本的透明度');
+  assert.deepEqual(alphas(1, 2, 1), [1, 1], '粗線不變');
+});
