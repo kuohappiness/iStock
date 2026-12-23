@@ -45,6 +45,8 @@ test('清掉之後不畫前一個交易日的線，也不收清掉之前問的�
   mini.stale();
   mini.load();
   mini.clear();
+  // 新的一天的報價還沒到，手上那一筆又送來一次
+  mini.update(quote(13, 44, 23010, 23020));
   mini.update(quote(15, 0, 23100, 23020));
   answers[1]!([bar(9, 0, 23000), bar(13, 43, 23005)]);
   await settle();

@@ -588,6 +588,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     dayPrevious = previous;
     referencesPending = undefined;
     preparedDay = undefined;
+    // 查不到清單時隔到很久的，新的一天重新從短的算（主要市場的本來就不長）
+    if (!primary) { instrumentsRetryMs = INSTRUMENTS_RETRY_MS; nextInstrumentsAt = Math.min(nextInstrumentsAt, systemNow() + INSTRUMENTS_RETRY_MS * 1000); }
     // 前一天的參考價不留：換日那一次查詢失敗時，才看得出今天的還沒有（之後照樣再查）。
     days = [];
     dayOf = new Map();

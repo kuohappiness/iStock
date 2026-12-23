@@ -149,6 +149,8 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
   let disposed = false;
   /** 清掉幾次了：清掉之前送出去的那一份回來時不用。 */
   let turn = 0;
+  /** 清掉那時手上那一筆報價的時間：同一筆再送來（清單到了、定時重畫）不收回去。 */
+  let clearedAt = -Infinity;
   let latest: Quote | undefined;
   let lastDraw = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -157,7 +159,7 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
 
   const record = (q: Quote) => {
     // 試撮不是成交：不畫進走勢（收盤前的試撮價會留在 13:25～13:29 那幾分鐘）
-    if (q.ts === undefined || q.last === undefined || q.trial) return;
+    if (q.ts === undefined || q.last === undefined || q.trial || q.ts <= clearedAt) return;
     const d = localParts(q.ts, parseInstrumentId(id).venue).day;
     // 換日：昨天的走勢不留
     if (d !== day) { points.clear(); day = d; drawn = undefined; if (loaded === 'yes') loaded = 'no'; }
@@ -277,6 +279,7 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     stale() { if (loaded === 'yes') loaded = 'no'; },
     clear() {
       turn++;
+      clearedAt = latest?.ts ?? clearedAt;
       points.clear();
       day = undefined;
       drawn = undefined;

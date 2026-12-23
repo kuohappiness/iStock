@@ -56,8 +56,8 @@ const MONTH_CHECK_NEAR_MS = 30_000;
 /** 💡 股票的清單有幾成是今天的，就當成今天那一份（有幾檔的商品資料沒有日期；和核心看參考價換好了沒同一個比例）。 */
 const STOCKS_CURRENT = 0.9;
 const MONTH_NEAR_MICROS = 10 * 60_000_000;
-/** 💡 重連時期貨的訂閱被拒絕幾次以內當成還沒好、接著再試；之後每次看換約時再試。 */
-const FUTURES_REFUSALS = 6;
+/** 💡 重連時股票都訂好了、只剩期貨訂不到，幾輪以內當成還沒好、接著再試；之後不擋股票，每次看換約時再試。 */
+const FUTURES_REFUSALS = 4;
 /** 💡 期貨的成交時間比現在晚多少以內照收（電腦的時鐘慢幾分鐘時還收得到）；再多就是來源的時間寫錯。 */
 export const FUTURES_AHEAD_MICROS = 10 * 60_000_000;
 
@@ -191,9 +191,11 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const byId = new Map<InstrumentId, Known>();
   /** 訂著的（商品|種類）：SSE 重新連上時重送。 */
   const subs = new Map<string, { k: Known; kind: LiveKind }>();
-  /** 重連後來源不收的期貨訂閱（商品|種類）→ 從什麼時候起（訂到了才拿掉）；這次連上之後被拒絕幾次。 */
+  /** 重連後訂不到的期貨訂閱（商品|種類）→ 從什麼時候起（訂到了才拿掉）；這次連上之後只剩期貨訂不到幾輪了。 */
   const refused = new Map<string, Micros>();
   let futuresRefusals = 0;
+  /** 這一條串流的訂閱都重送完了。 */
+  let settled = false;
   let loading: Promise<AdapterResult<Listed>> | undefined;
   let loadingFutures: Promise<AdapterResult<Listed>> | undefined;
   let monthTimer: unknown;
@@ -455,15 +457,21 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (result.ok) { refused.delete(key); continue; }
       const code = adapterError(result.error).error.code;
       if (code === 'unknownInstrument' || code === 'quotaExceeded' || code === 'invalidRequest') {
-        // 期貨每個月換約都要重訂一次，新的月份剛好訂不到不能就此不訂：先當成還沒好再試幾次；還是不行（或本來就被拒絕著）就不擋股票，看換約時順便再試。
-        if (entry.k.future && !refused.has(key) && ++futuresRefusals < FUTURES_REFUSALS) failed.push(key);
-        else if (entry.k.future) refused.set(key, refused.get(key) ?? options.systemNow());
+        // 期貨每個月換約都要重訂一次，新的月份剛好訂不到不能就此不訂。
+        if (entry.k.future) failed.push(key);
         else subs.delete(key);
         note([{ code: 'resubscribe.rejected', message: '' }]);
       } else {
         failed.push(key);
         note([{ code: 'resubscribe.failed', message: '' }]);
       }
+    }
+    // 只剩期貨訂不到（不管來源回什麼）：再試幾輪；還是不行、或本來就訂不到，就不擋股票，看換約時順便再試。
+    if (running && failed.length && failed.every((key) => subs.get(key)?.k.future) && (failed.every((key) => refused.has(key)) || ++futuresRefusals >= FUTURES_REFUSALS)) {
+      for (const key of failed) if (!refused.has(key)) refused.set(key, options.systemNow());
+      if (monthTimer !== undefined) { timers.clearTimeout(monthTimer); monthTimer = undefined; }
+      scheduleMonths(futures!);
+      return [];
     }
     return failed;
   };
@@ -553,7 +561,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     const settle = (stream: () => void, keys: readonly string[]) => {
       void resubscribe(keys).then((failed) => {
         if (!running || closeStream !== stream) return;
-        if (failed.length === 0) { reconnectMs = RECONNECT_FIRST_MS; status('connected'); return; }
+        if (failed.length === 0) { settled = true; reconnectMs = RECONNECT_FIRST_MS; status('connected'); return; }
         status('reconnecting');
         const wait = reconnectMs;
         reconnectMs = Math.min(RECONNECT_MAX_MS, reconnectMs * 2);
@@ -581,6 +589,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     }, () => {
       clearSilence();
       if (closeStream === stream) closeStream = undefined;
+      settled = false;
       if (resubscribeTimer !== undefined) { timers.clearTimeout(resubscribeTimer); resubscribeTimer = undefined; }
       if (!running) return;
       status('reconnecting');
@@ -615,13 +624,13 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     if (running) healthTimer = timers.setTimeout(() => { void checkHealth(); }, healthMs);
   };
 
-  /** 重連時被拒絕的期貨訂閱再試一次；訂到了就說期貨從那時起斷過，核心照斷線補。 */
+  /** 重連時訂不到的期貨再試一次；訂到了就說期貨從那時起斷過，核心照斷線補。股票還在重訂時不試：這時說連上了會說早了。 */
   const retryRefused = async () => {
     for (const [key, since] of [...refused]) {
       const entry = subs.get(key);
       if (!entry) { refused.delete(key); continue; }
       const stream = closeStream;
-      if (!running || !stream) return;
+      if (!running || !stream || !settled) return;
       const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(entry.k, entry.kind));
       if (!result.ok || closeStream !== stream || !refused.delete(key) || entry.kind !== 'trade') continue;
       status('reconnecting', since);
@@ -647,7 +656,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     const now = options.systemNow();
     const today = days.current(now);
     const next = days.startsAt(days.next(today)) - MONTH_NEAR_MICROS;
-    const near = now >= next || now < days.startsAt(today) + MONTH_NEAR_MICROS;
+    const near = refused.size > 0 || now >= next || now < days.startsAt(today) + MONTH_NEAR_MICROS;
     const wait = near ? MONTH_CHECK_NEAR_MS : Math.max(1_000, Math.min(MONTH_CHECK_MS, (next - now) / 1000));
     monthTimer = timers.setTimeout(() => { void checkMonths(days); }, wait);
   };

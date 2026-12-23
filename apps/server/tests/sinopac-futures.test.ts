@@ -407,15 +407,17 @@ test('接上核心：日盤重新算累計，刷新快照（只訂成交的、�
   }
 });
 
-test('換約重訂被來源拒絕：不會就此不訂；先不擋股票，之後訂到了說期貨斷過', async (t) => {
+test('換約重訂被來源拒絕（或一直出錯）：不會就此不訂；先不擋股票，之後訂到了說期貨斷過', async (t) => {
   let refuse = 0;
+  let status = 404;
   const fake = await startFakeShioaji({ start: on('2026-12-16', '14:50:00'), day: '2026-12-16', instruments: 12 });
   t.after(() => fake.close());
   const real = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
   const client: typeof real = { ...real, post: async (path, body) => (path.endsWith('/subscribe') && (body as { target_code?: string }).target_code === 'TXFA7' && (body as { quote_type: string }).quote_type === 'Tick' && refuse-- > 0
-    ? { ok: false, error: { kind: 'http', status: 404, code: 'NOT_FOUND', message: 'test' } } as never : real.post(path, body)) };
+    ? { ok: false, error: { kind: 'http', status, code: status === 404 ? 'NOT_FOUND' : 'INTERNAL', message: 'test' } } as never : real.post(path, body)) };
   // drop：還被拒絕著時本機的串流斷了一次
-  for (const [times, held, drop] of [[3, false, false], [40, true, false], [40, true, true]] as const) {
+  for (const [times, held, drop, code] of [[3, false, false, 404], [40, true, false, 404], [40, true, true, 404], [40, true, true, 500]] as const) {
+    status = code;
     /** 看換約的那一條停著（隔 30 秒或 5 分鐘看一次的計時器不再響）：只剩重連會再訂。 */
     let watching = true;
     const timers = { setTimeout: (fn: () => void, ms: number) => setTimeout(() => { if (![30_000, 5 * 60_000].includes(ms) || watching) fn(); }, Math.min(ms, 20)), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
@@ -462,6 +464,56 @@ test('換約重訂被來源拒絕：不會就此不訂；先不擋股票，之�
     }
     s.adapter.stop();
   }
+});
+
+test('重連時只剩期貨訂不到才不擋股票；股票也還沒訂好時，不會因為期貨先說連上了', async (t) => {
+  let down = { futures: false, stocks: false };
+  const tried = { futures: 0, stocks: 0 };
+  const fake = await startFakeShioaji({ start: on('2026-12-16', '10:00:00'), day: '2026-12-16', instruments: 12 });
+  t.after(() => fake.close());
+  const real = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
+  const client: typeof real = { ...real, post: async (path, body) => {
+    if (!path.endsWith('/subscribe')) return real.post(path, body);
+    const type = (body as { security_type?: string }).security_type === 'FUT' ? 'futures' : 'stocks';
+    tried[type]++;
+    return down[type] ? { ok: false, error: { kind: 'http', status: 503, code: 'BUSY', message: 'test' } } as never : real.post(path, body);
+  } };
+  /** 重連、重訂等多久（毫秒）；看換約的那一條（隔 30 秒以上）一直很快。 */
+  let wait = 5;
+  const timers = { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms >= 30_000 ? 20 : Math.min(ms, wait)), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
+  const s = await setup(t, on('2026-12-16', '10:00:00'), { client, systemNow: () => fake.clock.now(), timers });
+  fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/16'), snapshots: [row('2026-12-16T09:59:58', 30050, 50)] };
+  await live(s);
+  assert.ok((await s.adapter.subscribe(STOCK, 'trade')).ok);
+  /** 斷線，等到又連上：期貨試了幾次。 */
+  const drop = async () => {
+    const from = s.statuses().length;
+    const before = tried.futures;
+    fake.dropStreams();
+    await until(() => s.statuses().length > from && s.statuses().at(-1)!.state === 'connected', '連上');
+    return tried.futures - before;
+  };
+  down = { futures: true, stocks: false };
+  assert.ok(await drop() >= 8, '先當成還沒好，試幾輪');
+  assert.ok(await drop() < 8, '本來就訂不到的，不再擋股票');
+  // 兩邊都訂不到：一直是重連中，不管幾輪
+  down = { futures: true, stocks: true };
+  const from = s.statuses().length;
+  let before = tried.stocks;
+  fake.dropStreams();
+  await until(() => tried.stocks > before + 8, '試了幾輪');
+  wait = 200;
+  before = tried.stocks;
+  fake.dropStreams();
+  await until(() => tried.stocks > before, '重連後第一輪');
+  // 期貨好了、股票還沒：看換約的那一條比下一輪先到
+  down = { futures: false, stocks: true };
+  await new Promise((r) => setTimeout(r, 100));
+  wait = 5;
+  await until(() => tried.stocks > before + 6, '再試幾輪');
+  assert.ok(s.statuses().slice(from).every((x) => x.state === 'reconnecting'));
+  down = { futures: false, stocks: false };
+  await until(() => s.statuses().at(-1)!.state === 'connected', '都好了');
 });
 
 test('推播的高低：有帶的照用，沒帶的照成交價記', async (t) => {
