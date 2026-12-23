@@ -81,7 +81,7 @@ export function serve(action, targetPort = DEFAULT_TARGET_PORT, options = {}, ht
   if (!ran.ok && ran.reason !== 'exit') return { ok: false, line: describeResult(action, ran, httpsPort) };
   const read = readServeConfig(options);
   const what = action === 'on' ? `接上 ${httpsPort} 埠的轉送` : `拿掉 ${httpsPort} 埠的轉送`;
-  if (!read.ok) return { ok: false, line: `${what}：tailscale 回報${ran.ok ? '成功' : `以 ${ran.code} 結束`}，但讀不回設定（tailscale serve status --json）確認，不算成功` };
+  if (!read.ok) return { ok: false, line: `${what}：tailscale 回報${ran.ok ? '成功' : `以 ${ran.code} 結束`}，但讀不回設定（tailscale serve status --json）確認，不算成功。先看系統匣的 Tailscale 圖示是不是已連線` };
   const state = forwardState(read.config, targetPort, httpsPort);
   if (action === 'on') {
     if (state === 'forward') return { ok: true, line: describeResult('on', { ok: true }, httpsPort) };
@@ -103,7 +103,7 @@ export function describeResult(action, result, httpsPort = PROBE_HTTPS_PORT) {
   if (result.reason === 'missing') return `${what}：失敗，找不到 tailscale 指令（先照 installer/README.md 第 1 步裝 Tailscale）`;
   if (result.reason === 'timeout') return `${what}：${TIMEOUT_MS / 1000} 秒沒有結束，已停掉。多半是私人網路還沒開 HTTPS：先照 installer/README.md 第 3 步打開`;
   if (result.reason === 'spawn') return `${what}：失敗，執行不了 tailscale（${result.code}）`;
-  return `${what}：失敗，tailscale 以 ${result.code} 結束（輸出不印，可能帶著網址）。使用者可以自己在終端機重跑一次看原因`;
+  return `${what}：失敗，tailscale 以 ${result.code} 結束（輸出不印，可能帶著網址）。先看系統匣的 Tailscale 圖示是不是已連線。使用者可以自己在終端機重跑一次看原因`;
 }
 
 function main(argv) {

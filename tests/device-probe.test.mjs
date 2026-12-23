@@ -2,6 +2,7 @@
 // - 推播：加密對 RFC 8291 第 5 節的例子逐位元組比對；VAPID 用公鑰驗簽名；送出用假的 fetch，不連網路。
 // - 伺服器：只聽 127.0.0.1、Funnel 進來的擋下、log 只有標頭名稱與分類（值不出現）、cookie 的屬性、推播只送允許清單、
 //   結果只收列舉值與數字、大下載被取消或下游不收時停下、WebSocket 回音。
+// - 探針頁：每一份結果只帶上次送出後量的段落，切換低耗電時清掉數字（假的 DOM 與網路，跑真的 page/app.mjs）。
 // - 只用 Node 內建的模組；dockview-core 用假的內容（讀真的套件那一項要 pnpm install，沒裝時略過，CI 的 check 算失敗）。
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -14,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { keyLabel, shapeOf } from '../tools/probes/device/serve-shape.mjs';
 import { prepare } from '../tools/probes/device/prepare.mjs';
 import { describeResult, runTailscale, serveArgs } from '../tools/probes/device/serve.mjs';
@@ -418,11 +420,13 @@ process.exit(behavior.exit);
     const on = unreadable.run('on');
     assert.equal(on.status, 1);
     assert.match(on.stderr, /讀不回設定/);
+    assert.match(on.stderr, /是不是已連線/);
     noLeak(on);
     const failing = fakeTailscale({ exit: 3, status: forward(8787) });
     const again = failing.run('on');
     assert.equal(again.status, 1);
     assert.match(again.stderr, /以 3 結束/);
+    assert.match(again.stderr, /是不是已連線/);
     assert.deepEqual(failing.calls(), [['--bg', '--https=8443', 'http://127.0.0.1:8787']]);
     noLeak(again);
   });
@@ -905,6 +909,208 @@ describe('用指令列啟動的探針', { skip: noDockviewInstalled() }, () => {
     } finally {
       await new Promise((done) => holder.close(done));
     }
+  });
+});
+
+// ── 探針頁的程式（page/app.mjs）：假的 DOM、時鐘與網路，跑真的程式 ──────
+
+/** 開一次探針頁。回傳操作頁面的幾個函式與送出的結果；ua 是瀏覽器自稱的字串。 */
+async function openPage({ ua = 'iPhone Version/27', beforeReply = () => {} } = {}) {
+  const element = () => {
+    const listeners = {};
+    return {
+      textContent: '', hidden: false, checked: false, value: '', options: [], listeners,
+      addEventListener: (type, fn) => { listeners[type] = fn; },
+    };
+  };
+  const elements = {};
+  const $ = (id) => (elements[id] ??= element());
+  const reports = [];
+  const sockets = [];
+  const frames = [];
+  let now = 0;
+  let moved = () => {};
+  const window = { addEventListener() {}, matchMedia: () => ({ matches: true }), PushManager: class {}, Notification: class {} };
+  const context = vm.createContext({
+    window, navigator: { userAgent: ua, maxTouchPoints: 5 }, location: { protocol: 'https:', host: 'probe.invalid' },
+    document: { getElementById: $, addEventListener() {}, removeEventListener() {}, createElement: element, body: {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    performance: { now: () => now }, requestAnimationFrame: (fn) => frames.push(fn), setTimeout: () => 0, clearTimeout() {},
+    AbortController,
+    WebSocket: Object.assign(class { constructor() { this.readyState = 1; sockets.push(this); } send(data) { this.last = data; } close() {} }, { OPEN: 1 }),
+    fetch: async (path, options) => {
+      if (path === '/api/big') return { body: { getReader: () => ({ read: async () => ({ done: false, value: { length: 1024 * 1024 } }) }) } };
+      assert.equal(path, '/api/report');
+      const body = JSON.parse(options.body);
+      reports.push(body);
+      await beforeReply(reports.length);
+      return { ok: true, json: async () => ({ rejected: checkReport(body).rejected }) };
+    },
+    loadDockview: async () => ({ themeLight: {}, createDockview: () => ({ addPanel() {}, onDidMovePanel: (fn) => { moved = fn; } }) }),
+  });
+  const source = readFileSync(join(REPO, 'tools/probes/device/page/app.mjs'), 'utf8');
+  const load = "import('/vendor/dockview-core.mjs')";
+  assert.ok(source.includes(load));
+  vm.runInContext(`'use strict';${source.replace(load, 'loadDockview()')}`, context);
+  await new Promise(setImmediate);
+  assert.equal($('errors').textContent, '', '頁面沒有出錯');
+  const click = (id) => $(id).listeners.click({});
+  const runFrames = () => { while (frames.length) { now += 16; frames.shift()(now); } };
+  return {
+    reports, $,
+    startIdle: () => click('idle-run'),
+    runFrames,
+    idle: () => { click('idle-run'); runFrames(); },
+    press: () => { $('tap').listeners.pointerdown(); $('tap').listeners.pointerup({ type: 'pointerup', timeStamp: now }); },
+    tap() { this.press(); runFrames(); },
+    startWs: () => { click('ws-run'); sockets.at(-1).onopen(); },
+    finishWs: (socket = sockets.at(-1)) => { for (let i = 0; i < 20; i += 1) socket.onmessage({ data: socket.last }); },
+    lastSocket: () => sockets.at(-1),
+    big: () => click('big-run'),
+    drag: () => moved(),
+    lowPower: (on) => { $('low-power').checked = on; $('low-power').listeners.change(); },
+    pickOs: (value) => { $('os-major').value = String(value); $('os-major').listeners.change(); },
+    send: async () => { await click('report'); return reports.at(-1); },
+  };
+}
+/** 這一份結果裡有量到的段落。 */
+const measured = (report) => ['idle', 'input', 'ws', 'big', 'dock', 'push'].filter((key) => report[key] !== null);
+
+describe('探針頁：每一份結果只帶這次量的段落', () => {
+  test('送過的段落不再送；之後重量的才送，頁面寫出這一份有哪些', async () => {
+    const page = await openPage();
+    page.idle();
+    page.tap();
+    page.startWs();
+    page.finishWs();
+    await page.big();
+    const first = await page.send();
+    assert.deepEqual(measured(first), ['idle', 'input', 'ws', 'big', 'dock']);
+    assert.deepEqual(checkReport(first).rejected, []);
+    assert.match(page.$('report-out').textContent, /這一份有：閒著的畫面、點按、WebSocket、大下載、面板拖拉。/);
+
+    page.drag();
+    const second = await page.send();
+    assert.deepEqual(measured(second), ['dock']);
+    assert.deepEqual(second.dock, { moves: 1 });
+    assert.deepEqual(checkReport(second), { report: second, rejected: [] }, '沒重量的段落送 null，伺服器照收');
+
+    assert.deepEqual(measured(await page.send()), []);
+    assert.match(page.$('report-out').textContent, /沒有新量到的數字/);
+  });
+
+  test('切換低耗電：連線那一段的數字也清掉，低耗電那一份只有重量的', async () => {
+    const page = await openPage();
+    page.idle();
+    page.startWs();
+    page.finishWs();
+    await page.big();
+    page.lowPower(true);
+    assert.equal(page.$('ws-out').textContent + page.$('big-out').textContent, '');
+    page.idle();
+    page.tap();
+    const report = await page.send();
+    assert.equal(report.lowPower, true);
+    assert.deepEqual(measured(report), ['idle', 'input', 'dock']);
+  });
+
+  test('點按與拖拉送過就從頭累計：下一份只有新的次數', async () => {
+    const page = await openPage();
+    for (let i = 0; i < 3; i += 1) { page.tap(); page.drag(); }
+    const first = await page.send();
+    assert.deepEqual([first.input.normal.taps, first.dock.moves], [3, 3]);
+    assert.equal(page.$('tap-count').textContent, '0');
+    page.tap();
+    page.drag();
+    const second = await page.send();
+    assert.deepEqual([second.input.normal.taps, second.dock.moves], [1, 1]);
+  });
+
+  test('送出的途中再按送出、又點按：只送一份，下一份不帶送過的樣本', async () => {
+    let page;
+    page = await openPage({ beforeReply: async (count) => { if (count === 1) { page.tap(); await page.send(); } } });
+    page.tap();
+    const first = await page.send();
+    assert.equal(page.reports.length, 1);
+    assert.equal(first.input.normal.taps, 1);
+    assert.equal(page.$('tap-count').textContent, '0');
+    page.tap();
+    assert.equal((await page.send()).input.normal.taps, 1);
+    assert.equal(page.reports.length, 2);
+  });
+
+  test('送的那一份沒有點按時，送出途中的點按留到下一份', async () => {
+    let page;
+    page = await openPage({ beforeReply: (count) => { if (count === 1) page.tap(); } });
+    assert.equal((await page.send()).input, null);
+    assert.equal((await page.send()).input.normal.taps, 1);
+  });
+
+  test('送不出去：數字與點按都留著，再按一次是整份', async () => {
+    const page = await openPage({ beforeReply: (count) => { if (count === 1) throw new TypeError('斷線'); } });
+    page.tap();
+    page.drag();
+    const first = await page.send();
+    assert.match(page.$('report-out').textContent, /出錯了（TypeError）/);
+    assert.deepEqual(measured(await page.send()), measured(first));
+    assert.deepEqual([page.reports[1].input, page.reports[1].dock], [first.input, first.dock]);
+  });
+
+  test('點按還在等畫面時切換低耗電：不會冒出一段全 0 的點按', async () => {
+    const page = await openPage();
+    page.press();
+    page.lowPower(true);
+    page.runFrames();
+    assert.match(page.$('tap-out').textContent, /已切換成低耗電/);
+    assert.equal((await page.send()).input, null);
+  });
+
+  test('切換後馬上重量：舊的那一次晚結束，不蓋掉新的結果', async () => {
+    const page = await openPage();
+    page.startWs();
+    const old = page.lastSocket();
+    page.lowPower(true);
+    page.startWs();
+    page.finishWs();
+    page.finishWs(old);
+    assert.match(page.$('ws-out').textContent, /收回 20 則/);
+    assert.equal((await page.send()).ws.received, 20);
+  });
+
+  test('量到一半切換低耗電：那一次不算', async () => {
+    const page = await openPage();
+    page.startIdle();
+    page.startWs();
+    const big = page.big();
+    page.lowPower(true);
+    page.runFrames();
+    page.finishWs();
+    await big;
+    for (const id of ['idle-out', 'ws-out', 'big-out']) assert.match(page.$(id).textContent, /切換了低耗電模式，這次不算/, id);
+    assert.deepEqual(measured(await page.send()), ['dock']);
+  });
+
+  test('iOS 的版本還沒選：數字留著，選好再送一次是整份', async () => {
+    const page = await openPage({ ua: 'iPhone' });
+    page.idle();
+    const first = await page.send();
+    assert.equal(first.osMajor, null);
+    assert.match(page.$('report-out').textContent, /版本還沒選/);
+    page.pickOs(27);
+    const second = await page.send();
+    assert.deepEqual([second.osMajor, second.osSource], [27, 'user']);
+    assert.deepEqual(second.idle, first.idle);
+    assert.deepEqual(measured(await page.send()), []);
+  });
+
+  test('送的途中又量到的，留到下一份', async () => {
+    let page;
+    page = await openPage({ beforeReply: (count) => { if (count === 1) page.drag(); } });
+    page.idle();
+    assert.deepEqual((await page.send()).dock, { moves: 0 });
+    const second = await page.send();
+    assert.deepEqual(measured(second), ['dock']);
+    assert.deepEqual(second.dock, { moves: 1 });
   });
 });
 
