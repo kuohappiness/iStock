@@ -7,6 +7,8 @@ import type { Bar, InstrumentId, PanelContext, StaleListener, TodayScale, TodayV
 import { panels } from '../src/index.ts';
 
 class FakeElement {
+  /** 整頁藏著（在別的分頁後面）。 */
+  static hidden = false;
   hidden = false;
   textContent = '';
   className = '';
@@ -30,18 +32,21 @@ class FakeElement {
   remove() { const all = this.parent?.children; all?.splice(all.indexOf(this), 1); }
   setAttribute(k: string, v: string) { this.attrs.set(k, v); }
   /** 一個字 10 像素；藏著的量不到。 */
-  getComputedTextLength() { return this.classes.has('off') ? 0 : this.textContent.length * 10; }
+  getComputedTextLength() { return FakeElement.hidden || this.classes.has('off') ? 0 : this.textContent.length * 10; }
   getAttribute(k: string) { return this.attrs.get(k) ?? null; }
 }
 
-const REAL = ['document', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'setTimeout'] as const;
+const REAL = ['document', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'setTimeout', 'ResizeObserver'] as const;
 const g = globalThis as unknown as Record<string, unknown>;
 const real = Object.fromEntries(REAL.map((k) => [k, g[k]]));
 let frames: (() => void)[];
 let idle: (() => void)[];
+let observers: (() => void)[];
 beforeEach(() => {
   frames = [];
   idle = [];
+  observers = [];
+  g.ResizeObserver = class { constructor(fn: () => void) { observers.push(fn); } observe() {} disconnect() {} };
   const queue = (list: () => (() => void)[]) => (fn: () => void) => { list().push(fn); return list().length; };
   g.document = { createElement: () => new FakeElement(), createElementNS: () => new FakeElement() };
   // 節流的計時器也當成下一格：測試不等真的時間
@@ -77,6 +82,8 @@ function setup(scale?: TodayScale, future = false) {
     panel,
     /** 換成這麼寬，再來一根 K 棒，畫出來。 */
     resize(width: number, b: Bar) { element.clientWidth = width; push(b); run(frames); },
+    observed() { for (const fn of observers) fn(); run(frames); },
+    hide(on: boolean) { FakeElement.hidden = on; },
     /** 這一種字裡現在看得到的。 */
     texts: (cls: string) => all(svg).filter((e) => e.attrs.get('class') === cls && !e.classes.has('off')).map((e) => e.textContent),
     shown: () => !empty.hidden,
@@ -176,6 +183,14 @@ test('期貨：總量在左上角，擠到分界線時不寫前一段的名字�
   for (let width = 389; width >= 200; width--) { s.resize(width, first); seen.push(s.texts('ic-session').length); }
   assert.deepEqual(seen, [...seen].sort((x, y) => y - x));
   assert.equal(seen.at(-1), 1);
+  // 藏在別的分頁後面時（量到的都是 0）照樣有新的一根進來：切回來要重新量，不照藏著時的
+  s.hide(true);
+  s.resize(201, first);
+  s.resize(200, first);
+  s.hide(false);
+  // 只有瀏覽器說大小變了（從藏著變成看得到），沒有新的報價與 K 棒
+  s.observed();
+  assert.deepEqual(s.texts('ic-session'), ['日盤']);
   s.resize(390, first);
   assert.deepEqual(s.texts('ic-session'), ['夜盤', '日盤']);
   s.panel.dispose();

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chartTime, localToMicros } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { axisTime, blend, pressInfo, pressTime, referenceClose } from '../src/press.ts';
+import { axisTime, blend, futureReference, pressInfo, pressTime, referenceClose } from '../src/press.ts';
 
 const ID = 'TWSE:0000A1';
 const bar = (day: string, hour: number, minute: number, o: number, h: number, l: number, c: number, volume = 1000): Bar =>
@@ -75,4 +75,14 @@ test('大盤指數（大盤指數第 3 段）：長按那一塊的量寫「金�
   assert.equal(pressInfo(b, undefined, 0, '1d', ID, false, 'future').volume, b.volume.toLocaleString('en-US'), '期貨是口');
   const s = pressInfo(b, undefined, 2, '1d', ID);
   assert.deepEqual([s.volumeLabel, s.volume], ['量', '7']);
+});
+
+test('期貨今天那一根和參考價比：日 K 與分 K；別天、週 K、月 K、上次存著先畫的報價、股票都照舊', () => {
+  const q = { tradingDay: '2026-12-15', referencePrice: 22_861 };
+  const today = { tradingDay: '2026-12-15' };
+  assert.deepEqual([futureReference('future', '1d', today, q), futureReference('future', '5m', today, q)], [22_861, 22_861]);
+  assert.deepEqual([
+    futureReference('future', '1d', { tradingDay: '2026-12-14' }, q), futureReference('future', '1w', today, q), futureReference('future', '1mo', today, q),
+    futureReference('future', '1d', today, { ...q, cached: true }), futureReference('future', '1d', today, undefined), futureReference('stock', '1d', today, q), futureReference(undefined, '1d', today, q),
+  ], [undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
 });

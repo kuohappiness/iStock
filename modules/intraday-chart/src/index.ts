@@ -114,10 +114,13 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   /** 總量那幾個字和前一段的名字擠不擠得進 room 這麼寬。要問瀏覽器字多寬，只在字數或寬度變了才問（數字一樣寬）。 */
   let squeeze = { key: '', off: false };
   const crowded = (name: SVGTextElement, room: number): boolean => {
-    const key = `${total.textContent.length}|${room}|${svg.classList.contains('blank')}`; // 還沒有走勢時總量藏著，量到的是 0
+    const key = `${total.textContent.length}|${room}`;
     if (key !== squeeze.key) {
       name.classList.remove('off'); // 藏著的量不到
-      squeeze = { key, off: total.getComputedTextLength() + name.getComputedTextLength() + 6 > room };
+      const wide = total.getComputedTextLength();
+      // 量到 0：還沒有走勢，或這一頁藏在別的分頁後面。這次不記，切回來時（ResizeObserver）再量
+      if (!wide) { squeeze = { key: '', off: false }; return false; }
+      squeeze = { key, off: wide + name.getComputedTextLength() + 6 > room };
     }
     return squeeze.off;
   };
@@ -404,7 +407,10 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     if (clear) { minutes = []; day = undefined; schedule(); }
     load(current);
   });
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (!scale && (root.clientWidth !== width || root.clientHeight !== height)) schedule(); }) : undefined;
+  // 從別的分頁切回來也會叫：大小沒變，但藏著時量不到字多寬的要重畫一次（收盤後沒有報價會叫它畫）
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+    if (!scale && (root.clientWidth !== width || root.clientHeight !== height || (breaks.length > 0 && !squeeze.key))) schedule();
+  }) : undefined;
   resize?.observe(root);
 
   return {

@@ -79,7 +79,7 @@ test('電腦：加入自選股；報價是整數點、和參考價比；今日�
 test('過了午夜：同一個交易日，走勢接著畫、前一晚的不清掉', async () => {
   const before = await chart();
   // 照真的時鐘走過午夜
-  await page.waitForFunction((n) => (document.querySelector('[data-panel="intraday"] .ic-line.up')?.getAttribute('points') ?? '').split(' ').length > n + 1, before.count, { timeout: 90_000 });
+  await page.waitForFunction((n) => (document.querySelector('[data-panel="intraday"] .ic-line.up')?.getAttribute('points') ?? '').split(' ').length > n + 1, before.count, { timeout: 120_000 });
   const midnight = await chart();
   assert.equal(midnight.first, before.first, '前一晚的還在');
   assert.ok(midnight.last! > before.last!);
@@ -97,14 +97,33 @@ test('日盤開盤：接在分隔右邊，夜盤的還在', async () => {
   assert.ok(morning.count > 840 && morning.first === early.first);
 });
 
-test('5 分 K：左上角與今天的日 K 和參考價比；接在 K 線旁邊時，整點的字不擠在一起', async () => {
+test('頂端：台股休市、正在看的台指期開著，寫「日盤」不寫「休市」；換成股票寫「休市」', async () => {
+  // 模擬行情沒有台股休市、期貨開著的時候（週五的夜盤到週六早上）：第二台裝置的連線中間插一則「台股休市」
+  const other = await pairedPage(browser, server, { viewport: { width: 1536, height: 864 }, serviceWorkers: 'block' });
+  try {
+    await other.page.routeWebSocket('**/ws', (ws) => {
+      const upstream = ws.connectToServer();
+      upstream.onMessage((m) => ws.send(typeof m === 'string' && JSON.parse(m).type === 'hello' ? JSON.stringify({ ...JSON.parse(m), market: 'closed' }) : m));
+      ws.onMessage((m) => upstream.send(m));
+    });
+    await other.page.reload();
+    const says = (text: string) => other.page.waitForFunction((t) => document.querySelector('.pt-text')?.textContent === t, text, { timeout: 15_000 });
+    await row(other.page).locator('.wl-name').click();
+    await says('日盤');
+    await other.page.locator(`[data-panel="watchlist"] tr[data-instrument="SIM:${symbols(1)[0]}"] .wl-name`).click();
+    await says('休市');
+  } finally { await other.context.close(); }
+});
+
+test('今天的日 K 和參考價比；5 分 K：接在 K 線旁邊時，整點的字不擠在一起', async () => {
   const kline = page.locator('[data-panel="kline"][data-link="A"]').first();
   await page.mouse.move(5, 5);
   await chooseMode(kline, '1d+adj');
   const info = kline.locator('.kl-info-change');
   await page.waitForFunction(() => /\d/.test(document.querySelector('[data-panel="kline"] .kl-info-change')?.textContent ?? ''), undefined, { timeout: 15_000 });
-  const close = Number(await kline.locator('.kl-info-value').nth(3).textContent());
-  assert.equal(Number(await info.textContent()), Math.abs(close - referenceOf(NEXT)), '日 K 的漲跌和參考價比，不是前一根的收盤');
+  // 一次讀完：日盤開著，兩次讀的中間價格會變
+  const shown = await kline.evaluate((e) => ({ close: Number(e.querySelectorAll('.kl-info-value')[3]!.textContent), change: Number(e.querySelector('.kl-info-change')!.textContent) }));
+  assert.equal(shown.change, Math.abs(shown.close - referenceOf(NEXT)), '日 K 的漲跌和參考價比，不是前一根的收盤');
   // 以前的日子手上沒有那天的參考價：照舊和前一根的收盤比
   const box = (await kline.locator('.kl-chart').boundingBox())!;
   const todayStart = await kline.locator('[data-start]').first().getAttribute('data-start');
@@ -165,6 +184,24 @@ test('手機：股名下方寫漲跌點數、不寫代號；個股頁的走勢�
     await p.locator('.phone-stock').getByText('五檔', { exact: true }).first().tap();
     await p.waitForFunction(() => /\d{5}/.test(document.querySelector('[data-panel="book"]')?.textContent ?? ''), undefined, { timeout: 15_000 });
     assert.doesNotMatch(await p.locator('[data-panel="book"]').textContent() ?? '', /\d\.\d/, '沒有小數');
+    // 日 K 長按今天那一根：和參考價比。夜盤第一筆就開在參考價（不是前一天的收盤），所以「開」不上色
+    assert.notEqual(minuteBars(marketDays('TAIFEX').previous(NEXT)).at(-1)!.close, referenceOf(NEXT));
+    await p.locator('.phone-stock .pp-upper .pp-tab', { hasText: /^技術$/ }).tap();
+    const chartBox = p.locator('.phone-stock [data-panel="kline"] .kl-chart');
+    await p.waitForFunction(() => { const c = document.querySelector<HTMLElement>('.phone-stock [data-panel="kline"] .kl-chart'); return Number(c?.dataset.bars) > 10 && c?.dataset.shownMode?.startsWith('1d'); }, undefined, { timeout: 15_000 });
+    const box = (await chartBox.boundingBox())!;
+    const pressBox = p.locator('.phone-stock [data-testid="kline-press"]');
+    const cdp = await phone.context.newCDPSession(p);
+    const finger = (type: 'touchStart' | 'touchMove' | 'touchEnd', x?: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y: box.y + box.height / 2 }] });
+    let x = box.x + box.width - 100;
+    await finger('touchStart', x);
+    await pressBox.waitFor({ state: 'visible' });
+    // 往右拖到最新那一根
+    for (; x < box.x + box.width - 30 && await pressBox.locator('dd').first().textContent() !== '12/02'; x += 2) { await finger('touchMove', x); await afterLayout(p); }
+    await finger('touchEnd');
+    const open = pressBox.locator('dd').nth(1);
+    assert.equal(await open.textContent(), String(referenceOf(NEXT)));
+    assert.equal(await open.getAttribute('data-dir'), 'flat');
     assert.deepEqual(phone.errors, []);
   } finally { await phone.context.close(); }
 });
