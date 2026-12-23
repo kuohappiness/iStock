@@ -3,7 +3,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Page, Route } from 'playwright';
-import { addDesktopPanel, addToWatchlist, afterLayout, alertTabCount, closeTab, launchBrowser, pairedPage, showTab, startServer, symbols, tabLocator, triggerAlertOn } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, afterLayout, alertTabCount, closeTab, launchBrowser, pairedPage, showTab, startServer, symbols, tabLocator, triggerAlertOn, withoutPriceVolume } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const };
@@ -199,19 +199,8 @@ test('草稿 P10：第 2 版的存檔（還沒有分價）照讀、左下那組�
   const own = await pairedPage(browser, server, VIEW);
   try {
     const p = own.page;
-    const saved = JSON.parse((await stored(p))!) as { v: number; dock: { grid: { root: unknown }; panels: Record<string, { contentComponent: string }> } };
-    const pv = Object.keys(saved.dock.panels).find((k) => saved.dock.panels[k]!.contentComponent === 'price-volume')!;
-    delete saved.dock.panels[pv];
-    const walk = (node: { type: string; data: unknown }) => {
-      if (node.type === 'leaf') {
-        const leaf = node.data as { views: string[]; activeView?: string };
-        leaf.views = leaf.views.filter((v) => v !== pv);
-        if (leaf.activeView === pv && leaf.views[0]) leaf.activeView = leaf.views[0];
-      } else for (const child of node.data as { type: string; data: unknown }[]) walk(child);
-    };
-    walk(saved.dock.grid.root as { type: string; data: unknown });
-    saved.v = 2;
-    await p.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE, JSON.stringify(saved)] as const);
+    const old = withoutPriceVolume((await stored(p))!);
+    await p.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE, old] as const);
     await reload(p);
     assert.deepEqual(await headers(p), [['今日走勢', '五檔', '到價提醒', '分價']], '補上分價（加在那一組的最後）');
     assert.equal(await p.locator('.dv-tab.dv-active-tab', { hasText: '今日走勢' }).count(), 1, '正在看的那一頁不換');

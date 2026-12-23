@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, CDPSession, Page } from 'playwright';
-import { addToWatchlist, afterLayout, chooseMode, deskPref, launchBrowser, pairedPage, showTab, startServer, symbols, toggleLines, triggerAlertOn } from './harness.ts';
+import { addToWatchlist, afterLayout, chooseMode, deskPref, launchBrowser, pairedPage, showTab, startServer, symbols, toggleLines, triggerAlertOn, withoutPriceVolume } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const { deviceScaleFactor: _scale, viewport: _view, defaultBrowserType: _type, ...IPAD_BASE } = devices['iPad Pro 11 landscape'];
@@ -309,6 +309,29 @@ test('之前存的版面（第 6 段）在 iPad 橫放：還是舊預設寬度�
   assert.ok(near(await sideWidth(), 200, 1), `轉過去再轉回來也不動（${await sideWidth()}）`);
   await reopen(withWidth(300));
   assert.ok(near(await sideWidth(), 300), '自己拖過的 300 不動');
+});
+
+test('第 2 版的存檔（還沒有分價），更新後第一次直著打開：轉成橫放時左下那組補上分價，中間重新整理過也一樣；只補一次', async () => {
+  const tabs = () => page.locator('.dv-tab').evaluateAll((all) => all.filter((t) => t.textContent!.trim() === '分價').length);
+  const kinds = async () => {
+    const s = (await saved()) as { from?: number; dock?: { panels: Record<string, { contentComponent: string }> } };
+    return { from: s.from, main: Object.values(s.dock!.panels).filter((p) => p.contentComponent === 'price-volume').length };
+  };
+  const old = withoutPriceVolume(await page.evaluate((k) => localStorage.getItem(k)!, STORE));
+  await page.evaluate(([k, v]) => { window.addEventListener('pagehide', () => localStorage.setItem(k!, v!)); }, [STORE, old]);
+  await page.setViewportSize(PORTRAIT);
+  await reload();
+  assert.deepEqual(await kinds(), { from: 2, main: 0 }, '橫放那一份還沒打開：記著要補');
+  assert.equal(await tabs(), 1, '直放是新的預設，本來就有分價');
+  await reload();
+  await rotate(LANDSCAPE);
+  assert.equal(await tabs(), 1, '橫放補上分價');
+  assert.deepEqual(await kinds(), { from: undefined, main: 1 });
+  await rotate(PORTRAIT);
+  await rotate(LANDSCAPE);
+  await reload();
+  assert.equal(await tabs(), 1, '只補一次');
+  assert.deepEqual(await kinds(), { from: undefined, main: 1 });
 });
 
 test('滑鼠的電腦版不變：沒有側欄圖示與把手、直的視窗也是電腦版的排法；存檔沒有多出欄位', async () => {

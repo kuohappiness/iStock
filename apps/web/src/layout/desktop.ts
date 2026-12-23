@@ -497,6 +497,12 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     const width = element.clientWidth || window.innerWidth;
     if (side?.axis === 'x' && Math.abs(side.size - defaultSideWidth(width)) <= 1) api.getGroup(side.leaf)?.api.setSize({ width: sideWidth(width) });
   };
+  /** 第 2 版存的（還沒有分價，草稿 P10）：左下那組分頁補上分價。有補（要存成這一版）回 true。 */
+  const addPriceVolume = (saved: SavedLayout): boolean => {
+    if (saved.from === undefined) return false;
+    if (!api.panels.some((p) => p.api.component === 'price-volume')) addToStack('price-volume');
+    return true;
+  };
   /** 轉向（或主要的指標換了）：現在這一份停好，換到那個方向的那一份（沒有就用預設）。面板都重新建立。 */
   const applyForm = (next: Form) => {
     if (next === form) return;
@@ -515,7 +521,7 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
       shape = saved?.shape ?? shape;
       other = { ...(saved?.other ?? {}) };
       folded = saved?.folded ?? false;
-      if (!(saved && load(saved.dock))) defaults();
+      if (saved && load(saved.dock)) addPriceVolume(saved); else defaults();
       delete parked[to];
     }
     widenOldDefault();
@@ -539,10 +545,7 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     other = { ...(mine.other ?? {}) };
     folded = mine.folded === true;
     restored = load(mine.dock);
-    // 第 2 版存的（還沒有分價，草稿 P10）：左下那組分頁補上分價，存成這一版
-    const migrate = restored && stored.kind === 'current' && stored.from !== undefined;
-    if (migrate && !api.panels.some((p) => p.api.component === 'price-volume')) addToStack('price-volume');
-    if (restored && (dropped || migrate)) save();
+    if (restored && (addPriceVolume(mine) || dropped)) save();
   }
   // 比這一版新的格式：這次用預設，不覆蓋（退回舊版又回到新版時還在）
   if (stored.kind === 'newer') writable = false;

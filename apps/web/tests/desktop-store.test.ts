@@ -39,6 +39,14 @@ test('第 2 版（還沒有分價）：照讀、標 from: 2（desktop.ts 補分�
   assert.deepEqual(readLayout('{"v":2,"dock":null}'), { kind: 'old' });
 });
 
+test('第 2 版的橫放那一份還沒打開過就跟著直放存成第 3 版：from 留著，讀回來還知道要補分價；不是舊版號的不算', () => {
+  const main = { dock: { m: 1 }, from: 2 };
+  const portrait = { dock: { p: 1 } };
+  assert.equal(writeLayout(main, portrait), '{"v":3,"dock":{"m":1},"from":2,"portrait":{"dock":{"p":1}}}');
+  assert.deepEqual(readLayout(writeLayout(main, portrait)), { kind: 'current', ...main, portrait });
+  for (const bad of ['3', '1', '"2"', 'null', '2.5']) assert.deepEqual(readLayout(`{"v":3,"dock":{},"from":${bad}}`), { kind: 'current', dock: {} }, bad);
+});
+
 test('預設左欄寬度：1536 寬是 256（草稿 P07）；窄的照比例縮、最窄 200；更寬的不超過 256', () => {
   assert.equal(defaultSideWidth(1536), 256);
   assert.equal(defaultSideWidth(1366), 228);

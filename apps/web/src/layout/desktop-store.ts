@@ -5,7 +5,7 @@
 // - 兩套排法（第 3 段第 3 點）：自選股直式（tall，預設）與橫式（wide）各一套。shape 是現在用的那一套（tall 不寫），
 //   other 是另一套上一次的樣子（換回去時用；沒換過就不寫）。讀不懂的 other 丟掉（換過去時用那一套的預設）。
 // - 第 3 版（電腦版樣式修正，草稿 P10）：左下那組分頁加「分價」、逐筆照設定出現。第 2 版的照讀（from: 2），
-//   讀進來後由 desktop.ts 補上分價；另一套的樣子（other）丟掉，換過去時用那一套的預設（新的預設就有分價）。
+//   讀進來後由 desktop.ts 補上分價；iPad 第一次就直著打開時，橫放那一份還沒讀進來就要一起存成第 3 版，from 留在存檔裡，轉成橫放時再補；另一套的樣子（other）丟掉，換過去時用那一套的預設（新的預設就有分價）。
 // - iPad 直放（第 7 段）另外記一份：portrait，裡面和外層一樣是 dock、shape、other、folded。外層的那一份是電腦與 iPad 橫放。
 //   兩份各記各的，轉向不會互相蓋掉。folded 是收起了左欄（直放是下方那一塊），存的寬度、高度還是打開時的。
 //   touch 是外層那一份已經換過 iPad 橫放的左欄預設寬度（只換一次）。
@@ -23,8 +23,8 @@ export const SHAPES: readonly Shape[] = ['tall', 'wide'];
 /** 每一套排法上一次的樣子（dockview 的 toJSON()）。 */
 export type OtherLayouts = Partial<Record<Shape, object>>;
 
-/** 一個方向存的樣子（iPad 直放一份；電腦與 iPad 橫放一份）。shape 沒寫是 tall。 */
-export interface SavedLayout { dock: object; shape?: Shape; other?: OtherLayouts; folded?: boolean }
+/** 一個方向存的樣子（iPad 直放一份；電腦與 iPad 橫放一份）。shape 沒寫是 tall；from 是還沒補分價的舊版號（只有橫放那一份會有）。 */
+export interface SavedLayout { dock: object; shape?: Shape; other?: OtherLayouts; folded?: boolean; from?: number }
 
 export type StoredLayout =
   | { kind: 'none' }
@@ -47,6 +47,8 @@ export function readLayout(raw: string | null): StoredLayout {
   if (!main) return portrait ? { kind: 'portrait', portrait } : { kind: 'old' };
   const out: StoredLayout = { kind: 'current', ...main };
   if (v < LAYOUT_VERSION) { out.from = v; return out; }
+  const { from } = parsed as { from?: unknown };
+  if (typeof from === 'number' && Number.isInteger(from) && from >= OLDEST && from < LAYOUT_VERSION) out.from = from;
   if ((parsed as { touch?: unknown }).touch === true) out.touch = true;
   if (portrait) out.portrait = portrait;
   return out;
@@ -70,9 +72,9 @@ function readOne(x: unknown, rest = true): SavedLayout | undefined {
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
 /** shape 是 tall、other 是空的、沒收起來就不寫（和只有一套排法時的格式一樣）。 */
-function writeOne({ dock, shape = 'tall', other = {}, folded }: SavedLayout): object {
+function writeOne({ dock, shape = 'tall', other = {}, folded, from }: SavedLayout): object {
   const kept = Object.fromEntries(SHAPES.filter((s) => s !== shape && other[s]).map((s) => [s, other[s]]));
-  return { dock, ...(shape === 'tall' ? {} : { shape }), ...(Object.keys(kept).length ? { other: kept } : {}), ...(folded ? { folded: true } : {}) };
+  return { dock, ...(shape === 'tall' ? {} : { shape }), ...(Object.keys(kept).length ? { other: kept } : {}), ...(folded ? { folded: true } : {}), ...(from === undefined ? {} : { from }) };
 }
 
 /** main 是電腦與 iPad 橫放那一份、portrait 是 iPad 直放那一份；至少有一份。 */

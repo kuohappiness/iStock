@@ -327,3 +327,21 @@ export async function triggerAlertOn(page: Page, server: E2EServer, id: Instrume
   }
   await page.waitForFunction(() => !!document.querySelector('.dv-tab .dock-badge'), undefined, { timeout: 15_000 });
 }
+
+/** 電腦版版面的存檔退回第 2 版的樣子：拿掉分價那一頁（草稿 P10 才有），版本改成 2。 */
+export function withoutPriceVolume(raw: string): string {
+  interface Node { type: string; data: unknown }
+  const saved = JSON.parse(raw) as { v: number; dock: { grid: { root: Node }; panels: Record<string, { contentComponent: string }> } };
+  const pv = Object.keys(saved.dock.panels).find((k) => saved.dock.panels[k]!.contentComponent === 'price-volume')!;
+  delete saved.dock.panels[pv];
+  const walk = (node: Node) => {
+    if (node.type === 'leaf') {
+      const leaf = node.data as { views: string[]; activeView?: string };
+      leaf.views = leaf.views.filter((v) => v !== pv);
+      if (leaf.activeView === pv && leaf.views[0]) leaf.activeView = leaf.views[0];
+    } else for (const child of node.data as Node[]) walk(child);
+  };
+  walk(saved.dock.grid.root);
+  saved.v = 2;
+  return JSON.stringify(saved);
+}
