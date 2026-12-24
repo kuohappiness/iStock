@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { marketDays } from '@istock/model';
+import { marketDays, microsToLocalText } from '@istock/model';
 import type { Book, Micros, Trade } from '@istock/sdk';
 import { createBookGate } from '../src/core/book-gate.ts';
 import { CATALOG_SEARCH_LIMIT, createCatalog } from '../src/core/catalog.ts';
@@ -215,6 +215,34 @@ test('商品資料查不到的 30 秒後再試；清單裡有、商品資料回�
   await h.until(() => h.asked.details.length > 2);
   assert.deepEqual(detailsOf(h).slice(2), ['US:GONE'], '只再查那一檔');
   assert.equal(h.core.instrument('US:GONE')?.name, 'GONE');
+});
+
+test('商品資料一直查不到：隔 0.5、1、2、4、5、5 分鐘再試；查到之後從頭算', async (t) => {
+  const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], listed: false, setup(s) { s.catalog = ['SPY', 'NEW']; s.listed = [TW, US, 'US:NEW']; } });
+  await h.go('2026-12-02T10:00:05');
+  h.source.listFails = true;
+  h.core.setDemand('d2', 'watchlist', [US]);
+  /** 走到 seconds 秒後，問過幾次。 */
+  const after = async (seconds: number, count: number) => {
+    await h.go(microsToLocalText(h.now() + seconds * SECOND, 'US').slice(0, 19));
+    if (count > h.logs.filter((l) => l.startsWith('core.lookup-failed')).length) await h.until(() => h.logs.filter((l) => l.startsWith('core.lookup-failed')).length >= count);
+    await h.settle();
+    assert.equal(h.asked.details.length, count, `${seconds} 秒後`);
+  };
+  await after(1, 1);
+  let count = 1;
+  for (const wait of [30, 60, 120, 240, 300, 300]) { await after(wait - 2, count); await after(32, ++count); }
+  h.source.listFails = false;
+  await h.go(microsToLocalText(h.now() + 330 * SECOND, 'US').slice(0, 19));
+  await h.until(() => h.core.instrument(US)?.name === '虛構SPY');
+  await h.settle();
+  h.source.listFails = true;
+  h.core.setDemand('d2', 'watchlist', [US, 'US:NEW']);
+  const asked = h.asked.details.length;
+  await h.after(5);
+  await h.until(() => h.asked.details.length === asked + 1);
+  await h.after(75);
+  await h.until(() => h.asked.details.length > asked + 1);
 });
 
 test('只有一檔沒有參考價的 30 分鐘後另外再查；整個市場都沒有的照重查參考價的節奏，不多查一次', async (t) => {

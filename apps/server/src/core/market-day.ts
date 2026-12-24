@@ -455,6 +455,8 @@ export function createMarketDay(deps: MarketDayDeps) {
   /** 清單留在伺服器的市場：每一檔什麼時候可以（再）查商品資料；沒有的是還沒查過。換日重來。 */
   const lookedUp = new Map<InstrumentId, Micros>();
   let lookingUp: Promise<void> | undefined;
+  /** 查不到時多久再試：每次加倍，最多 5 分鐘；查到了從頭算。 */
+  let lookupRetryMs = INSTRUMENTS_RETRY_MS;
   /** 有人要的變了、或有查不到的要再試：下一次 tick 看一次。 */
   let lookAt = -Infinity;
   /** 還要查的：沒查過商品資料，或別檔都有今天的參考價、只有它沒有（整份都沒有的由 retryReferences 重查）。 */
@@ -462,11 +464,13 @@ export function createMarketDay(deps: MarketDayDeps) {
     && (!instruments.has(id) || (!referencesPending && !sourced(dayOf.get(id)))));
   /** 查剛有人要的那幾檔：名稱與參考價補進手上的，告訴裝置，再查一次它們現在的快照。別檔的不動。 */
   const lookUp = async (day: TradingDay, ids: readonly InstrumentId[]) => {
-    const failedUntil = systemNow() + INSTRUMENTS_RETRY_MS * 1000;
+    const failedUntil = systemNow() + lookupRetryMs * 1000;
+    lookupRetryMs = Math.min(lookupRetryMs * 2, INSTRUMENTS_RETRY_MAX_MS);
     for (const id of ids) lookedUp.set(id, failedUntil);
     const outcome = await deps.queryDetails(ids.map(request));
     if (gone(day)) return;
     if (!outcome.ok) { log?.warn('core.lookup-failed', { instruments: ids.length, reason: outcome.reason, code: outcome.code }); return; }
+    lookupRetryMs = INSTRUMENTS_RETRY_MS;
     const found = outcome.value.instruments;
     const today = outcome.value.days.filter((d) => d.tradingDay === day);
     for (const id of ids) lookedUp.set(id, systemNow() + REFERENCES_SLOW_RETRY_MS * 1000);
