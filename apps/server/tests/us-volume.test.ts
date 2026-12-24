@@ -92,7 +92,7 @@ test('清單的搜尋：代號一樣 > 代號開頭 > 名稱開頭 > 名稱包�
   assert.equal(many.catalog.search('M', new Map()).length, CATALOG_SEARCH_LIMIT);
 });
 
-test('清單：代號寫法不對的不收；一個交易日問一次、查不到或回空的留著手上的、5 分鐘後再問；重開先用存著的', async (t) => {
+test('清單：代號寫法不對的不收；一個交易日問一次、查不到或回空的留著手上的、隔 5、10、20、30 分鐘再問，問到之後從頭算；重開先用存著的', async (t) => {
   const a = await catalogOf(t, ['SPY', 'bad symbol', 'QQQ']);
   await a.catalog.refresh('2026-12-02');
   assert.equal(a.catalog.size, 2);
@@ -103,16 +103,25 @@ test('清單：代號寫法不對的不收；一個交易日問一次、查不�
   assert.equal(a.catalog.refresh('2026-12-02'), undefined);
   a.state.fail = true;
   await a.catalog.refresh('2026-12-03');
-  a.pass(5 * 60_000 - 1);
-  assert.equal(a.catalog.refresh('2026-12-03'), undefined, '還沒滿 5 分鐘');
-  a.pass(1);
-  a.state.fail = false; a.state.symbols = [];
-  await a.catalog.refresh('2026-12-03');
-  assert.deepEqual([a.catalog.size, a.state.asked], [2, 3], '回空的不換掉手上的');
-  a.pass(5 * 60_000);
-  a.state.symbols = ['SPY'];
+  for (const minutes of [5, 10, 20, 30, 30]) {
+    a.pass(minutes * 60_000 - 1);
+    assert.equal(a.catalog.refresh('2026-12-03'), undefined, `還沒滿 ${minutes} 分鐘`);
+    a.pass(1);
+    a.state.fail = !a.state.fail; a.state.symbols = []; // 查不到與回空輪流
+    await a.catalog.refresh('2026-12-03');
+  }
+  assert.deepEqual([a.catalog.size, a.state.asked], [2, 7], '回空的不換掉手上的');
+  a.pass(30 * 60_000);
+  a.state.fail = false; a.state.symbols = ['SPY'];
   await a.catalog.refresh('2026-12-03');
   assert.deepEqual([a.catalog.size, a.catalog.exchange('US:QQQ')], [1, undefined], '下市的拿掉');
+  a.state.fail = true;
+  await a.catalog.refresh('2026-12-04');
+  a.pass(5 * 60_000);
+  a.state.fail = false;
+  await a.catalog.refresh('2026-12-04');
+  await a.catalog.refresh('2026-12-03');
+  assert.equal(a.state.asked, 11);
   await a.storage.close();
   const b = await catalogOf(t, ['SPY', 'NEW'], a.dir);
   await b.catalog.load();

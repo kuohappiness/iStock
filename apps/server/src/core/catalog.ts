@@ -1,6 +1,6 @@
 // 清單留在伺服器的市場（說明書的 listing 是 search；美股一萬兩千多檔，docs/tasks/us-stocks.md 第 1 段第 6 點）：整個市場只有代號與交易所的
 // 那一份。裝置搜尋時才問（GET /api/search），名稱、昨收等有人要那一檔時才查（market-day.ts 的 lookUp）。
-// - 存在 market.sqlite 的 meta（重開馬上能搜），每個交易日向來源問一次；問不到就用手上的，💡 5 分鐘後再問。
+// - 存在 market.sqlite 的 meta（重開馬上能搜），每個交易日向來源問一次；問不到就用手上的，💡 5 分鐘後再問，每次加倍到 30 分鐘。
 // - 還沒查過商品資料的先給一份暫時的：名稱就是代號，種類當成股票（有這種清單的市場，各種類的規則要一樣）。
 import { isValidInstrument, marketOf, tickRule } from '@istock/model';
 import type { Instrument, InstrumentId, InstrumentInfo, Micros, TradingDay, Venue } from '@istock/model';
@@ -9,7 +9,9 @@ import type { Storage } from '../storage/storage.ts';
 import type { Logger } from './log.ts';
 import type { QueryOutcome } from './scheduler.ts';
 
+/** 問不到或回空：隔 5 分鐘再問，每次加倍、最多 30 分鐘。每一次都算一整份清單的流量，不能吃掉台股一天的。 */
 const RETRY_MICROS = 5 * 60_000_000;
+const RETRY_MAX_MICROS = 30 * 60_000_000;
 /** 💡 一次搜尋最多回幾檔（和裝置上的搜尋一樣）、打的字最長幾個字。 */
 export const CATALOG_SEARCH_LIMIT = 20;
 export const CATALOG_QUERY_MAX = 40;
@@ -35,6 +37,7 @@ export function createCatalog({ venue, storage, query, systemNow, log }: Catalog
   /** 手上的是哪一個交易日問到的。 */
   let day: TradingDay | undefined;
   let nextAt = -Infinity;
+  let retry = RETRY_MICROS;
   let running: Promise<void> | undefined;
 
   const use = (list: readonly CatalogEntry[]) => {
@@ -58,7 +61,8 @@ export function createCatalog({ venue, storage, query, systemNow, log }: Catalog
     /** 這個交易日還沒問過就問一次。 */
     refresh(today: TradingDay): Promise<void> | undefined {
       if (day === today || systemNow() < nextAt) return undefined;
-      nextAt = systemNow() + RETRY_MICROS;
+      nextAt = systemNow() + retry;
+      retry = Math.min(retry * 2, RETRY_MAX_MICROS);
       running = (async () => {
         const outcome = await query(venue);
         // 回空的不換掉手上的
@@ -68,6 +72,8 @@ export function createCatalog({ venue, storage, query, systemNow, log }: Catalog
         }
         use(outcome.value);
         day = today;
+        retry = RETRY_MICROS;
+        nextAt = -Infinity;
         log?.info('core.catalog-loaded', { venue, instruments: entries.size });
         await storage.setMarketMeta(metaKey, JSON.stringify({ day, entries: [...entries] }));
       })().catch((error: unknown) => { log?.error('core.catalog-failed', error, { venue }); }).finally(() => { running = undefined; });
