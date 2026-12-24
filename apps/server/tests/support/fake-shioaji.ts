@@ -54,7 +54,7 @@ export interface FakeShioaji {
    * 快照要的商品裡有 FUT 的，原樣回 snapshots（沒放回空的）；infoStatus、snapshotsStatus 設了就回那個狀態碼。
    * 期貨的訂閱與退訂記在 futuresSubscribed（代號|tick 或 bidask，有帶 target_code 的後面加 @月份代號）。
    */
-  futures: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: unknown; subscribeSuccess?: boolean; snapshots?: unknown[]; infoStatus?: number; snapshotsStatus?: number } | null;
+  futures: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: unknown; kbarsStatus?: number; kbarsHold?: Promise<void>; subscribeSuccess?: boolean; snapshots?: unknown[]; infoStatus?: number; snapshotsStatus?: number } | null;
   futuresSubscribed: Set<string>;
   /** 期貨的歷史 K 請求（原樣記下）。 */
   futuresKbarRequests: unknown[];
@@ -290,7 +290,9 @@ export async function startFakeShioaji(options: { start: number; day: string; in
           const c = body.contract as { code?: unknown; exchange?: unknown; region?: unknown };
           futuresKbarRequests.push(body);
           if (typeof c.code !== 'string' || c.exchange !== 'TAIFEX' || c.region !== 'TW' || typeof body.start !== 'string' || typeof body.end !== 'string') { bad(res); return; }
-          json(res, 200, fake.futures?.kbars ?? { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] });
+          await fake.futures?.kbarsHold;
+          if (fake.futures?.kbarsStatus) { json(res, fake.futures.kbarsStatus, { code: fake.futures.kbarsStatus }); return; }
+          json(res, 200, fake.futures?.kbars !== undefined ? fake.futures.kbars : { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] });
           return;
         }
         if ((body.contract as { security_type?: string } | undefined)?.security_type === 'IND') {
