@@ -430,9 +430,10 @@ test('清單重查到了、快照與提醒還沒換好：補查再等一下', as
   let open = () => {};
   const loaded = new Promise<void>((r) => { open = r; });
   let gated = false;
+  let restored = false;
   const again = await start(t, '2026-12-02T15:10:00', {
     dir: h.dir, setup(s) { s.listFails = true; },
-    wrapStorage: (storage) => Object.assign(Object.create(storage) as Storage, { loadSnapshots: async (...args: Parameters<Storage['loadSnapshots']>) => { if (gated && args[1] === 'taifex') await loaded; return storage.loadSnapshots(...args); } }),
+    wrapStorage: (storage) => Object.assign(Object.create(storage) as Storage, { loadSnapshots: async (...args: Parameters<Storage['loadSnapshots']>) => { if (!gated || args[1] !== 'taifex') return storage.loadSnapshots(...args); await loaded; const saved = await storage.loadSnapshots(...args); restored = true; return saved; } }),
   });
   gated = true;
   again.source.listFails = false;
@@ -441,7 +442,9 @@ test('清單重查到了、快照與提醒還沒換好：補查再等一下', as
   await again.beat('2026-12-02T15:12:00');
   assert.deepEqual(again.outages().map((o) => o.at(-1)), [undefined]);
   open();
-  await again.until(() => again.logs.some((l) => l.startsWith('core.instruments-loaded')));
+  // 「core.instruments-loaded」在讀快照之前就記了，等它等於沒等：機器忙時快照還沒讀完，時鐘就先走完了。
+  await again.until(() => restored);
+  await again.settle();
   await again.beat('2026-12-02T15:13:00');
   await again.done();
   assert.deepEqual([again.outages()[0]!.at(-1), again.side('tx')], ['done', 'met']);
