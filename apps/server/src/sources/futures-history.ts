@@ -30,7 +30,7 @@ export const TRIES = 3;
 export const FAILURES = 3;
 /** 結算日拿核心收到的比來源是不是換過去了：看收盤前這麼多分鐘，至少要有幾分鐘比得到。 */
 const CHECK_MINUTES = 30;
-const MIN_CHECKED = 3;
+const MIN_CHECKED = 10;
 /** 兩個月份差超過價格的這個比例就不可信（台指期相鄰兩個月差最多是除息旺季的百分之二、三）。 */
 const MAX_SPREAD = 0.1;
 
@@ -109,43 +109,47 @@ export function futuresHistory(host: CommandHost, options: FuturesHistoryOptions
     return out;
   };
 
+  /** 結算日到期的月份收盤（rule.close）之後的不要：是接著給的新的月份。 */
+  const untilClose = (instrument: InstrumentId, start: TradingDay, bars: readonly Bar[]): Bar[] => {
+    const closes = new Map(settlementsIn(instrument, start, dayListOf(bars)).map(({ settled, close }) => [settled, close]));
+    return bars.filter((b) => b.start < (closes.get(b.tradingDay) ?? Infinity));
+  };
+
   /**
-   * 結算日來源給的可能是新的月份：到期的月份收盤（rule.close）之後接著給的，或整天都換過去了。前者那幾根不要；後者拿核心收到的比：
-   * 收盤前 💡 CHECK_MINUTES 分鐘裡同一分鐘的收盤大多不一樣，就是換過去了，那一天用核心的，不蓋掉。
+   * 結算日來源可能整天都換成新的月份了：拿核心收到的比，收盤前 💡 CHECK_MINUTES 分鐘裡同一分鐘的收盤大多不一樣、而且都差在同一邊，
+   * 就是換過去了，那一天用核心的，不蓋掉（核心只收到一段的話，那天的日 K 也只有那一段）。
    */
   const trustSettlements = async (instrument: InstrumentId, start: TradingDay, bars: readonly Bar[], keepFrom: TradingDay): Promise<Bar[]> => {
-    let out = [...bars];
+    let out = untilClose(instrument, start, bars);
     for (const { settled, open, close } of settlementsIn(instrument, start, dayListOf(bars))) {
-      out = out.filter((b) => b.tradingDay !== settled || b.start < close);
       if (settled < keepFrom) continue;
       const mine = (await host.storage.readBars({ instrument, interval: '1m', from: daysOf(instrument).startsAt(settled), to: close })).bars.filter((b) => b.source === 'core' && b.tradingDay === settled);
       const closeAt = new Map(mine.filter((b) => b.start >= Math.max(open, close - CHECK_MINUTES * MICROS_PER_MINUTE)).map((b) => [b.start, b.close]));
       const both = out.filter((b) => b.tradingDay === settled && closeAt.has(b.start));
-      const moved = both.filter((b) => b.close !== closeAt.get(b.start)).length;
-      if (both.length < MIN_CHECKED || moved * 2 <= both.length) continue;
-      host.log.warn('futures-history.already-rolled', { settled, checked: both.length, moved });
+      const higher = both.filter((b) => b.close > closeAt.get(b.start)!).length;
+      const lower = both.filter((b) => b.close < closeAt.get(b.start)!).length;
+      if (both.length < MIN_CHECKED || (higher && lower) || (higher + lower) * 2 <= both.length) continue;
+      host.log.warn('futures-history.already-rolled', { settled, checked: both.length, moved: higher + lower, bars: mine.length });
       out = [...out.filter((b) => b.tradingDay !== settled), ...mine];
     }
     return out;
   };
 
-  /** 記下這一段的結算日舊的月份收盤前最後幾分鐘，與（表沒有的年份）下一個交易日。回傳最後幾分鐘還沒有的那幾天。 */
-  const noteSettlements = async (instrument: InstrumentId, start: TradingDay, bars: readonly Bar[], days: readonly TradingDay[]): Promise<Set<TradingDay>> => {
+  /** 記下這一段的結算日舊的月份收盤前最後幾分鐘，與（表沒有的年份）下一個交易日。 */
+  const noteSettlements = async (instrument: InstrumentId, start: TradingDay, bars: readonly Bar[], days: readonly TradingDay[]): Promise<void> => {
     const rolls = await loadRolls();
     const mine = (rolls[instrument] ??= {});
-    const without = new Set<TradingDay>();
     let changed = false;
     for (const { settled, known, open, close } of settlementsIn(instrument, start, days)) {
       if (mine[settled]?.spread !== undefined) continue;
       const from = Math.max(open, close - SAMPLES * MICROS_PER_MINUTE);
       const old = bars.filter((b) => b.tradingDay === settled && b.start >= from && b.start < close).sort((a, b) => a.start - b.start).map(sampleOf);
-      if (!old.length) { without.add(settled); continue; }
+      if (!old.length) continue;
       const next = known ? undefined : days.find((d) => d > settled) ?? mine[settled]?.day;
       mine[settled] = { ...mine[settled], old, ...(next === undefined ? {} : { day: next }) };
       changed = true;
     }
     if (changed) await saveRolls(rolls);
-    return without;
   };
 
   /** 這個晚上查次月失敗的是哪幾次換月，照順序。 */
@@ -209,6 +213,12 @@ export function futuresHistory(host: CommandHost, options: FuturesHistoryOptions
     return bars.filter((b) => whole.has(b.tradingDay));
   };
 
+  /** 這一天收盤前最後幾分鐘有 K 棒：沒有的話來源還沒更新完。 */
+  const hasClose = (instrument: InstrumentId, start: TradingDay, bars: readonly Bar[], day: TradingDay): boolean => {
+    const close = settlementsIn(instrument, start, [day]).find((s) => s.settled === day)?.close ?? daysOf(instrument).sessions(day).at(-1)!.end;
+    return bars.some((b) => b.tradingDay === day && b.start >= close - SAMPLES * MICROS_PER_MINUTE);
+  };
+
   /** 換月的核對：每一次換月前後兩根日 K 的跳空，調平之後有沒有變小（只回個數與日期）。 */
   const checkRolls = async (instrument: InstrumentId) => {
     const rule = ruleOf(instrument);
@@ -244,12 +254,13 @@ export function futuresHistory(host: CommandHost, options: FuturesHistoryOptions
       const fresh = recent.filter((b) => b.source !== 'core');
       const minute = fresh.length ? (await host.storage.importMinuteBars(fresh, { replaceCore: true })).written : 0;
       const older = bars.filter((b) => b.tradingDay < keepFrom);
-      const whole = wholeDays(instrument, [...older, ...await withStored(instrument, recent)]);
+      const whole = wholeDays(instrument, untilClose(instrument, start, [...older, ...await withStored(instrument, recent)]));
       const daily = (await host.storage.importDailyBars(dailyFromMinutes(whole))).written;
       const days = dayListOf(whole);
-      // 最後一天是結算日、收盤前那幾分鐘還沒有：來源還沒更新完，那一天下一個晚上再查
-      const without = await noteSettlements(instrument, start, whole, days);
-      return { days: days.length > 1 && without.has(days.at(-1)!) ? days.slice(0, -1) : days, daily, minute };
+      await noteSettlements(instrument, start, whole, days);
+      // 最後一天還沒有收盤前那幾分鐘：下一個晚上再查一次
+      const last = days.at(-1);
+      return { days: last !== undefined && !hasClose(instrument, start, whole, last) ? days.slice(0, -1) : days, daily, minute };
     },
     extra: fillSpreads,
     finished({ daily, minute }) {

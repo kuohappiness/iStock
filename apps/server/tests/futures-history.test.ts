@@ -262,7 +262,7 @@ test('結算日來源在 13:30 之後接著給新的月份：那幾根不存，�
 test('結算日來源整天都換成新的月份了：核心收到的不蓋掉，價差照核心的到期月份算', async (t) => {
   const s = await setup(t, { day: '2026-12-16', earliest: '2026-12-01' });
   const month = monthOf('2026-12-16');
-  const minutes = (k: number, id: string): Bar[] => Array.from({ length: 6 }, (_, i) => ({ ...contractBars('2026-12-16', k, id, true).at(-1)!, start: at('2026-12-16T13:24:00') + i * 60_000_000, volume: 9 + i }));
+  const minutes = (k: number, id: string): Bar[] => Array.from({ length: 12 }, (_, i) => ({ ...contractBars('2026-12-16', k, id, true).at(-1)!, start: at('2026-12-16T13:18:00') + i * 60_000_000, volume: 9 + i }));
   const old = [...nearBars('2026-12-16').slice(0, 4), ...minutes(month, NEAR)].map((b) => ({ ...b, source: 'core' }));
   s.storage.enqueueBars(old.map((bar) => ({ table: 'bar', bar })));
   await s.storage.flush();
@@ -273,18 +273,45 @@ test('結算日來源整天都換成新的月份了：核心收到的不蓋掉�
   assert.equal((await s.rolls()).at(-1)!.spread, 70);
 });
 
-test('結算日來源當晚只到早上：不拿早上的分鐘算價差，那一天下一個晚上再查', async (t) => {
-  const s = await setup(t, { day: '2026-12-16', earliest: '2026-12-01' });
-  s.source.change = (r, bars) => bars.filter((b) => b.start < at('2026-12-16T09:00:00'));
-  await s.fireTick();
-  assert.equal((await s.rolls()).at(-1)!.spread, null);
-  s.source.change = undefined;
-  s.clock.now = at('2026-12-17T14:40:00');
-  s.core.tradingDay = '2026-12-17';
-  await s.fireTick();
-  assert.equal((await s.rolls()).at(-1)!.spread, 70);
-  assert.equal((await s.read('1d')).at(-2)!.close, nearBars('2026-12-16').at(-1)!.close);
+test('核心和來源的收盤只是有高有低、或只比得到幾分鐘：不當成換過去了，照來源的', async (t) => {
+  for (const [count, off] of [[12, (i: number) => (i % 2 ? 1 : -1)], [12, (i: number) => (i < 5 ? 1 : 0)], [6, () => 1]] as [number, (i: number) => number][]) {
+    const s = await setup(t, { day: '2026-12-16', earliest: '2026-12-01' });
+    const all = nearBars('2026-12-16');
+    const minutes = Array.from({ length: count }, (_, i) => ({ ...all.at(-1)!, start: at('2026-12-16T13:30:00') - (count - i) * 60_000_000 }));
+    s.storage.enqueueBars(minutes.map((b, i) => ({ table: 'bar', bar: { ...b, close: b.close + off(i), source: 'core' } })));
+    await s.storage.flush();
+    s.source.change = (r, bars) => (r.instrument === NEAR ? [...bars.filter((b) => b.start < minutes[0]!.start), ...minutes.filter((b) => r.end >= b.tradingDay)] : bars);
+    await s.fireTick();
+    assert.ok((await s.read('1m')).filter((b) => b.tradingDay === '2026-12-16').every((b) => b.source === 'sinopac'), `${count} 分鐘`);
+    assert.equal((await s.read('1d')).at(-1)!.open, all[0]!.open);
+  }
 });
+
+test('結算日收盤之後，資料庫裡已經有新的月份的 K 棒：不合進那天的日 K', async (t) => {
+  const s = await setup(t, { day: '2026-12-16', earliest: '2026-12-01' });
+  const late = contractBars('2026-12-16', monthOf('2026-12-16') + 1, NEAR, false).at(-1)!;
+  s.storage.enqueueBars([{ table: 'bar', bar: { ...late, source: 'core' } }]);
+  await s.storage.flush();
+  await s.fireTick();
+  assert.equal((await s.read('1d')).at(-1)!.close, nearBars('2026-12-16').at(-1)!.close);
+});
+
+for (const first of ['2026-12-16', '2026-12-15', '2026-12-14']) {
+  test(`${first === '2026-12-14' ? '平常的日子' : '結算日'}來源當晚只到早上（${first === '2026-12-16' ? '第一次補' : '前一晚已經補好'}）：下一個晚上再查那一天，日 K 與價差都補齊`, async (t) => {
+    const day = first === '2026-12-14' ? '2026-12-15' : '2026-12-16';
+    const s = await setup(t, { day: first, earliest: '2026-12-01' });
+    const night = async (d: string) => { s.clock.now = at(`${d}T14:40:00`); s.core.tradingDay = d; return s.fireTick(); };
+    if (first !== day) await night(first);
+    s.source.change = (r, bars) => bars.filter((b) => b.start < at(`${day}T09:00:00`));
+    const status = await night(day);
+    assert.equal(status.progress[NEAR]!.through, before(day), '還沒收完：那一天不算補過');
+    if (day === '2026-12-16') assert.equal((await s.rolls()).at(-1)!.spread, null, '不拿早上的分鐘算');
+    s.source.change = undefined;
+    await night('2026-12-17');
+    assert.equal((await s.rolls()).at(-1)!.spread, 70);
+    assert.equal((await s.read('1d')).find((b) => b.tradingDay === day)!.close, nearBars(day).at(-1)!.close);
+  });
+}
 
 test('清單裡一直沒有台指期：全市場 1 分 K 等過一次就輪得到；有的時候，做完才輪到', async (t) => {
   const s = await setup(t, { earliest: '2026-12-01' });
