@@ -372,4 +372,9 @@ test('美股的正規盤最新價（regularLast）：來源的快照沒給時，
   // 重開之後收盤那一筆才到（存的那一份時間已經是盤後的）
   s.applyTrade(deal('16:00:04', 614, 13, 'regular'));
   assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.volume], [630, 614, 13]);
+  // 正規盤中重開：之後的正規盤成交照樣算
+  open();
+  s.restore([from('10:00:00', 610, { regularLast: 610, open: 605, high: 612, low: 604 })]);
+  s.applyTrade(deal('10:01:00', 620, 11, 'regular'));
+  assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.open, s.get(US)!.high, s.get(US)!.low], [620, 620, 605, 620, 604]);
 });

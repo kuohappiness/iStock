@@ -91,6 +91,7 @@ test('來源給的昨收和手上的收盤不同（分割那天）：改用來�
   assert.deepEqual([h.snap()!.ref, h.snap()!.last], [usd(600), usd(299)]);
   free();
   await h.until(() => h.snap()!.ref === usd(300));
+  await h.core.rolled();
   await h.tick();
   await h.done();
   assert.equal(h.snap()!.last, usd(299));
@@ -236,8 +237,7 @@ test('盤外很久沒有成交不當成行情停了；正規盤照樣看', async
   for (const [begin, stale] of [['17:00', false], ['10:00', true]] as const) {
     const h = await startUs(t, `2026-12-02T${begin}:00`, { jump: false, viewing: [US], core: { staleLimits: { instruments: 1 } }, setup(s) { s.snapshot = (id) => (id === US ? { volume: volume += 100, last: usd(600) } : {}); } });
     await h.deal(`2026-12-02T${begin}:05`, 600);
-    await h.walkTo(`2026-12-02T${begin.replace('00', '10')}:00`);
-    await h.core.stale.idle();
+    for (let i = 0; i < 20; i++) { await h.after(30); await h.core.stale.idle(); }
     assert.equal(h.logs.some((l) => l.startsWith('core.source-stale ')), stale, begin);
     await h.core.stop();
   }
@@ -247,7 +247,8 @@ let volume = 0;
 test('盤外斷線接回後還沒有新的成交：滿 1 分鐘就去補正在看的那一檔', async (t) => {
   const h = await startUs(t, '2026-12-02T16:30:00', { jump: false, viewing: [US] });
   await h.deal('2026-12-02T16:31:00', 600);
-  await h.walkTo('2026-12-02T16:40:00');
+  // 一步一步等：開機那一段的回補要在斷線之前問完，不然會等到接回才送出去
+  for (let i = 0; i < 18; i++) { await h.after(30); await h.settle(); }
   h.state('reconnecting');
   await h.walkTo('2026-12-02T16:50:00');
   h.asked.history.length = 0;

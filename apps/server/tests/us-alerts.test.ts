@@ -273,6 +273,20 @@ test('睡過換日、來源還沒給今天的參考價：今天碰到的不知�
   assert.deepEqual((await hits(h)).map((e) => e.slice(0, 3)), [['unsure', 'each', '2026-12-03']]);
 });
 
+test('關機很久：最多往回看 7 天', async (t) => {
+  const h = await startUs(t, '2026-11-30T15:50:00', { jump: false, viewing: [TW] });
+  await create(h, 'old', 'price.gte', usd(630));
+  await create(h, 'new', 'price.gte', usd(610));
+  await h.deal('2026-11-30T15:59:00', 600);
+  await h.walkTo('2026-11-30T17:00:00');
+  h.source.history = history(minute('2026-12-02T10:59:00', 640), minute('2026-12-02T11:05:00', 611));
+  h.asked.history.length = 0;
+  await h.go('2026-12-09T11:00:00');
+  await recovered(h);
+  assert.deepEqual((await hits(h)).map((e) => e.slice(0, 3)), [['trigger', 'new', '2026-12-02']]);
+  assert.deepEqual(h.asked.history.filter((r) => r.instrument === US).map((r) => [r.start, r.end])[0], ['2026-12-02', '2026-12-09']);
+});
+
 test('正規盤前後斷線、睡著：「行情中斷」只從正規盤開盤算起', async (t) => {
   for (const slept of [false, true]) {
     const h = await startUs(t, '2026-12-02T09:00:00', { jump: false, viewing: [US] });
