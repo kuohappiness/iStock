@@ -305,7 +305,7 @@ test('台股換日時清單查不到：手上的整份清單留著，不照有�
 test('換日：只重查還有人要的，沒有人要的從商品清單拿掉；整個市場的清單也再問一次', async (t) => {
   const h = await startUs(t, '2026-12-02T19:50:00', { viewing: [TW], setup(s) { s.listed = [TW, US, 'US:NEW']; } });
   h.core.setDemand('d3', 'viewing', ['US:NEW']);
-  await h.go('2026-12-02T19:50:05');
+  await h.go('2026-12-02T20:50:00');
   await h.until(() => h.core.instrumentList().length === 3);
   h.core.setDemand('d3', 'viewing', []);
   const before = h.asked.details.length;
@@ -316,6 +316,9 @@ test('換日：只重查還有人要的，沒有人要的從商品清單拿掉�
   assert.deepEqual(detailsOf(h).slice(before), [US]);
   assert.deepEqual(h.core.instrumentList().map((i) => i.instrument).sort(), [TW, US].sort());
   assert.equal(h.core.instrument('US:NEW')?.name, 'NEW', '清單裡還有：退回暫時的');
+  h.core.setDemand('d3', 'viewing', ['US:NEW']);
+  await h.go('2026-12-02T21:05:00');
+  await h.until(() => h.core.instrument('US:NEW')?.name === '虛構NEW'); // 換日前剛查過的也馬上再查
 });
 
 test('查商品資料在路上時換了日：前一天的不用，新的一天自己查', async (t) => {

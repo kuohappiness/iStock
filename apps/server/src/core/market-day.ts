@@ -452,7 +452,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   };
   const request = (instrument: InstrumentId): DetailRequest => ({ instrument, exchange: catalog?.exchange(instrument) });
 
-  /** 清單留在伺服器的市場：每一檔什麼時候可以（再）查商品資料；沒有的是還沒查過。換日時不清：loadDay 會把有人要的整份查一次。 */
+  /** 清單留在伺服器的市場：每一檔什麼時候可以（再）查商品資料；沒有的是還沒查過。換日重來。 */
   const lookedUp = new Map<InstrumentId, Micros>();
   let lookingUp: Promise<void> | undefined;
   /** 有人要的變了、或有查不到的要再試：下一次 tick 看一次。 */
@@ -748,6 +748,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     backfilling.clear();
     retries.clear();
     noIntraday.clear();
+    lookedUp.clear();
     closingDay = undefined;
     dailyTodo.clear();
     dailyStalls = 0;
