@@ -34,6 +34,8 @@ export const ALLOWED: readonly (readonly [method: 'GET' | 'POST', path: string])
   ['GET', '/api/v1/apps'],
   // 自選股第 5 段：讀永豐 App 的雲端自選股（只讀；新增、改、刪的路徑不加）。
   ['GET', '/api/v1/watchlist'],
+  // check-source 看它自己的 K 線暫存是不是關著（docs/tasks/kbar-cache.md；只讀狀態）。
+  ['GET', '/api/v1/datastore/status'],
 ];
 const pattern = (template: string) => new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\?\{[a-z_]+\\?\}/g, '[A-Za-z0-9]+')}$`);
 const PATTERNS = ALLOWED.map(([m, p]) => [m, pattern(p)] as const);

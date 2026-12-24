@@ -84,7 +84,7 @@ export const SECRET_CHECKS = { capacity: 60, refillMs: 60_000, runNeeds: 30 };
 /** check-secrets-tokens 一批最多幾個字（istock-admin 一批送 4 萬字以內，user-scan.ts 的 BATCH_CHARS）。 */
 const SECRET_BATCH_CHARS = 48_000;
 /** 給 shioaji 的環境變數（adapters/sinopac 的 buildEnv）；另外加平台的 baseEnv。 */
-const ENV_NAMES = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS', 'SJ_AGENT_HARNESS_BOOTSTRAP', 'RUST_LOG'];
+const ENV_NAMES = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS', 'SJ_AGENT_HARNESS_BOOTSTRAP', 'RUST_LOG', 'SJ_DATASTORE_ENABLED'];
 
 export interface SinopacServerOptions {
   dataDir: string;
@@ -284,6 +284,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         return { full: createMatcher({ prefixed: [apiKey], anywhere: [secretKey], whole: others }), sinopac: createMatcher({ prefixed: [apiKey], anywhere: [secretKey], whole: [] }) };
       };
       const checks = options.secretChecks ?? SECRET_CHECKS;
+      const scanCostFile = join(dir, 'check-secrets-last.json');
       // 不受改系統時間影響的時鐘。
       const budget = createCheckBudget({ capacity: checks.capacity, refillMs: checks.refillMs, nowMs: () => performance.now() });
       /** 用掉一次比對（need：要還有幾次以上才開始）；不夠就停下，說要等多久。 */
@@ -393,6 +394,14 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             ok: appCount === 0,
             detail: apps.ok ? (appCount === undefined ? '看不懂回應（預期 { apps: [名稱…] }）' : `${appCount} 個`) : `查不到：${apps.error.kind === 'http' ? `HTTP ${apps.error.status}` : apps.error.kind}`,
           });
+          // shioaji 自己的 K 線暫存要關著（docs/tasks/kbar-cache.md）：開著時每查一檔一天多一個小檔，從不清掉。
+          const store = await s.client.get<unknown>('/api/v1/datastore/status');
+          const storing = store.ok ? datastoreEnabled(store.value) : undefined;
+          checks.push({
+            name: 'shioaji 自己的 K 線暫存關著',
+            ok: storing === false,
+            detail: !store.ok ? `查不到：${store.error.kind === 'http' ? `HTTP ${store.error.status}` : store.error.kind}` : storing === undefined ? '看不懂回應（預期有 enabled）' : storing ? '開著' : '',
+          });
           // 8-3：權限用 SID 比對（platform.checkPrivate）。
           const recordings = join(repoRoot, '.local', 'recordings');
           for (const [name, path, kind] of [
@@ -404,6 +413,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           }
           return checks;
         },
+
+        // 上一次 check-secrets 掃了幾個檔、花幾秒：istock-admin 開始掃之前先印，使用者才知道要等多久。沒掃過或讀不懂是 null。
+        'check-secrets-last': () => readScanCost(scanCostFile),
 
         'check-secrets': async () => {
           const { full, sinopac } = matcher();
@@ -446,6 +458,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const names = ['資料夾', '錄的行情', '家目錄', '暫存', '服務的 log'];
           const label = <T extends { root: number }>(x: T) => { const { root, ...rest } = x; return { at: names[root] ?? String(root), ...rest }; };
           const cost = { seconds: Math.round((performance.now() - started) / 100) / 10, memoryAddMB: Math.round((rssPeak - rssStart) / 1048576) };
+          try { writeFileSync(scanCostFile, JSON.stringify({ files: result.files, seconds: cost.seconds })); } catch { /* 下次少一句「上次花多久」 */ }
           host.log.info('sinopac.check-secrets', { kind: 'service', files: result.files, found: result.found, unread: result.unread, unchecked: full.unchecked, left, ...cost });
           return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), unchecked: full.unchecked, version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined,
             // istock-admin 照這個分批送使用者那邊的字段：不夠時先說要等多久、每分鐘送一批（user-scan.ts）。
@@ -738,6 +751,20 @@ export function countApps(value: unknown): number | undefined {
   const apps = (value as { apps?: unknown }).apps;
   if (keys.length !== 1 || !Array.isArray(apps) || !apps.every((a) => typeof a === 'string')) return undefined;
   return apps.length;
+}
+
+/** 上一次 check-secrets 的檔數與秒數；沒有檔、不是 JSON、欄位不是合理的數字回 null。 */
+export function readScanCost(file: string): { files: number; seconds: number } | null {
+  try {
+    const { files, seconds } = JSON.parse(readFileSync(file, 'utf8')) as { files?: unknown; seconds?: unknown };
+    return Number.isSafeInteger(files) && (files as number) >= 0 && Number.isFinite(seconds) && (seconds as number) >= 0 ? { files: files as number, seconds: seconds as number } : null;
+  } catch { return null; }
+}
+
+/** GET /api/v1/datastore/status 說 K 線暫存開不開；沒有 enabled 或它不是布林值回 undefined（看不懂就不通過，不當成關著）。 */
+export function datastoreEnabled(value: unknown): boolean | undefined {
+  const enabled = typeof value === 'object' && value !== null ? (value as { enabled?: unknown }).enabled : undefined;
+  return typeof enabled === 'boolean' ? enabled : undefined;
 }
 
 function describeState(s: SinopacSource): string {

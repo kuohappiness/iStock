@@ -547,6 +547,38 @@ test('改善 16 伺服器：指令的結果超過一行的上限就不送，回�
   assert.equal(JSON.stringify(calls).includes(MARK), false, 'log 帶出了結果');
 });
 
+test('KC-3 istock-admin 跑 check-secrets 時，服務那邊還在掃的時候就印「掃描中」與上次花多久；沒有紀錄、舊版的伺服器照常掃', async (t) => {
+  // 服務那邊的掃描停住，看到「掃描中」才放行；結果的版本故意不對，istock-admin 印完就停，不掃這台電腦。
+  const run = async (last?: () => unknown) => {
+    const dir = tempDir(t);
+    let release = () => {};
+    const scanning = new Promise<void>((resolve) => { release = resolve; });
+    const channel = createAdminChannel({ dataDir: dir, platform, commands: {
+      ...(last ? { 'check-secrets-last': last } : {}),
+      'check-secrets': async () => { await scanning; return { version: -1 }; },
+    } });
+    await channel.listen();
+    t.after(() => channel.close());
+    const child = spawn(process.execPath, [CLI, 'check-secrets', '--data-dir', dir], { stdio: ['ignore', 'pipe', 'pipe'] });
+    t.after(() => { child.kill(); });
+    let out = '';
+    const closed = new Promise<number | null>((resolve) => { child.on('close', resolve); });
+    child.stderr.on('data', (d: Buffer) => { out += d.toString(); });
+    const line = await within(new Promise<string>((resolve) => {
+      let text = '';
+      child.stdout.on('data', (d: Buffer) => { text += d.toString(); if (text.includes('\n')) resolve(text); });
+    }), '掃描中');
+    release();
+    assert.equal(await within(closed, '結束'), 1);
+    assert.match(out, /版本不一樣/, '印完「掃描中」之後照常等結果');
+    return line;
+  };
+  assert.match(await run(() => ({ files: 349_826, seconds: 3213.5 })), /^掃描中：上次掃了 349,826 個檔、花了約 54 分鐘。/);
+  assert.match(await run(() => ({ files: 3, seconds: 0.2 })), /花了約 1 分鐘/);
+  assert.match(await run(() => null), /^掃描中：檔案多時要幾十分鐘。/);
+  assert.match(await run(), /^掃描中：檔案多時要幾十分鐘。/, '舊版的伺服器沒有 check-secrets-last');
+});
+
 test('改善 16 伺服器：指令的結果轉不成 JSON（BigInt、循環參照）回「指令失敗」、伺服器不當掉，下一個指令照常；log 不記結果', async (t) => {
   const dir = tempDir(t);
   const loop: Record<string, unknown> = { mark: MARK };

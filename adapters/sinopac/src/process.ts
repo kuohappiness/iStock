@@ -68,7 +68,7 @@ export interface ShioajiEnvOptions {
   credentials: ShioajiCredentials;
   /** 骨架接行情用正式模式（第 8 段）；測試與開發用模擬模式。 */
   production: boolean;
-  /** 它的登入暫存、商品資料、K 線的快取（只有伺服器的帳號讀得到的資料夾）。 */
+  /** 它的登入暫存、商品資料（只有伺服器的帳號讀得到的資料夾）。 */
   homeDir: string;
   logDir: string;
   /** Windows 執行程式需要的最少幾項（平台給）。 */
@@ -96,6 +96,9 @@ export function buildEnv(options: ShioajiEnvOptions): Record<string, string> {
     SJ_AGENT_HARNESS_BOOTSTRAP: 'one_shot_ipc',
     // 只留警告以上：SJ_HTTP_LOG=false 從 1.7.2 起沒有作用，info 的 log 一天可以長到約 100 MB（待握手時驗）。
     RUST_LOG: 'warn',
+    // 關掉它自己的 K 線暫存（預設開著）：每查一檔一天就在工作資料夾的 .shioaji-data 多一個小檔、從不清掉，全市場 1 分 K 收了兩週就有
+    // 34.7 萬個（docs/tasks/kbar-cache.md）。iStock 查到的自己存在 market.sqlite，不讀那一份。只認 false、off、0；其他的字都算開著。
+    SJ_DATASTORE_ENABLED: 'false',
   };
 }
 

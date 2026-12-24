@@ -41,6 +41,8 @@ export const EXPECTED: Readonly<Record<string, { request?: Shape; response?: Sha
   },
   // 8-1：1.8.0 內嵌的儀表板讀 `e.apps??[]`、每一項當名稱組網址（雲端讀程式裡的文字，待實機核對）。
   'GET /api/v1/apps': { response: { apps: ['string'] } },
+  // K 線暫存的狀態（docs/tasks/kbar-cache.md）：雲端讀 1.8.1 程式裡的文字寫的，待實機核對。
+  'GET /api/v1/datastore/status': { response: { enabled: 'boolean' } },
   'POST /api/v1/stream/subscribe': { request: { ...contractRef, quote_type: 'string', intraday_odd: 'boolean' } },
   'POST /api/v1/stream/unsubscribe': { request: { ...contractRef, quote_type: 'string', intraday_odd: 'boolean' } },
 };
