@@ -449,6 +449,12 @@ export class DataCenter implements DeviceData {
     await this.#options.cache?.validated(validatedAt).catch(() => undefined);
   }
 
+  /** 重拿清單，這次連線不再因為缺商品資料重拿；沒拿到的，下一次訂到時再試。 */
+  #reloadForMissing(): void {
+    this.#askedMissing = true;
+    void this.#loadInstruments().catch(() => { this.#askedMissing = false; });
+  }
+
   /** 清單留在伺服器的市場（美股）：有人要的那一檔查到商品資料了，加進手上的清單（有的換掉）。 */
   #addInstrument(info: InstrumentInfo): void {
     this.#pushedInstruments.set(info.instrument, { info, seq: this.#instrumentsSeq });
@@ -779,7 +785,7 @@ export class DataCenter implements DeviceData {
           // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）。
           // 開 App 時連不上、商品清單沒拿到的，連上時補拿（第三輪審查 R3-M1）。
           const changed = m.tradingDay ? this.#advanceDay(m.tradingDay) : false;
-          if (changed) void this.#loadInstruments().catch(() => undefined);
+          if (changed) this.#reloadForMissing();
           else void this.#ensureInstruments().catch(() => undefined);
           if (changed) void this.#reloadSnapshots().catch(() => undefined);
         }
@@ -860,8 +866,7 @@ export class DataCenter implements DeviceData {
     if (!id) return;
     // 斷線期間別台加的美股：查到商品資料的那一則沒收到，重拿一次清單（連上一次最多一次）
     if (this.#instrumentsLoaded && !this.#info.has(id) && !this.#askedMissing) {
-      this.#askedMissing = true;
-      void this.#loadInstruments().catch(() => undefined);
+      this.#reloadForMissing();
     }
     if (type === 'snapshot') {
       this.#snapshotSubscribed.set(s.stream, s);

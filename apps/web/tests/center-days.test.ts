@@ -31,7 +31,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
   const froms: [string, string][] = [];
   /** K 棒、快照的回應要等它（沒給就馬上回）；down 是 K 棒連不上。 */
   const extra: { rolls?: Record<string, ContinuousRoll[]>; actionsAsked: string[]; listed: InstrumentInfo[] } = { actionsAsked: [], listed: [] };
-  const gate: { instruments?: Promise<void>; bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
+  const gate: { instruments?: Promise<void>; listDown?: boolean; bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
   /** 拿過幾次全市場快照、商品清單。 */
   const loads = { snapshots: 0, instruments: 0 };
   const sockets: { onmessage?: (e: { data: string }) => void; onclose?: () => void; readyState: number }[] = [];
@@ -61,6 +61,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
         const list = json({ tradingDay: today, instruments: [info(TW, 'stock'), info(TX, 'future'), ...extra.listed] });
         await gate.instruments;
         loads.instruments++;
+        if (gate.listDown) throw new TypeError('test');
         return list;
       }
       case '/api/watchlist': return json({ format: 0, groupsRevision: 0, groups: [] });
@@ -773,7 +774,20 @@ test('斷線期間別台加的美股：重新連上、訂到它時沒有商品�
   h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(h.loads.instruments, before + 1);
+  // 那一次沒拿到：再訂到時再試
   await h.reconnect('2026-12-23T10:10:00', '2026-12-23');
+  h.gate.listDown = true;
   h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
   while (h.loads.instruments === before + 1) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  h.gate.listDown = false;
+  h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
+  while (h.loads.instruments === before + 2) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  // 換了日的重連已經在重拿：不多拿一次
+  await h.reconnect('2026-12-24T09:00:00', '2026-12-24');
+  h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
+  while (h.loads.instruments === before + 3) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(h.loads.instruments, before + 4);
 });
