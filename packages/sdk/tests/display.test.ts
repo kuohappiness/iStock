@@ -27,6 +27,7 @@ test('成交金額寫成億（大盤指數的量欄）：100 億以上整數、�
 
 test('量的單位：期貨是口、不換算；其他的（清單還沒到也一樣）一張 1,000 股，不足一張捨去', () => {
   assert.deepEqual([volumeUnit({ kind: 'future' }), volumeUnit({ kind: 'etf' }), volumeUnit(undefined)], [{ name: '口', size: 1 }, { name: '張', size: 1000 }, { name: '張', size: 1000 }]);
+  assert.deepEqual(volumeUnit({ kind: 'future', instrument: 'TAIFEX:TXFR1' }), { name: '口', size: 1 }, '期貨的 lotSize 也是 1，還是寫口');
   assert.deepEqual([formatLots(85_321, { kind: 'future' }), formatLots(85_321, { kind: 'stock' }), formatLots(85_321), formatLots(undefined, { kind: 'future' })], ['85,321', '85', '85', '—']);
 });
 

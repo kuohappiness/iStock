@@ -86,11 +86,14 @@ export function parsePrice(input: string | number | null | undefined, decimals: 
 
 /**
  * parsePrice 之後再檢查有沒有落在升降單位上；沒落在上面就記一筆警告（代表來源的資料或換算有問題），價格照樣回傳。
- * 規則寫了 offTick 的（美股），落在中間、小數位數比較多都是正常的，只四捨五入、不警告。
+ * 規則寫了 offTick 的（美股），落在中間、小數位數比較多都是正常的，只四捨五入、不警告；四捨五入後是 0 的當成沒有價格。
  */
 export function normalizePrice(input: string | number | null | undefined, rule: TickRule): PriceResult {
   const result = parsePrice(input, rule.decimals);
-  if (rule.offTick) return { ...result, warnings: result.warnings.filter((w) => w.code !== 'price.precision') };
+  if (rule.offTick) {
+    const warnings = result.warnings.filter((w) => w.code !== 'price.precision');
+    return result.value ? { value: result.value, warnings } : { warnings };
+  }
   if (result.value !== undefined && !isOnTick(rule, result.value)) {
     result.warnings.push({ code: 'price.offTick', message: `價格不在升降單位上（${rule.name}）：${formatPrice(result.value, rule.decimals)}` });
   }

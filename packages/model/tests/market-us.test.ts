@@ -136,6 +136,7 @@ test('價格存 4 位、多的四捨五入；1 美元以上跳 0.01、以下 0.0
   assert.deepEqual([9999, 10000, 6_000_000].map((p) => tickSize(rule, p)), [1, 100, 100]);
   const cases = [['600.12', 6_001_200], ['600.123456', 6_001_235], ['600.12344', 6_001_234], [600.123456, 6_001_235], ['0.5001', 5001]] as const;
   for (const [input, value] of cases) assert.deepEqual(normalizePrice(input, rule), { value, warnings: [] }, String(input));
+  assert.deepEqual([0.00004, '0.00004', 0].map((p) => normalizePrice(p, rule)), [{ warnings: [] }, { warnings: [] }, { warnings: [] }], '不到最小的一位：沒有價格，不是跌到 0 元');
   assert.deepEqual(normalizePrice('abc', rule).warnings.map((w) => w.code), ['price.invalid']);
   // 台股照舊：不在升降單位上、小數太多都警告
   assert.deepEqual(normalizePrice('48.3512', tickRule('tw-stock')).warnings.map((w) => w.code), ['price.precision']);
