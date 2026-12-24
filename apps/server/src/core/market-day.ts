@@ -981,7 +981,7 @@ export function createMarketDay(deps: MarketDayDeps) {
       const list: Bar[] = [];
       for (const bar of outcome.value) {
         const session = bar.interval === '1m' && bar.start + MICROS_PER_MINUTE > from && bar.start < to ? market.at(bar.start) : undefined;
-        if (session && (session.extended || session.tradingDay < tradingDay!)) list.push({ ...bar, tradingDay: session.tradingDay });
+        if (session && market.isOpen(session.tradingDay) && (session.extended || session.tradingDay < tradingDay!)) list.push({ ...bar, tradingDay: session.tradingDay });
       }
       out.set(instrument, list.sort((a, b) => a.start - b.start));
     }

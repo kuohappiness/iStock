@@ -246,6 +246,20 @@ test('睡過一整個交易日：中間那一天碰到的（含正規盤）也�
   ]);
 });
 
+test('睡過好幾天：來源還沒給今天的參考價，今天的標「判斷不了」；休市那天的 K 不算；每天重新啟用的，那天第一根就到了的不算；推播寫得出是哪一天', async (t) => {
+  const h = await startUs(t, '2026-11-30T15:50:00', { jump: false, viewing: [TW], closed: ['2026-12-03'] });
+  await create(h, 'each', 'price.gte', usd(630), true);
+  await create(h, 'gone', 'price.gte', usd(690));
+  await h.deal('2026-11-30T15:59:00', 600);
+  await h.walkTo('2026-11-30T17:00:00');
+  h.source.dated = () => undefined;
+  h.source.history = history(minute('2026-12-01T10:00:00', 640, 645), minute('2026-12-02T10:00:00', 610), minute('2026-12-02T11:00:00', 610, 645), minute('2026-12-03T10:00:00', 700), minute('2026-12-04T05:00:00', 660));
+  await h.go('2026-12-04T06:00:00');
+  await recovered(h);
+  assert.deepEqual((await hits(h)).map((e) => e.slice(0, 3)), [['trigger', 'each', '2026-12-02']], '碰到了就不再標判斷不了');
+  assert.match(h.pushed.at(-1)!, /行情中斷（12\/01 06:00～12\/04 19:00）時 12\/02 那個交易日碰到，晚到/);
+});
+
 test('睡過換日、來源還沒給今天的參考價：今天碰到的不知道價位，標「判斷不了」', async (t) => {
   const h = await startUs(t, '2026-12-01T15:50:00', { jump: false, viewing: [TW] });
   await create(h, 'each', 'price.gte', usd(630), true);

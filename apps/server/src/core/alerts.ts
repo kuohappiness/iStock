@@ -67,6 +67,7 @@ export const WAKE_SETTLE_MICROS = 10 * 1_000_000;
 const OUTAGES_KEPT = 50;
 /** 💡 接回之後最多等多久那個市場的清單（清單查不到時 30 秒起重查、每次加倍）；還沒好就照查，查不到的寫「沒補查到」。 */
 const READY_WAIT_MICROS = 10 * 60_000_000;
+const DAY_MICROS = 24 * 60 * 60_000_000;
 /** 💡 各段時間留最近幾則。 */
 const TIMINGS_KEPT = 100;
 /** 💡 即時訂閱斷了多久以上，才用快照補比那一段（剛設好、訂閱還在等回應的那一瞬間不算）。 */
@@ -597,8 +598,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   /** 中斷的時段寫成字：「09:10～09:12」；重開的看不出從什麼時候開始：「伺服器重開，到 09:12」。 */
   const spanText = (from: Micros | undefined, to: Micros | undefined) => {
     if (to === undefined) return '';
-    return from === undefined ? `伺服器重開，到 ${hhmm(to)}` : `${hhmm(from)}～${hhmm(to)}`;
+    if (from === undefined) return `伺服器重開，到 ${hhmm(to)}`;
+    const date = longSpan(from, to) ? (ts: Micros) => `${monthDay(microsToDisplayText(ts, venue))} ` : () => '';
+    return `${date(from)}${hhmm(from)}～${date(to)}${hhmm(to)}`;
   };
+  /** 斷了一天以上（睡過好幾個交易日的盤外補判）：只寫時分看不出是哪一天，加上日期與碰到的那個交易日。 */
+  const longSpan = (from: Micros | undefined, to: Micros | undefined) => from !== undefined && to !== undefined && to - from >= DAY_MICROS;
+  const monthDay = (date: string) => date.slice(5, 10).replace('-', '/');
 
   const payloadFor = (record: Pick<AlertRecord, 'id' | 'instrument' | 'condition' | 'value'>, event: AlertEvent): AlertPayload => {
     const info = market.instrument(record.instrument);
@@ -606,12 +612,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const title = info ? `${info.symbol} ${info.name}` : parseInstrumentId(record.instrument).symbol;
     const parts = [describeCondition(record, decimals, event.level)];
     const span = spanText(event.gapFrom, event.gapTo);
-    if (event.kind === 'unsure') parts.push(event.via === 'backfill' ? `判斷不了行情中斷（${span}）時有沒有碰到` : '判斷不了這段時間有沒有碰到');
+    const onDate = longSpan(event.gapFrom, event.gapTo) ? ` ${monthDay(event.tradingDay)} 那個交易日` : '';
+    if (event.kind === 'unsure') parts.push(event.via === 'backfill' ? `判斷不了行情中斷（${span}）時${onDate}有沒有碰到` : '判斷不了這段時間有沒有碰到');
     if (event.price !== undefined && event.via === 'trade') parts.push(`成交 ${formatPrice(event.price, decimals)}`);
     if (event.price !== undefined && event.via !== 'trade') parts.push(`現價 ${formatPrice(event.price, decimals)}`);
     if (event.tradeTs !== undefined) parts.push(microsToDisplayText(event.tradeTs, venueOf(record.instrument)).slice(11, 19));
     if (event.via === 'snapshot') parts.push('快照判斷，最多晚 30 分鐘');
-    else if (event.via === 'backfill' && event.kind === 'trigger') parts.push(`行情中斷（${span}）時碰到，晚到`);
+    else if (event.via === 'backfill' && event.kind === 'trigger') parts.push(`行情中斷（${span}）時${onDate}碰到，晚到`);
     else if (event.late === 'late' && span) parts.push(`行情中斷（${span}）之後的第一筆，晚到`);
     else if (event.late === 'late') parts.push('晚到');
     return {
