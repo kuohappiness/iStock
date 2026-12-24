@@ -128,7 +128,7 @@ test('伺服器停著的那段：重開後從資料庫裡最後一根之後判�
   await h.deal('2026-12-02T16:40:10', 600);
   await h.walkTo('2026-12-02T16:42:00');
   await h.core.stop();
-  const again = await startUs(t, '2026-12-02T18:00:00', { jump: false, viewing: [TW], dir: h.dir, setup(s) { s.history = history(minute('2026-12-02T16:39:00', 600, 650), minute('2026-12-02T17:00:00', 600, 621)); } });
+  const again = await startUs(t, '2026-12-02T18:00:00', { jump: false, listed: false, viewing: [TW], dir: h.dir, setup(s) { s.history = history(minute('2026-12-02T16:39:00', 600, 650), minute('2026-12-02T17:00:00', 600, 621)); } });
   await recovered(again, 60);
   assert.deepEqual(await hits(again), [['trigger', 'up', '2026-12-02', 'backfill', '12-02T16:41', '12-02T18:01']]);
 });

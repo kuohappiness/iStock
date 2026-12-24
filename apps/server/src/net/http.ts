@@ -3,7 +3,7 @@
 // | 路徑                                                         | 要裝置的鑰匙 |
 // | `/`、`/pair`、`/manifest.webmanifest`、`/sw.js`、`/assets/*`、`/icons/*` | 不用（外殼，沒有資料）|
 // | `POST /api/pair`                                             | 不用 |
-// | `GET /api/bars`、`GET /api/actions`、`GET /api/instruments`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`GET /api/alerts`、`GET /api/settings`、`GET /api/drawings[/deleted]`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
+// | `GET /api/bars`、`GET /api/actions`、`GET /api/instruments`、`GET /api/search`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`GET /api/alerts`、`GET /api/settings`、`GET /api/drawings[/deleted]`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
 // | 其他所有路徑                                                 | 要：沒有鑰匙一律 401，不透露哪些路徑存在 |
 //
 // 每個請求先過同一道檢查，順序固定：
@@ -24,7 +24,8 @@ import type { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { gzip as gzipCallback } from 'node:zlib';
 import { encodeSnapshots } from '@istock/model';
-import type { ActionsResponse, AlertsResponse, ContinuousRoll, InstrumentId, Micros } from '@istock/model';
+import type { ActionsResponse, AlertsResponse, ContinuousRoll, InstrumentId, Micros, SearchResponse } from '@istock/model';
+import { CATALOG_QUERY_MAX, instrumentInfo } from '../core/catalog.ts';
 import type { Core } from '../core/core.ts';
 import type { Logger } from '../core/log.ts';
 import type { Timers } from '../core/scheduler.ts';
@@ -143,6 +144,7 @@ export function routeOf(method: string, path: string): Route {
   if (read && path === '/api/bars') return { name: 'bars', access: 'device' };
   if (read && path === '/api/actions') return { name: 'actions', access: 'device' };
   if (read && path === '/api/instruments') return { name: 'instruments', access: 'device' };
+  if (read && path === '/api/search') return { name: 'search', access: 'device' };
   if (read && path === '/api/snapshot') return { name: 'snapshot', access: 'device' };
   if (read && /^\/api\/snapshot\/[^/]+$/.test(path)) return { name: 'snapshot-one', access: 'device' };
   if (read && path === '/api/watchlist') return { name: 'watchlist', access: 'device' };
@@ -399,8 +401,16 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       }
       case 'instruments': {
         // 商品清單（名稱、小數位數）：網頁 App 開的時候拿一次，換日時再拿（5a）。
-        const instruments = core.instrumentList().map((i) => ({ instrument: i.instrument, symbol: i.symbol, name: i.name, kind: i.kind, priceDecimals: i.priceDecimals, tickRule: i.tickRule }));
+        const instruments = core.instrumentList().map(instrumentInfo);
         await binary(req, res, Buffer.from(JSON.stringify({ tradingDay: core.announcedDay ?? null, instruments })), deviceId, extra, 'application/json; charset=utf-8');
+        return;
+      }
+      case 'search': {
+        // 清單留在伺服器的市場（美股）：打的字太長、沒有都是 400。
+        const text = url.searchParams.get('q');
+        if (!text || text.length > CATALOG_QUERY_MAX) { plain(res, 400, extra); return; }
+        const body: SearchResponse = { instruments: core.search(text).map(instrumentInfo) };
+        json(res, 200, body, extra);
         return;
       }
       case 'actions': {

@@ -16,6 +16,8 @@
         "timeZone": "America/New_York",
         "displayTimeZone": "Asia/Taipei",
         "currency": "USD",
+        "listing": "search",
+        "booksPerSecond": 4,
         "sessions": [
           { "id": "overnight", "title": "夜盤", "on": "dayBefore", "extended": true, "open": "21:00", "close": "28:00", "lateUntil": "28:00" },
           { "id": "pre", "title": "盤前", "extended": true, "open": "04:00", "close": "09:30", "lateUntil": "09:30" },

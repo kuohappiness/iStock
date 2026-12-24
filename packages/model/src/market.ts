@@ -81,6 +81,10 @@ export interface MarketRules {
   holidays?: HolidayRules | undefined;
   kinds: Readonly<Partial<Record<Instrument['kind'], KindRules>>>;
   tickRules?: readonly TickRule[] | undefined;
+  /** search：商品太多，清單留在伺服器，裝置搜尋時才問；只查有人要的那幾檔的商品資料與快照。不寫是整份清單都送裝置。 */
+  listing?: 'search' | undefined;
+  /** 買賣價（五檔）每檔每秒最多送裝置幾次，停下來時最後一筆一定送到；不寫是每一筆都送。伺服器自己照樣用每一筆。 */
+  booksPerSecond?: number | undefined;
 }
 
 /** 一段時段換成分鐘（從開盤那一天當地的 00:00 起算，超過 1440 是隔天）。 */

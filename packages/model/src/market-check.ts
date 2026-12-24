@@ -70,6 +70,8 @@ export function marketProblems(rules: MarketRules): MarketProblem[] {
     if (id !== undefined) add([...at, 'sessions'], `id 重複：${id}`);
   });
 
+  if (rules.listing === 'search' && !rules.kinds.stock) add(['listing'], '清單留在伺服器的市場要有 stock：還沒查過商品資料的先照它的規則');
+
   const tickRules = new Set((rules.tickRules ?? []).map((t) => t.name));
   if (tickRules.size !== (rules.tickRules ?? []).length) add(['tickRules'], `名稱重複：${duplicate((rules.tickRules ?? []).map((t) => t.name))}`);
   rules.tickRules?.forEach((t, i) => {

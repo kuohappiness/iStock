@@ -24,8 +24,9 @@
 //   沒有（剛啟動、只有換日時放的參考價）時看資料庫裡前一個交易日量大於 0 的日 K（以前的事件由歷史資料的來源補，第一版）。
 //   前一天沒有成交時不記、也不往前找：交易所照前一天收盤時的買賣申報價調整了參考價，不是除權息（結果檔第 21 項）。
 import { marketOf, MICROS_PER_MINUTE } from '@istock/model';
-import type { Adapter, Instrument, InstrumentId, MarketClock, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
+import type { Adapter, CatalogEntry, DetailRequest, Instrument, InstrumentId, MarketClock, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import type { BarSynthesizer } from './bars.ts';
+import { createBookGate } from './book-gate.ts';
 import { createBus } from './bus.ts';
 import type { Bus } from './bus.ts';
 import type { TradingCalendar } from './calendar.ts';
@@ -58,6 +59,8 @@ const WATCHLIST_DEVICE = 'watchlist';
 const ALERTS_DEVICE = 'alerts';
 /** 關機時等每一件事最多幾毫秒（真實時間）：等不到就往下做，排著的 K 棒照樣寫完、儲存照樣關。 */
 const STOP_WAIT_MS = 5_000;
+/** 估計一檔商品資料的流量（位元組）；真的用量看來源回報的。 */
+const DETAIL_BYTES = 2_000;
 /** 💡 主要市場以外的，離收盤剩多久以內就不換過去看行情停了沒（pickSubject）。 */
 const SUBJECT_TAIL_MICROS = 15 * 60_000_000;
 /** 等 promise 最多 ms 毫秒；逾時回 false（promise 本身不會停下，結果丟掉）。 */
@@ -166,8 +169,10 @@ export interface Core {
   /** 自選股的即時狀態（watchlist.live）：每一組幾檔不是即時、一直即時的群組比名額多幾檔。 */
   watchlistLive(): { notRealtime: Record<string, number>; always: WatchlistAlways };
   instrument(id: InstrumentId): Instrument | undefined;
-  /** 這個交易日的商品清單（GET /api/instruments）。 */
+  /** 這個交易日的商品清單（GET /api/instruments）；清單留在伺服器的市場只有查過商品資料的那幾檔。 */
   instrumentList(): Instrument[];
+  /** 照打的字找清單留在伺服器的市場的商品（GET /api/search）。 */
+  search(text: string): Instrument[];
   status(): CoreStatus;
   /** 正常關機：停掉轉接器與計時器，排著的 K 棒都寫完再關儲存。 */
   stop(): Promise<void>;
@@ -199,6 +204,14 @@ export function createCore(options: CoreOptions): Core {
   const instrumentStreams = (instrument: InstrumentId, kind: 'trade' | 'book') => (kind === 'trade'
     ? [`trade|${instrument}|regular`, `bar|${instrument}|regular|1m`]
     : [`book|${instrument}|regular`]);
+
+  /** 送裝置的買賣價：市場規則寫了 booksPerSecond 的先合併（美股一秒一百多筆）。 */
+  const bookGate = createBookGate({ perSecond: (id) => marketOf(dayOf(id).venue).rules.booksPerSecond, publish: (book) => { bus.publish(book); }, now: systemNow });
+  /** 這幾檔的每一條資料流換世代。 */
+  const renewWhere = (match: (instrument: InstrumentId) => boolean) => {
+    bookGate.drop(match);
+    bus.renewWhere((stream) => match(stream.split('|')[1] ?? ''));
+  };
 
   // 每個市場一份「市場日」，在轉接器之後建（下面 createDay）。
   let primary: MarketDay;
@@ -242,6 +255,7 @@ export function createCore(options: CoreOptions): Core {
         alerts.onLiveMode(instrument, mode);
       },
       onWatchlistRoom() { liveDirty = true; },
+      onDemand() { for (const day of allDays) day.demandChanged(); },
     },
   });
 
@@ -299,7 +313,7 @@ export function createCore(options: CoreOptions): Core {
           if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
           noteLive(data.ts);
         }
-        bus.publish(data);
+        bookGate.offer(data);
         dayOf(data.instrument).applyLive(data);
         break;
       case 'sourceStatus': {
@@ -342,7 +356,7 @@ export function createCore(options: CoreOptions): Core {
       // 重連：這個來源的每一檔換世代，K 棒從第一筆即時成交開始交接。
       log?.info('core.source-reconnected', { source: data.source });
       const subscribed = new Set(subscriptions.units().map((u) => u.instrument));
-      bus.renewWhere((stream) => subscribed.has(stream.split('|')[1] ?? ''));
+      renewWhere((id) => subscribed.has(id));
       for (const instrument of activeTrades()) dayOf(instrument).liveStarted(instrument, data.ts);
     }
   }
@@ -459,6 +473,18 @@ export function createCore(options: CoreOptions): Core {
     return outcome;
   };
 
+  let detailCount = 0;
+  const unsupported = Promise.resolve({ ok: false, reason: 'failed', code: 'notSupported' } as const);
+  /** 清單留在伺服器的市場：整個市場的代號與交易所、幾檔的商品資料。查不到、回空都不算來源出問題（不停掉別的市場的查詢）。 */
+  const queryCatalog = (dayVenue: Venue): Promise<QueryOutcome<CatalogEntry[]>> => (adapter.catalog ? scheduler!.request<CatalogEntry[]>({
+    kind: 'instrument.list', key: `instrument.catalog|${dayVenue}`, estimateBytes: 2_000_000, expectData: false,
+    isEmpty: (v) => v.length === 0, run: () => adapter.catalog!(dayVenue),
+  }) : unsupported);
+  const queryDetails = (list: readonly DetailRequest[]): Promise<QueryOutcome<InstrumentCache>> => (adapter.details ? scheduler!.request<InstrumentCache>({
+    kind: 'instrument.list', key: `instrument.detail|${++detailCount}`, estimateBytes: list.length * DETAIL_BYTES, expectData: false,
+    isEmpty: (v) => v.instruments.length === 0, run: () => adapter.details!(list),
+  }) : unsupported);
+
   /** 來源的帳（一天的次數與流量、停掉的狀態）跟著主要市場換日；別的市場只換自己的那一格。 */
   const bookPrimaryDay = async (day: TradingDay) => {
     if (scheduler) { await scheduler.newTradingDay(day); return; }
@@ -498,13 +524,14 @@ export function createCore(options: CoreOptions): Core {
       viewed,
       noteSleep: () => noteSleep(clock.now(), systemNow()),
       othersOpen: (now) => allDays.some((other) => other !== day && other.phaseAt(now) === 'open'),
-      queryInstruments,
+      queryInstruments, queryCatalog, queryDetails,
+      demanded: () => subscriptions.demandedList().filter((id) => dayOf(id) === day),
       dayStarting(_day, first) {
         if (isPrimary) {
           lastLiveTs = undefined;
           if (stale.reset()) staleEnd('rollover');
         }
-        if (!first) bus.renewWhere((stream) => dayOf(stream.split('|')[1] ?? '') === day);
+        if (!first) renewWhere((id) => dayOf(id) === day);
       },
       async bookDay(tradingDay) {
         subscriptions.newDay((instrument) => dayOf(instrument) === day);
@@ -512,7 +539,7 @@ export function createCore(options: CoreOptions): Core {
       },
       reassignBook: async (tradingDay) => { await (isPrimary ? scheduler : scheduler?.market(cacheId))?.reassignDay(tradingDay); },
       dayReassigned(from, to) {
-        bus.renewWhere((stream) => dayOf(stream.split('|')[1] ?? '') === day);
+        renewWhere((id) => dayOf(id) === day);
         alerts.reassignDay(from, to, (id) => dayOf(id) === day);
       },
       dayReady(first) {
@@ -673,7 +700,7 @@ export function createCore(options: CoreOptions): Core {
     onInstruments: (list) => { if (!stopped) subscriptions.setDemand(ALERTS_DEVICE, 'alert', list); },
   });
 
-  const instrument = (id: InstrumentId) => dayOf(id).instruments.get(id);
+  const instrument = (id: InstrumentId) => dayOf(id).instrument(id);
 
   /** 重開：每個市場的水位與還沒補好的缺口帶回來。 */
   const resume = async () => {
@@ -717,6 +744,7 @@ export function createCore(options: CoreOptions): Core {
   const tick = async () => {
     if (stopped || primary.tradingDay === undefined) return;
     const now = clock.now();
+    bookGate.flush();
     if (liveDirty && !primary.rolling) sendLive();
     if (anySwitchesAtOpen || !primary.rolling) tickClock(now);
     // 別的市場各走各的：主要市場在換日、在等清單時照樣走，它們卡住也不擋主要市場。
@@ -808,6 +836,7 @@ export function createCore(options: CoreOptions): Core {
     marketDays,
     historyChanged: (market) => allDays.slice(1).find((day) => marketOf(day.venue).rules.id === market)?.historyChanged(),
     instrumentList: () => allDays.flatMap((day) => [...day.instruments.values()]),
+    search: (text) => allDays.flatMap((day) => day.search(text)),
 
     status: () => ({
       bootId: bus.bootId, source: sourceState, scheduler: scheduler?.status(), storage: storage.stats(), ...primary.status(),

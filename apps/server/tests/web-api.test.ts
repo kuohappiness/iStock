@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
 import { PERF_FORMAT } from '@istock/model';
 import type { PerfReport } from '@istock/model';
 import { PUSH_TEST_DELAY_MS } from '../src/server.ts';
@@ -134,6 +135,37 @@ test('5a 商品清單：名稱與小數位數；連上 WebSocket 時 hello 帶�
   const down = await ws.waitFor((m) => m.type === 'source' && m.state !== 'connected');
   await s.advance(40_000);
   assert.ok(ws.messages.indexOf(down) < ws.messages.findLastIndex((m) => m.type === 'source' && m.state === 'connected'), '斷線之後又推了 connected');
+  ws.close();
+});
+
+test('美股第 1 段第 6 點：搜尋清單留在伺服器的市場，商品清單裡沒有它們；沒打字、超過 40 個字是 400', async (t) => {
+  const symbols = ['SPYG', 'SPY', ...Array.from({ length: 30 }, (_, i) => `Q${String.fromCharCode(65 + (i % 26))}${i < 26 ? '' : 'X'}`)];
+  const s = await startServer(t, { server: {
+    otherVenues: ['US'],
+    createAdapter: (emit) => Object.assign(createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: 5 }, clock: createClock({ kind: 'manual', day: '2026-12-01' }), emit }), {
+      catalog: async () => ({ ok: true as const, value: symbols.map((symbol) => ({ symbol, exchange: 'NYSE' })) }),
+      details: async (list: readonly { instrument: string }[]) => ({ ok: true as const, value: { days: [], instruments: list.map(({ instrument }) => ({ type: 'instrument' as const, v: 0 as const, source: 'x', ts: 0, instrument, symbol: 'SPY', venue: 'US', name: '虛構基金', kind: 'etf' as const, currency: 'USD', priceDecimals: 4, lotSize: 1, tickRule: 'us-stock' })) } }),
+    }),
+  } });
+  const { cookie } = await s.pair();
+  await s.core.tick();
+  await waitUntil(() => s.core.search('SPY').length > 0, '美股的清單');
+  const search = async (q: string) => JSON.parse((await json(s, cookie, `/api/search?q=${encodeURIComponent(q)}`)).body.toString()) as { instruments: { instrument: string }[] };
+  assert.deepEqual(await search('spy'), { instruments: ['SPY', 'SPYG'].map((symbol) => ({ instrument: `US:${symbol}`, symbol, name: symbol, kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' })) });
+  assert.equal((await search('Q')).instruments.length, 20);
+  assert.deepEqual(await search('A001'), { instruments: [] }, '裝置自己有整份清單的市場不在這裡找');
+  const list = JSON.parse((await json(s, cookie, '/api/instruments')).body.toString()) as { instruments: { instrument: string }[] };
+  assert.ok(list.instruments.length > 0 && list.instruments.every((i) => !i.instrument.startsWith('US:')));
+  for (const bad of ['/api/search', '/api/search?q=', `/api/search?q=${'A'.repeat(41)}`]) assert.equal((await json(s, cookie, bad)).status, 400, bad);
+  assert.equal((await json(s, cookie, `/api/search?q=${'A'.repeat(40)}`)).status, 200);
+  // 有人要的那一檔查到了，推給連著的裝置
+  const ws = await wsConnect(s.port, { headers: { Cookie: cookie } });
+  await ws.waitFor((m) => m.type === 'hello');
+  s.core.setDemand('d1', 'watchlist', ['US:SPY']);
+  await s.core.tick();
+  const pushed = await ws.waitFor((m) => m.type === 'instrument');
+  assert.deepEqual(pushed.instrument, { instrument: 'US:SPY', symbol: 'SPY', name: '虛構基金', kind: 'etf', priceDecimals: 4, tickRule: 'us-stock' });
+  assert.deepEqual((await search('虛構')).instruments, [pushed.instrument], '查過的用名稱也找得到');
   ws.close();
 });
 

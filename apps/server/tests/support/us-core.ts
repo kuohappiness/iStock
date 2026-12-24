@@ -17,12 +17,14 @@ const NEVER = 10 ** 15;
 
 export type Harness = Awaited<ReturnType<typeof startUs>>;
 /** 來源的清單有美股、沒有它今天的參考價（還沒換），快照不回美股、歷史 K 是空的；要別的在 setup 改。jump：時鐘可以一次跳很久，不算睡著。 */
-export const startUs = async (t: TestContext, text: string, options: Parameters<typeof startTwo>[2] & { jump?: boolean } = {}) => {
-  const { jump = true, ...rest } = options;
+export const startUs = async (t: TestContext, text: string, options: Parameters<typeof startTwo>[2] & { jump?: boolean; listed?: boolean } = {}) => {
+  const { jump = true, listed: _listed, ...rest } = options;
   const h = await startTwo(t, ny(text), {
     night: US, ...rest, core: { ...(jump ? { sleepGapMicros: NEVER } : {}), ...rest.core },
     setup(s) { s.snapshot = (id) => (id === US ? undefined : {}); s.history = () => []; s.reference = (id) => (id === US ? usd(600) : undefined); rest.setup?.(s); },
   });
+  // 已經在自選股裡：商品資料與參考價開機時就查好（清單留在伺服器，沒有人要的不查）
+  if (options.listed !== false) { h.core.setDemand('d2', 'watchlist', [US]); await h.tick(); await h.until(() => h.core.instrumentList().some((i) => i.instrument === US) || h.source.listFails); await h.settle(); }
   const pushed: string[] = [];
   await h.core.alerts.start(async (payload, _until, onDevice, target) => {
     if (target?.except?.includes('d1')) return { sent: false, devices: [] };
