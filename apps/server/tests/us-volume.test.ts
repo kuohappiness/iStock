@@ -184,6 +184,18 @@ test('清單留在伺服器：美股一萬檔也不進商品清單，只查有�
   assert.equal(h.asked.catalogs.length, 1);
 });
 
+test('美股的清單回空、要的那一檔來源沒有：不算來源出問題，台股的查詢照常', async (t) => {
+  const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], listed: false, setup(s) { s.catalog = []; } });
+  h.core.setDemand('d2', 'watchlist', ['US:GONE']);
+  await h.go('2026-12-02T10:00:05');
+  await h.until(() => h.asked.catalogs.length > 0 && h.logs.some((l) => l.startsWith('core.looked-up')));
+  await h.go('2026-12-02T10:00:10');
+  assert.equal(h.core.status().scheduler?.halted, undefined);
+  h.asked.snapshots.length = 0;
+  await h.core.snapshots.query([TW]);
+  assert.equal(h.asked.snapshots.length, 1);
+});
+
 test('商品資料查不到的 30 秒後再試；清單裡有、商品資料回空的 30 分鐘才再試，不擋別檔', async (t) => {
   const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], listed: false, setup(s) { s.catalog = ['SPY', 'GONE']; } });
   await h.go('2026-12-02T10:00:05');
