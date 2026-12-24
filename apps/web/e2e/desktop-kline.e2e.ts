@@ -252,19 +252,26 @@ test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價�
   const before = await k.locator('.kl-tag-alert').count();
   // 現價標籤上面一點（離現價不遠，不會超過漲跌停）。換股後標籤要等價格軸照新的那一檔貼合才放好（之前可能落在圖外、藏著）：
   // 先等它看得到、位置停住（trial 只做點擊前的檢查，不真的點）
-  await k.locator('.kl-tag-last').click({ trial: true });
-  const lastTag = (await k.locator('.kl-tag-last').boundingBox())!;
-  await page.mouse.click(lastTag.x + lastTag.width / 2, lastTag.y - 30);
   const dialog = page.locator('dialog.alert-editor');
-  await dialog.waitFor({ state: 'visible' });
+  let value = '';
+  // CI 忙的時候，量完位置到點下去之間圖會動，點到的剛好是現價（視窗會問「現在已經是這個價位，還要設嗎」）：關掉、重新量一次
+  for (let i = 0; i < 5; i++) {
+    await k.locator('.kl-tag-last').click({ trial: true });
+    const lastTag = (await k.locator('.kl-tag-last').boundingBox())!;
+    await page.mouse.click(lastTag.x + lastTag.width / 2, lastTag.y - 30);
+    await dialog.waitFor({ state: 'visible' });
+    value = await dialog.locator('.ae-value').inputValue();
+    if (!(await dialog.locator('.ae-now').textContent())?.endsWith(` ${value}`)) break;
+    await dialog.locator('button', { hasText: '取消' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
   assert.match(await dialog.locator('.ae-title').textContent() ?? '', /A002/);
-  const value = await dialog.locator('.ae-value').inputValue();
   assert.match(value, /^\d+\.\d\d$/, '價位先填好');
   assert.equal(await dialog.locator('.ae-delete').isVisible(), false, '新的一條');
   await dialog.locator('.ae-submit').click();
   // 還沒有裝置開通知時，存好後視窗留著說明，按鈕變「完成」（和到價提醒的測試一樣）
   const done = dialog.locator('.ae-submit', { hasText: '完成' });
-  // CI 偶爾等不到「完成」（docs/backlog.md 技術債）：把視窗寫的話、按鈕、價位、連線與伺服器的紀錄印出來，才分得出是被拒絕、沒連上還是沒回應。
+  // 等不到「完成」時把視窗寫的話、按鈕、價位、連線與伺服器的紀錄印出來，才分得出是被拒絕、沒連上還是沒回應。
   // 等 12 秒：伺服器沒回應的那句話要 10 秒才出現（ALERT_REPLY_MS）
   await done.waitFor({ timeout: 12_000 }).catch(async (error: unknown) => {
     const text = (selector: string) => page.locator(selector).first().textContent({ timeout: 1000 }).catch(() => '（沒有）');
