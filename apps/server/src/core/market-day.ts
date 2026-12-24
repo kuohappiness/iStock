@@ -484,7 +484,9 @@ export function createMarketDay(deps: MarketDayDeps) {
     if (!referencesPending) noteReferences(day);
     snapshots.setInstruments([...instruments.keys()].sort());
     snapshots.setReferences(day, days);
-    alertsOnDay(day);
+    // 只有這次拿到參考價的那幾檔：別檔的提醒記著的最新價、晚到的標記不動
+    const dated = new Set(today.map((d) => d.instrument));
+    alertsOnDay(day, (id) => dated.has(id));
     preparedDay = day;
     if (sourcedDays().length) storage.saveInstruments(day, { instruments: [...instruments.values()], days: sourcedDays() }, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
     for (const instrument of found) bus.broadcast(`instrument|${instrument.instrument}`, { instrument: instrumentInfo(instrument) });
@@ -543,8 +545,8 @@ export function createMarketDay(deps: MarketDayDeps) {
   /** 今天的參考價換過的那幾檔（先用昨天的收盤、來源給的不一樣）：到價提醒的漲跌幅要重新換算。 */
   const corrected = new Set<InstrumentId>();
   /** 到價提醒：這一天的參考價好了（或換了）。快照要先換好。 */
-  const alertsOnDay = (day: TradingDay) => {
-    deps.alerts.onDay(day, deps.owns);
+  const alertsOnDay = (day: TradingDay, owns = deps.owns) => {
+    deps.alerts.onDay(day, owns);
     if (!corrected.size) return;
     deps.alerts.onReferences(new Set(corrected));
     corrected.clear();
