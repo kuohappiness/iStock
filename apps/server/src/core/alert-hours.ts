@@ -3,7 +3,8 @@
 // 盤外碰過又回去的看不出來，才要這一份。只有有盤外時段的市場（美股）用，不推「行情中斷」（盤外不算盤中）。
 // - 一段中斷從收不到資料開始，到來源接回為止；重開的從資料庫裡最後一根 1 分 K 之後算。接回後 💡 2 分鐘再查（最後那一分鐘收完、
 //   來源的歷史 K 更新到那裡），還沒查的幾段併成一次。
-// - 跨過換日的，前一個交易日那幾段照中斷開始時的價位比，今天的照今天的價位比（漲跌幅的、每天重新啟用的換日時重新定邊）。
+// - 跨過換日的，中斷開始那一天照那時候的價位比，今天的照今天的價位比（漲跌幅的、每天重新啟用的換日時重新定邊）。整天都斷著的那幾天，
+//   價位的照原價位比，漲跌幅與當日高低的不知道那天的價位，標「判斷不了」。以前的日子連正規盤一起看：快照只有今天的高低，沒有別的路補。
 // - 查不到的（試 💡 3 次）：那幾條標「判斷不了」，一條一天最多一次。
 import { isChangeCondition, isDayExtremeCondition, isUpCondition, MICROS_PER_MINUTE, reached } from '@istock/model';
 import type { Bar, InstrumentId, Micros, TradingDay } from '@istock/model';
@@ -20,11 +21,11 @@ const SETTLE = 10 * 1_000_000;
 export interface ExtendedHours {
   /** 這段時間碰不碰得到盤外的時段。 */
   touches(from: Micros, to: Micros): boolean;
-  /** 最早判斷到哪裡：前一個交易日的開頭。更早的不看（那幾天的提醒早就重新定過邊了）。 */
+  /** 最早判斷到哪裡：關機很久的只看最近幾天。 */
   earliest(): Micros | undefined;
   /** 伺服器這次啟動之前，最後還在收資料的時間；資料庫是空的時候不知道。 */
   aliveUntil(): Micros | undefined;
-  /** 這幾檔這段時間裡、盤外那幾段的 1 分 K（照時間排，交易日照核心的行事曆）。查不到的那一檔不在裡面。 */
+  /** 這幾檔這段時間裡的 1 分 K：今天的只有盤外那幾段，以前的日子全部（照時間排，交易日照核心的行事曆）。查不到的那一檔不在裡面。 */
   minutes(instruments: readonly InstrumentId[], from: Micros, to: Micros): Promise<ReadonlyMap<InstrumentId, readonly Bar[]>>;
 }
 
@@ -111,13 +112,28 @@ export function createHoursWatch(options: HoursWatchOptions) {
       }
       return false;
     };
+    const constant = !isChangeCondition(condition) && !isDayExtremeCondition(condition);
     // 中斷之中才設、才改過的：只看設好之後的那幾分鐘。
     if (!a) return find(today, record.side === 'pending' ? record.level : undefined, minuteAfter(record.updatedAt));
     const since = options.pendingSince(record.id);
     const sinceStart = since !== undefined && since >= a.from - MICROS_PER_MINUTE && since <= a.from ? minuteAfter(since) : a.from - MICROS_PER_MINUTE;
-    const before = a.pending && a.day !== undefined && find(a.day, a.level, sinceStart);
-    if (a.day === today || !record.enabled) return before;
-    return find(today, levelToday(record, a), -Infinity) || before;
+    let hit = false;
+    let unsure: TradingDay | undefined;
+    for (const day of [...new Set(bars.map((bar) => bar.tradingDay))]) {
+      if (!record.enabled) break; // 一次性的，前面那一天碰到過了
+      if (day === a.day) { if (a.pending) hit = find(day, a.level, sinceStart) || hit; }
+      else if (day === today) hit = find(day, levelToday(record, a), -Infinity) || hit;
+      else if (a.day === undefined || day < a.day || day > today) continue;
+      // 整天都斷著的那幾天：漲跌幅與當日高低不知道那天的價位；每天重新啟用的，照那天第一根看一開始是不是已經到了。
+      else if (!constant) unsure = day;
+      else {
+        const first = bars.find((bar) => bar.tradingDay === day)!;
+        const armed = record.daily ? !reached(condition, a.level!, first.open) : a.pending;
+        if (armed) hit = find(day, a.level, -Infinity) || hit;
+      }
+    }
+    if (!hit && unsure !== undefined && record.lastUnsureDay !== unsure) options.hit(record, { kind: 'unsure', day: unsure }, gap.spans[0]!);
+    return hit;
   };
   /** 換日之後今天的價位；換日時就已經到了的、還沒有價位的（破當日低／過當日高等正規盤開盤）是 undefined。 */
   const levelToday = (record: AlertRecord, a: Armed): number | undefined => {
@@ -187,7 +203,8 @@ export function createHoursWatch(options: HoursWatchOptions) {
         else if (!connected) start(now);
       } else if (slept) open.wokeAt = now;
       if (open && connected && (open.wokeAt === undefined || now - open.wokeAt >= SETTLE)) end(now);
-      if (!queued || running || now < queued.dueAt || !options.ready()) return;
+      // 又斷線、剛醒來的時候（有一段開著）不查：查不到還會用掉次數；接回時兩段併成一次。
+      if (!queued || running || open || now < queued.dueAt || !options.ready()) return;
       const gap = queued;
       queued = undefined;
       running = true;

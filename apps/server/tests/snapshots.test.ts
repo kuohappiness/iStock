@@ -354,7 +354,7 @@ test('美股的正規盤最新價（regularLast）：來源的快照沒給時，
   assert.deepEqual(await got(from('17:00:00', 620)), [620, 610], '盤後的留著手上的');
   assert.deepEqual(await got(from('17:01:00', 621, { regularLast: 611 })), [621, 611], '來源給的照用');
   s.applyTrade(deal('17:02:00', 622, 20, 'post'));
-  s.applyTrade(deal('16:00:03', 700, 19, 'regular'));
+  s.applyTrade(deal('15:59:30', 700, 19, 'regular'));
   assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.volume], [622, 611, 20], '比手上的正規盤價還舊的不用');
   // 收盤那一筆晚到：改正規盤的，不動最新價；之後比較舊的快照不蓋掉
   open();
@@ -369,4 +369,7 @@ test('美股的正規盤最新價（regularLast）：來源的快照沒給時，
   s.restore([kept]);
   s.applyTrade(deal('15:59:00', 500, 9, 'regular'));
   assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.low], [630, 613, 612]);
+  // 重開之後收盤那一筆才到（存的那一份時間已經是盤後的）
+  s.applyTrade(deal('16:00:04', 614, 13, 'regular'));
+  assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.volume], [630, 614, 13]);
 });

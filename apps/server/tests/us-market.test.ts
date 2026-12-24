@@ -11,6 +11,7 @@ test('一整天：盤外只改最新價，開高低與日 K 只算正規盤；16
   assert.equal(usDay(h), '2026-12-01');
   await h.deal('2026-12-01T21:00:00.500', 601, { marketSession: 'overnight' });
   assert.equal(usDay(h), '2026-12-02', '夜盤第一筆就換日');
+  await h.core.rolled();
   assert.deepEqual(h.snap(), { day: '2026-12-02', ref: usd(600), last: usd(601), regular: undefined, open: undefined, high: undefined, low: undefined, volume: 1 });
   await h.deal('2026-12-02T03:00:00', 650);
   await h.deal('2026-12-02T08:00:00', 550, { marketSession: 'pre' });
@@ -268,4 +269,68 @@ test('標了隔天休市、換回前一個交易日之後重開：那一天的�
   await h.core.stop();
   const again = await startUs(t, '2026-12-02T21:30:00', { dir: h.dir, closed: ['2026-12-03'], setup(s) { s.dated = () => undefined; } });
   assert.deepEqual([usDay(again), again.snap()?.ref], ['2026-12-02', usd(600)]);
+});
+
+test('標錯休市、隔天盤中才取消：中間推來的沒收，記成缺口，日 K 等歷史 K 補好才合', async (t) => {
+  const h = await startUs(t, '2026-12-02T15:50:00', { viewing: [US] });
+  h.source.dated = () => undefined;
+  await h.deal('2026-12-02T15:59:00', 604);
+  await h.deal('2026-12-02T21:00:10', 610);
+  await h.core.rolled();
+  h.calendar.markClosed('US', '2026-12-03');
+  await h.core.rolled();
+  await h.deal('2026-12-03T09:30:00', 500);
+  await h.deal('2026-12-03T10:00:00', 620);
+  h.calendar.unmarkClosed('US', '2026-12-03');
+  await h.go('2026-12-03T10:05:00');
+  await h.core.rolled();
+  await h.deal('2026-12-03T10:06:00', 621);
+  await h.deal('2026-12-03T15:59:00', 622);
+  assert.equal(h.core.bars.pending(US)?.tradingDay, '2026-12-03');
+  await h.go('2026-12-03T20:05:10');
+  await h.go('2026-12-03T20:05:20');
+  assert.deepEqual((await daily(h)).filter(([day]) => day === '2026-12-03'), [], '少一段的不寫');
+});
+
+test('換回前一個交易日：參考價是核心自己帶的、來源在收盤後又給過一次的，快照都原樣放回來', async (t) => {
+  for (const offered of [false, true]) {
+    const h = await startUs(t, '2026-12-01T15:50:00');
+    h.source.dated = () => undefined;
+    await h.deal('2026-12-01T15:59:00', 600);
+    await h.deal('2026-12-01T21:00:10', 601);
+    await h.deal('2026-12-02T15:59:00', 604);
+    if (offered) { h.set(ny('2026-12-02T18:00:00')); h.send({ type: 'instrumentDay', v: 0, source: 'fake', ts: h.now(), instrument: US, tradingDay: '2026-12-02', referencePrice: usd(599) }); await h.tick(); }
+    const before = h.snap();
+    await h.deal('2026-12-02T21:00:10', 610);
+    await h.core.rolled();
+    h.calendar.markClosed('US', '2026-12-03');
+    await h.core.rolled();
+    assert.deepEqual([h.snap(), before!.last, before!.ref], [before, usd(604), usd(offered ? 599 : 600)]);
+    await h.deal('2026-12-03T21:00:05', 620);
+    assert.deepEqual([h.snap()!.day, h.snap()!.ref, h.snap()!.last], ['2026-12-04', usd(604), usd(620)]);
+    await h.core.stop();
+  }
+});
+
+test('睡過一整個交易日：不拿兩天前的收盤當參考價，等來源給', async (t) => {
+  const h = await startUs(t, '2026-12-01T15:50:00');
+  await h.deal('2026-12-01T15:59:00', 604);
+  h.source.dated = () => undefined;
+  await h.deal('2026-12-02T21:00:10', 610);
+  await h.core.rolled();
+  assert.deepEqual([usDay(h), h.snap()?.ref], ['2026-12-03', undefined]);
+});
+
+test('換日時清單查不到，之後查到了：這段時間收到的成交還在', async (t) => {
+  const h = await startUs(t, '2026-12-02T15:50:00');
+  await h.deal('2026-12-02T15:59:00', 604);
+  await h.go('2026-12-02T20:30:00');
+  h.source.listFails = true;
+  await h.deal('2026-12-02T21:00:10', 610);
+  await h.core.rolled();
+  await h.deal('2026-12-02T21:00:20', 611);
+  h.source.listFails = false;
+  h.source.dated = () => undefined;
+  for (let i = 0; i < 40; i++) await h.after(60);
+  assert.deepEqual([h.snap()!.last, h.snap()!.ref, h.snap()!.volume], [usd(611), usd(604), 2]);
 });

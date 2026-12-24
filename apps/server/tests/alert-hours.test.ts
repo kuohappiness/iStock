@@ -258,3 +258,46 @@ test('斷著的時候又睡著：醒來那一刻看起來連著不算接回，�
   frees.shift()!();
   await s.idle();
 });
+
+test('整天都斷著的那一天：一次性的照中斷開始時還沒到才算；每天的看那天第一根；更早的日子不看；標過判斷不了的不再標', async () => {
+  const D0 = '2026-12-01';
+  const cases: [string, Partial<AlertRecord>, Bar[], string[]][] = [
+    ['一次性的', { daily: false }, [bar(1001, D2, 90), bar(1002, D2, 100)], ['trigger D2 100']],
+    ['一次性的，開始時已經到了', { daily: false, side: 'met' }, [bar(1001, D2, 90), bar(1002, D2, 100)], []],
+    ['每天的，開始時已經到了，隔天重新啟用', { side: 'met' }, [bar(1001, D2, 90), bar(1002, D2, 100)], ['trigger D2 100']],
+    ['每天的，那天一開始就到了', {}, [bar(1001, D2, 110), bar(1002, D2, 120)], []],
+    ['中斷開始以前的日子', {}, [bar(1000, D0, 90), bar(1001, D0, 150)], []],
+    ['過當日高', { condition: 'day.high' }, [bar(1001, D2, 150)], ['unsure D2']],
+    ['漲跌幅，那天標過了', { condition: 'change.gte', lastUnsureDay: D2 }, [bar(1001, D2, 150)], []],
+    ['漲跌幅，前一天就碰到了', { condition: 'change.gte' }, [bar(1000, D1, 150), bar(1001, D2, 150)], ['trigger D1 100']],
+  ];
+  for (const [name, extra, bars, expected] of cases) {
+    const s = setup([record('a', extra)]);
+    s.state.minutes = () => new Map([['US:A', bars]]);
+    await s.outage(1000, 1010);
+    s.state.today = '2026-12-04';
+    await s.tick(1012);
+    assert.deepEqual(s.hits, expected.map((e) => e.replace('trigger ', 'trigger a ').replace('unsure ', 'unsure a ').replace('D1', D1).replace('D2', D2) + ' 1000～1010'), name);
+  }
+});
+
+test('接回之後又斷線：斷著的時候不查、不算次數，接回再一起查', async () => {
+  const s = setup([record('a')]);
+  await s.outage(1000, 1001);
+  for (const at of [1002, 1003, 1005, 1010, 1020]) await s.tick(at, { connected: false });
+  assert.deepEqual([s.asked, s.hits], [[], []]);
+  s.state.minutes = () => new Map([['US:A', [bar(1000, D1, 130)]]]);
+  await s.tick(1021);
+  await s.tick(1023);
+  assert.deepEqual([s.asked, s.hits], [['US:A 1000～1021'], [`trigger a ${D1} 100 1000～1001`]]);
+});
+
+test('要查的時候剛好睡著又醒來：等這一段也接回，一起查', async () => {
+  const s = setup([record('a')]);
+  await s.outage(1000, 1001);
+  await s.tick(1100, { slept: true });
+  assert.deepEqual(s.asked, []);
+  await s.tick(1100.5);
+  await s.tick(1102.5);
+  assert.deepEqual(s.asked, ['US:A 1000～1100.5']);
+});

@@ -113,8 +113,8 @@ export interface SnapshotStore {
   reassign(tradingDay: TradingDay): void;
   /** 全部商品的代號（刷新時照這個分批）。 */
   setInstruments(instruments: readonly InstrumentId[]): void;
-  /** 放回存起來的那一份（重開時；別的交易日的不用）。 */
-  restore(snapshots: readonly Snapshot[]): void;
+  /** 放回存起來的那一份（重開時；別的交易日的不用）。always：手上的比較新也照放（手上只有參考價）。 */
+  restore(snapshots: readonly Snapshot[], always?: boolean): void;
   applyTrade(trade: Trade): void;
   applyBook(book: Book): void;
   /** 把有變的送出去（每檔每秒最多 4 次由呼叫的時機決定）。 */
@@ -402,11 +402,11 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     setInstruments(list) {
       instruments = [...list];
     },
-    restore(list) {
+    restore(list, always = false) {
       for (const snapshot of list) {
         // 換日時放的「只有參考價」的那一份比存起來的舊，照樣換成存起來的。
         const existing = snapshots.get(snapshot.instrument);
-        if (snapshot.tradingDay !== tradingDay || (existing && existing.ts >= snapshot.ts)) continue;
+        if (snapshot.tradingDay !== tradingDay || (!always && existing && existing.ts >= snapshot.ts)) continue;
         const restored: Snapshot = { ...snapshot, source: 'core' };
         // 試撮價不放回來（重開之前的，可能已經開盤了；見檔頭）
         delete restored.trialPrice;
@@ -415,7 +415,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         // 存起來的只有一個 ts（兩者裡晚的）：成交與五檔都當成那個時間。
         tradeTs.set(snapshot.instrument, snapshot.ts);
         bookTs.set(snapshot.instrument, snapshot.ts);
-        if (snapshot.regularLast !== undefined) regularTs.set(snapshot.instrument, snapshot.ts);
+        if (snapshot.regularLast !== undefined) regularTs.set(snapshot.instrument, Math.min(snapshot.ts, days.regular(snapshot.tradingDay).at(-1)!.end)); // 收盤那一筆可能還沒到
       }
     },
     applyTrade(trade) {

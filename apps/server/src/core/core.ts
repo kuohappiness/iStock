@@ -71,6 +71,9 @@ async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boolea
   }
 }
 
+/** 💡 盤外漏掉的到價提醒最多往回補判多久（關機、睡著很久的）：連假也夠，查一次的歷史 K 不會太大。 */
+const EXTENDED_LOOKBACK = 7 * 24 * 60 * MICROS_PER_MINUTE;
+
 /** 上半部（交易日、市場狀態、清單、參考價）是主要市場的。 */
 export interface CoreStatus extends MarketDayStatus {
   bootId: string;
@@ -631,9 +634,13 @@ export function createCore(options: CoreOptions): Core {
     return {
       extended: {
         touches: (from, to) => day.touchesExtended(from + ahead(), to + ahead()),
-        earliest: () => (day.tradingDay === undefined ? undefined : day.days.startsAt(day.days.previous(day.tradingDay)) - ahead()),
+        earliest: () => systemNow() - EXTENDED_LOOKBACK,
         aliveUntil: () => (aliveUntil === undefined ? undefined : aliveUntil - ahead()),
-        minutes: (ids, from, to) => day.extendedMinutes(ids, from + ahead(), to + ahead()),
+        async minutes(ids, from, to) {
+          const shift = ahead();
+          const found = await day.extendedMinutes(ids, from + shift, to + shift);
+          return shift === 0 ? found : new Map([...found].map(([id, bars]) => [id, bars.map((bar) => ({ ...bar, start: bar.start - shift }))]));
+        },
       },
     };
   };

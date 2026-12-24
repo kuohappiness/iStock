@@ -229,3 +229,38 @@ test('晚到只標到比過為止：前一段比完時，後一段的還留著�
     await h.core.stop();
   }
 });
+
+test('睡過一整個交易日：中間那一天碰到的（含正規盤）也補判，記在那一天；漲跌幅的不知道那天的價位，標「判斷不了」', async (t) => {
+  const h = await startUs(t, '2026-12-01T15:50:00', { jump: false, viewing: [TW] });
+  await create(h, 'once', 'price.gte', usd(640));
+  await create(h, 'each', 'price.gte', usd(630), true);
+  await create(h, 'c5', 'change.gte', 500, true);
+  await create(h, 'low', 'price.lte', usd(500));
+  await h.deal('2026-12-01T15:59:00', 600);
+  await h.walkTo('2026-12-01T17:00:00');
+  h.source.history = history(minute('2026-12-01T19:30:00', 600, 600, 499), minute('2026-12-01T21:30:00', 601), minute('2026-12-02T11:00:00', 610, 645), minute('2026-12-02T18:00:00', 610), minute('2026-12-02T21:30:00', 602));
+  await h.go('2026-12-02T22:30:00');
+  await recovered(h);
+  assert.deepEqual((await hits(h)).map((e) => e.slice(0, 3)).sort((a, b) => String(a[1]).localeCompare(String(b[1]))), [
+    ['unsure', 'c5', '2026-12-02'], ['trigger', 'each', '2026-12-02'], ['trigger', 'low', '2026-12-01'], ['trigger', 'once', '2026-12-02'],
+  ]);
+});
+
+test('正規盤前後斷線、睡著：「行情中斷」只從正規盤開盤算起', async (t) => {
+  for (const slept of [false, true]) {
+    const h = await startUs(t, '2026-12-02T09:00:00', { jump: false, viewing: [US] });
+    await create(h, 'up', 'price.gte', usd(700), true);
+    await h.walkTo('2026-12-02T09:10:00');
+    h.pushed.length = 0;
+    if (slept) await h.go('2026-12-02T09:34:00');
+    else {
+      h.state('reconnecting');
+      await h.walkTo('2026-12-02T09:34:00');
+      h.state('connected');
+    }
+    await h.after(60);
+    await h.done();
+    assert.match(h.pushed.join(), /中斷 \d 分鐘（22:30～22:34）|行情曾中斷.*22:30/);
+    await h.core.stop();
+  }
+});
