@@ -169,6 +169,16 @@ test('美股第 1 段第 6 點：搜尋清單留在伺服器的市場，商品�
   ws.close();
 });
 
+test('轉接器還不會美股的清單（沒有 catalog、details）：找不到、查不到，台股照常', async (t) => {
+  const s = await startServer(t, { server: { otherVenues: ['US'] } });
+  const { cookie } = await s.pair();
+  s.core.setDemand('d1', 'watchlist', ['US:SPY']);
+  await s.advance(3_000);
+  assert.deepEqual(JSON.parse((await json(s, cookie, '/api/search?q=SPY')).body.toString()), { instruments: [] });
+  assert.equal(s.core.status().scheduler?.halted, undefined);
+  assert.equal(s.core.instrumentList().length, 41);
+});
+
 test('5-9 快照刷新的時段：/api/snapshot 的標頭與 snapshot.version 帶最近一次成功的時段；快照查詢失敗（sim.snapshots）時不前進', async (t) => {
   const s = await startServer(t, { start: at('09:00:00') });
   const { cookie } = await s.pair();

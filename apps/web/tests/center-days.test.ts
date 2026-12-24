@@ -725,8 +725,15 @@ test('伺服器推來一檔剛查到的商品資料（美股的清單留在伺�
   const h = await open(t, '2026-12-23T10:00:00');
   const us = { ...info('US:SPY', 'etf'), name: '虛構基金', priceDecimals: 4 };
   assert.equal(h.center.info('US:SPY'), undefined);
+  const drawn: string[] = [];
+  const stop = h.center.watch(['US:SPY'], (changed) => drawn.push(...changed));
+  await new Promise((r) => setTimeout(r, 5));
+  drawn.length = 0;
   h.receive({ type: 'instrument', instrument: us });
   assert.deepEqual(h.center.info('US:SPY'), us);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(drawn, ['US:SPY'], '正在畫的那一列重畫');
+  stop();
   assert.deepEqual(h.center.search('spy').map((i) => i.instrument), ['US:SPY']);
   assert.equal(h.center.resolve('spy'), 'US:SPY');
   h.receive({ type: 'instrument', instrument: { ...us, name: '虛構新名' } });

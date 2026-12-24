@@ -341,6 +341,7 @@ test('市場規則：寫錯的都擋下，訊息指出是哪個欄位', () => {
     ['不認得的清單放法', (m) => { m.listing = 'server'; }, 'listing', /./],
     ['清單留在伺服器卻沒有股票的規則', (m) => { m.listing = 'search'; delete m.kinds.stock; }, 'listing', /要有 stock/],
     ['每秒最多幾次買賣價是 0', (m) => { m.booksPerSecond = 0; }, 'booksPerSecond', /./],
+    ['每秒最多幾次買賣價超過 50', (m) => { m.booksPerSecond = 51; }, 'booksPerSecond', /./],
     ['時差和時區不同', (m) => { m.utcOffset = '+09:00'; }, 'utcOffset', /時差不同/],
     ['有日光節約時間的時區寫固定的時差', (m) => { m.timeZone = 'America/New_York'; m.utcOffset = '-05:00'; }, 'utcOffset', /日光節約時間/],
     ['市場代碼重複', (m) => { m.venues = ['NITE', 'NITE']; }, 'venues', /重複：NITE/],
