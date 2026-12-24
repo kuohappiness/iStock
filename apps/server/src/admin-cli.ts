@@ -7,7 +7,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCAN_VERSION } from './admin/secret-scan.ts';
-import { scanUserSide } from './admin/user-scan.ts';
+import { scanUserSide, scanningLine } from './admin/user-scan.ts';
+import type { ScanCost } from './admin/user-scan.ts';
 import { parseArgs } from 'node:util';
 import { connectAdmin, NotServerError } from './admin/client.ts';
 import { adminKeyFile } from './admin/channel.ts';
@@ -246,8 +247,13 @@ async function main(): Promise<number> {
     if (command === 'set-host') request.args = { host: await readHidden('私人網路的網址（不顯示）：') };
     if (command === 'set-secret') request.args = { ...request.args, value: await readHidden('金鑰的值（不顯示）：') };
     if (command === 'finlab-login') return await finlabLogin(client, platform);
+    if (command === 'check-secrets') {
+      // 服務那邊掃完才回結果，中間沒有東西可以印：先說在掃、上次花多久（舊版的伺服器沒有這個指令，就不說多久）。
+      const last = await client.call('check-secrets-last').catch(() => null) as ScanCost | null;
+      console.log(scanningLine(last));
+      return await printSecrets(await client.call(request.cmd, request.args) as SecretsResult, platform, client);
+    }
     const result = await client.call(request.cmd, request.args);
-    if (command === 'check-secrets') return await printSecrets(result as SecretsResult, platform, client);
     if (command === 'check-source') return printChecks([...(result as Check[]), ...unreadable(checked.dir)]);
     // --json：給程式讀（控制面板的「裝置」頁用 pair、devices、revoke）。
     if (parsed.values.json && JSON_COMMANDS.has(command)) console.log(JSON.stringify(result));

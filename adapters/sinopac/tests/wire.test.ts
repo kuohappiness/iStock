@@ -102,6 +102,8 @@ test('6-2 允許清單：行情、商品資料與用量；下單、上傳應用�
   // 8-1：只能列出上傳的網頁程式，不能上傳（POST）。
   assert.equal(isAllowed('GET', '/api/v1/apps'), true);
   assert.equal(isAllowed('POST', '/api/v1/apps'), false);
+  assert.equal(isAllowed('GET', '/api/v1/datastore/status'), true);
+  assert.equal(isAllowed('POST', '/api/v1/datastore/status'), false);
 });
 
 // ── 指數的推播（大盤指數第 3 段）：量與成交金額的單位還沒核對時不帶；核對後填倍數，量與金額各自換成股、元 ──

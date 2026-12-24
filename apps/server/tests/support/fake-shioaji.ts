@@ -44,6 +44,8 @@ export interface FakeShioaji {
   quota: number;
   /** 上傳的網頁程式（GET /api/v1/apps 回 { apps }；1.8.0 內嵌的儀表板讀 `e.apps??[]`，每一項是名稱）。測試可以放別的格式。 */
   apps: unknown[];
+  /** K 線暫存的狀態（GET /api/v1/datastore/status 原樣回；預設關著）。 */
+  datastore: unknown;
   /** 永豐 App 的雲端自選股（GET /api/v1/watchlist 原樣回；自選股第 5 段的試讀）。格式還沒核對，測試可以放別的。 */
   watchlists: unknown;
   /** /openapi.json 裡 GET /api/v1/watchlist 的 200 回應格式（JSON Schema）；沒給就沒有這條路徑的說明。 */
@@ -148,7 +150,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
   const indexKbarRequests: FakeShioaji['indexKbarRequests'] = [];
   const indexExchange = (v: unknown) => v === 'TSE' || v === 'OTC';
   const bad = (res: ServerResponse) => json(res, 422, { code: 422, message: 'invalid', details: {} });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, recoveringReply: 503 as FakeShioaji['recoveringReply'], unhealthy: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], us: null as FakeShioaji['us'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, recoveringReply: 503 as FakeShioaji['recoveringReply'], unhealthy: false, apps: [] as unknown[], datastore: { enabled: false } as unknown, watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], us: null as FakeShioaji['us'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -224,6 +226,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       }
       case '/api/v1/info': json(res, 200, { version: SHIOAJI_VERSION, simulation: fake.simulation, ...(fake.harness === null ? {} : { agent_harness: fake.harness }) }); return;
       case '/api/v1/apps': json(res, 200, { apps: fake.apps }); return;
+      case '/api/v1/datastore/status': json(res, 200, fake.datastore); return;
       case '/api/v1/watchlist': json(res, 200, fake.watchlists); return;
       case '/api/v1/auth/usage': {
         const usage = await sim.usage();
@@ -388,6 +391,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     set patchInfo(value) { fake.patchInfo = value; },
     get apps() { return fake.apps; },
     set apps(value: unknown[]) { fake.apps = value; },
+    get datastore() { return fake.datastore; },
+    set datastore(value: unknown) { fake.datastore = value; },
     get watchlists() { return fake.watchlists; },
     set watchlists(value: unknown) { fake.watchlists = value; },
     get watchlistSchema() { return fake.watchlistSchema; },

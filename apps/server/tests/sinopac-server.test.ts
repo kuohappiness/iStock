@@ -94,7 +94,7 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   assert.ok(fake.requests.some((r) => r.path === '/api/v1/auth/usage' && r.authorized));
   const checks = await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[];
   const byName = (prefix: string) => checks.find((c) => c.name.startsWith(prefix));
-  for (const name of ['shioaji 程式的雜湊', 'shioaji 在跑', '聽那個埠的全部是自己啟動的', '帶金鑰的請求可以送', '沒帶認證的 HTTP', '沒帶認證的 SSE', '別的網站的 Origin', '工作資料夾與上層的資料夾都沒有 .env', '給子程序的環境變數', '/api/v1/info 的模式', 'shioaji 上沒有上傳的網頁程式', '權限：伺服器的資料夾', '權限：shioaji 的資料夾']) {
+  for (const name of ['shioaji 程式的雜湊', 'shioaji 在跑', '聽那個埠的全部是自己啟動的', '帶金鑰的請求可以送', '沒帶認證的 HTTP', '沒帶認證的 SSE', '別的網站的 Origin', '工作資料夾與上層的資料夾都沒有 .env', '給子程序的環境變數', '/api/v1/info 的模式', 'shioaji 上沒有上傳的網頁程式', 'shioaji 自己的 K 線暫存關著', '權限：伺服器的資料夾', '權限：shioaji 的資料夾']) {
     assert.equal(byName(name)?.ok, true, `${name}：${byName(name)?.detail}`);
   }
   const healthCheck = async () => (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('shioaji 說自己健康'));
@@ -114,6 +114,19 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   fake.apps = [];
   fake.failNext('/api/v1/apps', 404);
   assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '查不到：HTTP 404' });
+  // K 線暫存（docs/tasks/kbar-cache.md）：開著、看不懂、查不到都不過。
+  const storeCheck = async () => {
+    const { ok, detail } = (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name === 'shioaji 自己的 K 線暫存關著')!;
+    return { ok, detail };
+  };
+  fake.datastore = { enabled: true, dir: 'x' };
+  assert.deepEqual(await storeCheck(), { ok: false, detail: '開著' });
+  for (const odd of [{}, { enabled: 'false' }, null, []]) {
+    fake.datastore = odd;
+    assert.deepEqual(await storeCheck(), { ok: false, detail: '看不懂回應（預期有 enabled）' });
+  }
+  fake.failNext('/api/v1/datastore/status', 404);
+  assert.deepEqual(await storeCheck(), { ok: false, detail: '查不到：HTTP 404' });
 });
 
 test('換日後參考價還是前一天的：伺服器包好的轉接器把核心的 relogin() 交給來源，重啟 shioaji', async (t) => {
@@ -610,7 +623,13 @@ test('握手：存下 /openapi.json，和轉接器以為的格式一樣時沒有
 
 test('8-2 check-secrets 服務那邊：log 裡有金鑰的前 10 個字就找到；回的結果裡沒有金鑰的片段；check-secrets-tokens 只回位置', async (t) => {
   const { dir, commands, apiKey, secretKey } = await setup(t);
-  const clean = await commands['check-secrets']!({}) as { found: number; unread: number; files: number; version: number };
+  assert.equal(await commands['check-secrets-last']!({}), null, '還沒掃過');
+  const clean = await commands['check-secrets']!({}) as { found: number; unread: number; files: number; version: number; cost: { seconds: number } };
+  assert.deepEqual(await commands['check-secrets-last']!({}), { files: clean.files, seconds: clean.cost.seconds });
+  for (const bad of ['', '[]', 'null', '{"files":1}', '{"files":-1,"seconds":1}', '{"files":"1","seconds":1}', '{"files":1,"seconds":-1}', '{"files":1,"seconds":"1"}']) {
+    writeFileSync(join(dir, 'shioaji', 'check-secrets-last.json'), bad);
+    assert.equal(await commands['check-secrets-last']!({}), null, bad);
+  }
   assert.equal(clean.found, 0);
   assert.equal(clean.unread, 0);
   assert.equal(clean.version, 3);
@@ -712,6 +731,7 @@ test('8-2 check-secrets 的五個位置各自報出名稱；錄行情的資料�
   rmSync(recordings, { recursive: true, force: true });
   mkdirSync(recordings);
   writeFileSync(join(recordings, 'r.txt'), `x ${secretKey} y\n`);
+  rmSync(join(dir, 'shioaji', 'check-secrets-last.json')); // 上一次掃的紀錄也在掃的範圍裡：拿掉才比得出檔數
   const real = await commands['check-secrets']!({}) as Result;
   assert.equal(real.found, 5);
   assert.equal(real.unread, 0);

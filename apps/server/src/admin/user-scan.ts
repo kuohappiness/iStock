@@ -32,6 +32,15 @@ export interface UserScanBudget {
   sleep: (ms: number) => Promise<void>;
 }
 
+/** 上一次服務那邊掃了幾個檔、花幾秒（check-secrets-last）。 */
+export interface ScanCost { files: number; seconds: number }
+
+/** check-secrets 開始掃時先印的一行：服務那邊掃完才回結果，中間沒有東西可以印。 */
+export function scanningLine(last: ScanCost | null): string {
+  const cost = last ? `上次掃了 ${last.files.toLocaleString('en-US')} 個檔、花了約 ${Math.max(1, Math.round(last.seconds / 60))} 分鐘` : '檔案多時要幾十分鐘';
+  return `掃描中：${cost}。掃完之前不會再印東西，不是當掉，不要關掉這個視窗`;
+}
+
 export async function scanUserSide(
   repoRoot: string, ask: AskService,
   platform: Pick<MeasurePlatform, 'historyDirs' | 'commandLines'> & Pick<Platform, 'pathKey'>, budget?: UserScanBudget,
