@@ -185,7 +185,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   });
   const adapter = createSinopacAdapter({
     client, expectSimulation: !options.production, emit: options.emit, systemNow: options.systemNow,
-    ...(options.onRaw ? { onRaw: options.onRaw } : {}), futures: options.futures,
+    ...(options.onRaw ? { onRaw: options.onRaw } : {}), ...(options.log ? { log: options.log } : {}), futures: options.futures,
   });
 
   const down = () => {
