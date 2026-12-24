@@ -255,7 +255,7 @@ const splitId = (id: InstrumentId): { venue: Venue; symbol: string } => {
 //   結算日的夜盤起 target_code 換成下一個月；到期的月份還留在清單裡，換約只看 TXFR1 的 target_code。
 // - 推播是 tick_fop、bidask_fop，代號寫 TXFR1 或月份代號，沒有市場與零股的欄位；價格是文字、量是口。
 // - 歷史 1 分 K 含夜盤，查的範圍照日曆日切。
-// 💡 還沒在盤中核對、照官方文件寫的（futures-probe 會看）：漲跌 price_chg 是和今天的參考價比；成交金額是「價格 × 口」，沒有乘契約乘數。
+// - 在真的行情上核對過（同一份結果的〈3b 接上期貨〉）：漲跌 price_chg 是和今天的參考價比；成交金額是「價格 × 口」，沒有乘契約乘數。
 
 export interface FuturesEntry {
   /** 標準代號；冒號後面就是永豐的代號。 */

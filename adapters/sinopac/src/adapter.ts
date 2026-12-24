@@ -22,8 +22,9 @@
 //   股票還在收盤）。換日之後才看到的，那之前的成交收不到：狀態從開盤那一刻起說重連中，核心照斷線補。
 //   參考價：商品資料的不知道什麼時候換，所以每個交易日的第一筆成交也用漲跌反推，和已知的不一樣就送一份 instrumentDay。
 //   時間比現在晚很多、或不在任何一段裡的成交不送（會多出未來的 K 棒）。
-import { addDays, localParts } from '@istock/sdk';
-import type { Adapter, AdapterError, AdapterResult, Bar, Book, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, MarketDays, Micros, RecoverRequest, Snapshot, SourceUsage, Trade, Venue } from '@istock/sdk';
+//   來源的累計量與開高低在日盤從 0 重算：加回夜盤的（day-totals.ts）。夜盤的沒收到（白天才啟動）或沒收完整，用歷史 1 分 K 補一次。
+import { addDays, localParts, localToMicros } from '@istock/sdk';
+import type { Adapter, AdapterError, AdapterResult, Bar, Book, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, MarketDays, Micros, RecoverRequest, Snapshot, SourceUsage, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { ClientError, ShioajiClient } from './client.ts';
 import { createDayTotals } from './day-totals.ts';
 import type { DayTotals } from './day-totals.ts';
@@ -58,6 +59,10 @@ export const SUBSCRIBE_WINDOW_MS = 5_000;
 /** 💡 多久看一次期貨換約了沒；期貨換日前後 MONTH_NEAR_MICROS 看得密一點。 */
 const MONTH_CHECK_MS = 5 * 60_000;
 const MONTH_CHECK_NEAR_MS = 30_000;
+/** 💡 補夜盤的累計：清單最多等多久；補不到時隔多久再試（每次加倍，最多隔一小時）。 */
+const FILL_WAIT_MS = 3_000;
+const FILL_RETRY_MICROS = 5 * 60_000_000;
+const FILL_RETRY_MAX_MICROS = 60 * 60_000_000;
 /** 💡 股票的清單有幾成是今天的，就當成今天那一份（有幾檔的商品資料沒有日期；和核心看參考價換好了沒同一個比例）。 */
 const STOCKS_CURRENT = 0.9;
 const MONTH_NEAR_MICROS = 10 * 60_000_000;
@@ -376,12 +381,12 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
    * 記下期貨的一檔。月份換了而且訂著：退掉舊月份（到期的不會再有成交，退不掉也沒關係）、重開 SSE，重連時訂新的。
    * 換日之後才發現的，開盤到現在這段沒收到：狀態從開盤那一刻起說重連中。
    */
-  const setFuture = (days: MarketDays, entry: FuturesEntry, month: string, reference: FuturesReference | undefined) => {
+  const setFuture = (days: MarketDays, entry: FuturesEntry, month: string, reference: FuturesReference | undefined, totals = createDayTotals(days)) => {
     const old = byId.get(entry.instrument);
     const { lotSize, tickRule } = futuresInstrument(entry, 0);
     const k: Known = {
       instrument: entry.instrument, securityType: 'FUT', exchange: 'TAIFEX', code: futuresCode(entry), lotSize, tickRule, referencePrice: reference?.price ?? 0, tradingDay: reference?.tradingDay ?? '',
-      future: { entry, month, reference, lastTrade: old?.future?.lastTrade ?? -Infinity, totals: (old?.future?.month === month ? old.future.totals : undefined) ?? createDayTotals(days) },
+      future: { entry, month, reference, lastTrade: old?.future?.lastTrade ?? -Infinity, totals },
     };
     if (old?.future) known.delete(old.future.month);
     known.set(k.code, k);
@@ -400,6 +405,31 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       closeStream();
     })();
   };
+  /** 補夜盤的累計試過幾次、下次最早什麼時候：不經過核心的查詢排程，所以自己管次數。 */
+  const fills = new WeakMap<DayTotals, { day: TradingDay; tries: number; nextAt: Micros }>();
+  /**
+   * 這一天前面收完的那一段（夜盤）還沒用歷史 K 補過累計就補。最多等 FILL_WAIT_MS，之後在背景補完：股票的清單不等它。
+   * 補不到的看換約時再試，間隔加倍到一小時；來源說超過限制就等到隔天（日曆日）再試。
+   */
+  const fillTotals = async (days: MarketDays, entry: FuturesEntry, contract: WireContractRef, totals: DayTotals) => {
+    const now = options.systemNow();
+    const need = totals.needs(now);
+    if (!need) return;
+    const last = fills.get(totals);
+    const tries = last?.day === need.day ? last.tries : 0;
+    if (tries > 0 && now < last!.nextAt) return;
+    const state = { day: need.day, tries: tries + 1, nextAt: now + Math.min(FILL_RETRY_MICROS * 2 ** tries, FILL_RETRY_MAX_MICROS) };
+    fills.set(totals, state);
+    const filling = futuresKbars(days, contract, entry.instrument, need.start, need.end).then((bars) => {
+      if (bars.ok) totals.fill(need.day, options.systemNow(), bars.value);
+      else if (bars.error.code === 'rateLimited' || bars.error.code === 'quotaExceeded') state.nextAt = localToMicros('TAIFEX', addDays(localParts(now, 'TAIFEX').day, 1));
+      if (!bars.ok) note([{ code: 'futures.totals-missing', message: '' }]);
+      // 回來的樣子不對會丟例外：一樣當成查不到。
+    }).catch(() => note([{ code: 'futures.totals-missing', message: '' }]));
+    let timer: unknown;
+    await Promise.race([filling, new Promise<void>((resolve) => { timer = timers.setTimeout(resolve, FILL_WAIT_MS); })]);
+    timers.clearTimeout(timer);
+  };
   const loadFuturesOnce = async (days: MarketDays): Promise<AdapterResult<Listed>> => {
     const instruments: Instrument[] = [];
     const list: InstrumentDay[] = [];
@@ -412,12 +442,15 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       const rows = await client.post<WireSnapshot[]>('/api/v1/data/snapshots', { contracts: [ref] });
       const row = rows.ok && Array.isArray(rows.value) ? rows.value.find((s) => s.code === ref.code || s.code === month) : undefined;
       if (!row) note([{ code: 'futures.snapshot-missing', message: '' }]);
+      // 累計跟著月份走：同一個月份接著用手上的。前面收完的那一段先補好再收推播。
+      const totals = (old?.month === month ? old.totals : undefined) ?? createDayTotals(days);
+      await fillTotals(days, entry, ref, totals);
       const now = options.systemNow();
       let reference = month === found.month ? futuresDayReference(found.info, row, days, now) : undefined;
       // 查的期間推播已經帶來今天的參考價：不換回舊的。
       const current = byId.get(entry.instrument)?.future;
       if (current?.month === month && current.reference && current.reference.tradingDay > (reference?.tradingDay ?? '')) reference = current.reference;
-      setFuture(days, entry, month, reference);
+      setFuture(days, entry, month, reference, totals);
       instruments.push(futuresInstrument(entry, now));
       if (reference) list.push(futuresDay(entry.instrument, reference, now));
     }
@@ -673,6 +706,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     for (const entry of FUTURES) {
       const old = byId.get(entry.instrument)?.future;
       if (!old || !liveCodes('FUT').has(futuresCode(entry))) continue;
+      await fillTotals(days, entry, ref(byId.get(entry.instrument)!), old.totals);
       const found = await futureInfo(entry);
       const current = byId.get(entry.instrument)?.future;
       // 參考價不帶過去：新的月份有自己的，第一筆成交或核心重查時補。
@@ -691,20 +725,27 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   };
   const liveCodes = (type: WireSecurityType) => { const codes = new Set<string>(); for (const { k } of subs.values()) if (k.securityType === type) codes.add(k.code); return codes; };
 
+  /** 查一次期貨的 1 分 K（日曆日，頭尾都含）。 */
+  const futuresKbars = async (days: MarketDays, contract: WireContractRef, instrument: InstrumentId, start: string, end: string): Promise<AdapterResult<Bar[]>> => {
+    const body: WireKBarsRequest = { contract, start, end };
+    const result = await client.post<WireKBars>('/api/v1/data/kbars', body);
+    if (!result.ok) return adapterError(result.error);
+    const list: Warning[] = [];
+    const bars = toFuturesBars(instrument, result.value, days, list);
+    note(list);
+    return { ok: true, value: bars };
+  };
   /** 期貨的歷史 K：來源照日曆日切，一個交易日從前一晚的夜盤開始，所以往前多查到那一天，再只留要的那幾個交易日。 */
   const futuresBars = async (days: MarketDays, contract: WireContractRef, request: HistoryBarRequest): Promise<AdapterResult<Bar[]>> => {
-    const list: Warning[] = [];
     const out: Bar[] = [];
     const last = request.end;
     // 往前多查的那幾天可能讓一次超過上限：分段查。
     for (let start = days.sessions(request.start)[0]!.opensOn; start <= last; start = addDays(start, KBARS_MAX_DAYS)) {
       const until = addDays(start, KBARS_MAX_DAYS - 1);
-      const body: WireKBarsRequest = { contract, start, end: until < last ? until : last };
-      const result = await client.post<WireKBars>('/api/v1/data/kbars', body);
-      if (!result.ok) return adapterError(result.error);
-      out.push(...toFuturesBars(request.instrument, result.value, days, list).filter((b) => b.tradingDay >= request.start && b.tradingDay <= request.end));
+      const got = await futuresKbars(days, contract, request.instrument, start, until < last ? until : last);
+      if (!got.ok) return got;
+      out.push(...got.value.filter((b) => b.tradingDay >= request.start && b.tradingDay <= request.end));
     }
-    note(list);
     return { ok: true, value: out };
   };
 
@@ -827,8 +868,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
             const day = k.future.totals.add(snap.ts, snap as Snapshot & { turnover: number | undefined });
             snap.volume = day.volume;
             if (day.turnover !== undefined) snap.turnover = day.turnover;
-            // 日盤重新算過的，來源的開高低只有日盤的：換成整個交易日的。夜盤的開盤價不知道（沒收到過）就不帶。
-            if (day.restarted) for (const field of ['open', 'high', 'low'] as const) if (day[field] === undefined) delete snap[field]; else snap[field] = day[field];
+            // 日盤的快照，來源的開高低只有日盤的：換成整個交易日的。夜盤的開盤價不知道（沒收到過）就不帶。
+            if (day.combined) for (const field of ['open', 'high', 'low'] as const) if (day[field] === undefined) delete snap[field]; else snap[field] = day[field];
             out.push(snap);
             continue;
           }

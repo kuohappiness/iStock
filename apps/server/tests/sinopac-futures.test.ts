@@ -292,7 +292,7 @@ test('快照：夜盤的算下一個交易日，參考價由漲跌反推；沒�
   assert.equal((await s.adapter.snapshots([TX])).ok, false);
 });
 
-test('累計量：日盤從 0 重算的把夜盤的加回去，開高低也是整個交易日的；沒有重算的照來源', async (t) => {
+test('累計量：日盤從 0 重算的把夜盤的加回去，開高低也是整個交易日的', async (t) => {
   const s = await setup(t, on('2026-12-16', '04:59:59'));
   s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-16T04:59:58', 30050, 50, { open: 29900, high: 30500, low: 29800, total_volume: 700, total_amount: 7000 })] };
   await live(s);
@@ -307,6 +307,78 @@ test('累計量：日盤從 0 重算的把夜盤的加回去，開高低也是�
   assert.ok(snap.ok);
   const got = snap.value[0]!;
   assert.deepEqual([got.volume, got.turnover, got.open, got.high, got.low], [1650, 16500 * 200, 29900, 30500, 29800]);
+});
+
+const NIGHT = { datetime: ['2026-12-15 15:01:00', '2026-12-16 05:00:00', '2026-12-16 08:46:00'], Open: [29900, 30000, 30080], High: [30500, 30010, 30090], Low: [29890, 29800, 30070], Close: [30000, 30005, 30085], Volume: [400, 300, 50], Amount: [4000, 3000, 500] };
+/** 日盤 11:00 才啟動：來源的快照只有日盤的 900 口。timers 裡等歷史 K 的那 3 秒照真的等，其他的縮短。 */
+async function daytime(t: Parameters<typeof setup>[0], more: object = {}) {
+  const s = await setup(t, on('2026-12-16', '11:00:00'), { timers: { setTimeout: (fn, ms) => setTimeout(fn, ms === 3_000 ? ms : Math.min(ms, 20)), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) } });
+  s.fake.futures = { contracts: [], info: info('TXFL6', 30000, '2026/12/15'), snapshots: [row('2026-12-16T10:59:58', 30100, 100, { open: 30080, high: 30120, low: 30070, total_volume: 900, total_amount: 9000 })], ...more };
+  return { ...s, volume: async () => { const list = await s.adapter.snapshots([TX]); return list.ok ? list.value[0]!.volume : undefined; } };
+}
+
+test('日盤才啟動：用歷史 1 分 K 補夜盤的量與開高低，第一筆推播與快照就是整天的；一天補一次；換了月份重新補', async (t) => {
+  const s = await daytime(t, { kbars: NIGHT });
+  await live(s);
+  s.fake.send('tick_fop', tick('2026-12-16', '10:59:59', 30101, 101, { total_volume: 901, total_amount: '9010' }));
+  await until(() => s.trades().length === 1);
+  assert.deepEqual([s.trades()[0]!.cumVolume, s.trades()[0]!.cumTurnover], [1601, 16010 * 200]);
+  const snap = await s.adapter.snapshots([TX]);
+  assert.ok(snap.ok);
+  const got = snap.value[0]!;
+  assert.deepEqual([got.volume, got.turnover, got.open, got.high, got.low], [1600, 16000 * 200, 29900, 30500, 29800]);
+  assert.ok((await s.adapter.instruments()).ok);
+  assert.deepEqual((s.fake.futuresKbarRequests as { start: string; end: string }[]).map((r) => [r.start, r.end]), [['2026-12-15', '2026-12-16']], '一天補一次');
+
+  // 收盤後就換到新的月份：夜盤的重新查，不拿舊月份的來加
+  s.fake.clock.set(on('2026-12-16', '14:30:00'));
+  s.fake.futures = { ...s.fake.futures!, info: info('TXFA7', 30000, '2026/12/15'), kbars: { ...NIGHT, Volume: [10, 20, 5] } };
+  assert.ok((await s.adapter.instruments()).ok);
+  assert.equal(await s.volume(), 930);
+});
+
+test('補夜盤的查不到、回的樣子不對：清單照樣有；定時看換約時再試，間隔加倍到一小時，換日重新算；超過限制就隔天再試', async (t) => {
+  const s = await daytime(t, { kbars: null });
+  await live(s);
+  assert.equal(await s.volume(), 900);
+  // 時鐘撥到這個時候，看換約看了幾次之後，總共查過幾次
+  const askedBy = async (x: typeof s, day: string, time: string) => {
+    x.fake.clock.set(on(day, time));
+    const checks = () => x.fake.requests.filter((r) => r.path.endsWith('/TXFR1/info')).length;
+    const from = checks();
+    await until(() => checks() > from + 4, `${day} ${time} 看換約`);
+    return x.fake.futuresKbarRequests.length;
+  };
+  for (const [time, count] of [['11:04', 1], ['11:05:01', 2], ['11:14', 2], ['11:15:02', 3], ['11:35:03', 4], ['12:15:04', 5], ['13:15:03', 5], ['13:15:05', 6], ['14:15:06', 7]] as const) assert.equal(await askedBy(s, '2026-12-16', time), count, time);
+  for (const [time, count] of [['05:11', 8], ['05:16:01', 9]] as const) assert.equal(await askedBy(s, '2026-12-17', time), count, `隔天 ${time}`);
+  assert.ok((s.adapter.warnings.get('futures.totals-missing') ?? 0) >= 8);
+
+  const limited = await daytime(t, { kbarsStatus: 429 });
+  await live(limited);
+  assert.equal(await askedBy(limited, '2026-12-16', '14:50'), 1);
+  assert.equal(await askedBy(limited, '2026-12-17', '05:11'), 2);
+
+  const later = await daytime(t);
+  await live(later);
+  assert.equal(await later.volume(), 900);
+  later.fake.futures = { ...later.fake.futures!, kbars: NIGHT };
+  later.fake.clock.set(on('2026-12-16', '11:05:01'));
+  let now: number | undefined;
+  await until(() => { void later.volume().then((v) => { now = v; }); return now === 1600; }, '再試就補到');
+});
+
+test('補夜盤的歷史 K 很久沒回：股票的清單最多等 3 秒；晚到的照樣補上', async (t) => {
+  let release!: () => void;
+  const s = await daytime(t, { kbars: NIGHT, kbarsHold: new Promise<void>((resolve) => { release = resolve; }) });
+  const started = performance.now();
+  const list = await s.adapter.instruments();
+  assert.ok(list.ok && list.value.instruments.length > 10 && list.value.instruments.some((i) => i.instrument === TX));
+  assert.ok(performance.now() - started >= 2_900, '先等一下，平常第一筆就是整天的');
+  assert.equal(await s.volume(), 900);
+  release();
+  let now: number | undefined;
+  await until(() => { void s.volume().then((v) => { now = v; }); return now === 1600; }, '晚到的補上');
+  assert.equal(s.fake.futuresKbarRequests.length, 1);
 });
 
 test('歷史 1 分 K：從前一晚夜盤那天查起，只回要的那個交易日的；夜盤算下一個交易日；成交金額是元', async (t) => {
