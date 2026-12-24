@@ -416,6 +416,20 @@ test('隔天重開，只有到價提醒要的那一檔：查到參考價後，�
   assert.deepEqual(again.core.alerts.list().map((a) => a.level), [usd(735)]);
 });
 
+test('參考價是來源在盤中先送的（比商品資料早到）：查到之後漲跌幅的提醒照它換算，成交碰到就響', async (t) => {
+  const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], setup(s) { s.listed = [TW, US, 'US:NEW']; const { dated } = s; s.dated = (id) => (id === 'US:NEW' ? '2026-12-01' : dated(id)); s.snapshot = (id) => (id === TW ? {} : undefined); } });
+  h.send({ type: 'instrumentDay', v: 0, source: 'fake', ts: h.now(), instrument: 'US:NEW', tradingDay: '2026-12-02', referencePrice: usd(100) });
+  assert.ok((await h.alert({ op: 'create', alertId: 'up', instrument: 'US:NEW', condition: 'change.gte', value: 300, daily: true })).ok);
+  await h.go('2026-12-02T10:00:05');
+  await h.until(() => h.core.instrument('US:NEW')?.name === '虛構NEW');
+  await h.done();
+  assert.deepEqual(h.core.alerts.list().map((a) => a.level), [usd(103)]);
+  h.set(ny('2026-12-02T10:00:10'));
+  h.send(deal('2026-12-02T10:00:10', 104, { instrument: 'US:NEW' }));
+  await h.done();
+  assert.equal(h.pushed.length, 1);
+});
+
 test('同一個交易日重開：存著的商品資料與清單直接用，不再問來源；開機後才有人要的另外查', async (t) => {
   const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], setup(s) { s.listed = [TW, US, 'US:NEW']; } });
   await h.storage.flush();

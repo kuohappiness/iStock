@@ -484,9 +484,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     if (!referencesPending) noteReferences(day);
     snapshots.setInstruments([...instruments.keys()].sort());
     snapshots.setReferences(day, days);
-    // 只有這次拿到參考價的那幾檔：別檔的提醒記著的最新價、晚到的標記不動
-    const dated = new Set(today.map((d) => d.instrument));
-    alertsOnDay(day, (id) => dated.has(id));
+    // 只有這次問的、有參考價的那幾檔（商品資料給的，或來源在盤中先給的）：別檔的提醒記著的最新價、晚到的標記不動
+    alertsOnDay(day, (id) => ids.includes(id) && dayOf.get(id)?.tradingDay === day);
     preparedDay = day;
     if (sourcedDays().length) storage.saveInstruments(day, { instruments: [...instruments.values()], days: sourcedDays() }, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
     for (const instrument of found) bus.broadcast(`instrument|${instrument.instrument}`, { instrument: instrumentInfo(instrument) });
