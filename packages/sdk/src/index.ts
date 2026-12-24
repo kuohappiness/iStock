@@ -102,7 +102,7 @@ export interface Adapter {
   instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>>;
   /**
    * 選用：清單留在伺服器的市場（說明書的 listing 是 search）用這兩個，instruments() 裡不放它們。
-   * catalog 是整個市場只有代號與交易所的清單（一天最多問一次），details 是指定的那幾檔的商品資料與當日資料，查不到的那一檔不放。
+   * catalog 是整個市場只有代號與交易所的清單（一個交易日問一次；問不到隔 5～30 分鐘再問），details 是指定的那幾檔的商品資料與當日資料，查不到的那一檔不放。
    */
   catalog?(venue: Venue): Promise<AdapterResult<CatalogEntry[]>>;
   details?(instruments: readonly DetailRequest[]): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>>;
