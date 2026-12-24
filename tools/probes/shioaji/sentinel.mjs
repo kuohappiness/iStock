@@ -11,7 +11,7 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { ensureBinary } from '../../../adapters/sinopac/src/binary.ts';
-import { SHIOAJI_PINS } from '../../../adapters/sinopac/src/pins.ts';
+import { SHIOAJI_PINS, SHIOAJI_VERSION } from '../../../adapters/sinopac/src/pins.ts';
 
 if (process.platform !== 'win32') {
   console.error('只在 Windows 的執行機上跑（要用 Windows 防火牆擋對外的連線）');
@@ -22,7 +22,7 @@ const base = join(process.env.RUNNER_TEMP ?? out, 'shioaji-sentinel');
 const dirs = { bin: join(base, 'bin'), home: join(base, 'home'), logs: join(base, 'logs'), work: join(base, 'work'), temp: join(base, 'temp') };
 for (const dir of [out, ...Object.values(dirs)]) mkdirSync(dir, { recursive: true });
 const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
-const result = { version: '1.8.0', steps: {} };
+const result = { version: SHIOAJI_VERSION, steps: {} };
 const step = (name, value) => { result.steps[name] = value; console.log(`${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`); };
 
 const pin = SHIOAJI_PINS['win32-x64'];

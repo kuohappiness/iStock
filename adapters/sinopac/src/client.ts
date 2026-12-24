@@ -26,7 +26,8 @@ export function safeMessage(value: unknown): string | undefined {
 
 export type ClientError =
   | { kind: 'refused' } // 不在允許清單裡（沒有送出）
-  | { kind: 'http'; status: number; code?: string | undefined; message?: string | undefined }
+  /** recovering：只有 health 的 503 有，內文的 session_recovering（shioaji 說自己不健康時回 503，內文還是那份狀態）。 */
+  | { kind: 'http'; status: number; code?: string | undefined; message?: string | undefined; recovering?: boolean }
   | { kind: 'network' }
   | { kind: 'timeout' }
   | { kind: 'format' };
@@ -86,15 +87,17 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
       // 錯誤的內文只取代碼欄位；訊息只有 5xx 才帶，而且先遮過（訊息可能把請求的內容帶回來）。
       let code: string | undefined;
       let message: string | undefined;
+      let recovering: boolean | undefined;
       // 1.8.0 的 ErrorResponse 的 code 是數字（uint32）：數字也收，換成文字。
       try {
-        const value = JSON.parse(text) as { code?: unknown };
+        const value = JSON.parse(text) as { code?: unknown; session_recovering?: unknown };
+        if (path === '/api/v1/health' && response.status === 503 && typeof value.session_recovering === 'boolean') recovering = value.session_recovering;
         if (typeof value.code === 'number' && Number.isSafeInteger(value.code)) code = String(value.code);
         else if (typeof value.code === 'string' && /^[\w.-]{1,40}$/.test(value.code)) code = value.code;
         // 5xx 的訊息是 shioaji 自己哪裡出錯（第 8 段握手：清單回 500，代碼沒有更細）：遮掉後帶出來，見 safeMessage。
         if (response.status >= 500) message = safeMessage((value as { message?: unknown }).message);
       } catch { /* 不是 JSON */ }
-      return { ok: false, error: { kind: 'http', status: response.status, code, message } };
+      return { ok: false, error: { kind: 'http', status: response.status, code, message, ...(recovering === undefined ? {} : { recovering }) } };
     }
     try { return { ok: true, value: JSON.parse(text) as T }; } catch { return { ok: false, error: { kind: 'format' } }; }
   };

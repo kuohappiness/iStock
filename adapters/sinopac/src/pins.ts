@@ -1,8 +1,8 @@
 // 鎖定的 `shioaji` 程式版本（docs/tasks/skeleton.md 6a 第 1 點）：PyPI 的 `shioaji-cli`，每個平台寫死 wheel 與裡面那支程式的 SHA-256。
-// 數字來源：PyPI 的 JSON（https://pypi.org/pypi/shioaji-cli/1.8.0/json）給的 wheel 雜湊；程式的雜湊是把 wheel 解開後自己算的
-// （2026-12-02，雲端，只解開、沒有執行）。換版本時兩個都要重新算，假的 `shioaji` 也要照新版本的 /openapi.json 重新核對。
+// 數字來源：PyPI 的 JSON（https://pypi.org/pypi/shioaji-cli/1.8.1/json）給的 wheel 雜湊；程式的雜湊是把 wheel 解開後自己算的
+// （2026-12-24，雲端）。換版本時兩個都要重新算，假的 `shioaji` 也要照新版本的 /openapi.json 重新核對。
 
-export const SHIOAJI_VERSION = '1.8.0';
+export const SHIOAJI_VERSION = '1.8.1';
 
 export interface ShioajiPin {
   /** wheel 的下載網址（PyPI 的檔案主機）。 */
@@ -20,17 +20,17 @@ export type ShioajiTarget = 'win32-x64' | 'linux-x64';
 
 export const SHIOAJI_PINS: Readonly<Record<ShioajiTarget, ShioajiPin>> = {
   'win32-x64': {
-    url: 'https://files.pythonhosted.org/packages/3e/23/56ec2fda31f250311962bb123813089800c6d91e983148a6f4ca853a12a6/shioaji_cli-1.8.0-py3-none-win_amd64.whl',
-    wheelSha256: '7743a94e41b7dd4066c15dc6d2e76e52a53b8674ed1c92fddb11234fb4fe5efa',
-    member: 'shioaji_cli-1.8.0.data/scripts/shioaji.exe',
-    binarySha256: '0f1663f01ddcba0df22164ff0b906b181ad7f936b5b282e81791416a9d1691e2',
+    url: 'https://files.pythonhosted.org/packages/d2/d5/85e11ea826bfb4f6a7af06dcff971ab2a008df7433b75faf02e56a83f314/shioaji_cli-1.8.1-py3-none-win_amd64.whl',
+    wheelSha256: 'd06cd5c718ff3744aae0811618e69c3442733c1555b976461e4db23b32b78443',
+    member: 'shioaji_cli-1.8.1.data/scripts/shioaji.exe',
+    binarySha256: '18265fc8b7f8082ef50af55678b0a4768e71521e3f492ca26a33d98e0ef05f5a',
     fileName: 'shioaji.exe',
   },
   'linux-x64': {
-    url: 'https://files.pythonhosted.org/packages/a1/c3/2121618e3e7149873d7c13ea43d3344448fc52e8d093a00a6ff26b8df88d/shioaji_cli-1.8.0-py3-none-manylinux_2_28_x86_64.whl',
-    wheelSha256: 'b15e929868cc88673bb1f803b22ab831e4882667b132d77aaf12016b50e37cc2',
-    member: 'shioaji_cli-1.8.0.data/scripts/shioaji',
-    binarySha256: '2f35c773d0bf95d8eb67a052626e588d389e8843fd8ba48fb23a4ae28c9d4d15',
+    url: 'https://files.pythonhosted.org/packages/0f/3a/b5b68aac829446d99ade2986a100b5168873cb07730539e1973a861088b3/shioaji_cli-1.8.1-py3-none-manylinux_2_28_x86_64.whl',
+    wheelSha256: '8c5dbae5c54548f3b66ef59b23aecac5fb2e80d62a8f6d90b4f480197b283108',
+    member: 'shioaji_cli-1.8.1.data/scripts/shioaji',
+    binarySha256: '3ad7f5d9b49f091a020c0353c0ca9e7e3f06ef60c51937419f73fde82d06d855',
     fileName: 'shioaji',
   },
 };

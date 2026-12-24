@@ -21,7 +21,7 @@ import { ensureBinary, verifyBinary } from './binary.ts';
 import type { BinaryResult } from './binary.ts';
 import { createShioajiClient } from './client.ts';
 import type { ShioajiClient } from './client.ts';
-import { SHIOAJI_PINS } from './pins.ts';
+import { SHIOAJI_PINS, SHIOAJI_VERSION } from './pins.ts';
 import type { ShioajiPin } from './pins.ts';
 import { buildEnv, createShioajiProcess, findDotEnv, RECYCLES_PER_DAY } from './process.ts';
 import type { ShioajiEnvOptions, ShioajiProcess, ShioajiState } from './process.ts';
@@ -84,7 +84,7 @@ export interface SinopacSourceOptions {
   systemNow(): Micros;
   /** 從伺服器的保管處讀。 */
   secret(name: string): string | undefined;
-  /** 放程式（bin/）、工作資料夾（work/）與狀態檔的資料夾。 */
+  /** 放程式（bin/<版本>/）、工作資料夾（work/）與狀態檔的資料夾。 */
   programDir: string;
   /** 放 SJ_HOME_PATH（home/）與 SJ_LOG_DIR（logs/）的資料夾：只有伺服器的帳號讀得到。 */
   privateDir: string;
@@ -152,7 +152,8 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   const port = options.port ?? DEFAULT_SHIOAJI_PORT;
   const pollMs = options.listenerPollMs ?? LISTENER_POLL_MS;
   const dirs = {
-    bin: join(options.programDir, 'bin'),
+    // 每個版本自己一個資料夾：換版時舊的那一支可能還在跑（Windows 蓋不掉），退回舊版時也不用重新下載。
+    bin: join(options.programDir, 'bin', SHIOAJI_VERSION),
     work: join(options.programDir, 'work'),
     home: join(options.privateDir, 'home'),
     logs: join(options.privateDir, 'logs'),
@@ -184,7 +185,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   });
   const adapter = createSinopacAdapter({
     client, expectSimulation: !options.production, emit: options.emit, systemNow: options.systemNow,
-    ...(options.onRaw ? { onRaw: options.onRaw } : {}), futures: options.futures,
+    ...(options.onRaw ? { onRaw: options.onRaw } : {}), ...(options.log ? { log: options.log } : {}), futures: options.futures,
   });
 
   const down = () => {

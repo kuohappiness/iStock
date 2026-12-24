@@ -23,7 +23,7 @@
 //   參考價：商品資料的不知道什麼時候換，所以每個交易日的第一筆成交也用漲跌反推，和已知的不一樣就送一份 instrumentDay。
 //   時間比現在晚很多、或不在任何一段裡的成交不送（會多出未來的 K 棒）。
 import { addDays, localParts } from '@istock/sdk';
-import type { MarketDays, Venue, Adapter, AdapterError, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
+import type { Adapter, AdapterError, AdapterResult, Bar, Book, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, MarketDays, Micros, RecoverRequest, Snapshot, SourceUsage, Trade, Venue } from '@istock/sdk';
 import type { ClientError, ShioajiClient } from './client.ts';
 import { createDayTotals } from './day-totals.ts';
 import type { DayTotals } from './day-totals.ts';
@@ -44,9 +44,14 @@ const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 /** 串流多久沒收到任何東西就當成斷了、重連（shioaji 約每 30 秒送一次心跳；Shioaji Pro 用 75 秒）。 */
 export const SILENCE_MS = 75_000;
-/** 多久問一次 shioaji 的 /api/v1/health（不用金鑰）：它和永豐的連線斷了時 `session_recovering` 是 true（2026-12-07 在基準機上關掉網路，5 秒內就變 true）。
+/** 多久問一次 shioaji 的 /api/v1/health（不用金鑰）：它和永豐的連線斷了時 `session_recovering` 是 true（2026-12-07 在基準機上關掉網路，5 秒內就變 true），
+ *  而且回 503 不是 200（讀 1.8.0、1.8.1 兩版的程式看到的）。
  *  本機的 SSE 不會斷、心跳照樣來，所以沉默偵測看不出來。 */
 export const HEALTH_MS = 5_000;
+/** 💡 重連中時，health 連續幾次說「不健康、但沒在恢復」就不再等（約 1 分鐘）：不然核心的偵測與自動重啟都停著，沒有路救得回來。 */
+export const UNHEALTHY_MAX = 12;
+/** 最後一筆行情在這段時間以內，health 發現的斷線才從那一筆算起（更久沒有行情的多半是盤外，從現在算）。 */
+const LAST_LIVE_MICROS = 120_000_000;
 /** 訂閱與退訂的請求：每 SUBSCRIBE_WINDOW_MS 最多 SUBSCRIBE_PER_WINDOW 個（永豐有請求頻率的限制；Shioaji Pro 重送時每 5 秒 40 個）。 */
 export const SUBSCRIBE_PER_WINDOW = 40;
 export const SUBSCRIBE_WINDOW_MS = 5_000;
@@ -93,6 +98,7 @@ export interface SinopacAdapterOptions {
   silenceMs?: number;
   /** 測試換掉：多久問一次 health。 */
   healthMs?: number;
+  log?: { info(event: string, fields?: Record<string, unknown>): void; warn(event: string, fields?: Record<string, unknown>): void };
   subscribeLimit?: { perWindow: number; windowMs: number };
   /** 伺服器有開期貨市場才給：期貨的交易日（核心的行事曆，認得使用者標的臨時休市）。沒給就完全不碰期貨。 */
   futures?: { days: MarketDays } | undefined;
@@ -212,16 +218,21 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   let running = false;
   /** shioaji 說它和永豐的連線在恢復中（health 的 session_recovering）。 */
   let upstreamDown = false;
+  /** health 連續幾次說「不健康、但沒在恢復」。 */
+  let unhealthyChecks = 0;
+  /** 最後一筆推播的成交或五檔的時間。 */
+  let lastLive = 0;
   let healthTimer: unknown;
   const healthMs = options.healthMs ?? HEALTH_MS;
 
+  const emitLive = (data: Trade | Book) => { lastLive = Math.max(lastLive, data.ts); options.emit(data); };
   const note = (list: Warning[]) => { for (const w of list) warnings.set(w.code, (warnings.get(w.code) ?? 0) + 1); };
   const refusedSince = (): Micros | undefined => { const all = [...refused].flatMap(([key, since]) => (key.endsWith('|trade') ? [since] : [])); return all.length ? Math.min(...all) : undefined; };
   /** futuresSince：期貨從更早以前就收不到了（換約、訂閱被拒絕著）。先說期貨的：核心照第一則記每個市場從什麼時候起沒收到。 */
-  const status = (state: 'connected' | 'reconnecting' | 'down', futuresSince = state === 'connected' ? undefined : refusedSince()) => {
+  const status = (state: 'connected' | 'reconnecting' | 'down', futuresSince = state === 'connected' ? undefined : refusedSince(), at?: Micros) => {
     // shioaji 還在恢復和永豐的連線時，本機的 SSE 接好了也不算連上。
     if (state === 'connected' && upstreamDown) return;
-    const now = options.systemNow();
+    const now = at ?? options.systemNow();
     if (futuresSince !== undefined) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: futuresSince, venue: 'TAIFEX', state });
     for (const venue of sourceVenues(futures !== undefined)) if (futuresSince === undefined || venue !== 'TAIFEX') options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: now, venue, state });
   };
@@ -500,7 +511,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
         if (day.turnover !== undefined) trade.cumTurnover = day.turnover;
       }
     }
-    options.emit(trade);
+    emitLive(trade);
   };
 
   const onEvent = (event: { event: string; data: string }) => {
@@ -516,21 +527,21 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       // 和轉接器的時鐘比，不和商品資料的日期比：換日後商品資料還是前一天的時候，今天的照送（第 2 輪審查 N2）。
       if (trade && localParts(trade.ts, 'TWSE').day !== localParts(options.systemNow(), 'TWSE').day) { note([...list, { code: 'index.other-day', message: '' }]); return; }
       note(list);
-      if (trade) options.emit(trade);
+      if (trade) emitLive(trade);
     } else if (event.event === SSE_TICK) {
       const t = value as WireTick;
       const k = known.get(t.code);
       if (!k || k.securityType !== 'STK') return;
       const trade = toTrade(t, k.exchange, k.lotSize, k.tickRule, list);
       note(list);
-      if (trade) options.emit(trade);
+      if (trade) emitLive(trade);
     } else if (event.event === SSE_BIDASK) {
       const b = value as WireBidAsk;
       const k = known.get(b.code);
       if (!k || k.securityType !== 'STK') return;
       const book = toBook(b, k.exchange, k.lotSize, k.tickRule, list);
       note(list);
-      if (book) options.emit(book);
+      if (book) emitLive(book);
     } else if (futures && (event.event === SSE_FUTURES_TICK || event.event === SSE_FUTURES_BIDASK)) {
       const k = known.get((value as { code: string }).code);
       if (!k?.future) return;
@@ -538,7 +549,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       else {
         const book = toFuturesBook(value as WireFuturesBidAsk, k.instrument, list);
         if (book && book.ts > options.systemNow() + FUTURES_AHEAD_MICROS) list.push({ code: 'futures.time-ahead', message: '' });
-        else if (book) options.emit(book);
+        else if (book) emitLive(book);
       }
       note(list);
     }
@@ -609,19 +620,37 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     if (!running) return;
     const health = await client.get<{ session_recovering?: unknown } | null>('/api/v1/health');
     // 回 JSON 的 null 也不丟例外：這裡在計時器裡，丟了沒人接（再審 R1）。
-    if (running && health.ok && typeof health.value?.session_recovering === 'boolean') {
-      const recovering = health.value.session_recovering;
+    // 503 是「不健康」：內文說在恢復（或看不懂）就算斷了；說沒在恢復的（登入過期、1.8.1 起還有連線的旗標沒立起來）不知道是不是
+    // 真的斷了：連著的不說斷了，重連中的先不說恢復了。一直這樣就不再等（UNHEALTHY_MAX）：重開串流，交給核心用真的資料判斷。
+    let recovering: unknown;
+    let unhealthy = false;
+    if (health.ok) recovering = health.value?.session_recovering;
+    else if (health.error.kind === 'http' && health.error.status === 503) {
+      if (health.error.recovering === false) unhealthy = true;
+      else recovering = true;
+    }
+    if (!running) return;
+    if (unhealthy) {
+      if (++unhealthyChecks === 1) options.log?.warn('sinopac.upstream', { state: 'unhealthy' });
+      note([{ code: 'upstream.unhealthy', message: '' }]);
+      if (upstreamDown && unhealthyChecks >= UNHEALTHY_MAX) recovering = false;
+    } else if (health.ok || recovering === true) unhealthyChecks = 0;
+    if (typeof recovering === 'boolean') {
       if (recovering && !upstreamDown) {
         upstreamDown = true;
+        options.log?.warn('sinopac.upstream', { state: 'recovering' });
         note([{ code: 'upstream.recovering', message: '' }]);
-        status('reconnecting');
+        // 問到之前就收不到了：K 棒從最後一筆行情停收，不然跨過整分時，前一分鐘的半根會被當成完整的。
+        const now = options.systemNow();
+        status('reconnecting', refusedSince(), now - lastLive <= LAST_LIVE_MICROS ? Math.min(lastLive, now) : now);
       } else if (!recovering && upstreamDown) {
         upstreamDown = false;
+        options.log?.info('sinopac.upstream', { state: unhealthy ? 'given-up' : 'recovered' });
         if (closeStream) closeStream();
         else if (reconnectTimer === undefined) void checkMode().then(connect);
       }
     }
-    if (running) healthTimer = timers.setTimeout(() => { void checkHealth(); }, healthMs);
+    healthTimer = timers.setTimeout(() => { void checkHealth(); }, healthMs);
   };
 
   /** 重連時訂不到的期貨再試一次；訂到了就說期貨從那時起斷過，核心照斷線補。股票還在重訂時不試：這時說連上了會說早了。 */
@@ -715,6 +744,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (monthTimer !== undefined) timers.clearTimeout(monthTimer);
       monthTimer = undefined;
       upstreamDown = false;
+      unhealthyChecks = 0;
       reconnectTimer = undefined;
       resubscribeTimer = undefined;
       closeStream?.();

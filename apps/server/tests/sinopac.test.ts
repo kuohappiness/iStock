@@ -3,7 +3,7 @@
 // 6-3 假的 shioaji 回一次「超過限制」或空的結果，當天就停掉所有查詢；盤中的回補每檔每天最多一次。另外：模式不對不訂。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createShioajiClient, createSinopacAdapter, safeMessage } from '@istock/adapter-sinopac';
+import { createShioajiClient, createSinopacAdapter, safeMessage, UNHEALTHY_MAX } from '@istock/adapter-sinopac';
 import type { SinopacAdapter } from '@istock/adapter-sinopac';
 import { isOnTick, tickRule } from '@istock/sdk';
 import type { Bar, MarketData, Snapshot, Trade } from '@istock/sdk';
@@ -461,8 +461,9 @@ test('握手前的缺口①：看過心跳之後，串流沉默太久就自己�
   assert.equal(streams(), before, '心跳一直來：不重連');
 });
 
-test('8-5 發現：shioaji 和永豐斷線（health 的 session_recovering）時告訴核心重連中，恢復後重開串流、重送訂閱再說連上', async (t) => {
+for (const reply of [200, 503, 'empty503'] as const) test(`8-5 發現：shioaji 和永豐斷線（health 的 session_recovering）時告訴核心重連中，恢復後重開串流、重送訂閱再說連上（恢復中時 health 回 ${reply}）`, async (t) => {
   const { fake, adapter, received } = await setup(t, { start: '09:30:00', healthMs: 100 });
+  fake.recoveringReply = reply;
   const streams = () => fake.requests.filter((r) => r.path === '/api/v1/stream/data').length;
   const last = () => received.filter((d) => d.type === 'sourceStatus').at(-1) as { state: string } | undefined;
   adapter.start();
@@ -473,11 +474,76 @@ test('8-5 發現：shioaji 和永豐斷線（health 的 session_recovering）時
   await until(() => last()?.state === 'reconnecting');
   assert.equal(adapter.warnings.get('upstream.recovering'), 1);
   const before = streams();
+  const subscribes = () => fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length;
+  const sent = subscribes();
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(last()?.state, 'reconnecting', '恢復之前一直是重連中');
   fake.recovering = false;
-  await until(() => streams() > before && last()?.state === 'connected');
-  assert.ok(fake.subscribed.size > 0, '重開串流後重送了訂閱');
+  await until(() => last()?.state === 'connected');
+  assert.equal(last()?.state, 'connected');
+  assert.ok(streams() > before, '重開了串流');
+  assert.ok(subscribes() > sent, '重送了訂閱');
+});
+
+test('health 回 503 卻說沒在恢復：連著的不說斷了；重連中的先不說恢復了，連續 12 次就不再等、重開串流', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00', healthMs: 100 });
+  const states = () => received.filter((d) => d.type === 'sourceStatus').map((d) => (d as { state: string }).state);
+  const streams = () => fake.requests.filter((r) => r.path === '/api/v1/stream/data').length;
+  const unhealthy = () => adapter.warnings.get('upstream.unhealthy') ?? 0;
+  adapter.start();
+  await until(() => states().at(-1) === 'connected');
+  const opened = streams();
+  fake.unhealthy = true;
+  await until(() => unhealthy() >= UNHEALTHY_MAX + 2);
+  assert.ok(unhealthy() >= UNHEALTHY_MAX + 2);
+  assert.ok(!states().includes('reconnecting'), '連著的：說再多次也不當成斷線');
+  fake.recovering = true;
+  await until(() => states().at(-1) === 'reconnecting');
+  const seen = unhealthy();
+  fake.recovering = false;
+  // 重連中：到第 12 次才重開串流
+  await until(() => streams() > opened);
+  assert.ok(streams() > opened, '沒有一直卡在重連中');
+  assert.ok(unhealthy() - seen >= UNHEALTHY_MAX, `第 ${unhealthy() - seen} 次就放掉了`);
+  await until(() => states().at(-1) === 'connected');
+  assert.equal(states().at(-1), 'connected');
+});
+
+for (const [quietSeconds, from] of [[20, '最後一筆行情'], [200, '現在']] as const) test(`health 發現的斷線：最後一筆行情在 ${quietSeconds} 秒前時，從${from}算起（跨過整分時，前一分鐘的半根不當成完整的）`, async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00', healthMs: 50 });
+  const statuses = () => received.filter((d) => d.type === 'sourceStatus');
+  adapter.start();
+  await until(() => statuses().at(-1)?.state === 'connected');
+  assert.ok((await adapter.subscribe(sinopacId(fake, fake.sim.market.instruments[0]!.id), 'trade')).ok);
+  fake.advance(at('09:30:50'));
+  const live = () => received.filter((d) => d.type === 'trade' || d.type === 'book').map((d) => d.ts);
+  await until(() => live().length > 0);
+  await new Promise((r) => setTimeout(r, 100));
+  const last = Math.max(...live());
+  fake.clock.set(last + quietSeconds * 1_000_000);
+  fake.recovering = true;
+  await until(() => statuses().at(-1)?.state === 'reconnecting');
+  assert.deepEqual(statuses().filter((d) => d.state === 'reconnecting').map((d) => d.ts), Array(2).fill(from === '現在' ? last + quietSeconds * 1_000_000 : last));
+});
+
+test('health 的其他錯誤（500、429）與看得懂的 503 說沒在恢復：不當成和永豐斷線', async () => {
+  const replies = [
+    [500, { session_recovering: true }], [429, { code: 429 }], [503, { status: 'unhealthy', session_recovering: false }], [200, { session_recovering: 'yes' }],
+  ] as const;
+  let asked = 0;
+  const client = createShioajiClient({
+    port: 1, auth: () => '', fetch: (async (url: string) => {
+      if (!url.endsWith('/api/v1/health')) return new Response('{"session_recovering":false}', { status: 503 });
+      const [status, body] = replies[asked++ % replies.length]!;
+      return new Response(JSON.stringify(body), { status });
+    }) as typeof fetch,
+  });
+  const adapter = createSinopacAdapter({ client, expectSimulation: true, emit: () => {}, systemNow: () => 0, healthMs: 10 });
+  adapter.start();
+  await until(() => asked > replies.length);
+  adapter.stop();
+  assert.equal(adapter.warnings.get('upstream.recovering'), undefined);
+  assert.deepEqual(await client.get('/api/v1/info'), { ok: false, error: { kind: 'http', status: 503, code: undefined, message: undefined } }, '別的路徑的 503 不看內文');
 });
 
 test('行情停了卻沒斷線（docs/tasks/stale-feed.md 3.5）：核心叫 recover() 時重開 SSE、重送訂閱，送完再說連上了；停了之後不做事', async (t) => {

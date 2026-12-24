@@ -9,7 +9,7 @@ export const adapter: AdapterFactory = {
   },
 };
 
-export { createSinopacAdapter, SNAPSHOT_MAX } from './adapter.ts';
+export { createSinopacAdapter, SNAPSHOT_MAX, UNHEALTHY_MAX } from './adapter.ts';
 export type { ModeCheck, SinopacAdapter, SinopacAdapterOptions } from './adapter.ts';
 export { ensureBinary, verifyBinary, zipMember } from './binary.ts';
 export { createShioajiClient, safeMessage } from './client.ts';

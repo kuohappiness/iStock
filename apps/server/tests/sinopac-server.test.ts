@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
-import { INDEXES, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { INDEXES, SHIOAJI_VERSION, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { ShioajiPin, SinopacPlatform } from '@istock/adapter-sinopac';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
@@ -39,8 +39,8 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   currentPlatform().preparePrivateDir(dir);
   mkdirSync(join(dir, 'shioaji'), { mode: 0o700 });
   currentPlatform().preparePrivateDir(join(dir, 'shioaji'));
-  mkdirSync(join(dir, 'shioaji', 'bin'));
-  const binary = join(dir, 'shioaji', 'bin', 'shioaji-fake');
+  mkdirSync(join(dir, 'shioaji', 'bin', SHIOAJI_VERSION), { recursive: true });
+  const binary = join(dir, 'shioaji', 'bin', SHIOAJI_VERSION, 'shioaji-fake');
   writeFileSync(binary, 'not really a program');
   const pin: ShioajiPin = { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(readFileSync(binary)) };
   let childPid: number | undefined;
@@ -97,6 +97,11 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   for (const name of ['shioaji 程式的雜湊', 'shioaji 在跑', '聽那個埠的全部是自己啟動的', '帶金鑰的請求可以送', '沒帶認證的 HTTP', '沒帶認證的 SSE', '別的網站的 Origin', '工作資料夾與上層的資料夾都沒有 .env', '給子程序的環境變數', '/api/v1/info 的模式', 'shioaji 上沒有上傳的網頁程式', '權限：伺服器的資料夾', '權限：shioaji 的資料夾']) {
     assert.equal(byName(name)?.ok, true, `${name}：${byName(name)?.detail}`);
   }
+  const healthCheck = async () => (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('shioaji 說自己健康'));
+  assert.equal(byName('shioaji 說自己健康')?.ok, true);
+  fake.unhealthy = true;
+  assert.deepEqual(await healthCheck(), { name: 'shioaji 說自己健康（和永豐的連線正常）', ok: false, detail: 'HTTP 503' });
+  fake.unhealthy = false;
   // 印出來的不帶金鑰。
   const text = JSON.stringify(checks);
   assert.ok(!text.includes(fake.auth.split(':')[0]!) && !text.includes(fake.auth.split(':')[1]!));

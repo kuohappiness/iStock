@@ -127,7 +127,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 1. 先停掉第 10 步的伺服器（Ctrl+C），再跑 `node tools/probes/device/serve.mjs off --product`。**做完會看到**：`拿掉 443 埠的轉送：成功`。
 2. 申請金鑰（**使用者自己做**）：照 [sinopac-api.md](sinopac-api.md)，只勾「行情/資料」與「正式環境」，不勾「交易」「帳務」，到期日設短。申請完回永豐網站的 API 管理頁再看一次權限（D-004 第 2 點）。**做完會看到**：API 管理頁那把金鑰只有這兩種權限。
-    - 暫時的例外：`shioaji` 1.8.0 在金鑰沒有「交易」權限時，登入後會自己斷掉行情連線（`source` 是 `running`，但 `status` 的商品清單一直是「還沒有」、原因是 `disconnected`）。永豐修好之前要加勾「交易」（[backlog 技術債](../docs/backlog.md#技術債)）；下單用的憑證照樣不給。
+    - 暫時的例外：`shioaji` 1.8.0（1.8.1 還沒試）在金鑰沒有「交易」權限時，登入後會自己斷掉行情連線（`source` 是 `running`，但 `status` 的商品清單一直是「還沒有」、原因是 `disconnected`）。永豐修好之前要加勾「交易」（[backlog 技術債](../docs/backlog.md#技術債)）；下單用的憑證照樣不給。
 3. 伺服器那台電腦是筆電的話，改電源設定（**使用者自己做**，程式不替你改，D-004 第 1 點）。伺服器只在盤中要求不睡，13:45 之後放掉；收盤後的快照與 14:00 的盤後回補要幾分鐘，所以「接上電源」時的「睡眠」也設成「永不」或 30 分鐘以上（第 6 段補審 126③）。控制台 →「電源選項」→「選擇蓋上螢幕時的行為」，「接上電源」那一欄的「當我蓋上螢幕時」選「不執行任何動作」，按「儲存變更」。**做完會看到**：插著電闔上蓋子，Tailscale 的裝置清單裡這台電腦還是連線中。
 4. 註冊服務：在開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑
    `powershell -ExecutionPolicy Bypass -Command "& .\installer\dev-service.ps1 -Name istock -AutoStart -ServerArgs @('--source','sinopac','--record','day1','--measure')"`。
