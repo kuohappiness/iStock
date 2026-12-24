@@ -59,9 +59,17 @@ export function localToMicros(venue: Venue, day: TradingDay, hour = 0, minute = 
 /** 那個市場在這個時間點和 UTC 差幾分鐘（東邊是正的）。 */
 export const utcOffsetMinutes = (venue: Venue, ts: Micros): number => marketOf(venue).offsetAt(ts);
 
+/** 同上，畫面上寫時間用的時區（市場規則的 displayTimeZone；沒寫就是市場自己的）。 */
+export const displayOffsetMinutes = (venue: Venue, ts: Micros): number => marketOf(venue).displayOffsetAt(ts);
+
 /** 時間點在那個市場是哪一天、當天的第幾微秒（從當地的 00:00 算）。 */
-export function localParts(ts: Micros, venue: Venue): { day: TradingDay; microsOfDay: number } {
-  const local = ts + marketOf(venue).offsetAt(ts) * MICROS_PER_MINUTE;
+export const localParts = (ts: Micros, venue: Venue): { day: TradingDay; microsOfDay: number } => partsAt(ts, utcOffsetMinutes(venue, ts));
+
+/** 同上，照畫面上寫時間的時區。只用在顯示：交易日、K 棒的切法用 localParts。 */
+export const displayParts = (ts: Micros, venue: Venue): { day: TradingDay; microsOfDay: number } => partsAt(ts, displayOffsetMinutes(venue, ts));
+
+function partsAt(ts: Micros, offset: number): { day: TradingDay; microsOfDay: number } {
+  const local = ts + offset * MICROS_PER_MINUTE;
   const dayIndex = Math.floor(local / MICROS_PER_DAY);
   const date = new Date(dayIndex * 86_400_000);
   const day = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
@@ -69,8 +77,12 @@ export function localParts(ts: Micros, venue: Venue): { day: TradingDay; microsO
 }
 
 /** 時間點寫成當地時間的文字（不帶時區），例如 2026-12-01T09:00:00.000000。測試與除錯用。 */
-export function microsToLocalText(ts: Micros, venue: Venue = 'TWSE'): string {
-  const { day, microsOfDay } = localParts(ts, venue);
+export const microsToLocalText = (ts: Micros, venue: Venue = 'TWSE'): string => partsText(localParts(ts, venue));
+
+/** 同上，照畫面上寫時間的時區（推播的文字）。 */
+export const microsToDisplayText = (ts: Micros, venue: Venue): string => partsText(displayParts(ts, venue));
+
+function partsText({ day, microsOfDay }: { day: TradingDay; microsOfDay: number }): string {
   const s = Math.floor(microsOfDay / MICROS_PER_SECOND);
   const pad = (n: number, w = 2) => String(n).padStart(w, '0');
   return `${day}T${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}.${pad(microsOfDay % MICROS_PER_SECOND, 6)}`;

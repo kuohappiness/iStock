@@ -37,4 +37,5 @@
 | [finlab/](finlab/README.md) | FinLab 的 Python 套件 | 登入方式、資料表、額度與快取，給 FinLab 轉接器用 |
 | [twse-tpex/](twse-tpex/README.md) | 證交所、櫃買中心的網站 | 日 K 與事件表的網址、欄位、起始日與限制，給公開資料轉接器用 |
 | [taifex/](taifex/README.md) | 臺灣期貨交易所的問答、公告與契約規格 | 夜盤算哪一天、休市日與颱風時夜盤開不開、結算日，給期貨市場模組用 |
+| [us-exchanges/](us-exchanges/README.md) | NYSE 與 Nasdaq 的公告、行事曆 | 四個交易時段、夜盤算哪一天、2026～2027 年的休市日與提早收盤、升降單位，給美股市場模組用 |
 | [lightweight-charts-drawing/](lightweight-charts-drawing/README.md) | Lightweight Charts v5 的開源畫線套件 | 它的做法、值得借的地方與要避開的坑，給畫線模組的設計對照 |

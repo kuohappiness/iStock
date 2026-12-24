@@ -24,7 +24,7 @@
 // - log 只寫提醒的 id、商品代碼與原因，不寫價位與成交價（docs/tasks/skeleton.md〈共同規則〉）。
 import {
   alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, describeCondition, extremeLevel, formatPrice, isAlertCondition, isChangeCondition,
-  isDailyLevelCondition, isDayExtremeCondition, isUpCondition, microsToLocalText, parseInstrumentId, reached, step, tickRule, unreachableToday,
+  isDailyLevelCondition, isDayExtremeCondition, isUpCondition, microsToDisplayText, parseInstrumentId, reached, step, tickRule, unreachableToday,
 } from '@istock/model';
 import type {
   Alert, AlertChange, AlertCommand, AlertEvent, AlertNote, AlertResult, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue,
@@ -543,7 +543,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     return price;
   };
 
-  const hhmm = (ts: Micros) => microsToLocalText(ts, venue).slice(11, 16);
+  const hhmm = (ts: Micros) => microsToDisplayText(ts, venue).slice(11, 16);
   /** 中斷的時段寫成字：「09:10～09:12」；重開的看不出從什麼時候開始：「伺服器重開，到 09:12」。 */
   const spanText = (from: Micros | undefined, to: Micros | undefined) => {
     if (to === undefined) return '';
@@ -559,7 +559,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (event.kind === 'unsure') parts.push(event.via === 'backfill' ? `判斷不了行情中斷（${span}）時有沒有碰到` : '判斷不了這段時間有沒有碰到');
     if (event.price !== undefined && event.via === 'trade') parts.push(`成交 ${formatPrice(event.price, decimals)}`);
     if (event.price !== undefined && event.via !== 'trade') parts.push(`現價 ${formatPrice(event.price, decimals)}`);
-    if (event.tradeTs !== undefined) parts.push(microsToLocalText(event.tradeTs, venueOf(record.instrument)).slice(11, 19));
+    if (event.tradeTs !== undefined) parts.push(microsToDisplayText(event.tradeTs, venueOf(record.instrument)).slice(11, 19));
     if (event.via === 'snapshot') parts.push('快照判斷，最多晚 30 分鐘');
     else if (event.via === 'backfill' && event.kind === 'trigger') parts.push(`行情中斷（${span}）時碰到，晚到`);
     else if (event.late === 'late' && span) parts.push(`行情中斷（${span}）之後的第一筆，晚到`);

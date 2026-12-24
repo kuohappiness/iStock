@@ -162,6 +162,22 @@ test('B1-4-1 三種條件各在對的那一筆觸發；試撮、零股不算；�
   assert.equal(h.alerts.list().find((a) => a.id === 'cwait')?.level, 4080);
 });
 
+test('推播文字的時間照市場的顯示時區：美股寫台北時間，價格寫 2 位（美股第 1 段）', async (t) => {
+  const US = 'US:SPY';
+  const market = fakeMarket();
+  const instrument: Instrument = { ...INSTRUMENT, instrument: US, symbol: 'SPY', venue: 'US', name: '模擬美股', kind: 'etf', currency: 'USD', priceDecimals: 4, lotSize: 1, tickRule: 'us-stock' };
+  const h = await open(tempDir(t), { market: { ...market, market: { ...market.market, instrument: () => instrument, instrumentDay: () => undefined, snapshot: () => undefined, mode: () => 'realtime' } } });
+  assert.ok((await h.command({ op: 'create', alertId: 'us', instrument: US, condition: 'price.gte', value: 6_000_000, daily: false })).ok);
+  for (const [text, price] of [['2026-12-15T09:30:00', 5_990_000], ['2026-12-15T11:02:03', 6_001_250]] as const) {
+    const ts = localTextToMicros(text, 'US');
+    h.clock.now = ts + 1_000;
+    h.alerts.onTrade({ type: 'trade', v: 0, source: 'test', ts, recvTs: ts + 500, instrument: US, price, size: 1, side: 'unknown' });
+  }
+  await h.alerts.idle();
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0]!.body, /漲到 600\.00，成交 600\.125，00:02:03/);
+});
+
 test('破當日低、過當日高（草稿 P10）：盤中設定照當天的最低、最高；比它更低、更高的那一筆才觸發，碰到一樣的不算；不用填價位', async (t) => {
   const dir = tempDir(t);
   const h = await open(dir);

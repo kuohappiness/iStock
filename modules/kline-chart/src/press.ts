@@ -51,7 +51,7 @@ export interface PressInfo {
   time: string;
   /** 開、高、低、收（照這個順序），各自和昨收比的方向。 */
   prices: { label: string; value: string; dir: Dir }[];
-  /** 量（張，期貨是口）；指數是成交金額（寫到「億」）。 */
+  /** 量（張，期貨是口，美股是股）；指數是成交金額（寫到「億」）。 */
   volume: string;
   /** 量那一格的標籤：股票「量」、指數「金額」。 */
   volumeLabel: string;
@@ -66,9 +66,9 @@ export function pressInfo(bar: Bar, ref: number | undefined, decimals: number, i
     return { label, value: formatPrice(p, decimals), dir };
   };
   return {
-    time: pressTime(chartTime(bar.start, id), interval),
+    time: pressTime(chartTime(bar.start, id, interval), interval),
     prices: [price('開', bar.open), price('高', bar.high), price('低', bar.low), price('收', bar.close)],
-    volume: amount ? formatYi(bar.turnover) : formatLots(bar.volume, { kind }),
+    volume: amount ? formatYi(bar.turnover) : formatLots(bar.volume, { kind, instrument: id }),
     volumeLabel: amount ? '金額' : '量',
   };
 }

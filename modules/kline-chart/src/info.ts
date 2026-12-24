@@ -7,9 +7,9 @@ import type { Bar, ChartInterval, InstrumentId } from '@istock/sdk';
 const WEEKDAY = '日一二三四五六';
 const pad = (n: number) => String(n).padStart(2, '0');
 
-/** 那一根寫成日期：日、週 K 是 2026/12/10 四，月 K 是 2026/12，分 K 是 12/10 四 10:32（那個市場的當地時間）。 */
+/** 那一根寫成日期：日、週 K 是 2026/12/10 四，月 K 是 2026/12，分 K 是 12/10 四 10:32（分 K 照畫面用的時區，日期照交易日）。 */
 export function barDate(start: Bar['start'], id: InstrumentId, interval: ChartInterval): string {
-  return chartDate(chartTime(start, id), interval);
+  return chartDate(chartTime(start, id, interval), interval);
 }
 
 /** 圖上的時間（chartTime：「當地時間當成 UTC」的秒數，用 getUTC* 讀出來就是當地的年月日時分）寫成日期，寫法同 barDate。 */
@@ -42,7 +42,7 @@ export interface BarInfo {
   prices: { label: string; value: string }[];
   /** 和前一根收盤比；第一根沒有前一根是 undefined。 */
   change?: { dir: 'up' | 'down' | 'flat'; diff: string; pct: string };
-  /** 量（張，期貨是口）；指數是成交金額（億，不帶單位）。 */
+  /** 量（張，期貨是口，美股是股）；指數是成交金額（億，不帶單位）。 */
   volume: string;
 }
 
@@ -52,7 +52,7 @@ export function infoText(bar: Bar, prev: Pick<Bar, 'close'> | undefined, decimal
   const info: BarInfo = {
     date: barDate(bar.start, id, interval),
     prices: [{ label: '開', value: p(bar.open) }, { label: '高', value: p(bar.high) }, { label: '低', value: p(bar.low) }, { label: '收', value: p(bar.close) }],
-    volume: amount ? formatYi(bar.turnover, false) : formatLots(bar.volume, { kind }),
+    volume: amount ? formatYi(bar.turnover, false) : formatLots(bar.volume, { kind, instrument: id }),
   };
   const prevClose = prev ? Math.round(prev.close) : 0;
   if (prevClose > 0) {

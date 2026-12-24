@@ -11,12 +11,12 @@
 //   畫到一半放上第二根手指（捏合）：丟掉畫到一半的、工具還在。沒接鍵盤時「取消」「完成」兩顆（touch.ts）。
 //   手機（layout phone）只畫線與點一下選取：選了出現「隱藏／刪除」，可以復原，其他線退成 60%；不能畫、不能拖。
 import {
-  basisConverter, continuousSource, checkDrawing, checkStyle, daysBetween, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
+  basisConverter, continuousSource, checkDrawing, checkStyle, daysBetween, displayParts, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
   slotView, splitSlot, strokeOf, SURFACE_TAP, tradingMinuteAxis, venueSchedule,
 } from '@istock/sdk';
 import type {
-  ChartSurface, CorporateAction, DeviceData, Drawing, DrawingContext, DrawingKind, DrawingPoint, DrawingStyle, InstrumentId, PriceBasis, SettingsAccess, SlotView,
-  SurfaceChange, SurfaceData, SurfaceFrame, SurfaceKey, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, TradingMinuteAxis, ViewPrices,
+  ChartSurface, CorporateAction, DeviceData, Drawing, DrawingContext, DrawingKind, DrawingPoint, DrawingStyle, InstrumentId, Micros, PriceBasis, SettingsAccess, SlotView,
+  SurfaceChange, SurfaceData, SurfaceFrame, SurfaceKey, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, TradingMinuteAxis, Venue, ViewPrices,
 } from '@istock/sdk';
 import { newDrawingId } from '../store/store.ts';
 import type { DrawingStore } from '../store/store.ts';
@@ -970,11 +970,14 @@ export function createCore(env: CoreEnv): Core {
     }
     return markNumbers.get(d.id) ?? 0;
   };
+  /** 分 K 上看的日期照畫面用的時區（美股寫台北時間），日、週、月 K 是交易日：量尺的天數和時間軸的標籤用同一種。 */
+  const onMinutes = () => data !== undefined && /m$/.test(data.interval);
+  const dateOf = (t: Micros, at: Venue) => (onMinutes() ? displayParts : localParts)(t, at).day;
   const measured = (d: Pick<Drawing, 'points'>, a: { x: number; price: number }, b: { x: number; price: number }) => {
     let days = 0;
     try {
       const [pa, pb] = d.points;
-      if (pa?.t !== undefined && pb?.t !== undefined) days = daysBetween(localParts(pa.t, venue as never).day, localParts(pb.t, venue as never).day);
+      if (pa?.t !== undefined && pb?.t !== undefined) days = daysBetween(dateOf(pa.t, venue as never), dateOf(pb.t, venue as never));
     } catch { days = 0; }
     return { change: b.price - a.price, percent: a.price ? ((b.price - a.price) / a.price) * 100 : 0, bars: Math.round(b.x - a.x), days };
   };
@@ -1219,8 +1222,9 @@ export function createCore(env: CoreEnv): Core {
     try {
       const bar = data.bars[splitSlot(x).index];
       const t = point?.t !== undefined && !point.snap ? point.t : bar?.start ?? place0.slots.timeOf(Math.round(x));
-      const { day, microsOfDay } = localParts(t, parseInstrumentId(data.instrument).venue);
-      if (!/m$/.test(data.interval) || data.interval === '1mo') return day;
+      const { venue: at } = parseInstrumentId(data.instrument);
+      if (!onMinutes()) return dateOf(t, at);
+      const { day, microsOfDay } = displayParts(t, at);
       const m = Math.floor(microsOfDay / 60e6);
       return `${day.slice(5)} ${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
     } catch { return ''; }

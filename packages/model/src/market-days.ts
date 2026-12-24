@@ -10,7 +10,9 @@ import { addDays, localParts, localToMicros, MICROS_PER_MINUTE, weekday } from '
 export interface SessionTime {
   id: string;
   tradingDay: TradingDay;
-  /** 開盤那一天的日期（夜盤是前一個交易日）。 */
+  /** 盤外的那一段（說明書的 extended）；不是盤外的沒有這一欄。 */
+  extended?: true | undefined;
+  /** 開盤那一天的日期（夜盤是前一個交易日或前一個日曆日，照說明書的 on）。 */
   opensOn: TradingDay;
   /** 收完（lateEnd）那一刻的日期：過了午夜才收的是隔天。 */
   endsOn: TradingDay;
@@ -72,10 +74,11 @@ export function createMarketDays(venue: Venue, isOpen: (day: TradingDay) => bool
   const previous = (day: TradingDay) => step(day, -1);
 
   const place = (s: SessionTimes, day: TradingDay): SessionTime => {
-    const opensOn = s.previous ? previous(day) : day;
+    const opensOn = s.dayBefore ? addDays(day, -1) : s.previous ? previous(day) : day;
     const at = (minute: number) => localToMicros(venue, opensOn, 0, minute);
     const endsOn = addDays(opensOn, Math.ceil(s.lateUntil / 1440) - 1);
     const out: SessionTime = { id: s.id, tradingDay: day, opensOn, endsOn, start: at(s.open), end: at(s.close), lateEnd: at(s.lateUntil) };
+    if (s.extended) out.extended = true;
     if (s.preopen !== undefined) out.preopen = at(s.preopen);
     if (s.openingAuction !== undefined) out.openingAuction = at(s.openingAuction);
     if (s.closingAuction !== undefined) out.closingAuction = at(s.closingAuction);

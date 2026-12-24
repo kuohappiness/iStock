@@ -66,3 +66,12 @@ test('成交量那一格的高度：指數畫成交金額（億），沒有成�
   assert.equal(volumeValue(bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), true), 0);
   assert.equal(volumeValue(b, false), 7_000);
 });
+
+test('美股：分 K 寫台北時間，日 K 寫交易日；量寫股', () => {
+  const at = (hour: number, minute: number) => localToMicros('US', '2026-12-15', hour, minute);
+  assert.equal(barDate(at(15, 0), 'US:SPY', '5m'), '12/16 三 04:00');
+  assert.equal(barDate(at(0, 0), 'US:SPY', '1d'), '2026/12/15 二');
+  const b = { ...bar('2026-12-15', 0, 0, 6_000_000, 6_001_230, 5_990_000, 6_000_100, 1_234), start: at(9, 30) };
+  const x = infoText(b, undefined, 4, '5m', 'US:SPY', false, 'etf');
+  assert.deepEqual([x.date, x.volume, x.prices.map((p) => p.value)], ['12/15 二 22:30', '1,234', ['600.00', '600.123', '599.00', '600.01']]);
+});
