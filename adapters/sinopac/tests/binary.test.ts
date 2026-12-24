@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { ensureBinary, sha256, verifyBinary, zipMember } from '../src/binary.ts';
+import { SHIOAJI_PINS, SHIOAJI_VERSION } from '../src/pins.ts';
 import type { ShioajiPin } from '../src/pins.ts';
 
 /** 做一個 zip（每個檔都用 deflate 壓）。 */
@@ -55,6 +56,13 @@ function tempDir(t: { after(fn: () => void): void }) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('鎖定的版本：每個平台的網址與 wheel 裡的路徑都是 SHIOAJI_VERSION 那一版（換版時沒有漏改）', () => {
+  for (const [target, p] of Object.entries(SHIOAJI_PINS)) {
+    assert.ok(p.url.includes(`/shioaji_cli-${SHIOAJI_VERSION}-py3-none-`), target);
+    assert.ok(p.member.startsWith(`shioaji_cli-${SHIOAJI_VERSION}.data/scripts/`), target);
+  }
+});
 
 test('zipMember 拿得出 deflate 壓過的檔，找不到的回 undefined', () => {
   assert.deepEqual(zipMember(WHEEL, 'x.data/scripts/shioaji'), PROGRAM);

@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
-import { INDEXES, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { INDEXES, SHIOAJI_VERSION, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { ShioajiPin, SinopacPlatform } from '@istock/adapter-sinopac';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
@@ -38,8 +38,8 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   currentPlatform().preparePrivateDir(dir);
   mkdirSync(join(dir, 'shioaji'), { mode: 0o700 });
   currentPlatform().preparePrivateDir(join(dir, 'shioaji'));
-  mkdirSync(join(dir, 'shioaji', 'bin'));
-  const binary = join(dir, 'shioaji', 'bin', 'shioaji-fake');
+  mkdirSync(join(dir, 'shioaji', 'bin', SHIOAJI_VERSION), { recursive: true });
+  const binary = join(dir, 'shioaji', 'bin', SHIOAJI_VERSION, 'shioaji-fake');
   writeFileSync(binary, 'not really a program');
   const pin: ShioajiPin = { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(readFileSync(binary)) };
   let childPid: number | undefined;

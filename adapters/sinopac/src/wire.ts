@@ -1,6 +1,7 @@
 // `shioaji` 程式的 HTTP 與 SSE 格式，和換成標準格式的換算（docs/tasks/skeleton.md 6a 第 1～3 點；草案各欄的「永豐」）。
 //
-// HTTP 的格式照第 8 段握手時真的 `shioaji` 1.8.0 給的 /openapi.json 改過（商品清單、商品資料、快照、歷史 K、訂閱）。
+// HTTP 的格式照第 8 段握手時真的 `shioaji` 1.8.0 給的 /openapi.json 改過（商品清單、商品資料、快照、歷史 K、訂閱）；
+// 1.8.1 的雲端拿不到（沒登入不開 HTTP），換版後在基準機上用 istock-admin openapi 再比一次。
 // ⚠ SSE 推播的事件內容不在 OpenAPI 文件裡，還是照官方說明與程式裡的型別名稱寫（TickSTKv1、BidAskSTKv1）：盤中錄下來核對。
 //   格式只寫在這一個檔：核對出不一樣時只改這裡與假的 shioaji（tests/support/fake-shioaji.ts），轉接器的其他部分不動。
 //

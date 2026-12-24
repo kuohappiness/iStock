@@ -461,8 +461,9 @@ test('握手前的缺口①：看過心跳之後，串流沉默太久就自己�
   assert.equal(streams(), before, '心跳一直來：不重連');
 });
 
-test('8-5 發現：shioaji 和永豐斷線（health 的 session_recovering）時告訴核心重連中，恢復後重開串流、重送訂閱再說連上', async (t) => {
+for (const reply of [200, 503, 'empty503'] as const) test(`8-5 發現：shioaji 和永豐斷線（health 的 session_recovering）時告訴核心重連中，恢復後重開串流、重送訂閱再說連上（恢復中時 health 回 ${reply}）`, async (t) => {
   const { fake, adapter, received } = await setup(t, { start: '09:30:00', healthMs: 100 });
+  fake.recoveringReply = reply;
   const streams = () => fake.requests.filter((r) => r.path === '/api/v1/stream/data').length;
   const last = () => received.filter((d) => d.type === 'sourceStatus').at(-1) as { state: string } | undefined;
   adapter.start();
@@ -478,6 +479,26 @@ test('8-5 發現：shioaji 和永豐斷線（health 的 session_recovering）時
   fake.recovering = false;
   await until(() => streams() > before && last()?.state === 'connected');
   assert.ok(fake.subscribed.size > 0, '重開串流後重送了訂閱');
+});
+
+test('health 的其他錯誤（500、429）與看得懂的 503 說沒在恢復：不當成和永豐斷線', async () => {
+  const replies = [
+    [500, { session_recovering: true }], [429, { code: 429 }], [503, { status: 'unhealthy', session_recovering: false }], [200, { session_recovering: 'yes' }],
+  ] as const;
+  let asked = 0;
+  const client = createShioajiClient({
+    port: 1, auth: () => '', fetch: (async (url: string) => {
+      if (!url.endsWith('/api/v1/health')) return new Response('{"session_recovering":false}', { status: 503 });
+      const [status, body] = replies[asked++ % replies.length]!;
+      return new Response(JSON.stringify(body), { status });
+    }) as typeof fetch,
+  });
+  const adapter = createSinopacAdapter({ client, expectSimulation: true, emit: () => {}, systemNow: () => 0, healthMs: 10 });
+  adapter.start();
+  await until(() => asked > replies.length);
+  adapter.stop();
+  assert.equal(adapter.warnings.get('upstream.recovering'), undefined);
+  assert.equal((await client.get('/api/v1/info')).ok, false, '別的路徑的 503 照樣是錯誤');
 });
 
 test('行情停了卻沒斷線（docs/tasks/stale-feed.md 3.5）：核心叫 recover() 時重開 SSE、重送訂閱，送完再說連上了；停了之後不做事', async (t) => {

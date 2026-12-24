@@ -609,8 +609,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     if (!running) return;
     const health = await client.get<{ session_recovering?: unknown } | null>('/api/v1/health');
     // 回 JSON 的 null 也不丟例外：這裡在計時器裡，丟了沒人接（再審 R1）。
-    if (running && health.ok && typeof health.value?.session_recovering === 'boolean') {
-      const recovering = health.value.session_recovering;
+    // 503 是「和永豐的連線恢復中」（shioaji 的介面說明）：內文有 session_recovering 時 client.ts 當成答案，看不懂的 503 就照它的意思算恢復中。
+    const recovering = health.ok ? health.value?.session_recovering : health.error.kind === 'http' && health.error.status === 503 ? true : undefined;
+    if (running && typeof recovering === 'boolean') {
       if (recovering && !upstreamDown) {
         upstreamDown = true;
         note([{ code: 'upstream.recovering', message: '' }]);

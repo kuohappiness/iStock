@@ -83,6 +83,13 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
     let text: string;
     try { text = await response.text(); } catch { return { ok: false, error: { kind: 'network' } }; }
     if (!response.ok) {
+      // health 和永豐斷線、恢復中時可能回 503，內文還是那份狀態：看得懂就當成答案（轉接器讀 session_recovering）。
+      if (path === '/api/v1/health' && response.status === 503) {
+        try {
+          const value = JSON.parse(text) as { session_recovering?: unknown } | null;
+          if (typeof value?.session_recovering === 'boolean') return { ok: true, value: value as T };
+        } catch { /* 不是 JSON：照錯誤回 */ }
+      }
       // 錯誤的內文只取代碼欄位；訊息只有 5xx 才帶，而且先遮過（訊息可能把請求的內容帶回來）。
       let code: string | undefined;
       let message: string | undefined;

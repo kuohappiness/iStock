@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { marketDays } from '@istock/sdk';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../src/binary.ts';
+import { SHIOAJI_VERSION } from '../src/pins.ts';
 import type { ShioajiPin } from '../src/pins.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import type { SinopacPlatform } from '../src/platform/index.ts';
@@ -33,8 +34,8 @@ async function freePort(): Promise<number> {
 async function setup(t: { after(fn: () => void | Promise<void>): void }, over: Partial<SinopacSourceOptions> = {}, secrets: Record<string, string> = { [SINOPAC_SECRETS.apiKey]: KEY, [SINOPAC_SECRETS.secretKey]: SECRET }) {
   const dir = mkdtempSync(join(tmpdir(), 'istock-src-'));
   const programDir = join(dir, 'program');
-  mkdirSync(join(programDir, 'bin'), { recursive: true });
-  const binary = join(programDir, 'bin', 'shioaji-fake');
+  mkdirSync(join(programDir, 'bin', SHIOAJI_VERSION), { recursive: true });
+  const binary = join(programDir, 'bin', SHIOAJI_VERSION, 'shioaji-fake');
   writeFileSync(binary, 'not really a program');
   const pin: ShioajiPin = { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(readFileSync(binary)) };
   const requests = join(dir, 'requests.ndjson');
@@ -115,6 +116,18 @@ test('沒有金鑰：不下載、不啟動 shioaji，狀態是 noKey，告訴核
   futures.source.start();
   await until(() => futures.source.state.kind === 'noKey');
   assert.deepEqual(down(futures.emitted), ['TWSE', 'TPEX', 'TAIFEX']);
+});
+
+test('換版：舊版的那一支還在 bin/ 也不碰它（Windows 上還在跑的檔蓋不掉），啟動的是 bin/<版本>/ 裡的', async (t) => {
+  const { source, programDir, binary, spawned } = await setup(t);
+  const old = join(programDir, 'bin', 'shioaji-fake');
+  writeFileSync(old, 'the previous version');
+  source.start();
+  await until(() => spawned() === 1);
+  assert.equal(source.dirs.bin, join(programDir, 'bin', SHIOAJI_VERSION));
+  assert.ok(source.binaryOk());
+  assert.notEqual(binary, old);
+  assert.equal(readFileSync(old, 'utf8'), 'the previous version');
 });
 
 test('程式的雜湊對不上：不啟動，狀態寫成 binary', async (t) => {

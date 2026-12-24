@@ -13,7 +13,7 @@ import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-s
 import type { ManualClock, SimAdapter } from '@istock/adapter-sim';
 import { microsToLocalText, MICROS_PER_MINUTE, formatPrice } from '@istock/sdk';
 import type { Book, MarketData, Trade } from '@istock/sdk';
-import { ALLOWED, EXPECTED, isAllowed } from '@istock/adapter-sinopac';
+import { ALLOWED, EXPECTED, isAllowed, SHIOAJI_VERSION } from '@istock/adapter-sinopac';
 
 const LOT = 1000;
 
@@ -76,6 +76,8 @@ export interface FakeShioaji {
   heartbeat(): void;
   /** health 的 session_recovering（shioaji 和永豐的連線在恢復中；本機的 SSE 不斷）。 */
   recovering: boolean;
+  /** 恢復中時 health 怎麼回：200 帶狀態（1.8.0 在基準機上看過）、503 帶同一份狀態、503 沒有狀態。 */
+  recoveringReply: 200 | 503 | 'empty503';
   /** 像程式重啟：斷掉 SSE、忘掉訂閱。 */
   restart(): void;
   close(): Promise<void>;
@@ -136,7 +138,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
   const indexKbarRequests: FakeShioaji['indexKbarRequests'] = [];
   const indexExchange = (v: unknown) => v === 'TSE' || v === 'OTC';
   const bad = (res: ServerResponse) => json(res, 422, { code: 422, message: 'invalid', details: {} });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, recoveringReply: 200 as FakeShioaji['recoveringReply'], apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -196,8 +198,12 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
     const body = method === 'POST' ? await readBody(req) as Record<string, unknown> : {};
     switch (path) {
-      case '/api/v1/health': json(res, 200, { status: 'ok', session_recovering: fake.recovering, session_recovery_attempts: 0 }); return;
-      case '/api/v1/info': json(res, 200, { version: '1.8.0', simulation: fake.simulation, ...(fake.harness === null ? {} : { agent_harness: fake.harness }) }); return;
+      case '/api/v1/health': {
+        if (fake.recovering && fake.recoveringReply === 'empty503') { json(res, 503, { code: 503, message: 'test' }); return; }
+        json(res, fake.recovering && fake.recoveringReply === 503 ? 503 : 200, { status: fake.recovering ? 'unhealthy' : 'ok', session_recovering: fake.recovering, session_recovery_attempts: 0 });
+        return;
+      }
+      case '/api/v1/info': json(res, 200, { version: SHIOAJI_VERSION, simulation: fake.simulation, ...(fake.harness === null ? {} : { agent_harness: fake.harness }) }); return;
       case '/api/v1/apps': json(res, 200, { apps: fake.apps }); return;
       case '/api/v1/watchlist': json(res, 200, fake.watchlists); return;
       case '/api/v1/auth/usage': {
@@ -351,6 +357,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     set quota(value: number) { fake.quota = value; },
     get recovering() { return fake.recovering; },
     set recovering(value: boolean) { fake.recovering = value; },
+    get recoveringReply() { return fake.recoveringReply; },
+    set recoveringReply(value) { fake.recoveringReply = value; },
     get patchInfo() { return fake.patchInfo; },
     set patchInfo(value) { fake.patchInfo = value; },
     get apps() { return fake.apps; },
