@@ -692,17 +692,17 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const liveCodes = (type: WireSecurityType) => { const codes = new Set<string>(); for (const { k } of subs.values()) if (k.securityType === type) codes.add(k.code); return codes; };
 
   /** 期貨的歷史 K：來源照日曆日切，一個交易日從前一晚的夜盤開始，所以往前多查到那一天，再只留要的那幾個交易日。 */
-  const futuresBars = async (days: MarketDays, k: Known, request: HistoryBarRequest): Promise<AdapterResult<Bar[]>> => {
+  const futuresBars = async (days: MarketDays, contract: WireContractRef, request: HistoryBarRequest): Promise<AdapterResult<Bar[]>> => {
     const list: Warning[] = [];
     const out: Bar[] = [];
     const last = request.end;
     // 往前多查的那幾天可能讓一次超過上限：分段查。
     for (let start = days.sessions(request.start)[0]!.opensOn; start <= last; start = addDays(start, KBARS_MAX_DAYS)) {
       const until = addDays(start, KBARS_MAX_DAYS - 1);
-      const body: WireKBarsRequest = { contract: ref(k), start, end: until < last ? until : last };
+      const body: WireKBarsRequest = { contract, start, end: until < last ? until : last };
       const result = await client.post<WireKBars>('/api/v1/data/kbars', body);
       if (!result.ok) return adapterError(result.error);
-      out.push(...toFuturesBars(k.instrument, result.value, days, list).filter((b) => b.tradingDay >= request.start && b.tradingDay <= request.end));
+      out.push(...toFuturesBars(request.instrument, result.value, days, list).filter((b) => b.tradingDay >= request.start && b.tradingDay <= request.end));
     }
     note(list);
     return { ok: true, value: out };
@@ -858,11 +858,18 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       const span = (Date.parse(`${request.end}T00:00:00Z`) - Date.parse(`${request.start}T00:00:00Z`)) / 86_400_000 + 1;
       if (!(span >= 1)) return fail('invalidRequest', 'start after end');
       if (span > KBARS_MAX_DAYS) return fail('rangeTooLong', `at most ${KBARS_MAX_DAYS} days`);
+      const near = futures && FUTURES.find((e) => e.next === request.instrument);
+      if (near) {
+        // 次月連續：不在商品清單裡，每次先問它現在對應哪個月份（結算日 15:00 後就換了）
+        const entry = { ...near, instrument: near.next };
+        const found = await futureInfo(entry);
+        return found.ok ? futuresBars(futures!, { security_type: 'FUT', exchange: 'TAIFEX', code: futuresCode(entry), region: 'TW', target_code: found.month }, request) : found;
+      }
       const ready = await ensureKnown([request.instrument]);
       if (!ready.ok) return ready;
       const k = lookup(request.instrument);
       if (!k) return fail('unknownInstrument', 'not in the contract list');
-      if (k.future) return futuresBars(futures!, k, request);
+      if (k.future) return futuresBars(futures!, ref(k), request);
       const body: WireKBarsRequest = { contract: ref(k), start: request.start, end: request.end };
       const result = await client.post<WireKBars>('/api/v1/data/kbars', body);
       if (!result.ok) return adapterError(result.error);

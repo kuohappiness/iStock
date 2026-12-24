@@ -3,6 +3,7 @@
 import type { AlertCondition, AlertSide } from './alert.ts';
 import type { Bar, Book, CorporateAction, InstrumentId, Micros, Snapshot, SourceStatus, Trade, TradingDay } from './types.ts';
 import type { Drawing, DrawingRejectCode } from './drawing/format.ts';
+import type { ContinuousRoll } from './rolls.ts';
 import type { UserSettingChange, UserSettingResult } from './user-settings.ts';
 
 // ---- 自選股（伺服器存在 userdata.sqlite，第 3 段）----
@@ -238,7 +239,11 @@ export interface InstrumentsResponse {
   instruments: InstrumentInfo[];
 }
 
-export interface ActionsResponse { actions: CorporateAction[] }
+/**
+ * GET /api/actions：一檔的價格調整。rolls 只有每個月換月的連續合約（期貨近月）才有：每次換月的價差（docs/tasks/taifex-futures.md 第 5 段），
+ * 還沒有價差的 spread 是 null；可能有還沒到的那一次（先抓好的），裝置照自己的今天拿掉。
+ */
+export interface ActionsResponse { actions: CorporateAction[]; rolls?: ContinuousRoll[] }
 
 // ---- WebSocket ----
 
@@ -249,8 +254,9 @@ export interface WatchlistAlways { count: number; over: number }
 /**
  * 主要市場以外、自己換日的市場（有夜盤的期貨）現在的交易日。市場規則的 id 是 market；from、to 是這個交易日第一段開盤與最後一段收盤
  * （臨時休市標在伺服器上，裝置自己算的可能不對）。revision 和上次的不一樣（改過 K 棒的歸屬、或伺服器重開過）：交易日一樣也要重拿。
+ * history 和上次的不一樣：存著的歷史 K 棒或換月的價差補過了，日 K 與分 K 重拿、報價照用；沒有補過就沒有。
  */
-export interface MarketDayInfo { market: string; tradingDay: TradingDay; from: Micros; to: Micros; revision: number }
+export interface MarketDayInfo { market: string; tradingDay: TradingDay; from: Micros; to: Micros; revision: number; history?: number }
 export interface StreamPosition { stream: string; generation: string; seq: number }
 
 export type ServerMessage =

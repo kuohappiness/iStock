@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { formatPrice, marketDays } from '@istock/sdk';
-import { FUTURE, minuteBars, referenceOf } from '../../server/tests/support/futures-feed.ts';
+import { FUTURE, minuteBars, referenceOf, ROLL_SPREAD } from '../../server/tests/support/futures-feed.ts';
 import { addToWatchlist, afterLayout, at, chooseMode, deskEdit, launchBrowser, pairedPage, startServer, symbols, tabLocator } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
@@ -113,6 +113,33 @@ test('頂端：台股休市、正在看的台指期開著，寫「日盤」不�
     await other.page.locator(`[data-panel="watchlist"] tr[data-instrument="SIM:${symbols(1)[0]}"] .wl-name`).click();
     await says('休市');
   } finally { await other.context.close(); }
+});
+
+test('換月：日 K 以前的月份照價差調平、最新的月份是真價；換月那一根畫細線，指到時寫調了多少；沒有價差的那一次寫沒調', async () => {
+  const kline = page.locator('[data-panel="kline"][data-link="A"]').first();
+  await page.mouse.move(5, 5);
+  await chooseMode(kline, '1d+adj');
+  const rolls = '[data-panel="kline"] .kl-chart[data-rolls]';
+  await page.locator(rolls).first().waitFor({ timeout: 15_000 });
+  const start = (day: string) => at('00:00', day);
+  assert.equal(await page.locator(rolls).first().getAttribute('data-rolls'), `${start('2026-10-22')}: ${start('2026-11-19')}:${ROLL_SPREAD}`);
+  const box = (await kline.locator('.kl-chart').boundingBox())!;
+  const close = (day: string) => minuteBars(day).at(-1)!.close;
+  /** 從右往左移，一根一根讀：日期 → 收盤與換月那一欄。 */
+  const read = new Map<number, { close: number; roll: string | null }>();
+  for (let x = box.x + box.width - 80; x > box.x + 4; x -= 3) {
+    await page.mouse.move(x, box.y + box.height / 3);
+    await afterLayout(page);
+    const got = await kline.evaluate((e) => ({ start: Number(e.querySelector('[data-start]')?.getAttribute('data-start')), close: Number(e.querySelectorAll('.kl-info-value')[3]?.textContent), roll: e.querySelector('.kl-info-roll')?.textContent ?? null }));
+    read.set(got.start, { close: got.close, roll: got.roll });
+    if (got.start < start('2026-10-21')) break;
+  }
+  const expected: [string, number, string | null][] = [
+    ['2026-10-21', ROLL_SPREAD, null], ['2026-10-22', ROLL_SPREAD, '缺價差，沒調'], ['2026-11-18', ROLL_SPREAD, null], ['2026-11-19', 0, `+${ROLL_SPREAD} 點`], ['2026-11-20', 0, null],
+  ];
+  for (const [day, offset, roll] of expected) assert.deepEqual(read.get(start(day)), { close: close(day) + offset, roll }, day);
+  await page.mouse.move(5, 5);
+  assert.deepEqual(errors, []);
 });
 
 test('今天的日 K 和參考價比；5 分 K：接在 K 線旁邊時，整點的字不擠在一起', async () => {

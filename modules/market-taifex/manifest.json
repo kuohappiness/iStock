@@ -2,7 +2,7 @@
   "manifest": 0,
   "id": "istock.market-taifex",
   "name": "期貨市場",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "期交所臺股期貨的交易規則：日盤、夜盤（算進下一個交易日）、休市日、升降單位與契約乘數",
   "core": ">=0 <1",
   "runsOn": ["device", "server"],
@@ -65,7 +65,7 @@
           ]
         },
         "kinds": {
-          "future": { "lotSize": 1, "tickRule": "taifex-tx", "multiplier": 200, "corporateActions": false }
+          "future": { "lotSize": 1, "tickRule": "taifex-tx", "multiplier": 200, "corporateActions": false, "settlement": { "week": 3, "weekday": 3, "close": "13:30" } }
         },
         "tickRules": [
           { "name": "taifex-tx", "decimals": 0, "bands": [{ "from": 0, "tick": 1 }] }

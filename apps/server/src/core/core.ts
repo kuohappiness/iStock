@@ -138,6 +138,8 @@ export interface Core {
   readonly announcedDay: TradingDay | undefined;
   /** 主要市場以外的市場現在的交易日（hello 與 tradingDay 帶給裝置）；只跑主要市場時是空的。 */
   marketDays(): MarketDayInfo[];
+  /** 主要市場以外的這個市場（市場規則的 id）存著的歷史 K 棒或換月的價差補過了：開著的、之後連上的裝置重拿。 */
+  historyChanged(market: string): void;
   start(): Promise<void>;
   /** 行情時鐘走到現在：換日、收完 K 棒、刷新快照、退訂保留過期的、回補、市場狀態。 */
   tick(): Promise<void>;
@@ -779,6 +781,7 @@ export function createCore(options: CoreOptions): Core {
     watchlistLive,
     instrument,
     marketDays,
+    historyChanged: (market) => allDays.slice(1).find((day) => marketOf(day.venue).rules.id === market)?.historyChanged(),
     instrumentList: () => allDays.flatMap((day) => [...day.instruments.values()]),
 
     status: () => ({

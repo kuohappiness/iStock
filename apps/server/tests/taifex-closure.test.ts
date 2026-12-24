@@ -1294,3 +1294,16 @@ test('台股補缺口的時候，收全市場的 1 分 K 也要同一份：只�
   assert.equal((await shared).ok, true);
   assert.equal(h.asked.history.length, 1);
 });
+
+test('補了歷史：告訴開著的裝置；之後連上的也看得出來（history 加一），交易日與 revision 不變；主要市場與沒開的市場不理會', async (t) => {
+  const h = await start(t, '2026-12-01T10:00:00', { viewing: [TW] });
+  const before = h.core.marketDays()[0]!;
+  assert.equal(before.history, undefined);
+  h.told.length = 0;
+  h.core.historyChanged('taifex');
+  assert.deepEqual(h.core.marketDays(), [{ ...before, history: 1 }]);
+  assert.deepEqual(h.told.filter(([key]) => key === 'tradingDay').map(([, m]) => (m as { others: unknown }).others), [[{ ...before, history: 1 }]]);
+  h.core.historyChanged('taifex');
+  h.core.historyChanged('tw');
+  assert.equal(h.core.marketDays()[0]!.history, 2);
+});

@@ -11,7 +11,8 @@ import { currentPlatform } from '../../src/platform/index.ts';
 import { runServer } from '../../src/server.ts';
 import { openStorage } from '../../src/storage/storage.ts';
 import type { BarRow } from '../../src/storage/market-db.ts';
-import { minuteBars, withFutures } from './futures-feed.ts';
+import { ROLLS_META } from '../../src/core/rolls.ts';
+import { FUTURE, minuteBars, ROLL_SPREAD, withFutures } from './futures-feed.ts';
 
 const text = { type: 'string' } as const;
 const { values } = parseArgs({ options: { 'data-dir': text, vault: text, port: text, day: text, 'start-at': text, instruments: text, 'web-root': text } });
@@ -28,6 +29,8 @@ async function seedFutures(dir: string, now: number): Promise<void> {
       storage.enqueueBars(rows);
       await storage.flush();
     }
+    // 換月（台指期第 5 段）：11-18 結算的那一次有價差（自編），10-21 的那一次故意沒有
+    await storage.setMarketMeta(ROLLS_META, JSON.stringify({ [FUTURE]: { '2026-11-18': { spread: ROLL_SPREAD } } }));
   } finally { await storage.close(); }
 }
 const MARK = 'futures-seeded';

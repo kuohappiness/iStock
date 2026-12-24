@@ -99,6 +99,7 @@ const market = z.strictObject({
   }).optional(),
   kinds: z.partialRecord(z.enum(INSTRUMENT_KINDS), z.strictObject({
     lotSize: z.int().positive(), tickRule: z.string().min(1), multiplier: z.number().positive().optional(), corporateActions: z.boolean().optional(),
+    settlement: z.strictObject({ week: z.int().min(1).max(4), weekday: z.int().min(1).max(5), close: clock }).optional(),
   })),
   tickRules: z.array(z.strictObject({
     name: z.string().regex(ID), decimals: z.int().min(0).max(8),

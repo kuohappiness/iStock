@@ -329,6 +329,28 @@ test('歷史 1 分 K：從前一晚夜盤那天查起，只回要的那個交易
   assert.deepEqual(asked.slice(1).map((r) => [r.start, r.end]), [['2026-11-13', '2026-12-12'], ['2026-12-13', '2026-12-14']]);
 });
 
+test('次月連續 TXFR2：只查得到歷史 1 分 K（帶它現在的月份），不在清單、不能訂閱、沒有快照；對應的月份看不懂就說失敗、不查', async (t) => {
+  const s = await setup(t, on('2026-12-16', '16:00:00'));
+  const next = 'TAIFEX:TXFR2';
+  const datetime = ['2026-12-16 13:30:00'];
+  const all = { ...info('TXFA7', 30000, '2026/12/16'), TXFR2: { ...info('TXFB7', 30070, '2026/12/16').TXFR1, code: 'TXFR2' } };
+  s.fake.futures = { contracts: [], info: all, snapshots: [row('2026-12-16T15:59:58', 30050, 50)], kbars: { datetime, Open: [30070], High: [30072], Low: [30069], Close: [30071], Volume: [3], Amount: [90213] } };
+  await live(s);
+  const got = await s.adapter.historyBars({ instrument: next, interval: '1m', start: '2026-12-16', end: '2026-12-16' });
+  assert.ok(got.ok, JSON.stringify(got));
+  assert.deepEqual(got.value.map((b) => [b.instrument, b.start, b.tradingDay, b.close]), [[next, on('2026-12-16', '13:29'), '2026-12-16', 30071]]);
+  const asked = s.fake.futuresKbarRequests as { contract: { code: string; target_code: string }; start: string; end: string }[];
+  assert.deepEqual(asked.map((r) => [r.contract.code, r.contract.target_code, r.start, r.end]), [['TXFR2', 'TXFB7', '2026-12-15', '2026-12-16']]);
+  const list = await s.adapter.instruments();
+  assert.ok(list.ok);
+  assert.deepEqual(list.value.instruments.filter((i) => i.venue === 'TAIFEX').map((i) => i.instrument), [TX]);
+  assert.equal((await s.adapter.subscribe(next, 'trade')).ok, false);
+  assert.ok(![...s.fake.futuresSubscribed].some((x) => x.includes('TXFR2')));
+  s.fake.futures = { ...s.fake.futures, info: { ...all, TXFR2: { ...all.TXFR2, target_code: 'MXFB7' } } };
+  assert.equal((await s.adapter.historyBars({ instrument: next, interval: '1m', start: '2026-12-16', end: '2026-12-16' })).ok, false);
+  assert.equal(asked.length, 1);
+});
+
 /** 接上核心：台股與期貨一起跑，時鐘自己撥。 */
 async function withCore(t: { after(fn: () => Promise<void> | void): void }, start: string, futures: NonNullable<Awaited<ReturnType<typeof startFakeShioaji>>['futures']>) {
   const day = '2026-12-16';

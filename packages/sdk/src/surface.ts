@@ -4,7 +4,7 @@
 // - 兩種事件分開送：資料變了（換股、換週期、補了資料、跳動）與畫面變了（縮放、拖動、大小、價格區間）；圖層照這兩種做快取。
 // - 滑鼠與手指：按下去時由上往下問每一層要不要這一下；要的那一層拿走，圖不拖、不出十字線；沒有人要就照原本的行為。
 // 型別不綁 DOM（SDK 也給伺服器用）：裝置上的 Element 是 HTMLElement、Context 是 CanvasRenderingContext2D。
-import type { Bar, InstrumentId } from '@istock/model';
+import type { Bar, ContinuousRoll, InstrumentId } from '@istock/model';
 import type { ChartInterval, DeviceData, SettingsAccess } from './index.ts';
 import type { TodayView } from './today.ts';
 
@@ -19,6 +19,8 @@ export interface SurfaceData {
   readonly instrument: InstrumentId;
   readonly interval: ChartInterval;
   readonly adjusted: boolean;
+  /** 這張圖照換月調平過（SeriesResult.rolls）：以前的價格是調平後的，要換回真價照它算。沒有就是沒換月的商品。 */
+  readonly rolls?: readonly ContinuousRoll[] | undefined;
   readonly priceDecimals: number;
   /**
    * 圖上畫的 K 棒，照時間排（價格是看的那種圖的：還原的圖是還原價；整數＝實際價格 × 10^priceDecimals）。可能是空的（還沒有這個週期的 K 線、拿不到）。

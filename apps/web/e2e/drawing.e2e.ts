@@ -387,6 +387,42 @@ test('DR-4-4 日 K 畫的趨勢線在還原、原始、週 K、還原週 K、5 �
   } finally { await close(); }
 });
 
+test('期貨換月調平（台指期第 5 段）：跨兩次換月畫的線存真價；日 K、60 分都貼在同兩根 K 棒上；拿不到換月的資料時不畫在錯的地方', async () => {
+  // 第 100、118 天換月，價差 +300、−120：第 100 天以前的調 +180，第 100～117 天調 −120
+  const rolls = [{ day: 100, spread: 300 }, { day: 118, spread: -120 }];
+  const { page, errors, close } = await open(ONE({ rolls }, 'TAIFEX:9901'));
+  let kept: Drawing;
+  try {
+    await page.waitForFunction(() => document.querySelector('.kl-chart')?.getAttribute('data-shown-mode')?.startsWith('1d'));
+    assert.deepEqual(await page.evaluate(() => document.querySelector('.kl-chart')!.getAttribute('data-rolls')!.split(' ').map((x) => x.split(':')[1])), ['300', '-120']);
+    const far = await drawTrend(page, 95, 119);
+    const near = await drawTrend(page, 105, 117);
+    assert.deepEqual([far.basis, near.basis], ['futures-continuous', 'futures-continuous']);
+    const high = (i: number) => page.evaluate((n) => window.D.barAt('k1', n).highUnits, i);
+    assert.deepEqual([far, near].flatMap((d) => d.points.map((p) => p.p)), [await high(95) - 180, await high(119), await high(105) + 120, await high(117) + 120], '存真的成交價');
+    const check = async (shown: string, d: Drawing, day: number, k: number) => {
+      const it = (await inspect(page)).items.find((x) => x.id === d.id)!;
+      const b = await page.evaluate((n) => window.D.barAt('k1', n), day);
+      const a = it.anchors[k]!;
+      assert.ok(Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.high) < 0.5, `${shown}：第 ${day} 天那一根的最高價（${a.x},${a.y} / ${b.x},${b.high}）`);
+    };
+    await check('1d+adj', far, 95, 0); await check('1d+adj', far, 119, 1); await check('1d+adj', near, 105, 0); await check('1d+adj', near, 117, 1);
+    // 60 分：第 117 天的端點在那一天最高的那一根上（−120 調過的）
+    await mode(page, '0', '60m');
+    const it = (await inspect(page)).items.find((x) => x.id === near.id)!;
+    const top = await page.evaluate(() => { const s = window.D.surfaces.k1!, bars = s.data()!.bars; const first = bars.filter((b) => b.tradingDay === bars[0]!.tradingDay); return s.view()!.yOf(Math.max(...first.map((b) => b.high))); });
+    assert.ok(Math.abs(it.anchors[1]!.y - top!) < 0.5, `60 分：第 117 天的最高價（${it.anchors[1]!.y} / ${top}）`);
+    kept = near;
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+  const raw = await open(ONE({ lines: [kept] }, 'TAIFEX:9901'));
+  try {
+    await raw.page.waitForFunction(() => { const l = window.D.layers.k1!.inspect(); return l.loaded && document.querySelector('.kl-chart')?.getAttribute('data-shown-mode')?.startsWith('1d'); });
+    await nextFrame(raw.page);
+    assert.equal((await inspect(raw.page)).items.length, 0);
+  } finally { await raw.close(); }
+});
+
 test('期貨：從前一晚的夜盤畫到隔天的日盤，存真的時間與價格；換週期不跑位，日 K 上夜盤那一端在它的交易日（隔天）那一根', async () => {
   const { page, errors, close } = await open(ONE({}, 'TAIFEX:9901'));
   try {

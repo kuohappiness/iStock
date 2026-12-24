@@ -34,6 +34,17 @@ test('5-22 除權息：要鑰匙；一檔的除權息照日期排好；代碼不
   for (const bad of ['/api/actions', '/api/actions?instrument=', '/api/actions?instrument=..%2Fx']) assert.equal((await json(s, cookie, bad)).status, 400, bad);
 });
 
+test('台指期第 5 段：期貨近月的除權息多帶每一次換月（商品清單還沒有它也一樣），沒有價差的是 null；別的商品沒有', async (t) => {
+  const s = await startServer(t);
+  const { cookie } = await s.pair();
+  await s.storage.setMarketMeta('futures.rolls', JSON.stringify({ 'TAIFEX:TXFR1': { '2026-11-18': { spread: 135 } } }));
+  const body = JSON.parse((await json(s, cookie, '/api/actions?instrument=TAIFEX:TXFR1')).body.toString()) as { actions: unknown[]; rolls: unknown[] };
+  assert.deepEqual(body.actions, []);
+  assert.deepEqual(body.rolls.slice(-2), [{ tradingDay: '2026-10-22', spread: null }, { tradingDay: '2026-11-19', spread: 135 }]);
+  assert.equal(body.rolls.length, 11, '2026 年 1～11 月；12 月的還沒到');
+  assert.equal('rolls' in JSON.parse((await json(s, cookie, '/api/actions?instrument=SIM:A001')).body.toString()), false);
+});
+
 test('5-18 推播的公鑰：有金鑰時給 base64url 的 65 個位元組（未壓縮的 P-256 公鑰）', async (t) => {
   const s = await startServer(t);
   const { cookie } = await s.pair();

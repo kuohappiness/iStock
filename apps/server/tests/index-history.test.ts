@@ -100,7 +100,7 @@ async function setup(t: TestContext, o: Setup = {}) {
   const read = async (id: string, interval: '1m' | '1d') => (await storage.readBars({ instrument: id, interval, from: 0, to: Number.MAX_SAFE_INTEGER })).bars;
   /** 到另一天的某個時間；核心換日（行情時鐘過了 08:00）照給的交易日。 */
   const at = (day: string, h: number, m: number, tradingDay = day) => { clock.now = localToMicros('TWSE', day, h, m); core.tradingDay = tradingDay; };
-  return { storage, requests, clock, status, fireTick, read, at, busy, source, core, history };
+  return { storage, scheduler, requests, clock, status, fireTick, read, at, busy, source, core, history };
 }
 
 test('dailyFromMinutes：一天的 1 分 K 合成日 K（開＝第一根、收＝最後一根、高低取極值、量與成交金額加總），沒收完的不算', () => {
@@ -243,6 +243,7 @@ test('對照也是空的（來源出問題）：停在 sourceEmpty，不記最�
   const st = await s.fireTick();
   assert.equal(st.last?.stopped, 'sourceEmpty');
   assert.equal(st.progress[X]!.earliest, undefined);
+  assert.equal(s.scheduler.halted, true, '主要市場該有資料卻空：當天的查詢都停');
 });
 
 test('最早的那天判斷錯了：index-history-reset 之後從頭再查，這次往前查到更早', async (t) => {

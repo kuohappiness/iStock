@@ -83,7 +83,7 @@ test('結算日：照期貨行事曆公布的日子；那天 15:00 起是新的�
 });
 
 test('一口、一點 200 元、跳動 1 點、整數；參考價是結算價，不算除權息', () => {
-  assert.deepEqual(kindRules(V, 'future'), { lotSize: 1, tickRule: 'taifex-tx', multiplier: 200, corporateActions: false });
+  assert.deepEqual(kindRules(V, 'future'), { lotSize: 1, tickRule: 'taifex-tx', multiplier: 200, corporateActions: false, settlement: { week: 3, weekday: 3, close: '13:30' } });
   assert.deepEqual(tickRule('taifex-tx'), { name: 'taifex-tx', decimals: 0, bands: [{ from: 0, tick: 1 }] });
   assert.equal(kindRules(V, 'stock'), undefined);
 });

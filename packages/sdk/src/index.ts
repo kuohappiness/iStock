@@ -4,7 +4,7 @@
 import type { IndicatorInfo } from './indicator.ts';
 import type { ChartSurface, LayerHost } from './surface.ts';
 import type { TodayHost, TodayScale } from './today.ts';
-import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
 // 畫線的格式、交易分鐘軸、基準換算與幾何（@istock/model/drawing）：畫線模組只能引用 @istock/sdk，從這裡拿（畫線第 4 段）。
@@ -232,6 +232,11 @@ export interface SeriesResult {
   bars: Bar[];
   /** 範圍以前、只給指標暖機的那幾根（要了 warmup 才有；照時間排，接在 bars 前面）。 */
   warmup?: Bar[];
+  /**
+   * 到今天為止的換月，照日期排（每個月換月的連續合約才有，例如期貨近月）：bars、warmup 已經照它調平（最新的月份是真價），
+   * spread 是 null 的那一次沒有價差、沒調。圖上標換月、畫線換算用。
+   */
+  rolls?: readonly ContinuousRoll[];
   /** 這次的資料從哪裡來（效能紀錄用；資料中心自己記，不從時間猜）。 */
   origin: DataOrigin;
 }

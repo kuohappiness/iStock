@@ -24,7 +24,7 @@ import type { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { gzip as gzipCallback } from 'node:zlib';
 import { encodeSnapshots } from '@istock/model';
-import type { AlertsResponse, InstrumentId, Micros } from '@istock/model';
+import type { ActionsResponse, AlertsResponse, ContinuousRoll, InstrumentId, Micros } from '@istock/model';
 import type { Core } from '../core/core.ts';
 import type { Logger } from '../core/log.ts';
 import type { Timers } from '../core/scheduler.ts';
@@ -100,6 +100,8 @@ export interface DeviceServerOptions {
   /** 管理通道設定的私人網路網址（主機名稱，或「主機:埠」）；沒設是 undefined。 */
   privateHost: () => string | undefined;
   marketNow: () => Micros;
+  /** 每個月換月的連續合約（期貨近月）的每次換月；其他商品是 undefined。 */
+  rolls?: (instrument: InstrumentId) => Promise<ContinuousRoll[] | undefined>;
   /** 網頁 App 打包好的資料夾（第 5 段）；沒有就用簡單的外殼。 */
   webRoot?: string | undefined;
   /** 推播：VAPID 的公鑰（base64url；推播關閉時是 undefined）與「10 秒後送一則測試通知」（5c 第 4 點）。 */
@@ -405,7 +407,9 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         // 一檔的除權息（草案 2.10）：裝置和日 K 一起拿，存在 IndexedDB（docs/tasks/skeleton.md 5b）。一檔一年幾筆，用 JSON。
         const instrument = url.searchParams.get('instrument');
         if (!isValidInstrument(instrument)) { plain(res, 400, extra); return; }
-        json(res, 200, { actions: await options.storage.loadCorporateActions(instrument) }, extra);
+        const [actions, rolls] = await Promise.all([options.storage.loadCorporateActions(instrument), options.rolls?.(instrument)]);
+        const body: ActionsResponse = { actions, ...(rolls ? { rolls } : {}) };
+        json(res, 200, body, extra);
         return;
       }
       case 'push-subscribe': {

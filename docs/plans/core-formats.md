@@ -699,7 +699,7 @@ MACD（運算模組）的例子：
 | `currency` | 是 | 幣別 |
 | `sessions` | 是 | 一個交易日裡的交易時段，照時間排、不重疊（從 `preopen` 算到 `lateUntil`；和前後的交易日也不能重疊），見下表 |
 | `holidays` | 否 | 休市日：`years`（表上有的年份）、`closed`（每一天的 `day` 與 `name`）、`exceptions`（那個交易日和平常不一樣：`day`、`sessions` 列出有開的那幾段的 `id`，要改時刻的另外寫，例如提早收盤改 `close`、`lateUntil`、`closingAuction`）。那一晚的夜盤不開時（例如下午才宣布停止上班），`day` 寫再下一個交易日：那段夜盤是它的。`years` 以外的年份是「不知道」，照交易日處理；整個不寫是每年星期一到五都開（模擬行情） |
-| `kinds` | 是 | 有哪幾種商品（`Instrument.kind`），每一種的交易單位 `lotSize`（一張幾股；期貨一口是 1）、升降單位規則 `tickRule`、選填的 `multiplier`（成交金額＝價格 × 數量 × 它，不寫是 1）、`corporateActions`（參考價和前一天收盤不同算不算除權息；期貨的參考價是結算價，不算）。大盤指數（`index`）就是台股的一種商品（[D-011](../decisions/D-011.md)） |
+| `kinds` | 是 | 有哪幾種商品（`Instrument.kind`），每一種的交易單位 `lotSize`（一張幾股；期貨一口是 1）、升降單位規則 `tickRule`、選填的 `multiplier`（成交金額＝價格 × 數量 × 它，不寫是 1）、`corporateActions`（參考價和前一天收盤不同算不算除權息；期貨的參考價是結算價，不算）、選填的 `settlement`（每個月到期換月的商品：每月第 `week` 個星期 `weekday` 結算，遇休市順延，到期的月份交易到 `close`；有寫的才算換月價差、K 線才調平，[台指期第 5 段](../tasks/taifex-futures.md#第-5-段歷史-k-與換月調平)）。大盤指數（`index`）就是台股的一種商品（[D-011](../decisions/D-011.md)） |
 | `tickRules` | 否 | 升降單位的規則表：`name`、`decimals`、`bands`（`from` 起用 `tick`；`from` 要是這一段與前一段 `tick` 的倍數）。名稱在所有市場裡不能重複 |
 
 | `sessions` 的欄位 | 意思 |
@@ -737,14 +737,15 @@ MACD（運算模組）的例子：
 }
 ```
 
-期貨的時段（整份在 [modules/market-taifex/manifest.json](../../modules/market-taifex/manifest.json)）：
+期貨的時段與結算日（整份在 [modules/market-taifex/manifest.json](../../modules/market-taifex/manifest.json)）：
 
 ```json
 {
   "sessions": [
     { "id": "night", "title": "夜盤", "on": "previous", "open": "15:00", "close": "29:00", "lateUntil": "29:05", "openingAuction": "14:50" },
     { "id": "day", "title": "日盤", "open": "08:45", "close": "13:45", "lateUntil": "13:50", "openingAuction": "08:30" }
-  ]
+  ],
+  "kinds": { "future": { "lotSize": 1, "tickRule": "taifex-tx", "multiplier": 200, "corporateActions": false, "settlement": { "week": 3, "weekday": 3, "close": "13:30" } } }
 }
 ```
 
@@ -810,10 +811,10 @@ MACD（運算模組）的例子：
 
 骨架第 4 段定、之後各段加的，2026-12-16 寫回來（[D-012](../decisions/D-012.md)）。逐欄的型別以程式為準，這裡只寫意思：HTTP 的路徑與每個請求的檢查在 `apps/server/src/net/http.ts` 開頭，WebSocket 的訊息在 `packages/model/src/protocol.ts`。
 
-- **HTTP**：網頁 App 的外殼與配對頁不用裝置的鑰匙，其餘都要（[骨架第 4 段 4a](../tasks/skeleton.md#第-4-段連線配對與安全)）。大批資料走這裡：`GET /api/bars?instrument=…&interval=…&from=…&to=…`（6.4 的二進位；`interval` 只有 `1m`、`1d`，`from`、`to` 是時間點，`to` 不給就到最新），`GET /api/snapshot[/<代碼>]`（二進位）；另外有商品清單、除權息、自選股、到價提醒、跟著使用者走的設定、推播的訂閱、效能紀錄的上傳。
+- **HTTP**：網頁 App 的外殼與配對頁不用裝置的鑰匙，其餘都要（[骨架第 4 段 4a](../tasks/skeleton.md#第-4-段連線配對與安全)）。大批資料走這裡：`GET /api/bars?instrument=…&interval=…&from=…&to=…`（6.4 的二進位；`interval` 只有 `1m`、`1d`，`from`、`to` 是時間點，`to` 不給就到最新），`GET /api/snapshot[/<代碼>]`（二進位）；另外有商品清單、除權息（每個月換月的商品多帶選填的 `rolls`：每一次換月的 `tradingDay`（新的月份第一個交易日）與 `spread`（新的月份減舊的，整數價格；`null` 是沒有價差），K 棒是真價、裝置畫圖時才調）、自選股、到價提醒、跟著使用者走的設定、推播的訂閱、效能紀錄的上傳。
 - **WebSocket**：每台裝置一條 `/ws`，JSON，一則訊息一個物件，`type` 說是哪一種。
     - 連上時伺服器先送 `hello`：協定版本（第 1 版是 0，1.7）、交易日、伺服器的時間、來源的狀態、市場的狀態。裝置看到協定版本和自己的不一樣就斷開，重新載入一次、換成伺服器上新版的網頁 App；載入過還是不一樣就停下，請使用者更新。協定版本不同不會並存，1.7 的「新舊並存」只用在資料類型。
-    - **交易日**：`hello` 與 `tradingDay` 的 `tradingDay` 是主要市場（台股）的。伺服器還跑別的市場時多帶選填的 `others`，一個市場一筆：`market`（市場規則的 id，例如 `taifex`）、`tradingDay`、`from` 與 `to`（這個交易日第一段的開盤與最後一段的收盤，時間點）、`revision`（只比一不一樣：和上次的不同表示存著的 K 棒改過歸屬，或伺服器重開過，交易日一樣也要重拿）。哪個市場換日都送同一則 `tradingDay`；主要市場在商品清單與快照都換好之後送；別的市場送兩次：換日的當下（期貨 15:00 換日就開盤，成交緊跟著就到），和換好之後；標記、取消臨時休市讓交易日變了的也是，當場先說、存著的 K 棒改好再說一次（`revision` 這時才變）。裝置收得慢時同一種通知只留最新的，留在原來的位置，不會排到新的一天的成交後面。兩個市場一起換日（電腦睡醒）時，別的市場那一則裡主要市場還是前一天，它自己換好才說。臨時休市標在伺服器上，裝置照伺服器說的，不自己算；日子可能往回換（取消臨時休市）。只跑主要市場時沒有這一欄（[台指期第 3 段](../tasks/taifex-futures.md#3-分段)）。
+    - **交易日**：`hello` 與 `tradingDay` 的 `tradingDay` 是主要市場（台股）的。伺服器還跑別的市場時多帶選填的 `others`，一個市場一筆：`market`（市場規則的 id，例如 `taifex`）、`tradingDay`、`from` 與 `to`（這個交易日第一段的開盤與最後一段的收盤，時間點）、`revision`（只比一不一樣：和上次的不同表示存著的 K 棒改過歸屬，或伺服器重開過，交易日一樣也要重拿）、選填的 `history`（和上次的不同表示存著的歷史 K 棒或換月價差補過：日 K 與分 K 重拿、報價照用；[台指期第 5 段](../tasks/taifex-futures.md#第-5-段歷史-k-與換月調平)）。哪個市場換日都送同一則 `tradingDay`；主要市場在商品清單與快照都換好之後送；別的市場送兩次：換日的當下（期貨 15:00 換日就開盤，成交緊跟著就到），和換好之後；標記、取消臨時休市讓交易日變了的也是，當場先說、存著的 K 棒改好再說一次（`revision` 這時才變）。裝置收得慢時同一種通知只留最新的，留在原來的位置，不會排到新的一天的成交後面。兩個市場一起換日（電腦睡醒）時，別的市場那一則裡主要市場還是前一天，它自己換好才說。臨時休市標在伺服器上，裝置照伺服器說的，不自己算；日子可能往回換（取消臨時休市）。只跑主要市場時沒有這一欄（[台指期第 3 段](../tasks/taifex-futures.md#3-分段)）。
     - **行情**：裝置送 `subscribe`、`unsubscribe`（帶用途：`viewing` 正在看、`recent` 最近看過、`preload` 預先載入、`watchlist` 自選股的列）；伺服器回 `subscribed`（每條資料流的世代與目前的流水號），之後用 `data` 推（帶資料流、世代與 1.6 的資料）。世代換了或補不回來時送 `reset`（帶 `seq`：換世代是 0，補不回來是目前的流水號），裝置從那之後接、逐筆標出缺口。斷線重連時裝置用 `resume` 取代 `subscribe`（同樣帶用途與商品，加上每條逐筆資料流上次收到的位置）；先送 `subscribe` 再送 `resume` 的話，已經訂了的不會補。伺服器只照流水號補逐筆（事件，1.6），補完再送一則 `subscribed`；狀態類只送最新的一筆；補不了或補的量太大就送 `reset`。`mode` 說那一檔現在是不是即時（名額用完時只有快照），`snapshot.version` 說全市場快照換了新的一份。
     - **用途 `alert`**：到價提醒用的訂閱由伺服器自己持有，不屬於任何裝置，沒人在看也訂著、只訂成交（[第一批第 4 段](../tasks/first-release-batch1.md#第-4-段到價提醒)）；裝置送不了這種用途。
     - **使用者的資料**：裝置送 `watchlist.command`、`alert.command`、`setting.put`，帶自己編的 `opId`；伺服器回 `watchlist.result`、`alert.result`、`setting.result`（成功，或被擋的原因），並對所有連著的裝置推 `watchlist.change`、`alert.change`、`setting.change`。會被另一台蓋掉的指令帶 `revision`（看到的版本），版本不對就擋下、回 `staleRevision`，裝置自己再拿一次最新的（自選股用 `GET /api/watchlist`）；刪掉群組（`deleteGroup`）也要帶（[第一批 3b](../tasks/first-release-batch1.md#3b-自選股多群組)）。

@@ -6,6 +6,8 @@ import { localToMicros, marketDays, MICROS_PER_MINUTE, MICROS_PER_SECOND } from 
 import type { Adapter, Bar, Book, InstrumentId, LiveKind, MarketClock, MarketData, Micros, Snapshot, Trade, TradingDay } from '@istock/sdk';
 
 export const FUTURE = 'TAIFEX:TXFR1' as InstrumentId;
+/** 2026-11-18 結算那一次換月的價差（自編）：新的月份從 11-19 起。 */
+export const ROLL_SPREAD = 135;
 const SOURCE = 'sim';
 const STEP = 2 * MICROS_PER_SECOND;
 const days = marketDays('TAIFEX');
