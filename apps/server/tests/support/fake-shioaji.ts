@@ -76,8 +76,10 @@ export interface FakeShioaji {
   heartbeat(): void;
   /** health 的 session_recovering（shioaji 和永豐的連線在恢復中；本機的 SSE 不斷）。 */
   recovering: boolean;
-  /** 恢復中時 health 怎麼回：200 帶狀態（1.8.0 在基準機上看過）、503 帶同一份狀態、503 沒有狀態。 */
+  /** 恢復中時 health 怎麼回：503 帶狀態（1.8.0、1.8.1 的程式這樣寫）、200 帶同一份狀態、503 沒有狀態。 */
   recoveringReply: 200 | 503 | 'empty503';
+  /** health 回 503、說沒在恢復（登入過期之類）。 */
+  unhealthy: boolean;
   /** 像程式重啟：斷掉 SSE、忘掉訂閱。 */
   restart(): void;
   close(): Promise<void>;
@@ -138,7 +140,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
   const indexKbarRequests: FakeShioaji['indexKbarRequests'] = [];
   const indexExchange = (v: unknown) => v === 'TSE' || v === 'OTC';
   const bad = (res: ServerResponse) => json(res, 422, { code: 422, message: 'invalid', details: {} });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, recoveringReply: 200 as FakeShioaji['recoveringReply'], apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, recoveringReply: 503 as FakeShioaji['recoveringReply'], unhealthy: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -200,7 +202,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     switch (path) {
       case '/api/v1/health': {
         if (fake.recovering && fake.recoveringReply === 'empty503') { json(res, 503, { code: 503, message: 'test' }); return; }
-        json(res, fake.recovering && fake.recoveringReply === 503 ? 503 : 200, { status: fake.recovering ? 'unhealthy' : 'ok', session_recovering: fake.recovering, session_recovery_attempts: 0 });
+        json(res, fake.unhealthy || (fake.recovering && fake.recoveringReply === 503) ? 503 : 200, { status: fake.recovering || fake.unhealthy ? 'unhealthy' : 'ok', session_recovering: fake.recovering, session_recovery_attempts: 0 });
         return;
       }
       case '/api/v1/info': json(res, 200, { version: SHIOAJI_VERSION, simulation: fake.simulation, ...(fake.harness === null ? {} : { agent_harness: fake.harness }) }); return;
@@ -357,6 +359,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     set quota(value: number) { fake.quota = value; },
     get recovering() { return fake.recovering; },
     set recovering(value: boolean) { fake.recovering = value; },
+    get unhealthy() { return fake.unhealthy; },
+    set unhealthy(value: boolean) { fake.unhealthy = value; },
     get recoveringReply() { return fake.recoveringReply; },
     set recoveringReply(value) { fake.recoveringReply = value; },
     get patchInfo() { return fake.patchInfo; },

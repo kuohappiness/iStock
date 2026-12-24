@@ -44,7 +44,8 @@ const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 /** 串流多久沒收到任何東西就當成斷了、重連（shioaji 約每 30 秒送一次心跳；Shioaji Pro 用 75 秒）。 */
 export const SILENCE_MS = 75_000;
-/** 多久問一次 shioaji 的 /api/v1/health（不用金鑰）：它和永豐的連線斷了時 `session_recovering` 是 true（2026-12-07 在基準機上關掉網路，5 秒內就變 true）。
+/** 多久問一次 shioaji 的 /api/v1/health（不用金鑰）：它和永豐的連線斷了時 `session_recovering` 是 true（2026-12-07 在基準機上關掉網路，5 秒內就變 true），
+ *  而且回 503 不是 200（讀 1.8.0、1.8.1 兩版的程式看到的）。
  *  本機的 SSE 不會斷、心跳照樣來，所以沉默偵測看不出來。 */
 export const HEALTH_MS = 5_000;
 /** 訂閱與退訂的請求：每 SUBSCRIBE_WINDOW_MS 最多 SUBSCRIBE_PER_WINDOW 個（永豐有請求頻率的限制；Shioaji Pro 重送時每 5 秒 40 個）。 */
@@ -609,8 +610,14 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     if (!running) return;
     const health = await client.get<{ session_recovering?: unknown } | null>('/api/v1/health');
     // 回 JSON 的 null 也不丟例外：這裡在計時器裡，丟了沒人接（再審 R1）。
-    // 503 是「和永豐的連線恢復中」（shioaji 的介面說明）：內文有 session_recovering 時 client.ts 當成答案，看不懂的 503 就照它的意思算恢復中。
-    const recovering = health.ok ? health.value?.session_recovering : health.error.kind === 'http' && health.error.status === 503 ? true : undefined;
+    // 503 是「不健康」：內文說在恢復（或看不懂）就算斷了；說沒在恢復的（登入過期、1.8.1 起還有連線的旗標沒立起來）不知道是不是
+    // 真的斷了，狀態不動：不說斷了（平常若也這樣會一直卡在重連中），也不說恢復了。只有 200 才算恢復。
+    let recovering: unknown;
+    if (health.ok) recovering = health.value?.session_recovering;
+    else if (health.error.kind === 'http' && health.error.status === 503) {
+      if (health.error.recovering === false) note([{ code: 'upstream.unhealthy', message: '' }]);
+      else recovering = true;
+    }
     if (running && typeof recovering === 'boolean') {
       if (recovering && !upstreamDown) {
         upstreamDown = true;

@@ -481,6 +481,29 @@ for (const reply of [200, 503, 'empty503'] as const) test(`8-5 發現：shioaji 
   assert.ok(fake.subscribed.size > 0, '重開串流後重送了訂閱');
 });
 
+test('health 回 503 卻說沒在恢復：原本連著的不說斷了；重連中的不說恢復了，等 200 才說連上', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00', healthMs: 50 });
+  const states = () => received.filter((d) => d.type === 'sourceStatus').map((d) => (d as { state: string }).state);
+  const unhealthy = () => adapter.warnings.get('upstream.unhealthy') ?? 0;
+  adapter.start();
+  await until(() => states().at(-1) === 'connected');
+  fake.unhealthy = true;
+  await until(() => unhealthy() >= 2);
+  assert.equal(states().at(-1), 'connected');
+  fake.recovering = true;
+  await until(() => states().at(-1) === 'reconnecting');
+  const seen = unhealthy();
+  fake.recovering = false;
+  // 重開串流要先等 1 秒：等超過它，提早說恢復的才看得出來。
+  const streams = fake.requests.filter((r) => r.path === '/api/v1/stream/data').length;
+  await until(() => unhealthy() >= seen + 24);
+  assert.equal(states().at(-1), 'reconnecting', '還說自己不健康：不算恢復');
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/data').length, streams, '也不重開串流');
+  fake.unhealthy = false;
+  await until(() => states().at(-1) === 'connected');
+  assert.equal(states().at(-1), 'connected');
+});
+
 test('health 的其他錯誤（500、429）與看得懂的 503 說沒在恢復：不當成和永豐斷線', async () => {
   const replies = [
     [500, { session_recovering: true }], [429, { code: 429 }], [503, { status: 'unhealthy', session_recovering: false }], [200, { session_recovering: 'yes' }],
@@ -498,7 +521,7 @@ test('health 的其他錯誤（500、429）與看得懂的 503 說沒在恢復�
   await until(() => asked > replies.length);
   adapter.stop();
   assert.equal(adapter.warnings.get('upstream.recovering'), undefined);
-  assert.equal((await client.get('/api/v1/info')).ok, false, '別的路徑的 503 照樣是錯誤');
+  assert.deepEqual(await client.get('/api/v1/info'), { ok: false, error: { kind: 'http', status: 503, code: undefined, message: undefined } }, '別的路徑的 503 不看內文');
 });
 
 test('行情停了卻沒斷線（docs/tasks/stale-feed.md 3.5）：核心叫 recover() 時重開 SSE、重送訂閱，送完再說連上了；停了之後不做事', async (t) => {

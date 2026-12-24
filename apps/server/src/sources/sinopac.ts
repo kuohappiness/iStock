@@ -359,6 +359,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             checks.push({ name: '沒帶認證的 HTTP 請求被拒', ok: noAuth === 401 || noAuth === 403, detail: `HTTP ${noAuth ?? '連不上'}` });
             const sse = await rawStatus(`${base}/api/v1/stream/data`, { Accept: 'text/event-stream' });
             checks.push({ name: '沒帶認證的 SSE 請求被拒', ok: sse === 401 || sse === 403, detail: `HTTP ${sse ?? '連不上'}` });
+            // 503 是 shioaji 說自己不健康（和永豐的連線在恢復、登入過期）：換版後先看平常是不是 200。
+            const health = await rawStatus(`${base}/api/v1/health`, {});
+            checks.push({ name: 'shioaji 說自己健康（和永豐的連線正常）', ok: health === 200, detail: `HTTP ${health ?? '連不上'}` });
             const origin = await rawCors(`${base}/api/v1/info`);
             checks.push({ name: '別的網站的 Origin 拿不到允許（CORS）', ok: origin !== undefined && (origin.status >= 400 || !origin.allowed), detail: origin ? `HTTP ${origin.status}，${origin.allowed ? '有' : '沒有'}允許的標頭` : '連不上' });
           }
