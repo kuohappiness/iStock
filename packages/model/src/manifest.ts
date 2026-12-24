@@ -86,9 +86,10 @@ const market = z.strictObject({
   venues: z.array(z.string().regex(VENUE, '要用大寫英文字母，例如 TWSE')).min(1),
   timeZone: z.string().min(1),
   utcOffset: z.string().regex(/^[+-](?:0\d|1[0-4]):[0-5]\d$/, { error: '時差要寫成 +08:00', abort: true }).optional(),
+  displayTimeZone: z.string().min(1).optional(),
   currency: z.string().regex(/^[A-Z]{3}$/, '要寫成三個大寫字母，例如 TWD'),
   sessions: z.array(z.strictObject({
-    id: localId, title: title.optional(), on: z.enum(['same', 'previous']).optional(), open: clock, close: clock, lateUntil: clock, ...auctions,
+    id: localId, title: title.optional(), on: z.enum(['same', 'previous', 'dayBefore']).optional(), extended: z.boolean().optional(), open: clock, close: clock, lateUntil: clock, ...auctions,
   })).min(1),
   holidays: z.strictObject({
     years: z.array(z.int().min(2000).max(2100)),
@@ -103,7 +104,7 @@ const market = z.strictObject({
   })),
   tickRules: z.array(z.strictObject({
     name: z.string().regex(ID), decimals: z.int().min(0).max(8),
-    bands: z.array(z.strictObject({ from: z.int().min(0), tick: z.int().positive() })).min(1),
+    bands: z.array(z.strictObject({ from: z.int().min(0), tick: z.int().positive() })).min(1), offTick: z.boolean().optional(),
   })).optional(),
 });
 

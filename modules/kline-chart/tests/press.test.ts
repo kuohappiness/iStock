@@ -86,3 +86,10 @@ test('期貨今天那一根和參考價比：日 K 與分 K；別天、週 K、�
     futureReference('future', '1d', today, { ...q, cached: true }), futureReference('future', '1d', today, undefined), futureReference('stock', '1d', today, q), futureReference(undefined, '1d', today, q),
   ], [undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
 });
+
+test('美股：長按那一塊寫台北時間與股', () => {
+  const start = localToMicros('US', '2026-12-15', 9, 30);
+  const b = { start, open: 6_000_000, high: 6_000_000, low: 6_000_000, close: 6_000_000, volume: 1_234 } as Parameters<typeof pressInfo>[0];
+  const x = pressInfo(b, undefined, 4, '5m', 'US:SPY', false, 'etf');
+  assert.deepEqual([x.time, x.volume], ['22:30', '1,234']);
+});

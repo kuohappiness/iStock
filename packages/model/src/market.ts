@@ -6,15 +6,26 @@ import type { Instrument, Micros, TradingDay, Venue } from './types.ts';
 
 /** 一段價格區間的升降單位：price >= from 時用 tick（都是整數價）。 */
 export interface TickBand { from: number; tick: number }
-export interface TickRule { name: string; decimals: number; bands: readonly TickBand[] }
+export interface TickRule {
+  name: string;
+  decimals: number;
+  bands: readonly TickBand[];
+  /** 成交可以落在兩個升降單位中間（美股在交易所外撮合的）：換算價格時四捨五入到 decimals 位，不當成來源的資料有問題。 */
+  offTick?: boolean | undefined;
+}
 
 /** 一段交易時段。時刻是當地時間 HH:MM，24:00 以後是隔天（29:00 是隔天 05:00）。 */
 export interface SessionRule {
   id: string;
   /** 畫面上的名稱（夜盤、日盤）；一天只有一段的不用寫。 */
   title?: string | undefined;
-  /** 開盤在哪一天：same（不寫就是）是交易日當天，previous 是前一個交易日（夜盤）。 */
-  on?: 'same' | 'previous' | undefined;
+  /**
+   * 開盤在哪一天：same（不寫就是）是交易日當天，previous 是前一個交易日（期貨的夜盤：星期一的從星期五晚上開始），
+   * dayBefore 是前一個日曆日（美股的夜盤：星期一的從星期日晚上開始，交易日的前一晚才有）。
+   */
+  on?: 'same' | 'previous' | 'dayBefore' | undefined;
+  /** 盤外（美股的夜盤、盤前、盤後）：不算進日 K、開盤價與當天的高低。 */
+  extended?: boolean | undefined;
   open: string;
   close: string;
   /** 收盤之後到這個時刻的成交，併進收盤前最後一根 K 棒。 */
@@ -27,7 +38,7 @@ export interface SessionRule {
 /** 某個交易日和平常不一樣：只開列出來的那幾段，要改時刻的另外寫。 */
 export interface SessionException {
   day: TradingDay;
-  sessions: readonly ({ id: string } & { [K in Exclude<keyof SessionRule, 'id' | 'on' | 'title'>]?: string | undefined })[];
+  sessions: readonly ({ id: string } & { [K in Exclude<keyof SessionRule, 'id' | 'on' | 'title' | 'extended'>]?: string | undefined })[];
 }
 
 export interface HolidayRules {
@@ -62,6 +73,8 @@ export interface MarketRules {
   timeZone: string;
   /** 沒有日光節約時間的時區寫固定的時差（+08:00）；沒寫就照 timeZone 查那個時刻的時差。 */
   utcOffset?: string | undefined;
+  /** 畫面與推播上的時間用哪個時區寫（IANA 名稱）；不寫是 timeZone。只管顯示，交易日與 K 棒的切法照 timeZone。 */
+  displayTimeZone?: string | undefined;
   currency: string;
   sessions: readonly SessionRule[];
   /** 不寫是星期一到五都開（模擬行情）。 */
@@ -74,7 +87,12 @@ export interface MarketRules {
 export interface SessionTimes {
   id: string;
   title?: string | undefined;
+  /** 開在交易日之前的晚上（說明書的 on 是 previous 或 dayBefore）。 */
   previous: boolean;
+  /** previous 的那一段開在前一個日曆日，不是前一個交易日。 */
+  dayBefore?: true | undefined;
+  /** 盤外的那一段。 */
+  extended?: true | undefined;
   open: number;
   close: number;
   lateUntil: number;
@@ -93,6 +111,8 @@ export interface Market {
   readonly holidays: { readonly days: ReadonlySet<TradingDay>; readonly years: ReadonlySet<number> } | undefined;
   /** 這個時間點和 UTC 差幾分鐘（東邊是正的）。 */
   offsetAt(ts: Micros): number;
+  /** 同上，畫面上寫時間用的（說明書的 displayTimeZone；沒寫就是 offsetAt）。 */
+  displayOffsetAt(ts: Micros): number;
 }
 
 const MICROS = 60_000_000;
@@ -136,7 +156,8 @@ export function zoneOffset(timeZone: string): (ts: Micros) => number {
 function sessionTimes(rule: SessionRule): SessionTimes {
   const at = (text: string | undefined) => (text === undefined ? undefined : clockMinutes(text));
   return {
-    id: rule.id, title: rule.title, previous: rule.on === 'previous', open: clockMinutes(rule.open), close: clockMinutes(rule.close), lateUntil: clockMinutes(rule.lateUntil),
+    id: rule.id, title: rule.title, previous: rule.on === 'previous' || rule.on === 'dayBefore',
+    ...(rule.on === 'dayBefore' ? { dayBefore: true } : {}), ...(rule.extended ? { extended: true } : {}), open: clockMinutes(rule.open), close: clockMinutes(rule.close), lateUntil: clockMinutes(rule.lateUntil),
     preopen: at(rule.preopen), openingAuction: at(rule.openingAuction), closingAuction: at(rule.closingAuction),
   };
 }
@@ -151,12 +172,14 @@ function exceptionSessions(rules: MarketRules, exception: SessionException): Ses
 export function compileMarket(rules: MarketRules): Market {
   const { holidays } = rules;
   const fixed = rules.utcOffset === undefined ? undefined : offsetMinutes(rules.utcOffset);
+  const offsetAt = fixed === undefined ? zoneOffset(rules.timeZone) : () => fixed;
   return {
     rules,
     sessions: rules.sessions.map(sessionTimes),
     exceptions: new Map((holidays?.exceptions ?? []).map((e) => [e.day, exceptionSessions(rules, e)])),
     holidays: holidays && { days: new Set(holidays.closed.map((c) => c.day)), years: new Set(holidays.years) },
-    offsetAt: fixed === undefined ? zoneOffset(rules.timeZone) : () => fixed,
+    offsetAt,
+    displayOffsetAt: rules.displayTimeZone === undefined ? offsetAt : zoneOffset(rules.displayTimeZone),
   };
 }
 

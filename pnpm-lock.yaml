@@ -308,6 +308,8 @@ importers:
 
   modules/market-tw: {}
 
+  modules/market-us: {}
+
   modules/price-volume:
     dependencies:
       '@istock/sdk':

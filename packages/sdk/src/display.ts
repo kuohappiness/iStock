@@ -1,6 +1,6 @@
 // 畫面模組共用的顯示格式（docs/tasks/skeleton.md 5a 第 3 點）：漲跌、漲跌幅、量、時間。純計算，伺服器也載得了。
-import { formatPrice, localParts, parseInstrumentId, utcOffsetMinutes } from '@istock/model';
-import type { InstrumentId, Micros } from '@istock/model';
+import { displayOffsetMinutes, displayParts, formatPrice, kindRules, minutesOf, parseInstrumentId, utcOffsetMinutes } from '@istock/model';
+import type { Instrument, InstrumentId, Micros } from '@istock/model';
 
 export type Direction = 'up' | 'down' | 'flat';
 
@@ -14,10 +14,20 @@ export function change(last: number | undefined, reference: number | undefined):
 export const formatChange = (diff: number, decimals: number): string => `${diff > 0 ? '+' : ''}${formatPrice(diff, decimals)}`;
 export const formatPct = (pct: number): string => `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`;
 
-/** 量在畫面上的單位：期貨是口（資料就是口），其他是張（資料是股，💡 一張 1,000 股）。info 是商品清單的那一筆，還沒到時當成張。 */
-export const volumeUnit = (info: { kind: string } | undefined): { name: '張' | '口'; size: number } => (info?.kind === 'future' ? { name: '口', size: 1 } : { name: '張', size: 1000 });
+/** 算量的單位要知道的：商品清單的那一筆（或只有種類）。沒給 instrument 的當成台股。 */
+export interface VolumeInfo { kind: string; instrument?: InstrumentId }
+
+/** 這個市場的股票一股就是一個交易單位（美股）；看不懂的代碼當成不是。 */
+function soldByShare({ kind, instrument }: VolumeInfo): boolean {
+  if (instrument === undefined || kind === 'index') return false;
+  try { return kindRules(parseInstrumentId(instrument).venue, kind as Instrument['kind'])?.lotSize === 1; } catch { return false; }
+}
+
+/** 量在畫面上的單位：期貨是口（資料就是口），一股一個交易單位的市場是股，其他是張（資料是股，💡 一張 1,000 股）。info 是商品清單的那一筆，還沒到時當成張。 */
+export const volumeUnit = (info: VolumeInfo | undefined): { name: '張' | '口' | '股'; size: number } =>
+  (info?.kind === 'future' ? { name: '口', size: 1 } : info && soldByShare(info) ? { name: '股', size: 1 } : { name: '張', size: 1000 });
 /** 量寫成畫面上的單位（不足一個單位的捨去），加千分位。沒給 info 是張。 */
-export const formatLots = (amount: number | undefined, info?: { kind: string }): string => (amount === undefined ? '—' : Math.floor(amount / volumeUnit(info).size).toLocaleString('en-US'));
+export const formatLots = (amount: number | undefined, info?: VolumeInfo): string => (amount === undefined ? '—' : Math.floor(amount / volumeUnit(info).size).toLocaleString('en-US'));
 
 /**
  * 成交金額（元）寫成億：100 億以上寫整數，以下寫到小數一位，加千分位（大盤指數的量欄，大盤指數第 3 段）。unit 為 false 時不加「億」。
@@ -30,13 +40,13 @@ export function formatYi(yuan: number | undefined, unit = true): string {
   return `${yi.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}${unit ? '億' : ''}`;
 }
 
-/** 量那一格：指數寫成交金額（億），期貨寫口，其他寫張。 */
-export const formatQuoteVolume = (q: { volume: number | undefined; turnover?: number | undefined; index?: true; future?: true } | undefined): string =>
-  (q?.index ? formatYi(q.turnover) : formatLots(q?.volume, q?.future ? { kind: 'future' } : undefined));
+/** 量那一格：指數寫成交金額（億），期貨寫口，美股寫股，其他寫張。 */
+export const formatQuoteVolume = (q: { instrument?: InstrumentId; volume: number | undefined; turnover?: number | undefined; index?: true; future?: true } | undefined): string =>
+  (q?.index ? formatYi(q.turnover) : formatLots(q?.volume, q && { kind: q.future ? 'future' : 'stock', ...(q.instrument === undefined ? {} : { instrument: q.instrument }) }));
 
-/** 時間點寫成那個市場的當地時間 HH:MM（seconds 為 true 時 HH:MM:SS）。 */
+/** 時間點寫成 HH:MM（seconds 為 true 時 HH:MM:SS）：那個市場的當地時間；說明書寫了 displayTimeZone 的照它（美股寫台北時間）。 */
 export function formatClock(ts: Micros, instrument: InstrumentId, seconds = false): string {
-  const { microsOfDay } = localParts(ts, parseInstrumentId(instrument).venue);
+  const { microsOfDay } = displayParts(ts, parseInstrumentId(instrument).venue);
   const s = Math.floor(microsOfDay / 1_000_000);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}${seconds ? `:${pad(s % 60)}` : ''}`;
@@ -45,9 +55,12 @@ export function formatClock(ts: Micros, instrument: InstrumentId, seconds = fals
 /**
  * 交給 Lightweight Charts 的時間：它把時間當成 UTC 顯示，所以換成秒、加上市場和 UTC 的時差，圖上的 09:00 才是台北的 09:00
  * （docs/tasks/skeleton.md 5b、〈平台事實〉）。別的地方一律用標準的時間（epoch 微秒）。
+ * 分 K 照畫面用的時區（displayTimeZone）；日、週、月 K 的 start 是交易日在市場當地的 00:00，寫的是交易日，要給 interval 才會照市場的時區。
  */
-export function chartTime(start: Micros, instrument: InstrumentId): number {
-  return Math.floor(start / 1_000_000) + utcOffsetMinutes(parseInstrumentId(instrument).venue, start) * 60;
+export function chartTime(start: Micros, instrument: InstrumentId, interval?: string): number {
+  const { venue } = parseInstrumentId(instrument);
+  const daily = interval !== undefined && minutesOf(interval) === undefined;
+  return Math.floor(start / 1_000_000) + (daily ? utcOffsetMinutes : displayOffsetMinutes)(venue, start) * 60;
 }
 
 /**

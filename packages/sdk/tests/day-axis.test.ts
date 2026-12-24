@@ -1,10 +1,13 @@
 // 盤中軸（src/day-axis.ts，台指期第 4 段）：時間點 → 第幾分鐘、哪幾個整點寫字。預期值是手算的字面值。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { localToMicros } from '@istock/model';
+import { installMarkets, localToMicros } from '@istock/model';
 import { dayAxis, hourLabels, sessionBreaks } from '../src/index.ts';
 import type { InstrumentId } from '../src/index.ts';
 import '../../model/tests/fake-markets.ts';
+
+// 雪梨夏天是 +11:00，畫面寫紐芬蘭（-03:30）：差 14 個半小時
+installMarkets([{ id: 'half', title: '假的半小時時差市場', venues: ['HALF'], timeZone: 'Australia/Sydney', displayTimeZone: 'America/St_Johns', currency: 'AUD', sessions: [{ id: 'day', open: '12:00', close: '15:00', lateUntil: '15:00' }], kinds: {} }]);
 
 const TX = 'TAIFEX:TXFR1' as InstrumentId;
 const STOCK = 'SIM:A001' as InstrumentId;
@@ -59,4 +62,47 @@ test('時段和平常不一樣的那一天照那一天：沒有夜盤的只有�
   const axis = dayAxis(NITE, '2026-12-28');
   assert.deepEqual([axis.total, axis.minuteOf(morning), sessionBreaks(axis)], [300, 0, []]);
   assert.deepEqual([dayAxis(NITE, '2026-12-29').total, dayAxis(NITE).total, dayAxis(NITE).minuteOf(morning)], [1140, 1140, 840]);
+});
+
+const SPY = 'US:SPY' as InstrumentId;
+const east = (day: string, hour: number, minute: number) => localToMicros('US', day, hour, minute);
+
+test('美股：一整天 22 小時四段接成一條；整點寫台北時間，冬天和夏天差一小時，位置不變', () => {
+  const winter = dayAxis(SPY, '2027-03-12'), summer = dayAxis(SPY, '2027-03-15');
+  assert.deepEqual(winter.sessions, [
+    { id: 'overnight', title: '夜盤', offset: 0, length: 420 }, { id: 'pre', title: '盤前', offset: 420, length: 330 },
+    { id: 'regular', title: '正規盤', offset: 750, length: 390 }, { id: 'post', title: '盤後', offset: 1140, length: 240 },
+  ]);
+  assert.deepEqual([winter.total, summer.total, sessionBreaks(winter)], [1380, 1380, [420, 750, 1140]]);
+  // 夜盤前一晚 21:00 是第 0 分鐘，09:30 是第 750 分鐘：兩邊都一樣
+  for (const [axis, day, before] of [[winter, '2027-03-12', '2027-03-11'], [summer, '2027-03-15', '2027-03-14']] as const) {
+    assert.deepEqual([east(before, 21, 0), east(day, 0, 0), east(day, 9, 30), east(day, 16, 0), east(day, 19, 59)].map(axis.minuteOf), [0, 180, 750, 1140, 1379], day);
+  }
+  const hours = (axis: ReturnType<typeof dayAxis>) => axis.hours.map((h) => [h.m, h.hour, h.session]);
+  assert.deepEqual(hours(winter).slice(0, 8), [[0, 10, 0], [60, 11, 0], [120, 12, 0], [180, 13, 0], [240, 14, 0], [300, 15, 0], [360, 16, 0], [420, 17, 1]]);
+  assert.deepEqual(hours(winter).slice(13), [[780, 23, 2], [840, 0, 2], [900, 1, 2], [960, 2, 2], [1020, 3, 2], [1080, 4, 2], [1140, 5, 3], [1200, 6, 3], [1260, 7, 3], [1320, 8, 3]]);
+  assert.deepEqual(hours(summer), hours(winter).map(([m, hour, session]) => [m, (hour! + 23) % 24, session]));
+  const [nov5, nov8] = [dayAxis(SPY, '2027-11-05'), dayAxis(SPY, '2027-11-08')];
+  assert.deepEqual([nov5.hours[0]!.hour, nov8.hours[0]!.hour], [9, 10]);
+});
+
+test('美股：一樣的時差回同一個軸（圖不用重建）；提早收盤的那一天照那一天', () => {
+  assert.equal(dayAxis(SPY, '2026-12-15'), dayAxis(SPY, '2026-12-16'));
+  assert.notEqual(dayAxis(SPY, '2027-03-12'), dayAxis(SPY, '2027-03-15'));
+  assert.ok([dayAxis(SPY, '2027-03-12'), dayAxis(SPY, '2027-03-15')].includes(dayAxis(SPY)), '沒給日子時照現在的時差，不是冬天就是夏天');
+  const early = dayAxis(SPY, '2026-12-24');
+  assert.deepEqual([early.total, early.minuteOf(east('2026-12-24', 13, 0)), early.minuteOf(east('2026-12-24', 16, 59))], [1200, 960, 1199]);
+  assert.deepEqual(early.hours.filter((h) => h.session === 3).map((h) => h.hour), [2, 3, 4, 5]);
+});
+
+test('美股：沒給是哪一天的照現在的時差', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2027, 6, 1) });
+  assert.equal(dayAxis(SPY), dayAxis(SPY, '2027-07-01'));
+  t.mock.timers.setTime(Date.UTC(2027, 11, 1));
+  assert.equal(dayAxis(SPY), dayAxis(SPY, '2027-12-01'));
+});
+
+test('整點不落在市場的整點上也對（時差差半小時的時區）；往西的時區不會變成負的', () => {
+  const axis = dayAxis('HALF:X1' as InstrumentId, '2026-12-01');
+  assert.deepEqual(axis.hours.map((h) => [h.m, h.hour]), [[30, 22], [90, 23], [150, 0]]);
 });

@@ -101,6 +101,8 @@ export const lineColor = (c: ChartStyle, n: number, line?: Line): string => pale
 const pixels = (value: string) => { const n = Number.parseFloat(value); return Number.isFinite(n) && n > 0 ? n : 12; };
 
 export const modeKey = (m: Pick<ChartMode, 'interval' | 'adjusted'>) => `${m.interval}${m.adjusted ? '+adj' : ''}`;
+/** modeKey 裡的週期（1d+adj → 1d）；還沒畫過（空的）是 undefined。每根 K 棒都會問，所以不查表。 */
+const intervalOfKey = (key: string | undefined) => key?.split('+')[0] || undefined;
 const isMinuteMode = (m: Pick<ChartMode, 'interval'>) => minutesOf(m.interval) !== undefined;
 
 /** 存起來的週期（例如 2m、1d+adj、自訂的 7m）換回週期；看不懂的回 undefined。 */
@@ -962,8 +964,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
    * 同一週會變成兩格。左上角與十字線的時間標籤照樣寫那一根真的第一個交易日。手機照舊用 start（只有一張，不用對齊）。
    */
   const slotTime = (start: Micros, id: InstrumentId): number => {
-    const t = chartTime(start, id);
     const mode = shown.split('|')[1] ?? '';
+    const t = chartTime(start, id, intervalOfKey(mode));
     const unit = phone ? '' : mode.startsWith('1mo') ? 'mo' : mode.startsWith('1w') ? 'w' : '';
     if (!unit) return t;
     const d = new Date(t * 1000);
@@ -1003,7 +1005,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   function realTime(time: number): number {
     const idx = timeIndex.get(time);
     const id = current;
-    return idx !== undefined && id && bars[idx] ? chartTime(bars[idx].start, id) : time;
+    return idx !== undefined && id && bars[idx] ? chartTime(bars[idx].start, id, intervalOfKey(shown.split('|')[1])) : time;
   }
   /** 回補時合成一次的重算對齊（onBar 的 grewLater）。 */
   let growFrame = 0;

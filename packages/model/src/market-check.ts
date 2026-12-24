@@ -12,7 +12,7 @@ const duplicate = (list: readonly (string | number)[]) => list.find((v, i) => li
 
 /** 一段時段裡時刻的先後；previous 的可以跨過午夜。 */
 function sessionProblem(s: SessionTimes): string | undefined {
-  if (s.open >= 1440) return 'open 要是開盤那一天的時刻（24:00 以前）；開在前一晚的寫 on: previous';
+  if (s.open >= 1440) return 'open 要是開盤那一天的時刻（24:00 以前）；開在前一晚的寫 on: previous 或 dayBefore';
   if (s.close <= s.open) return 'close 要在 open 之後（隔天的寫 24:00 以上）';
   if (s.lateUntil < s.close) return 'lateUntil 不能早於 close';
   if (s.lateUntil > s.open + 1440) return '一段不能超過一天';
@@ -37,6 +37,7 @@ export function marketProblems(rules: MarketRules): MarketProblem[] {
   // 時差寫固定的，就要和時區一整年都一樣（有日光節約時間的時區不能寫固定的）。
   let zone: ((ts: number) => number) | undefined;
   try { zone = zoneOffset(rules.timeZone); } catch { add(['timeZone'], `不認得的時區：${rules.timeZone}`); }
+  if (rules.displayTimeZone !== undefined) try { zoneOffset(rules.displayTimeZone); } catch { add(['displayTimeZone'], `不認得的時區：${rules.displayTimeZone}`); }
   if (zone && rules.utcOffset !== undefined) {
     const fixed = offsetMinutes(rules.utcOffset);
     const exceptionYears = (rules.holidays?.exceptions ?? []).map((e) => Number(e.day.slice(0, 4)));
@@ -84,6 +85,7 @@ export function marketProblems(rules: MarketRules): MarketProblem[] {
     const wrong = list.map(sessionProblem).find((p) => p !== undefined);
     if (wrong) { add(path, wrong); return; }
     if (list.at(-1)?.previous) add(path, '最後一段要在交易日當天（交易日用它的日期）');
+    if (list.every((s) => s.extended)) add(path, '至少要有一段不是盤外（extended）：日 K 只算那幾段');
     // 平常的：前一個交易日最近是昨天，照昨天算不重疊，隔著週末也不會重疊。例外的那一天，前一個交易日是哪一天已經知道，下面照真的日期算。
     if (!everyDay) return;
     const spans = list.map((s) => spanOf(s, s.previous ? 0 : 1440));
@@ -99,7 +101,7 @@ export function marketProblems(rules: MarketRules): MarketProblem[] {
   const isOpen = openByRules(market);
   const step = (day: TradingDay, by: 1 | -1) => { let d = addDays(day, by); for (let n = 1; n < MAX_GAP_DAYS && !isOpen(d); n++) d = addDays(d, by); return d; };
   const minutesTo = (day: TradingDay) => Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8))) / 60_000;
-  const spansOf = (day: TradingDay) => (market.exceptions.get(day) ?? market.sessions).map((s) => spanOf(s, minutesTo(s.previous ? step(day, -1) : day)));
+  const spansOf = (day: TradingDay) => (market.exceptions.get(day) ?? market.sessions).map((s) => spanOf(s, minutesTo(s.dayBefore ? addDays(day, -1) : s.previous ? step(day, -1) : day)));
   holidays?.exceptions?.forEach(({ day }, n) => {
     if (overlaps([step(day, -1), day, step(day, 1)].flatMap(spansOf))) add(['holidays', 'exceptions', n, 'sessions'], '時段要照時間排，和前一個、下一個交易日也不重疊（從 preopen 算到 lateUntil）');
   });

@@ -11,7 +11,7 @@
 //   畫到一半放上第二根手指（捏合）：丟掉畫到一半的、工具還在。沒接鍵盤時「取消」「完成」兩顆（touch.ts）。
 //   手機（layout phone）只畫線與點一下選取：選了出現「隱藏／刪除」，可以復原，其他線退成 60%；不能畫、不能拖。
 import {
-  basisConverter, continuousSource, checkDrawing, checkStyle, daysBetween, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
+  basisConverter, continuousSource, checkDrawing, checkStyle, daysBetween, displayParts, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
   slotView, splitSlot, strokeOf, SURFACE_TAP, tradingMinuteAxis, venueSchedule,
 } from '@istock/sdk';
 import type {
@@ -1219,8 +1219,10 @@ export function createCore(env: CoreEnv): Core {
     try {
       const bar = data.bars[splitSlot(x).index];
       const t = point?.t !== undefined && !point.snap ? point.t : bar?.start ?? place0.slots.timeOf(Math.round(x));
-      const { day, microsOfDay } = localParts(t, parseInstrumentId(data.instrument).venue);
-      if (!/m$/.test(data.interval) || data.interval === '1mo') return day;
+      const { venue: at } = parseInstrumentId(data.instrument);
+      // 日、週、月 K 寫交易日；分 K 照畫面用的時區（美股寫台北時間），和時間軸一樣
+      if (!/m$/.test(data.interval) || data.interval === '1mo') return localParts(t, at).day;
+      const { day, microsOfDay } = displayParts(t, at);
       const m = Math.floor(microsOfDay / 60e6);
       return `${day.slice(5)} ${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
     } catch { return ''; }

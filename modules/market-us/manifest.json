@@ -1,0 +1,67 @@
+{
+  "manifest": 0,
+  "id": "istock.market-us",
+  "name": "美股市場",
+  "version": "0.1.0",
+  "description": "美股與 ETF 的交易規則：夜盤、盤前、正規盤、盤後四段（只有正規盤算進日 K）、休市日與提早收盤、升降單位；畫面上的時間寫台北時間",
+  "core": ">=0 <1",
+  "runsOn": ["device", "server"],
+  "activation": ["startup"],
+  "provides": {
+    "markets": [
+      {
+        "id": "us",
+        "title": "美股",
+        "venues": ["US"],
+        "timeZone": "America/New_York",
+        "displayTimeZone": "Asia/Taipei",
+        "currency": "USD",
+        "sessions": [
+          { "id": "overnight", "title": "夜盤", "on": "dayBefore", "extended": true, "open": "21:00", "close": "28:00", "lateUntil": "28:00" },
+          { "id": "pre", "title": "盤前", "extended": true, "open": "04:00", "close": "09:30", "lateUntil": "09:30" },
+          { "id": "regular", "title": "正規盤", "open": "09:30", "close": "16:00", "lateUntil": "16:00" },
+          { "id": "post", "title": "盤後", "extended": true, "open": "16:00", "close": "20:00", "lateUntil": "20:05" }
+        ],
+        "holidays": {
+          "years": [2026, 2027],
+          "closed": [
+            { "day": "2026-01-01", "name": "New Year's Day" },
+            { "day": "2026-01-19", "name": "Martin Luther King, Jr. Day" },
+            { "day": "2026-02-16", "name": "Washington's Birthday" },
+            { "day": "2026-04-03", "name": "Good Friday" },
+            { "day": "2026-05-25", "name": "Memorial Day" },
+            { "day": "2026-06-19", "name": "Juneteenth" },
+            { "day": "2026-07-03", "name": "Independence Day（補假）" },
+            { "day": "2026-09-07", "name": "Labor Day" },
+            { "day": "2026-11-26", "name": "Thanksgiving Day" },
+            { "day": "2026-12-25", "name": "Christmas Day" },
+            { "day": "2027-01-01", "name": "New Year's Day" },
+            { "day": "2027-01-18", "name": "Martin Luther King, Jr. Day" },
+            { "day": "2027-02-15", "name": "Washington's Birthday" },
+            { "day": "2027-03-26", "name": "Good Friday" },
+            { "day": "2027-05-31", "name": "Memorial Day" },
+            { "day": "2027-06-18", "name": "Juneteenth（補假）" },
+            { "day": "2027-07-05", "name": "Independence Day（補假）" },
+            { "day": "2027-09-06", "name": "Labor Day" },
+            { "day": "2027-11-25", "name": "Thanksgiving Day" },
+            { "day": "2027-12-24", "name": "Christmas Day（補假）" }
+          ],
+          "exceptions": [
+            { "day": "2026-11-27", "sessions": [{ "id": "overnight" }, { "id": "pre" }, { "id": "regular", "close": "13:00", "lateUntil": "13:00" }, { "id": "post", "open": "13:00", "close": "17:00", "lateUntil": "17:05" }] },
+            { "day": "2026-12-24", "sessions": [{ "id": "overnight" }, { "id": "pre" }, { "id": "regular", "close": "13:00", "lateUntil": "13:00" }, { "id": "post", "open": "13:00", "close": "17:00", "lateUntil": "17:05" }] },
+            { "day": "2027-11-26", "sessions": [{ "id": "overnight" }, { "id": "pre" }, { "id": "regular", "close": "13:00", "lateUntil": "13:00" }, { "id": "post", "open": "13:00", "close": "17:00", "lateUntil": "17:05" }] }
+          ]
+        },
+        "kinds": {
+          "stock": { "lotSize": 1, "tickRule": "us-stock", "corporateActions": false },
+          "etf": { "lotSize": 1, "tickRule": "us-stock", "corporateActions": false }
+        },
+        "tickRules": [
+          { "name": "us-stock", "decimals": 4, "offTick": true, "bands": [{ "from": 0, "tick": 1 }, { "from": 10000, "tick": 100 }] }
+        ]
+      }
+    ]
+  },
+  "permissions": [],
+  "entry": {}
+}

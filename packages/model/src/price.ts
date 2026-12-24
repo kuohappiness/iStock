@@ -84,19 +84,24 @@ export function parsePrice(input: string | number | null | undefined, decimals: 
   return { value, warnings };
 }
 
-/** parsePrice 之後再檢查有沒有落在升降單位上；沒落在上面就記一筆警告（代表來源的資料或換算有問題），價格照樣回傳。 */
+/**
+ * parsePrice 之後再檢查有沒有落在升降單位上；沒落在上面就記一筆警告（代表來源的資料或換算有問題），價格照樣回傳。
+ * 規則寫了 offTick 的（美股），落在中間、小數位數比較多都是正常的，只四捨五入、不警告。
+ */
 export function normalizePrice(input: string | number | null | undefined, rule: TickRule): PriceResult {
   const result = parsePrice(input, rule.decimals);
+  if (rule.offTick) return { ...result, warnings: result.warnings.filter((w) => w.code !== 'price.precision') };
   if (result.value !== undefined && !isOnTick(rule, result.value)) {
     result.warnings.push({ code: 'price.offTick', message: `價格不在升降單位上（${rule.name}）：${formatPrice(result.value, rule.decimals)}` });
   }
   return result;
 }
 
-/** 整數價格寫回文字，例如 4835 → "48.35"。 */
+/** 整數價格寫回文字，例如 4835 → "48.35"。小數超過 2 位的（美股存 4 位），第 3 位起後面的 0 不寫：6000000 → "600.00"、6000050 → "600.005"。 */
 export function formatPrice(value: number, decimals: number): string {
   if (decimals === 0) return String(value);
   const sign = value < 0 ? '-' : '';
   const digits = String(Math.abs(value)).padStart(decimals + 1, '0');
-  return `${sign}${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`;
+  const fraction = digits.slice(-decimals);
+  return `${sign}${digits.slice(0, -decimals)}.${fraction.slice(0, 2)}${fraction.slice(2).replace(/0+$/, '')}`;
 }
