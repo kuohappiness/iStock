@@ -19,6 +19,7 @@
 //   （不回群組名稱與代號，也不存）。
 // - futures-probe（台指期第 0 段）：行情權限的金鑰收不收得到台指期：商品檔、歷史 K、推播，只回個數、時間與欄位名稱（futures-probe.ts）
 // - index-probe（大盤指數第 0 段）：收不收得到加權與櫃買指數：商品檔、歷史 K 能往前多久、推播，只回個數、時間與欄位名稱（index-probe.ts）
+// - us-probe（美股的試讀）：收不收得到美股、標普 500 的 ETF 在不在清單：商品檔、各時段的歷史 K 能往前多久、推播的量與延遲，只回個數、時間與欄位名稱（us-probe.ts）
 // - recording-summary（第 8 段交易日）：錄下來的檔的摘要（recording/summary.ts）。
 // - usage、snapshot-cost（8-7）：來源報的用量；全市場快照一次刷新用掉多少。
 // - watch-top、watch-status（8-4）：當天快照成交量最大的 N 檔當量測用的自選股（不用使用者的清單）；訂到幾個、收到了沒。
@@ -53,6 +54,7 @@ import { checkIndexes, createIndexCapture } from './index-check.ts';
 import { fitReply, INDEX_PROBE_MAX_SECONDS, probeIndexes } from './index-probe.ts';
 import type { ResourceRow } from './resources.ts';
 import { isTw } from './tw.ts';
+import { probeUs, US_PROBE_MAX_SECONDS } from './us-probe.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
 /**
@@ -167,9 +169,16 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   let recording: Recording | undefined;
   /** 收到推播的代號（只在記憶體，只回個數）。 */
   const seen = { tick: new Set<string>(), bidask: new Set<string>() };
-  /** futures-probe、index-probe 跑的時候看轉接器收到的原始推播（只在那段時間；同一時間只跑一個試讀）。 */
+  /** futures-probe、index-probe、us-probe 跑的時候看轉接器收到的原始推播（只在那段時間；同一時間只跑一個試讀）。 */
   let probeTap: ((event: { event: string; data: string }) => void) | undefined;
   let probing = false;
+  /** 試讀開始前：同一時間只跑一個；回看推播幾秒（沒給是 60）。 */
+  const probeSeconds = (args: Record<string, unknown>, max: number): number => {
+    if (probing) throw new AdminError('上一次的試讀（futures-probe、index-probe 或 us-probe）還在跑');
+    const { seconds = 60 } = args;
+    if (!(typeof seconds === 'number' && Number.isInteger(seconds) && seconds >= 1 && seconds <= max)) throw new AdminError(`秒數要是 1～${max} 的整數`);
+    return seconds;
+  };
   /** 今天收到的加權、櫃買推播（只留幾個欄位、有上限，只在記憶體；index-check 拿來核對，大盤指數第 3 段）。 */
   const indexCodes = INDEXES.map((e) => ({ code: e.instrument.slice(e.instrument.indexOf(':') + 1), instrument: e.instrument }));
   const indexCapture = createIndexCapture(indexCodes.map((i) => i.code));
@@ -488,11 +497,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         // 只回個數、時間、月份代號與欄位名稱；價格與量不回、不進 log。同一時間只跑一個。
         'futures-probe': async (args) => {
           const s = need();
-          if (probing) throw new AdminError('上一次的試讀（futures-probe 或 index-probe）還在跑');
-          if (args.seconds !== undefined && !(typeof args.seconds === 'number' && Number.isInteger(args.seconds) && args.seconds >= 1 && args.seconds <= FUTURES_PROBE_MAX_SECONDS)) {
-            throw new AdminError(`秒數要是 1～${FUTURES_PROBE_MAX_SECONDS} 的整數`);
-          }
-          const seconds = typeof args.seconds === 'number' ? args.seconds : 60;
+          const seconds = probeSeconds(args, FUTURES_PROBE_MAX_SECONDS);
           probing = true;
           try {
             const contracts = await probeContracts(s.client);
@@ -527,11 +532,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         // 只回個數、時間、代號與欄位名稱；指數的點數、量與成交金額不回、不進 log。和 futures-probe 同一時間只跑一個。
         'index-probe': async (args) => {
           const s = need();
-          if (probing) throw new AdminError('上一次的試讀（futures-probe 或 index-probe）還在跑');
-          if (args.seconds !== undefined && !(typeof args.seconds === 'number' && Number.isInteger(args.seconds) && args.seconds >= 1 && args.seconds <= INDEX_PROBE_MAX_SECONDS)) {
-            throw new AdminError(`秒數要是 1～${INDEX_PROBE_MAX_SECONDS} 的整數`);
-          }
-          const seconds = typeof args.seconds === 'number' ? args.seconds : 60;
+          const seconds = probeSeconds(args, INDEX_PROBE_MAX_SECONDS);
           probing = true;
           try {
             // 串流連上沒有、轉接器的模式：在要訂之前才看（前面的查詢要一段時間）
@@ -559,6 +560,38 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               otherEvents: sum(got.otherStream.events), otherMatched: got.otherStream.matched,
             });
             return fitReply({ connected, mode, ...got });
+          } finally { probing = false; probeTap = undefined; }
+        },
+
+        // 美股的試讀：來源收不收得到美股、標普 500 的 ETF 在不在清單（商品檔、商品資料、歷史 1 分 K 與往前多久、快照、推播 seconds 秒，預設 60）。
+        // 只回個數、時間、交易所與欄位名稱；價格與量不回、不進 log。和其他試讀同一時間只跑一個。核心還不收美股，試讀的訂閱不會和它撞。
+        'us-probe': async (args) => {
+          const s = need();
+          const seconds = probeSeconds(args, US_PROBE_MAX_SECONDS);
+          probing = true;
+          try {
+            let connected = false;
+            let mode = s.adapter.mode;
+            const skip = () => {
+              connected = downSince === undefined;
+              mode = s.adapter.mode;
+              return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
+            };
+            // 用量查不到或看不懂（丟例外）時只是少一個數字，不讓整份結果拿不到
+            const usage = () => s.usage().then((u) => (u.ok ? u.value.bytes : undefined), () => undefined);
+            const before = await usage();
+            const got = await probeUs(s.client, (listener) => { probeTap = listener; }, systemNow, seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
+            const after = await usage();
+            // 這次試讀算進每日流量多少（這段時間其他查詢用的也在裡面）；查不到用量就是 null
+            const usageBytes = before !== undefined && after !== undefined ? after - before : null;
+            host.log.info('sinopac.us-probe', {
+              contractsOk: got.contracts.ok, rows: got.contracts.rows, found: Object.keys(got.contracts.found).length, etfListed: got.targets.etf.fromList,
+              infoOk: Object.values(got.info).filter((i) => i.ok).length, regularBars: got.bars.regular.count, allBars: got.bars.all.count,
+              subscribed: Object.values(got.stream.subscribed).filter((r) => r.ok).length,
+              unsubscribed: Object.values(got.stream.unsubscribed).every((r) => r.ok || r.notNeeded),
+              skipped: got.stream.skipped !== undefined, matched: got.stream.matched,
+            });
+            return { connected, mode, usageBytes, ...got };
           } finally { probing = false; probeTap = undefined; }
         },
 

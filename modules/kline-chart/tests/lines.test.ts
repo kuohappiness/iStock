@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { IndicatorInfo } from '@istock/sdk';
-import { MAX_LINES, defaultLines, lineGroup, lineLabel, parseLines, warmupFor } from '../src/lines.ts';
+import { colorIndex, MAX_LINES, defaultLines, lineGroup, lineLabel, parseLines, warmupFor, widthOf } from '../src/lines.ts';
 
 const period = { id: 'period', type: 'integer', default: 20, min: 1, max: 400, title: '根數' } as const;
 const INFOS: IndicatorInfo[] = [
@@ -64,6 +64,19 @@ test('MA-3 讀回存的：不認得的指標、參數超出範圍或種類不對
   assert.equal(parseLines({ a: 1 }, INFOS), undefined);
   assert.equal(parseLines(undefined, INFOS), undefined);
   assert.equal(parseLines(Array.from({ length: 10 }, () => ({ indicator: 'ma', params: { period: 3 } })), INFOS)!.length, 8);
+});
+
+test('自己挑的顏色與粗細：合的留著，不合的只丟那一項、線還在；沒挑的顏色照第幾條、粗細用預設的 0.5', () => {
+  const line = (extra: object) => ({ indicator: 'ma', params: { period: 20 }, ...extra });
+  assert.deepEqual(parseLines([line({ color: 8, width: 1.5 }), line({ color: 1, hidden: true }), line({ width: 0.5 })], INFOS), [
+    line({ color: 8, width: 1.5 }), line({ hidden: true, color: 1 }), line({ width: 0.5 }),
+  ]);
+  for (const bad of [{ color: 0 }, { color: 9 }, { color: 1.5 }, { color: '#fff' }, { width: 0 }, { width: 0.7 }, { width: 5 }, { width: '1' }]) {
+    assert.deepEqual(parseLines([line(bad)], INFOS), [line({})], JSON.stringify(bad));
+  }
+  const [picked, plain] = parseLines([line({ color: 8, width: 3 }), line({})], INFOS)!;
+  assert.deepEqual([colorIndex(picked, 0), widthOf(picked)], [7, 3]);
+  assert.deepEqual([colorIndex(plain, 1), widthOf(plain)], [1, 0.5]);
 });
 
 test('MA-5 圖上的名稱：簡稱接參數（照說明書的順序，用逗號隔開）', () => {

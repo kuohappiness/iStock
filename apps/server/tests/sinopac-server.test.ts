@@ -19,6 +19,7 @@ import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import type { FuturesFacts } from '../src/sources/futures-facts.ts';
 import { countApps, createSinopacServer, skipInScan, taipeiDay } from '../src/sources/sinopac.ts';
+import type { UsProbe } from '../src/sources/us-probe.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
 import { addDays, marketDays } from '@istock/model';
 import { at, DAY } from './harness.ts';
@@ -448,6 +449,103 @@ test('大盤指數第 0 段：index-probe 金鑰收不到指數時照官方套�
   assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, before, '沒有送訂閱');
   assert.deepEqual([got.mode, got.stream.skipped, got.otherStream.skipped], ['mismatch', '轉接器的模式是 mismatch', '轉接器的模式是 mismatch']);
   assert.deepEqual(fake.violations, []);
+});
+
+test('美股的試讀：us-probe 從清單找到 SPY 掛的交易所，照它查歷史 K（正規盤、全部時段）、快照、訂成交與買賣價並退訂；只回個數、時間與欄位名稱，價格、量與外來的字不回', async (t) => {
+  const lines: { event: string; fields: Readonly<Record<string, unknown>> | undefined }[] = [];
+  const log: Logger = { ...quietLog, info: (event, fields) => { lines.push({ event, fields }); }, warn: (event, fields) => { lines.push({ event, fields }); } };
+  const { fake, server, commands } = await setup(t, { log });
+  const subscribed: string[] = [];
+  const kbars: unknown[] = [];
+  fake.us = (path, request) => {
+    const c = request.contract as Record<string, unknown> | undefined;
+    switch (path) {
+      case '/api/v1/data/contracts': return { contracts: [{ code: 'NVDA', exchange: 'NASDAQ' }, { code: 'SPY', exchange: 'ARCA' }, { code: '虛構', exchange: 'NYSE' }], total: 3 };
+      case '/api/v1/data/contracts/SPY/info': return request.exchange === 'ARCA' ? { code: 'SPY', instrument_type: 'ETF', exchange_mic: 'ARCX', reference: 738.12, name: '虛構名稱' } : undefined;
+      case '/api/v1/data/kbars': {
+        kbars.push([c?.exchange, request.sessions]);
+        const day = String(request.start);
+        return request.sessions ? { datetime: [`${day}T02:01:00Z`, `${day}T14:31:00Z`], Close: [738.12, 738.13], Session: [4, 2] } : { datetime: [`${day}T14:31:00Z`], Close: [738.13], Session: [2] };
+      }
+      case '/api/v1/data/snapshots': return [{ code: 'SPY', exchange: 'ARCA', close: 738.12, ext_close: null, total_volume: 0 }];
+      case '/api/v1/stream/subscribe': subscribed.push(JSON.stringify(request)); return { success: true };
+      case '/api/v1/stream/unsubscribe': subscribed.splice(subscribed.indexOf(JSON.stringify(request)), 1); return { success: true };
+      default: return undefined;
+    }
+  };
+  const running = commands['us-probe']!({ seconds: 1 }) as Promise<UsProbe & { connected: boolean; mode: string; usageBytes: number | null }>;
+  await until(() => subscribed.length === 3);
+  assert.deepEqual(subscribed.map((x) => JSON.parse(x)), [
+    { security_type: 'STK', exchange: 'ARCA', code: 'SPY', quote_type: 'Tick' }, { security_type: 'STK', exchange: 'ARCA', code: 'SPY', quote_type: 'BidAsk' },
+    { security_type: 'STK', exchange: 'NASDAQ', code: 'NVDA', quote_type: 'Tick' },
+  ]);
+  await assert.rejects(Promise.resolve(commands['index-probe']!({ seconds: 1 })), /還在跑/);
+  await assert.rejects(Promise.resolve(commands['us-probe']!({ seconds: 1 })), /還在跑/);
+  fake.send('tick_stk_us', { code: 'SPY', price: '738.12', volume: 100, session: 'Regular', updates_last: true, odd_lot: false, exchange_datetime: Date.now() * 1000 });
+  fake.send('bidask_stk_us', { code: 'SPY', bid_price: ['738.11'], session: 'Regular', exchange_datetime: Date.now() * 1000 });
+  fake.send('tick_stk_us', { code: '虛構', price: '1' });
+  const got = await running;
+  assert.deepEqual([got.connected, got.mode, typeof got.usageBytes], [true, 'ok', 'number']);
+  assert.deepEqual(got.contracts.found, { NVDA: 'NASDAQ', SPY: 'ARCA' });
+  assert.deepEqual(got.targets.etf, { code: 'SPY', exchange: 'ARCA', fromList: true });
+  assert.deepEqual([got.info.SPY?.instrumentType, got.info.SPY?.mic, got.info.SPY?.hasReference, got.info.NVDA?.error], ['ETF', 'ARCX', true, { kind: 'http', status: 404, code: '404' }]);
+  const ALL = ['PreMarket', 'Regular', 'AfterHours', 'Overnight'];
+  assert.deepEqual(kbars, [['ARCA', undefined], ...Array(8).fill(['ARCA', ALL])], '第一次不帶時段（預設只有正規盤），之後都帶全部');
+  assert.deepEqual([got.bars.regular.count, got.bars.regular.labels, got.bars.all.labels, got.bars.all.zones.utc], [1, { Regular: 1 }, { Overnight: 1, Regular: 1 }, 2]);
+  assert.deepEqual(got.depth.map((d) => d.sessions), Array(7).fill({ Overnight: 1, Regular: 1 }));
+  assert.deepEqual([got.snapshot.rows, got.snapshot.nonZero], [1, ['close']]);
+  assert.equal(got.stream.matched, 2);
+  assert.ok(Object.values(got.stream.unsubscribed).every((r) => r.ok));
+  assert.deepEqual(subscribed, [], '時間到退訂');
+  assert.deepEqual([got.facts['SPY.tick_stk_us']?.count, got.facts['SPY.tick_stk_us']?.updatesLast, got.facts['SPY.bidask_stk_us']?.count], [1, 1, 1]);
+  assert.ok(got.facts['SPY.tick_stk_us']!.lagSeconds!.max < 5);
+  const text = JSON.stringify(got);
+  for (const x of ['738', '虛構']) assert.ok(!text.includes(x), `不回 ${x}`);
+  const entry = lines.find((l) => l.event === 'sinopac.us-probe');
+  assert.deepEqual(entry?.fields, { contractsOk: true, rows: 3, found: 2, etfListed: true, infoOk: 1, regularBars: 1, allBars: 2, subscribed: 3, unsubscribed: true, skipped: false, matched: 2 });
+  assert.equal(server.source?.adapter.mode, 'ok');
+  assert.deepEqual(fake.violations, [], '只送允許清單裡的');
+  for (const seconds of [0, 301, 1.5, '60']) await assert.rejects(Promise.resolve(commands['us-probe']!({ seconds })), /秒數/);
+});
+
+test('美股的試讀：金鑰收不到美股（清單、歷史 K、訂閱都被拒）時照樣走完、送退訂，只回狀態碼；轉接器的模式不對就不訂', async (t) => {
+  const { fake, server, commands } = await setup(t);
+  let got = await commands['us-probe']!({ seconds: 1 }) as UsProbe & { mode: string };
+  assert.deepEqual([got.contracts.error, got.bars.all.error, got.targets.etf.fromList], [{ kind: 'http', status: 422, code: '422' }, { kind: 'http', status: 422, code: '422' }, false]);
+  assert.ok(Object.values(got.stream.subscribed).every((r) => !r.ok && r.error?.status === 422));
+  assert.equal(Object.values(got.stream.unsubscribed).filter((r) => r.notNeeded).length, 3);
+  fake.simulation = false;
+  fake.restart();
+  await until(() => server.source?.adapter.mode === 'mismatch');
+  const before = fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length;
+  got = await commands['us-probe']!({}) as UsProbe & { mode: string };
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, before, '沒有送訂閱');
+  assert.deepEqual([got.mode, got.stream.skipped], ['mismatch', '轉接器的模式是 mismatch']);
+  assert.deepEqual(fake.violations, []);
+});
+
+test('美股的試讀：用量看不懂時照樣回結果；中途丟例外之後還能再跑；串流沒連上就不訂', async (t) => {
+  const { fake, server, commands, emitted } = await setup(t);
+  const source = server.source!;
+  const state = () => emitted.filter((d) => d.type === 'sourceStatus').at(-1)?.state;
+  await until(() => state() === 'connected');
+  const usage = source.usage;
+  source.usage = async () => { throw new TypeError('虛構'); };
+  let got = await commands['us-probe']!({ seconds: 1 }) as UsProbe & { connected: boolean; usageBytes: number | null };
+  assert.deepEqual([got.usageBytes, got.stream.skipped, got.connected], [null, undefined, true]);
+  source.usage = usage;
+  const { get } = source.client;
+  source.client.get = async () => { throw new Error('虛構'); };
+  await assert.rejects(Promise.resolve(commands['us-probe']!({ seconds: 1 })), /虛構/);
+  source.client.get = get;
+  // 斷線、還沒接回來之前：查得到商品檔，但不訂
+  fake.failNext('/api/v1/stream/data', 503);
+  fake.dropStreams();
+  await until(() => state() !== 'connected');
+  const before = fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length;
+  got = await commands['us-probe']!({ seconds: 1 }) as UsProbe & { connected: boolean; usageBytes: number | null };
+  assert.deepEqual([got.connected, got.stream.skipped], [false, '串流沒有連上']);
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, before, '沒有送訂閱');
 });
 
 test('大盤指數第 1 段：伺服器包的轉接器轉交 liveKinds；轉接器訂著指數時，index-probe 不自己訂退（不然試讀結束會把核心訂的一起退掉）', async (t) => {

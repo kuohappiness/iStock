@@ -123,6 +123,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     const state = core?.state();
     if (core && state) core.setHideAll(!state.hideAll);
   });
+  const priceButton = extraButton('dr-prices', '', 'M1 8 L5 4 H15 V12 H5 Z', () => core?.togglePrices());
   const deleteButton = extraButton('dr-delete-all', '刪除這一檔沒鎖的線（Ctrl＋Z 可以復原）', 'M3 4 H13 M6 4 V2 H10 V4 M4 4 L5 14 H11 L12 4', () => core?.deleteAll());
   const showHidden = extraButton('dr-unhide', '', '', () => core?.showHidden());
   showHidden.hidden = true;
@@ -176,7 +177,9 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     hideButton.title = state.hideAll ? `顯示這一檔的 ${state.count} 條線` : '隱藏這一檔全部的線';
     press(lockButton, state.allLocked);
     lockButton.title = state.allLocked ? '這一檔的線全部解鎖' : '這一檔的線全部鎖住';
-    for (const b of [lockButton, hideButton, deleteButton]) b.disabled = state.count === 0;
+    press(priceButton, !state.pricesOff);
+    priceButton.title = state.pricesOff ? '顯示這一檔的線在右側的價格' : '收起這一檔的線在右側的價格（只有這台裝置）';
+    for (const b of [lockButton, hideButton, priceButton, deleteButton]) b.disabled = state.count === 0;
     showSnap();
     placeExtra();
   };

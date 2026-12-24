@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
+import type { Drawing } from '@istock/sdk';
 import { buildSurfacePage, openSurfacePage } from './surface/build.ts';
 import type { SurfaceBuild } from './surface/build.ts';
 import type { DrawingPageConfig } from './drawing/page.ts';
@@ -342,10 +343,98 @@ test('被伺服器拒絕時在 K 線上寫原因；還原圖等除權息清單�
   } finally { await slow.close(); }
 });
 
-test('DR-5-4 切深色、淺色、沉穩、標準：線的顏色跟著主題換（主題的 --draw-1～5）', async () => {
+test('粗細與設成預設：新畫的 0.5 點，改 1.5 點、改回整數；設成預設之後新畫的同一種線照它，別種不變；壞掉的預設當沒設', async () => {
+  const { page, errors, close } = await open(ONE());
+  const style = async (n: number) => (await lines(page))[n]!.style;
+  const draw = async (kind: string, i: number, n: number) => {
+    await pickTool(page, kind);
+    await click(page, await at(page, i, 'high'));
+    if (kind !== 'hline') await click(page, await at(page, i + 15, 'high'));
+    await serverHas(page, n);
+  };
+  const stroke = async (w: string) => {
+    if (!await panel(page).locator('.dr-pop').count()) await barButton(page, 'line').click();
+    await panel(page).locator(`.dr-pop button[aria-label="${w} 點"]`).click();
+  };
+  try {
+    await draw('trend', 60, 1);
+    assert.deepEqual(await style(0), { color: 'c1', width: 1, px: 0.5, dash: 'solid' });
+    await stroke('1.5');
+    await page.waitForFunction(() => { const s = window.D.server.lines()[0]!.style; return s.width === 2 && s.px === 1.5; });
+    await barButton(page, 'line').click();
+    assert.equal(await panel(page).locator('.dr-pop button[aria-label="1.5 點"]').getAttribute('aria-pressed'), 'true');
+    await stroke('3');
+    await page.waitForFunction(() => { const s = window.D.server.lines()[0]!.style; return s.width === 3 && !('px' in s); });
+    await barButton(page, 'line').click();
+    await panel(page).locator('.dr-pop button[data-act="default"]').click();
+    assert.match((await inspect(page)).hint, /趨勢線都用這個樣子/);
+    await draw('trend', 20, 2);
+    assert.deepEqual(await style(1), { color: 'c1', width: 3, dash: 'solid' }, '新畫的趨勢線照預設');
+    await draw('ray', 40, 3);
+    assert.deepEqual(await style(2), { color: 'c1', width: 1, px: 0.5, dash: 'solid' }, '射線不變');
+    await page.evaluate(() => window.D.settings.set('style.ray', { color: '#ff0000', width: 99 }));
+    await draw('ray', 80, 4);
+    assert.deepEqual(await style(3), { color: 'c1', width: 1, px: 0.5, dash: 'solid' }, '讀不懂的預設當沒設');
+    noSecrets(errors);
+  } finally { await close(); }
+});
+
+test('右側的價格：字用線的顏色、沒有色塊；一條一條或整檔收起，兩張圖一起變、不送伺服器、重新整理還記得', async () => {
+  const { page, close } = await open(TWO);
+  const prices = async (key = 'k1') => (await inspect(page, key)).priceLabels;
+  const token = (name: string) => page.evaluate((n) => getComputedStyle(document.querySelector('.kl-chart')!).getPropertyValue(n).trim(), name);
+  try {
+    await pickTool(page, 'hline');
+    await click(page, await at(page, 60, 'high'));
+    await serverHas(page, 1);
+    await pickTool(page, 'hline');
+    await click(page, await at(page, 80, 'low'));
+    await serverHas(page, 2);
+    const [first, second] = (await lines(page)).map((d) => d.id);
+    const before = await lines(page);
+    const all = await prices();
+    assert.equal(all.length, 2);
+    for (const l of all) assert.deepEqual([l.color, l.background], [await token('--draw-4'), await token('--chart-bg')], '線的顏色、底色和圖一樣');
+    // 選取中的（第二條）收起：只剩第一條，另一張圖也是
+    await barButton(page, 'price').click();
+    await nextFrame(page);
+    const left = await prices();
+    assert.equal(left.length, 1);
+    assert.deepEqual((await prices('k2')).map((l) => l.text), left.map((l) => l.text));
+    assert.equal(await barButton(page, 'price').getAttribute('aria-pressed'), 'false');
+    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('istock.drawing.price-off') ?? '')), [second]);
+    // 整檔：還有一條開著就全部收起，再按全部顯示
+    await clickExtra(page, '.dr-prices');
+    await nextFrame(page);
+    assert.deepEqual(await prices(), []);
+    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('istock.drawing.price-off') ?? '')).sort(), [first, second].sort());
+    await clickExtra(page, '.dr-prices');
+    await nextFrame(page);
+    assert.equal((await prices()).length, 2);
+    assert.equal(await barButton(page, 'price').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await lines(page), before, '線本身沒有改、沒有送伺服器');
+    // 這台裝置記得：存的清單在，重新打開就不標；刪掉的線下次改的時候順便不記
+    await barButton(page, 'price').click();
+    await press(page, 'Delete');
+    await serverHas(page, 1);
+    await clickExtra(page, '.dr-prices');
+    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('istock.drawing.price-off') ?? '')), [first]);
+  } finally { await close(); }
+  const id = 'price-off-line-0001';
+  const line = { type: 'annotation', v: 0, id, instrument: 'SIM:9101', kind: 'hline', basis: 'raw', points: [{ p: 10400 }], style: { color: 'c1', width: 1, dash: 'solid' }, intervals: 'all', locked: false, hidden: false, revision: 1, updatedAt: 1 } as Drawing;
+  const again = await open(ONE({ lines: [line], storage: { 'istock.drawing.price-off': JSON.stringify([id]) } }));
+  try {
+    await again.page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.items.length === 1; });
+    assert.deepEqual((await inspect(again.page)).priceLabels, [], '存過的：一打開就不標');
+  } finally { await again.close(); }
+});
+
+test('DR-5-4 切深色、淺色、沉穩、標準：線的顏色跟著主題換（主題的 --draw-1～8）', async () => {
   const theme = JSON.parse(readFileSync(new URL('../../../modules/theme-pro/manifest.json', import.meta.url), 'utf8')) as { provides: { themes: { id: string; tokens: Record<string, string> }[] } };
   const { page, close } = await open(ONE());
   try {
+    // 畫 1 點粗的：預設的 0.5 點在這個像素比會畫淡一點，中點剛好壓在 K 棒上，混了 K 棒的顏色就分不出是不是主題的顏色
+    await page.evaluate(() => window.D.settings.set('style.trend', { color: 'c1', width: 1, dash: 'solid' }));
     await pickTool(page, 'trend');
     const a = await at(page, 60, 'high');
     const b = await at(page, 80, 'high');

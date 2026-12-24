@@ -175,8 +175,8 @@ export async function compareSeries(client: Pick<ShioajiClient, 'post'>, pairs: 
 export interface SnapshotProbe { ok: boolean; error?: ProbeError; rows: number; fields: string[]; others: number; nonZero: string[] }
 /** 不是行情的欄位（代號、市場、時間）：代號 001 這種是數字的字串，不算「不是 0」。 */
 const IDENTITY = new Set(['code', 'exchange', 'region', 'security_type', 'target_code', 'datetime', 'date', 'time']);
-export async function probeSnapshot(client: Pick<ShioajiClient, 'post'>, code: string, exchange: string): Promise<SnapshotProbe> {
-  const got = await client.post<unknown>('/api/v1/data/snapshots', { contracts: [{ code, exchange, security_type: 'IND' }] }) as Got<unknown>;
+export async function probeSnapshot(client: Pick<ShioajiClient, 'post'>, code: string, exchange: string, kind: Record<string, unknown> = { security_type: 'IND' }): Promise<SnapshotProbe> {
+  const got = await client.post<unknown>('/api/v1/data/snapshots', { contracts: [{ code, exchange, ...kind }] }) as Got<unknown>;
   if (!got.ok) return { ok: false, error: errorOf(got.error), rows: 0, fields: [], others: 0, nonZero: [] };
   if (!Array.isArray(got.value)) return { ok: false, error: { kind: 'shape' }, rows: 0, fields: [], others: 0, nonZero: [] };
   const row: unknown = got.value[0];
