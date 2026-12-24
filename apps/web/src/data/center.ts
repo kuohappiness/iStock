@@ -105,6 +105,8 @@ export class DataCenter implements DeviceData {
   readonly #ownEpoch = new Map<string, number>();
   /** hello 說換了日的市場：訂閱重送之後（#onOpen）才叫圖重拿。 */
   readonly #staleOnOpen = new Set<string>();
+  /** hello 說斷線期間補過歷史的市場：等訂閱重送之後才叫圖重拿。 */
+  readonly #historyOnOpen = new Set<string>();
   /** 抓不到、先用了裝置上存著的日 K 的（只記有夜盤的市場的）：連上之後（#onOpen）叫圖重拿。 */
   readonly #offlineDaily = new Set<InstrumentId>();
   #refreshedAt: Micros | undefined;
@@ -634,8 +636,12 @@ export class DataCenter implements DeviceData {
     // 連上之前先用了存著的日 K 的那幾檔（有夜盤的市場）：日 K 也要重拿
     const offline = new Set(this.#offlineDaily);
     this.#offlineDaily.clear();
-    this.#stale('minute', (id) => !moved.has(ownDayMarket(id) ?? '') && !offline.has(id));
-    if (offline.size) this.#stale('all', (id) => !moved.has(ownDayMarket(id) ?? '') && offline.has(id));
+    // 斷線期間補過歷史的市場也是
+    const history = new Set(this.#historyOnOpen);
+    this.#historyOnOpen.clear();
+    const daily = (id: InstrumentId) => offline.has(id) || history.has(ownDayMarket(id) ?? '');
+    this.#stale('minute', (id) => !moved.has(ownDayMarket(id) ?? '') && !daily(id));
+    if (offline.size || history.size) this.#stale('all', (id) => !moved.has(ownDayMarket(id) ?? '') && daily(id));
     for (const market of moved) this.#stale('all', (id) => ownDayMarket(id) === market, true);
   }
 
@@ -703,8 +709,14 @@ export class DataCenter implements DeviceData {
       if (!how) continue;
       const touches = (id: InstrumentId) => ownDayMarket(id) === info.market;
       this.#dropDay(info.tradingDay, info.market);
+      if (how !== 'moved') for (const id of this.#daily.keys()) if (touches(id)) this.#daily.delete(id);
+      if (how === 'history') {
+        // 存著的歷史補過了（台指期第 5 段）：交易日沒變，開著的圖重拿、看的位置留著；推來的 K 棒與報價照用
+        if (opening) this.#historyOnOpen.add(info.market);
+        else this.#stale('all', touches);
+        continue;
+      }
       if (how === 'redo') {
-        for (const id of this.#daily.keys()) if (touches(id)) this.#daily.delete(id);
         // 推來的那幾根記的是改之前的日子，重拿的才對；報價等重拿的快照（比手上的舊也要用）
         for (const id of this.#minutePushed.keys()) if (touches(id)) this.#minutePushed.delete(id);
         for (const id of this.#quotes.keys()) if (touches(id)) { this.#quotes.set(id, emptyQuote(id)); this.#changed(id); }
@@ -713,15 +725,6 @@ export class DataCenter implements DeviceData {
       if (opening) this.#staleOnOpen.add(info.market);
       else this.#stale('all', touches, true);
     }
-  }
-
-  /** 伺服器補了這個市場的歷史 K 棒或換月的價差（台指期第 5 段）：手上的日 K 與分 K 丟掉，開著的圖重拿、看的位置留著。推來的 K 棒與報價照用。 */
-  #historyChanged(market: string): void {
-    const touches = (id: InstrumentId) => ownDayMarket(id) === market;
-    const day = this.#days.ofMarket(market);
-    if (day !== undefined) this.#dropDay(day, market);
-    for (const id of this.#daily.keys()) if (touches(id)) this.#daily.delete(id);
-    this.#stale('all', touches);
   }
 
   /** 這一檔現在的交易日；主要市場的還沒收到過是 undefined，有夜盤的市場照行事曆算。 */
@@ -797,7 +800,6 @@ export class DataCenter implements DeviceData {
         }
         return;
       case 'corporateAction': void this.#addAction(m.action); return;
-      case 'history': this.#historyChanged(m.market); return;
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
       case 'mode': this.#setMode(m.instrument, m.mode); return;
       // 名額與每組的狀態只有群組設定（編輯時每秒看一次）用：不叫 onChange（那會整個自選股重畫）

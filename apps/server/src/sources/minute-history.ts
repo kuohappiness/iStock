@@ -46,6 +46,10 @@ export interface MinuteHistorySpec {
   autoSetting: string;
   /** 清單裡還沒有這種商品時，這一輪停下的原因。 */
   none: string;
+  /** 清單裡可能長期沒有（金鑰沒有期貨的權限、對應的月份看不懂）：讓全市場 1 分 K 等過一次之後不再搶先。沒寫是剛開機才會沒有，一直等。 */
+  mayStayUnlisted?: boolean;
+  /** 已知有資料的那天也回空時，要不要讓排程停掉當天全部的查詢；只有主要市場的才算（台指期第 1 段 1b）。 */
+  haltOnEmpty: boolean;
   /** 一次最多查幾天。 */
   chunkDays: number;
   /** 一個交易日的 1 分 K 估計多少流量（位元組）。 */
@@ -288,7 +292,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
             // 一整段都沒有更早的：先查一次已知有資料的那天，來源好好的才算到了最早（不然是流量用完之類回的空）。
             // 連著再查的那天（overlap）有回來，來源就是好的，不用另外查。
             if (!r.days.includes(progress.cursor!)) {
-              const control = await pull(instrument, progress.through!, progress.through!, true);
+              const control = await pull(instrument, progress.through!, progress.through!, spec.haltOnEmpty);
               // 已知有資料的那天也是空的：排程照「該有資料卻空」停掉今天的查詢（回 empty），這裡記成來源回空。
               if ('stop' in control) {
                 if (control.stop === 'sourceFailed') { failed.add(instrument); continue; }
@@ -340,7 +344,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
     void current?.then(() => {
       if (last?.stopped && last.stopped !== spec.none && !RETRY_SOON.has(last.stopped)) doneFor = night;
       // 來源斷線之類的：讓給全市場的（剛開機還沒有交易日或商品的不算，下一次照樣先輪到這裡）。
-      else if (last?.stopped === 'sourceFailed') yieldedFor = night;
+      else if (last?.stopped === 'sourceFailed' || (spec.mayStayUnlisted && last?.stopped === spec.none)) yieldedFor = night;
     });
   };
   // 先讀一次設定：關著的話，第一次檢查之前也不叫全市場的讓。

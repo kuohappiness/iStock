@@ -500,7 +500,7 @@ test('DR-4-6 在週 K 拖端點、沒離開那一根：回到日 K 時間沒變�
     assert.notEqual(moved.points[1]!.p, d.points[1]!.p, '價格變了');
     assert.equal(moved.points[1]!.snap, undefined, '拖過的端點不再吸附');
     assert.deepEqual(moved.points[0], d.points[0], '另一個端點沒動');
-    await page.waitForFunction(() => document.querySelector('.kl-chart')?.getAttribute('data-shown-mode')?.startsWith('1d'));
+    await mode(page, 'd', '1d+adj');
     it = (await inspect(page)).items[0]!;
     const bar = await page.evaluate((day) => window.D.barAt('k1', window.D.barOfDay('k1', day)!), days[110]!);
     assert.ok(Math.abs(it.anchors[1]!.x - bar.x) < 0.5, '日 K 上還在第 110 天那一根');

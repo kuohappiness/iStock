@@ -7,7 +7,7 @@ import { addDays, localTextToMicros, localToMicros, weekday } from '@istock/sdk'
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { continuousRolls, parseRolls, ROLLS_META } from '../src/core/rolls.ts';
 import { createScheduler, memoryLedger } from '../src/core/scheduler.ts';
-import { futuresHistory, placeNights, spreadOf, TRIES } from '../src/sources/futures-history.ts';
+import { FAILURES, futuresHistory, placeNights, spreadOf, TRIES } from '../src/sources/futures-history.ts';
 import type { CommandHost } from '../src/server.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 
@@ -78,9 +78,9 @@ async function setup(t: TestContext, o: { day?: string; time?: string; earliest?
     return changed ? { ok: true, value: changed } : { ok: false, error: { code: 'disconnected', message: 'x' } };
   };
   const stops: (() => Promise<void> | void)[] = [];
-  const sent: [string, unknown][] = [];
+  const sent: string[] = [];
   const list = [{ instrument: NEAR, kind: 'future' } as Instrument];
-  const core = { scheduler, instrumentList: () => list, tradingDay: (o.day ?? '2026-12-17') as string | undefined, bus: { broadcast: (key: string, message: unknown) => sent.push([key, message]) } };
+  const core = { scheduler, instrumentList: () => list, tradingDay: (o.day ?? '2026-12-17') as string | undefined, historyChanged: (market: string) => sent.push(market) };
   const host = { dataDir: dir, storage, log: { info() {}, warn() {} }, onStop: (fn: () => Promise<void>) => stops.push(fn), vault: () => ({ get: () => undefined }), core } as unknown as CommandHost;
   let tick: (() => Promise<void>) | undefined;
   const history = futuresHistory(host, { historyBars, systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {}, calendar, continuous: [{ instrument: NEAR, next: NEXT }] });
@@ -102,7 +102,7 @@ async function setup(t: TestContext, o: { day?: string; time?: string; earliest?
   };
   const read = async (interval: '1m' | '1d') => (await storage.readBars({ instrument: NEAR, interval, from: 0, to: Number.MAX_SAFE_INTEGER })).bars;
   const rolls = async (now = clock.now) => continuousRolls(parseRolls(await storage.getMarketMeta(ROLLS_META))[NEAR] ?? {}, RULE, calendar.days('TAIFEX'), (y) => calendar.coversYear('TAIFEX', y), now);
-  return { storage, requests, source, clock, core, fireTick, twoNights, read, rolls, sent, history, calendar };
+  return { storage, scheduler, requests, source, clock, core, fireTick, twoNights, read, rolls, sent, history, calendar };
 }
 
 test('補歷史：1 分 K 照交易日往前補到最早、合成日 K（兩段）；休市日表沒有的 2025 年，假日前一晚的夜盤算進下一個交易日', async (t) => {
@@ -125,7 +125,7 @@ test('補歷史：1 分 K 照交易日往前補到最早、合成日 K（兩段�
   assert.equal(daily.find((b) => b.tradingDay === '2025-10-13')!.open, nearBars('2025-10-13')[0]!.open);
   assert.equal(nearBars('2025-10-13')[0]!.start, at('2025-10-09T15:00:00'));
   assert.equal(status.progress[NEAR]!.earliest, '2025-10-01');
-  assert.deepEqual(s.sent, Array(2).fill(['history|taifex', { market: 'taifex' }]), '一輪做完告訴裝置重拿一次');
+  assert.deepEqual(s.sent, ['taifex', 'taifex'], '一輪做完告訴裝置重拿一次');
 });
 
 test('換月的價差：每次結算日用近月與次月同一分鐘的收盤相減（到期的月份最後一分鐘 13:29）；一次只多查那一天', async (t) => {
@@ -213,6 +213,118 @@ test('核心自己合的日 K 拿歷史的對一次：少了夜盤的那一根�
   assert.deepEqual([bar.source, bar.open, bar.high, bar.volume], ['sinopac', all[0]!.open, 30_100, all.reduce((sum, b) => sum + b.volume, 0) + 5]);
 });
 
+test('次月只有某一次一直查不到：不擋住更早的；一個晚上最多失敗幾次，之後不再每 10 分鐘問', async (t) => {
+  const s = await setup(t, { earliest: '2026-08-03' });
+  s.source.change = (r, bars) => (r.instrument === NEXT && r.start === '2026-12-16' ? undefined : bars);
+  assert.equal((await s.fireTick()).last.stopped, 'sourceFailed');
+  for (let i = 0; i < 5; i++) { s.clock.now += 600_000_000; await s.fireTick(); }
+  assert.deepEqual((await s.rolls()).slice(-4).map((r) => r.spread), [30, 25, 50, null]);
+  assert.equal(s.requests.filter((r) => r.instrument === NEXT && r.start === '2026-12-16').length, FAILURES);
+});
+
+for (const [name, missing] of [['日盤最後一分鐘', (b: Bar) => b.start === at('2026-12-17T13:44:00')], ['整段夜盤', (b: Bar) => b.start < at('2026-12-17T08:45:00')], ['第一分鐘', (b: Bar) => b.start === at('2026-12-16T15:00:00')]] as [string, (b: Bar) => boolean][]) {
+  test(`來源當天少了${name}、核心都有：日 K 還是完整的`, async (t) => {
+    const s = await setup(t, { earliest: '2026-12-01' });
+    const all = nearBars('2026-12-17');
+    s.storage.enqueueBars(all.map((b) => ({ table: 'bar', bar: { ...b, source: 'core' } })));
+    await s.storage.flush();
+    s.source.change = (r, bars) => bars.filter((b) => !missing(b));
+    await s.fireTick();
+    const bar = (await s.read('1d')).at(-1)!;
+    assert.deepEqual([bar.tradingDay, bar.open, bar.close, bar.volume], ['2026-12-17', all[0]!.open, all.at(-1)!.close, all.reduce((sum, b) => sum + b.volume, 0)]);
+  });
+}
+
+test('來源當天只給夜盤、核心也沒有日盤：不寫只有夜盤的日 K，下一個晚上再查那一天', async (t) => {
+  const s = await setup(t, { earliest: '2026-12-01' });
+  s.source.change = (r, bars) => bars.filter((b) => b.start < at('2026-12-17T08:45:00'));
+  const status = await s.fireTick();
+  assert.equal((await s.read('1d')).at(-1)!.tradingDay, '2026-12-16');
+  assert.equal(status.progress[NEAR]!.through, '2026-12-16');
+  s.source.change = undefined;
+  s.clock.now = at('2026-12-18T14:40:00');
+  s.core.tradingDay = '2026-12-18';
+  await s.fireTick();
+  assert.deepEqual((await s.read('1d')).slice(-2).map((b) => [b.tradingDay, b.volume]), ['2026-12-17', '2026-12-18'].map((d) => [d, nearBars(d).reduce((sum, b) => sum + b.volume, 0)]));
+});
+
+test('結算日來源在 13:30 之後接著給新的月份：那幾根不存，日 K 收在到期的月份、價差照算', async (t) => {
+  const s = await setup(t, { day: '2026-12-16', earliest: '2026-12-01' });
+  const month = monthOf('2026-12-16');
+  s.source.change = (r, bars) => (r.instrument === NEAR ? [...bars, ...contractBars('2026-12-16', month + 1, NEAR, false).slice(-1)] : bars);
+  await s.fireTick();
+  const old = nearBars('2026-12-16');
+  assert.equal((await s.read('1m')).at(-1)!.start, at('2026-12-16T13:29:00'));
+  assert.equal((await s.read('1d')).at(-1)!.close, old.at(-1)!.close);
+  assert.equal((await s.rolls()).at(-1)!.spread, 70);
+});
+
+test('結算日來源整天都換成新的月份了：核心收到的不蓋掉，價差照核心的到期月份算', async (t) => {
+  const s = await setup(t, { day: '2026-12-16', earliest: '2026-12-01' });
+  const month = monthOf('2026-12-16');
+  const minutes = (k: number, id: string): Bar[] => Array.from({ length: 6 }, (_, i) => ({ ...contractBars('2026-12-16', k, id, true).at(-1)!, start: at('2026-12-16T13:24:00') + i * 60_000_000, volume: 9 + i }));
+  const old = [...nearBars('2026-12-16').slice(0, 4), ...minutes(month, NEAR)].map((b) => ({ ...b, source: 'core' }));
+  s.storage.enqueueBars(old.map((bar) => ({ table: 'bar', bar })));
+  await s.storage.flush();
+  s.source.change = (r, bars) => [...bars.filter((b) => b.tradingDay !== '2026-12-16'), ...(r.end < '2026-12-16' ? [] : [...contractBars('2026-12-16', month + 1, r.instrument, true).slice(0, 4), ...minutes(month + 1, r.instrument)])];
+  await s.fireTick();
+  assert.deepEqual((await s.read('1m')).filter((b) => b.tradingDay === '2026-12-16').map((b) => [b.start, b.close, b.source]), old.map((b) => [b.start, b.close, 'core']));
+  assert.equal((await s.read('1d')).at(-1)!.close, old.at(-1)!.close);
+  assert.equal((await s.rolls()).at(-1)!.spread, 70);
+});
+
+test('結算日來源當晚只到早上：不拿早上的分鐘算價差，那一天下一個晚上再查', async (t) => {
+  const s = await setup(t, { day: '2026-12-16', earliest: '2026-12-01' });
+  s.source.change = (r, bars) => bars.filter((b) => b.start < at('2026-12-16T09:00:00'));
+  await s.fireTick();
+  assert.equal((await s.rolls()).at(-1)!.spread, null);
+  s.source.change = undefined;
+  s.clock.now = at('2026-12-17T14:40:00');
+  s.core.tradingDay = '2026-12-17';
+  await s.fireTick();
+  assert.equal((await s.rolls()).at(-1)!.spread, 70);
+  assert.equal((await s.read('1d')).at(-2)!.close, nearBars('2026-12-16').at(-1)!.close);
+});
+
+test('清單裡一直沒有台指期：全市場 1 分 K 等過一次就輪得到；有的時候，做完才輪到', async (t) => {
+  const s = await setup(t, { earliest: '2026-12-01' });
+  assert.equal(s.history.wantsTurn(), true);
+  const list = s.core.instrumentList();
+  const [future] = list.splice(0);
+  await s.fireTick();
+  assert.equal(s.history.wantsTurn(), false);
+  list.push(future!);
+  assert.equal((await s.fireTick()).last.stopped, 'finished', '出現了照樣補');
+});
+
+test('已知有資料的那天也回空：停下來隔晚再試，不停掉台股當天的查詢', async (t) => {
+  const s = await setup(t, { earliest: '2026-08-03' });
+  s.source.change = (r, bars) => (r.end <= '2026-11-25' || (r.start === r.end && r.instrument === NEAR) ? [] : bars);
+  assert.equal((await s.fireTick()).last.stopped, 'sourceEmpty');
+  assert.equal(s.scheduler.halted, false);
+});
+
+test('核心收到的 1 分 K 和來源的不一樣：不是結算日就照來源的', async (t) => {
+  const s = await setup(t, { earliest: '2026-12-01' });
+  const b = nearBars('2026-12-10').at(-1)!;
+  s.storage.enqueueBars([{ table: 'bar', bar: { ...b, source: 'core', close: 1, low: 1 } }]);
+  await s.storage.flush();
+  await s.fireTick();
+  assert.deepEqual((await s.read('1m')).filter((x) => x.start === b.start).map((x) => [x.source, x.close]), [['sinopac', b.close]]);
+});
+
+test('伺服器關了兩個多月：往後一段一段補，從有資料的最後一天之後接（那一段最後的假日前可能有夜盤）', async (t) => {
+  const s = await setup(t, { day: '2026-10-05', earliest: '2026-10-01' });
+  await s.fireTick();
+  s.requests.length = 0;
+  s.clock.now = at('2026-12-17T14:40:00');
+  s.core.tradingDay = '2026-12-17';
+  await s.fireTick();
+  // 10/6 起 27 天到 11/1（日）：最後有資料的是 10/30（五）
+  assert.deepEqual(s.requests.filter((r) => r.instrument === NEAR).slice(0, 3).map((r) => [r.start, r.end]), [['2026-10-06', '2026-11-01'], ['2026-10-31', '2026-11-26'], ['2026-11-27', '2026-12-17']]);
+  assert.deepEqual((await s.read('1d')).map((b) => b.tradingDay), realDays('2026-10-01', '2026-12-17'));
+});
+
 test('清單裡還沒有台指期（期貨沒打開、剛開機）：不查；關掉自動也不查', async (t) => {
   const s = await setup(t, { earliest: '2026-12-01' });
   const list = s.core.instrumentList();
@@ -254,6 +366,9 @@ test('continuousRolls：結算日遇到休市（含使用者標的）順延；�
   const run = (stored: Parameters<typeof continuousRolls>[0], now: string) => continuousRolls(stored, RULE, calendar.days('TAIFEX'), (y) => calendar.coversYear('TAIFEX', y), at(now)).slice(-2);
   assert.deepEqual(run({ '2026-12-16': { spread: 5 } }, '2026-12-16T15:00:00'), [{ tradingDay: '2026-11-19', spread: null }, { tradingDay: '2026-12-17', spread: 5 }]);
   calendar.markClosed('TAIFEX', '2026-12-16');
-  assert.deepEqual(run({ '2026-12-16': { spread: 5 } }, '2026-12-17T15:00:00').at(-1), { tradingDay: '2026-12-18', spread: null });
+  assert.deepEqual(run({ '2026-12-16': { spread: 5 } }, '2026-12-17T15:00:00'), [{ tradingDay: '2026-11-19', spread: null }, { tradingDay: '2026-12-18', spread: null }]);
+  // 表沒有的年份：新的月份第一個交易日照存著的（行事曆不知道 2025-01-23 起放春節），沒存才照行事曆
+  const old = continuousRolls({ '2025-01-22': { spread: 5, day: '2025-02-03' }, '2025-03-19': { spread: 6 } }, RULE, calendar.days('TAIFEX'), (y) => calendar.coversYear('TAIFEX', y), at('2026-12-17T15:00:00')).slice(0, 2);
+  assert.deepEqual(old, [{ tradingDay: '2025-02-03', spread: 5 }, { tradingDay: '2025-03-20', spread: 6 }]);
   assert.deepEqual(parseRolls('壞掉'), {});
 });

@@ -67,7 +67,12 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
       }
       case '/api/alerts': return json({ tradingDay: today, alerts: [], events: [], snapshotMode: [] });
       case '/api/settings': return json({ revision: 0, settings: {} });
-      case '/api/actions': await Promise.race([gate.actions, ...(gate.actions && init?.signal ? [new Promise((_, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason)); })] : [])]); extra.actionsAsked.push(url.searchParams.get('instrument')!); return json({ actions: [], ...(extra.rolls?.[url.searchParams.get('instrument')!] ? { rolls: extra.rolls[url.searchParams.get('instrument')!] } : {}) });
+      case '/api/actions': {
+        const rolls = extra.rolls?.[url.searchParams.get('instrument')!];
+        extra.actionsAsked.push(url.searchParams.get('instrument')!);
+        await Promise.race([gate.actions, ...(gate.actions && init?.signal ? [new Promise((_, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason)); })] : [])]); 
+        return json({ actions: [], ...(rolls ? { rolls } : {}) });
+      }
       case '/api/bars': {
         if (gate.down) throw new TypeError('test');
         const id = url.searchParams.get('instrument')!;
@@ -664,9 +669,49 @@ test('伺服器說期貨的歷史補好了：期貨的圖重拿（日 K、分 K�
   await closes(h, TW, '1d');
   h.extra.rolls = { [TX]: [{ tradingDay: '2026-12-17', spread: 70 }] };
   h.bars.set(`${TX} 1d`, [daily(TX, '2026-12-15', 990), daily(TX, '2026-12-16', 1000)]);
-  h.receive({ type: 'history', market: 'taifex' });
+  h.announce('2026-12-17', { ...futures('2026-12-17'), history: 1 });
   assert.deepEqual(h.stale, [['all', false, true]], '不清掉手上的圖');
   assert.deepEqual(await closes(h, TX, '1d'), [1060, 1070]);
   assert.deepEqual(await closes(h, TX, '1m'), [1070]);
   assert.equal((await h.center.series(TW, '1d', false)).origin, 'memory');
+});
+
+test('歷史補好的那一刻手機在背景：重新連上時才知道，日 K、分 K、價差都重拿一次；沒再補過的不重拿', async (t) => {
+  const h = await open(t, '2026-12-17T10:00:00');
+  h.extra.rolls = { [TX]: [{ tradingDay: '2026-12-17', spread: null }] };
+  h.bars.set(`${TX} 1d`, [daily(TX, '2026-12-16', 1000)]);
+  h.bars.set(`${TX} 1m`, [bar(TX, '2026-12-16T13:44:00', '2026-12-16', 1000)]);
+  h.bars.set(`${TW} 1d`, [daily(TW, '2026-12-16', 1000)]);
+  await closes(h, TX, '1m'); await closes(h, TX, '1d'); await closes(h, TW, '1d');
+  h.push(snapshot(TX, '2026-12-17T10:00:00', '2026-12-17', 1090));
+  h.extra.rolls = { [TX]: [{ tradingDay: '2026-12-17', spread: 70 }] };
+  h.stale.length = 0;
+  const later = [{ ...futures('2026-12-17'), history: 1 }];
+  await h.reconnect('2026-12-17T10:10:00', '2026-12-17', later);
+  assert.ok(h.stale.some(([scope, tw, tx, clear]) => scope === 'all' && !tw && tx && !clear), JSON.stringify(h.stale));
+  assert.ok(!h.stale.some(([scope, , tx]) => scope === 'minute' && tx), '訂閱重送之後才叫圖重拿，只叫一次');
+  assert.equal(h.center.quote(TX)!.last, 1090, '報價不清掉');
+  assert.deepEqual(await closes(h, TX, '1m'), [1070], '先開分 K：價差也是新的');
+  assert.deepEqual(await closes(h, TX, '1d'), [1070, 1090]);
+  assert.equal((await h.center.series(TW, '1d', false)).origin, 'memory');
+  h.stale.length = 0;
+  await h.reconnect('2026-12-17T10:20:00', '2026-12-17', later);
+  assert.ok(!h.stale.some(([scope]) => scope === 'all'), JSON.stringify(h.stale));
+  h.center.stop();
+});
+
+test('問換月的價差在路上時歷史補好了：這一次的不留著，下一次問新的', async (t) => {
+  const h = await open(t, '2026-12-17T10:00:00');
+  h.extra.rolls = { [TX]: [{ tradingDay: '2026-12-17', spread: null }] };
+  h.bars.set(`${TX} 1m`, [bar(TX, '2026-12-16T13:44:00', '2026-12-16', 1000)]);
+  let release = () => {};
+  h.gate.actions = new Promise<void>((r) => { release = r; });
+  const first = closes(h, TX, '1m');
+  while (!h.extra.actionsAsked.length) await new Promise((r) => setTimeout(r, 1));
+  h.extra.rolls = { [TX]: [{ tradingDay: '2026-12-17', spread: 70 }] };
+  h.announce('2026-12-17', { ...futures('2026-12-17'), history: 1 });
+  release();
+  await first;
+  assert.deepEqual(await closes(h, TX, '1m'), [1070]);
+  h.center.stop();
 });

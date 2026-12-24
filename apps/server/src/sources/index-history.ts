@@ -16,7 +16,7 @@ export const CHUNK_DAYS = 30;
 
 export function indexHistory(host: CommandHost, options: MinuteHistoryOptions): MinuteHistory {
   return minuteHistory(host, {
-    name: 'index-history', stateMeta: 'index.history', autoSetting: 'index.history.auto', none: 'noIndexes', chunkDays: CHUNK_DAYS,
+    name: 'index-history', stateMeta: 'index.history', autoSetting: 'index.history.auto', none: 'noIndexes', haltOnEmpty: true, chunkDays: CHUNK_DAYS,
     // 一天照全市場 1 分 K 還沒量過時的估計
     dayBytes: DEFAULT_DAY_BYTES,
     instruments: () => host.core.instrumentList().filter((i) => i.kind === 'index').map((i) => i.instrument).sort(),

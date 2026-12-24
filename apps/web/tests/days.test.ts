@@ -23,6 +23,16 @@ test('伺服器說的：一樣的不用重拿；換了日、開始得比較早�
   assert.equal(days.tell(info('2026-12-24', { revision: 6 })), 'redo', '往回換');
 });
 
+test('存著的歷史補過（history 不一樣）：第一次說的不算；換日途中推來新的一天不影響；和改過歸屬一起的照改過歸屬', () => {
+  const days = new TradingDays();
+  assert.equal(days.tell(info('2026-12-24', { history: 1 })), undefined);
+  assert.equal(days.tell(info('2026-12-24', { history: 1 })), undefined);
+  assert.equal(days.tell(info('2026-12-24', { history: 2 })), 'history');
+  assert.equal(days.advance(TX, '2026-12-28'), true);
+  assert.equal(days.tell(info('2026-12-28', { history: 2 })), undefined, '換日之後說的是同一份');
+  assert.equal(days.tell(info('2026-12-28', { revision: 6 })), 'redo', '伺服器重開過');
+});
+
 test('連上之前照行事曆猜的：伺服器說的比較早也只是換日，不當成改過歸屬', () => {
   const days = new TradingDays();
   assert.equal(days.today(TX, at('2026-12-23T16:00:00')), '2026-12-24');

@@ -254,8 +254,9 @@ export interface WatchlistAlways { count: number; over: number }
 /**
  * 主要市場以外、自己換日的市場（有夜盤的期貨）現在的交易日。市場規則的 id 是 market；from、to 是這個交易日第一段開盤與最後一段收盤
  * （臨時休市標在伺服器上，裝置自己算的可能不對）。revision 和上次的不一樣（改過 K 棒的歸屬、或伺服器重開過）：交易日一樣也要重拿。
+ * history 和上次的不一樣：存著的歷史 K 棒或換月的價差補過了，日 K 與分 K 重拿、報價照用；沒有補過就沒有。
  */
-export interface MarketDayInfo { market: string; tradingDay: TradingDay; from: Micros; to: Micros; revision: number }
+export interface MarketDayInfo { market: string; tradingDay: TradingDay; from: Micros; to: Micros; revision: number; history?: number }
 export interface StreamPosition { stream: string; generation: string; seq: number }
 
 export type ServerMessage =
@@ -279,8 +280,6 @@ export type ServerMessage =
    */
   | { type: 'tradingDay'; tradingDay: TradingDay; others?: MarketDayInfo[] }
   | { type: 'corporateAction'; action: CorporateAction }
-  /** 這個市場（市場規則的 id）存著的歷史 K 棒或換月的價差補了、改了：裝置手上的日 K 與分 K 要重拿。 */
-  | { type: 'history'; market: string }
   | { type: 'watchlist.result'; opId: string; result: CommandResult }
   | { type: 'watchlist.change'; change: WatchlistChange }
   | { type: 'alert.result'; opId: string | null; result: AlertResult }

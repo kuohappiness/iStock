@@ -753,6 +753,8 @@ export function createMarketDay(deps: MarketDayDeps) {
    */
   let reassigning: Promise<void> = Promise.resolve();
   let revision = systemNow();
+  /** 歷史 K 棒或換月的價差補過幾次（台指期第 5 段）：裝置那時候沒連著，重新連上也知道要重拿。重開過的看 revision。 */
+  let history: number | undefined;
   const storeReassigned = async () => {
     // 前一次已經連這一次的一起改好了
     if (realignFrom === undefined) return;
@@ -1098,8 +1100,10 @@ export function createMarketDay(deps: MarketDayDeps) {
     info: (): Omit<MarketDayInfo, 'market'> | undefined => {
       if (tradingDay === undefined) return undefined;
       const sessions = market.sessions(tradingDay);
-      return { tradingDay, from: sessions[0]!.start, to: sessions.at(-1)!.end, revision };
+      return { tradingDay, from: sessions[0]!.start, to: sessions.at(-1)!.end, revision, ...(history === undefined ? {} : { history }) };
     },
+    /** 補了歷史：告訴裝置重拿。 */
+    historyChanged() { history = (history ?? 0) + 1; deps.announce(); },
     get state() { return marketState; },
     instrumentDay: (id: InstrumentId) => dayOf.get(id),
     isContinuous,

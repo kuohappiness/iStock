@@ -43,7 +43,7 @@ import { homedir, hostname, networkInterfaces, userInfo } from 'node:os';
 import { connect } from 'node:net';
 import { scanText } from '../../../tools/leak-scan.mjs';
 import { join } from 'node:path';
-import { isTradingDayText, kindRules, localParts, marketOf, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
+import { isTradingDayText, kindRules, localParts, marketOf, microsToLocalText, parseInstrumentId, parsePerfReport, summarizePerf } from '@istock/model';
 import { isSessionClock } from '@istock/adapter-sim';
 import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
 import { memorySettingsText } from './memory-settings.ts';
@@ -565,11 +565,12 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     marketNow: () => options.clock.now(),
     webRoot: options.webRoot,
     rolls: async (id) => {
-      const instrument = core.instrument(id);
-      const rule = instrument && kindRules(instrument.venue, instrument.kind)?.settlement;
+      // 看代碼的市場，不看商品清單：剛開機、清單還沒有期貨時 K 棒照樣給，裝置要知道這裡有換月
+      const { venue } = parseInstrumentId(id);
+      const rule = kindRules(venue, 'future')?.settlement;
       if (!rule) return undefined;
       const stored = parseRolls(await storage.getMarketMeta(ROLLS_META));
-      return continuousRolls(stored[id] ?? {}, rule, options.calendar.days(instrument.venue), (year) => options.calendar.coversYear(instrument.venue, year), options.clock.now());
+      return continuousRolls(stored[id] ?? {}, rule, options.calendar.days(venue), (year) => options.calendar.coversYear(venue, year), options.clock.now());
     },
     pushInfo: {
       publicKey: () => vapid?.publicKey.toString('base64url'),

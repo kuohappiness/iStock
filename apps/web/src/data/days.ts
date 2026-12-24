@@ -11,8 +11,8 @@ export function ownDayMarket(instrument: InstrumentId): string | undefined {
   return market.sessions.some((s) => s.previous) ? market.rules.id : undefined;
 }
 
-/** 一個有夜盤的市場。told：伺服器說過（或推來過）的，不是照行事曆算的；to 與 revision 只有伺服器說的才有。 */
-interface OwnDay { day: TradingDay; told: boolean; from: Micros; to?: Micros; revision?: number }
+/** 一個有夜盤的市場。told：伺服器說過（或推來過）的，不是照行事曆算的；to、revision 與 history 只有伺服器說的才有。 */
+interface OwnDay { day: TradingDay; told: boolean; from: Micros; to?: Micros; revision?: number; history?: number | undefined }
 
 /** 照行事曆，這個交易日的分 K 從什麼時候開始：當天 00:00；有夜盤的市場從前一晚的第一段開盤。 */
 function startOf(instrument: InstrumentId, day: TradingDay): Micros {
@@ -36,15 +36,17 @@ export class TradingDays {
 
   /**
    * 伺服器說這個有夜盤的市場現在是哪一天：照它的，也可能往回換（取消臨時休市）。
-   * 回傳手上的還能不能用：undefined 是能用；moved 是換了日；redo 是伺服器上的 K 棒改過歸屬（或往回換），手上的都不算。
+   * 回傳手上的還能不能用：undefined 是能用；moved 是換了日；redo 是伺服器上的 K 棒改過歸屬（或往回換），手上的都不算；
+   * history 是只有存著的歷史補過，日 K 與分 K 要重拿。
    */
-  tell(info: MarketDayInfo): 'moved' | 'redo' | undefined {
+  tell(info: MarketDayInfo): 'moved' | 'redo' | 'history' | undefined {
     const before = this.#own.get(info.market);
-    this.#own.set(info.market, { day: info.tradingDay, told: true, from: info.from, to: info.to, revision: info.revision });
+    this.#own.set(info.market, { day: info.tradingDay, told: true, from: info.from, to: info.to, revision: info.revision, history: info.history });
     if (!before) return undefined;
     if ((before.revision !== undefined && before.revision !== info.revision) || (before.told && info.tradingDay < before.day)) return 'redo';
     // 一樣的日子、開始得比裝置算的早：先拿的少了一段
-    return before.day !== info.tradingDay || info.from < before.from ? 'moved' : undefined;
+    return before.day !== info.tradingDay || info.from < before.from ? 'moved'
+      : before.revision !== undefined && before.history !== info.history ? 'history' : undefined;
   }
 
   /** 有夜盤的市場推來了這一天的資料：比現在晚的就往後換。回傳有沒有換了日。 */
@@ -52,12 +54,9 @@ export class TradingDays {
     const market = ownDayMarket(instrument)!;
     const before = this.#own.get(market);
     if (before?.told && day <= before.day) return false;
-    this.#own.set(market, { day, told: true, from: startOf(instrument, day), ...(before?.revision === undefined ? {} : { revision: before.revision }) });
+    this.#own.set(market, { day, told: true, from: startOf(instrument, day), ...(before?.revision === undefined ? {} : { revision: before.revision, history: before.history }) });
     return before !== undefined && before.day !== day;
   }
-
-  /** 有夜盤的這個市場（市場規則的 id）現在是哪一天；還沒問過是 undefined。 */
-  ofMarket(market: string): TradingDay | undefined { return this.#own.get(market)?.day; }
 
   /** 伺服器說過（推來過）的這一檔的交易日；還沒有是 undefined。 */
   known(instrument: InstrumentId): TradingDay | undefined {
