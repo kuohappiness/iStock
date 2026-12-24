@@ -17,6 +17,9 @@ import { ALLOWED, EXPECTED, isAllowed } from '@istock/adapter-sinopac';
 
 const LOT = 1000;
 
+/** 美股的交易所（官方文件的四個，加上 ETF 掛的 NYSE Arca）。 */
+const US_EXCHANGES: ReadonlySet<string> = new Set(['NASDAQ', 'NYSE', 'BATS', 'TXSE', 'ARCA']);
+
 export interface FakeShioaji {
   port: number;
   /** 「金鑰:密鑰」（每次隨機產生的假值）。 */
@@ -64,6 +67,11 @@ export interface FakeShioaji {
   indexes: { contracts: unknown[]; info?: Record<string, unknown>; infoStatus?: number; kbars?: (request: { code: string; start: string; end: string }) => unknown; snapshots?: { code: string }[]; snapshotsStatus?: number; subscribeSuccess?: boolean } | null;
   indexSubscribed: Set<string>;
   indexKbarRequests: { code: string; exchange: string; start: string; end: string }[];
+  /**
+   * 美股（us-probe 的試讀）：地區是 US 的商品檔、一檔的資料、歷史 K、快照，與訂閱、退訂交給它回（path、query 或內文原樣給）；
+   * 沒放就回 422；它回 undefined 是 404。
+   */
+  us: ((path: string, request: Record<string, unknown>) => unknown) | null;
   /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
   patchInfo: ((code: string, body: Record<string, unknown>) => unknown) | null;
   /** 時鐘走到 now，把模擬行情的成交與五檔推給 SSE。 */
@@ -136,7 +144,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
   const indexKbarRequests: FakeShioaji['indexKbarRequests'] = [];
   const indexExchange = (v: unknown) => v === 'TSE' || v === 'OTC';
   const bad = (res: ServerResponse) => json(res, 422, { code: 422, message: 'invalid', details: {} });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], us: null as FakeShioaji['us'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -162,6 +170,12 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const failure = fails.get(route);
     if (failure) { fails.delete(route); json(res, failure.status, { code: failure.code ?? 'ERROR', message: 'test' }); return; }
     const empty = empties.delete(route);
+    const answerUs = (request: Record<string, unknown>) => {
+      if (!fake.us) { bad(res); return; }
+      const value = fake.us(path, request);
+      if (value === undefined) json(res, 404, { code: 404, message: 'not found', details: {} }); else json(res, 200, value);
+    };
+    if (url.searchParams.get('region') === 'US') { answerUs(Object.fromEntries(url.searchParams)); return; }
     if (info && url.searchParams.get('security_type') === 'FUT') {
       if (url.searchParams.get('exchange') !== 'TAIFEX' || url.searchParams.get('region') !== 'TW') { bad(res); return; }
       if (fake.futures?.infoStatus !== undefined) { json(res, fake.futures.infoStatus, { code: 'ERROR', message: 'test' }); return; }
@@ -195,6 +209,9 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       return;
     }
     const body = method === 'POST' ? await readBody(req) as Record<string, unknown> : {};
+    // 訂閱與退訂沒有地區的欄位，照交易所認（官方文件：市場別由交易所自動判定）
+    const refs = [body.contract, ...(Array.isArray(body.contracts) ? body.contracts : [])] as ({ region?: unknown } | undefined)[];
+    if (refs.some((c) => c?.region === 'US') || US_EXCHANGES.has(String(body.exchange))) { answerUs(body); return; }
     switch (path) {
       case '/api/v1/health': json(res, 200, { status: 'ok', session_recovering: fake.recovering, session_recovery_attempts: 0 }); return;
       case '/api/v1/info': json(res, 200, { version: '1.8.0', simulation: fake.simulation, ...(fake.harness === null ? {} : { agent_harness: fake.harness }) }); return;
@@ -343,6 +360,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     set futures(value) { fake.futures = value; },
     get indexes() { return fake.indexes; },
     set indexes(value) { fake.indexes = value; },
+    get us() { return fake.us; },
+    set us(value) { fake.us = value; },
     get simulation() { return fake.simulation; },
     set simulation(value: boolean) { fake.simulation = value; },
     get harness() { return fake.harness; },
