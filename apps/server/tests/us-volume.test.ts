@@ -306,7 +306,7 @@ test('重查參考價在路上時剛好查到別檔的：兩邊的參考價都�
   assert.equal(h.asked.details.length, after, '兩檔都有今天的參考價了：不用再查');
 });
 
-test('換日、重新連上時，還沒送出去的買賣價丟掉，不混進新的一段', async (t) => {
+test('重新連上時，還沒送出去的買賣價丟掉，不混進新的一段', async (t) => {
   const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW, US] });
   await h.go('2026-12-02T10:00:01');
   const sent: number[] = [];
@@ -318,6 +318,22 @@ test('換日、重新連上時，還沒送出去的買賣價丟掉，不混進�
   assert.deepEqual(sent, [1]);
   h.send(quote(US, h.now(), 3));
   assert.deepEqual(sent, [1, 3]);
+});
+
+test('夜盤開始後才標隔天休市、換回前一天時，還沒送出去的買賣價丟掉', async (t) => {
+  const h = await startUs(t, '2026-12-02T20:59:50', { viewing: [TW, US] });
+  await h.deal('2026-12-02T21:00:01', 600);
+  await h.core.rolled();
+  await h.go('2026-12-02T21:00:02');
+  const sent: number[] = [];
+  const { publish } = h.core.bus;
+  h.core.bus.publish = (data) => { if (data.type === 'book' && data.instrument === US) sent.push(data.bids[0]!.price!); return publish.call(h.core.bus, data); };
+  h.send(quote(US, h.now(), 1), quote(US, h.now(), 2));
+  h.calendar.markClosed('US', '2026-12-03');
+  await h.core.rolled();
+  assert.equal(h.core.status().markets!.us!.tradingDay, '2026-12-02');
+  await h.go('2026-12-02T21:00:05');
+  assert.deepEqual(sent, [1]);
 });
 
 test('一次加很多檔：每次最多查 100 檔，剩的下一個 tick 接著查', async (t) => {

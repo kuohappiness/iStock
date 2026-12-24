@@ -44,7 +44,7 @@ export function createBookGate({ perSecond, publish, now }: BookGateOptions) {
         publish(book);
       }
     },
-    /** 換世代（換日、重訂、重連）：這幾檔還沒送的是舊的，丟掉。 */
+    /** 換世代（換日、改算日期、重連）：這幾檔還沒送的是舊的，丟掉。只有重訂時不丟：等著的那一筆最多早 0.3 秒，照樣是真的。 */
     drop(match: (instrument: string) => boolean) {
       for (const key of waiting) if (match(key.slice(0, key.indexOf('|')))) { lines.get(key)!.waiting = undefined; waiting.delete(key); }
     },
