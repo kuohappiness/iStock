@@ -74,16 +74,16 @@ test('查的時候換了日：照新的一天再查一次，前一天的照中�
   assert.deepEqual(s.hits.sort(), [`trigger a ${D1} 100 1000～1010`, `trigger a ${D2} 120 1000～1010`]);
 });
 
-test('換日之後今天的價位：換日時就已經到了的不算，過當日高的（正規盤開盤才有價位）不算，每天一次以外的照原來那一邊', async () => {
-  const cases: [string, Partial<AlertRecord>, Partial<AlertRecord>, number | undefined, boolean][] = [
-    ['每天重新啟用的，參考價還沒到', {}, {}, 90, true],
-    ['參考價就已經到了', {}, {}, 100, false],
-    ['還沒有參考價', {}, {}, undefined, false],
-    ['一次性的，中斷開始時還沒到', { daily: false }, {}, 100, true],
-    ['一次性的，中斷開始時已經到了', { daily: false, side: 'met' }, {}, 90, false],
-    ['過當日高', { condition: 'day.high' }, {}, 90, false],
-    ['漲跌幅的照今天的參考價', { condition: 'change.gte', daily: false, side: 'met' }, {}, 90, true],
-    ['今天還沒定邊', {}, { levelDay: D1 }, 90, false],
+test('換日之後今天的價位：換日時就已經到了的不算，過當日高的（正規盤開盤才有價位）不算，每天一次以外的照原來那一邊；還沒有參考價的標「判斷不了」', async () => {
+  const cases: [string, Partial<AlertRecord>, Partial<AlertRecord>, number | undefined, 'trigger' | 'unsure' | undefined][] = [
+    ['每天重新啟用的，參考價還沒到', {}, {}, 90, 'trigger'],
+    ['參考價就已經到了', {}, {}, 100, undefined],
+    ['還沒有參考價', {}, {}, undefined, 'unsure'],
+    ['一次性的，中斷開始時還沒到', { daily: false }, {}, 100, 'trigger'],
+    ['一次性的，中斷開始時已經到了', { daily: false, side: 'met' }, {}, 90, undefined],
+    ['過當日高', { condition: 'day.high' }, {}, 90, undefined],
+    ['漲跌幅的照今天的參考價', { condition: 'change.gte', daily: false, side: 'met' }, {}, 90, 'trigger'],
+    ['今天還沒定邊', {}, { levelDay: D1 }, 90, undefined],
   ];
   for (const [name, before, after, reference, expected] of cases) {
     const a = record('a', before);
@@ -94,7 +94,19 @@ test('換日之後今天的價位：換日時就已經到了的不算，過當�
     s.state.today = D2;
     s.state.reference = reference;
     await s.tick(1012);
-    assert.equal(s.hits.length, expected ? 1 : 0, name);
+    assert.deepEqual(s.hits.map((x) => x.split(' ')[0]), expected ? [expected] : [], name);
+  }
+});
+
+test('查不到的，還沒有今天的參考價也標「判斷不了」（睡著前已經到了、今天本來要重新定邊的）；參考價已經在另一邊的不標', async () => {
+  for (const [reference, expected] of [[undefined, [`unsure a ${D2} 1000～1010`]], [100, []]] as const) {
+    const s = setup([record('a', { side: 'met' })]);
+    await s.outage(1000, 1010);
+    s.state.list[0]!.levelDay = D2;
+    s.state.today = D2;
+    s.state.reference = reference;
+    for (const at of [1012, 1015, 1021]) await s.tick(at);
+    assert.deepEqual([s.asked.length, s.hits], [3, expected]);
   }
 });
 

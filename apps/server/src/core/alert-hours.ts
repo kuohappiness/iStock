@@ -122,7 +122,7 @@ export function createHoursWatch(options: HoursWatchOptions) {
     for (const day of [...new Set(bars.map((bar) => bar.tradingDay))]) {
       if (!record.enabled) break; // 一次性的，前面那一天碰到過了
       if (day === a.day) { if (a.pending) hit = find(day, a.level, sinceStart) || hit; }
-      else if (day === today) hit = find(day, levelToday(record, a), -Infinity) || hit;
+      else if (day === today) { if (levelUnknown(record)) unsure = day; else hit = find(day, levelToday(record, a), -Infinity) || hit; }
       else if (a.day === undefined || day < a.day || day > today) continue;
       // 整天都斷著的那幾天：漲跌幅與當日高低不知道那天的價位；每天重新啟用的，照那天第一根看一開始是不是已經到了。
       else if (!constant) unsure = day;
@@ -143,6 +143,10 @@ export function createHoursWatch(options: HoursWatchOptions) {
     const reference = options.reference(record.instrument);
     return reference === undefined || reached(condition, record.level, reference) ? undefined : record.level;
   };
+
+  /** 睡過換日、醒來之後來源一直沒給今天的參考價：漲跌幅的、每天重新啟用的不知道今天的價位（之後才給的，這一段不會再看）。 */
+  const levelUnknown = ({ condition, daily, instrument }: AlertRecord) =>
+    !isDayExtremeCondition(condition) && (daily || isChangeCondition(condition)) && options.reference(instrument) === undefined;
 
   const run = async (gap: Gap) => {
     const today = options.today();
@@ -169,7 +173,7 @@ export function createHoursWatch(options: HoursWatchOptions) {
       const a = gap.armed.get(record);
       if (bars) { if (judge(record, a, bars, gap)) hits++; continue; }
       if (retry || record.lastUnsureDay === today) continue;
-      const watched = a ? a.pending || (a.day !== today && levelToday(record, a) !== undefined) : record.side === 'pending';
+      const watched = a ? a.pending || (a.day !== today && (levelUnknown(record) || levelToday(record, a) !== undefined)) : record.side === 'pending';
       if (watched) options.hit(record, { kind: 'unsure', day: today }, whole);
     }
     log?.info('alert.hours-checked', { instruments: instruments.length, missing: missing.size, hits, tries: gap.tries + 1 });

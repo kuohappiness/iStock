@@ -246,6 +246,19 @@ test('睡過一整個交易日：中間那一天碰到的（含正規盤）也�
   ]);
 });
 
+test('睡過換日、來源還沒給今天的參考價：今天碰到的不知道價位，標「判斷不了」', async (t) => {
+  const h = await startUs(t, '2026-12-01T15:50:00', { jump: false, viewing: [TW] });
+  await create(h, 'each', 'price.gte', usd(630), true);
+  await create(h, 'once', 'price.gte', usd(650));
+  await h.deal('2026-12-01T15:59:00', 600);
+  await h.walkTo('2026-12-01T17:00:00');
+  h.source.dated = () => undefined;
+  h.source.history = history(minute('2026-12-02T10:00:00', 610), minute('2026-12-02T21:30:00', 600, 640));
+  await h.go('2026-12-02T22:30:00');
+  await recovered(h);
+  assert.deepEqual((await hits(h)).map((e) => e.slice(0, 3)), [['unsure', 'each', '2026-12-03']]);
+});
+
 test('正規盤前後斷線、睡著：「行情中斷」只從正規盤開盤算起', async (t) => {
   for (const slept of [false, true]) {
     const h = await startUs(t, '2026-12-02T09:00:00', { jump: false, viewing: [US] });
