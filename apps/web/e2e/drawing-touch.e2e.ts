@@ -417,7 +417,9 @@ test('窄的 K 線（iPad 直放、兩張並排）：「取消」「完成」不
 test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪除」、其他線退成 60%；刪除送伺服器、「復原」救回；隱藏也能復原；鎖定的不能刪；拖線拖的是圖', async () => {
   await barStarts();
   const lock = fixedLine('e', 9600, { locked: true });
-  const { page, errors, logs, close } = await open({ layout: 'phone', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [fixedLine('d', 10400, { text: NOTE } as Partial<Drawing>), trend('f', 70, 100), lock] }, PHONE);
+  // 用第 5 色（紫）：第 1 色（青）在淺色底和跌的 K 棒接近，線壓在 K 棒上時會把 K 棒也數進去（CI 上數到 21 → 14）
+  const other = trend('f', 70, 100, 10000, 10600, { style: { color: 'c5', width: 1, dash: 'solid' } });
+  const { page, errors, logs, close } = await open({ layout: 'phone', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [fixedLine('d', 10400, { text: NOTE } as Partial<Drawing>), other, lock] }, PHONE);
   const cdp = await page.context().newCDPSession(page);
   const f = fingers(cdp);
   try {
@@ -437,11 +439,11 @@ test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪�
     assert.equal(await page.evaluate(() => window.D.server.sent.length), 0, '沒送任何指令');
     // 其他線（趨勢線）中間的顏色：選取前
     const t = await endpoints(page, 'f'.repeat(32));
-    // 線的顏色（不透明、接近第 1 色）的點有幾個：退成 60% 之後和底色混在一起，就不算。
+    // 線的顏色（不透明、接近第 5 色）的點有幾個：退成 60% 之後和底色混在一起，就不算。
     // 沿著線取 9 個地方加起來（只看中間一點時，CI 上那一點剛好落在 K 棒附近，只數到 2 點，分不出來）
     const ink = () => page.evaluate(([ax, ay, bx2, by2, ox, oy]) => {
       let n = 0;
-      for (let i = 1; i <= 9; i++) n += window.D.lineInk('k1', ax! + ((bx2! - ax!) * i) / 10 - ox!, ay! + ((by2! - ay!) * i) / 10 - oy!, 3);
+      for (let i = 1; i <= 9; i++) n += window.D.lineInk('k1', ax! + ((bx2! - ax!) * i) / 10 - ox!, ay! + ((by2! - ay!) * i) / 10 - oy!, 3, 'pane', '--draw-5');
       return n;
     }, [t.a.x, t.a.y, t.b.x, t.b.y, box.x, box.y] as const);
     const bright = await ink();
@@ -451,7 +453,17 @@ test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪�
     await f.tap({ x, y: y + 8 });
     await page.waitForFunction((v) => (window.D.layers.k1!.inspect() as { selected?: string }).selected === v, id);
     await bar.waitFor({ state: 'visible' });
-    assert.deepEqual(await bar.locator('button').allTextContents(), ['隱藏', '刪除']);
+    assert.deepEqual(await bar.locator('button').allTextContents(), ['收起價格', '隱藏', '刪除']);
+    // 右側的價格：這一條收起、再顯示（只有這台，不送伺服器）
+    const prices = () => page.evaluate(() => (window.D.layers.k1!.inspect() as { priceLabels: unknown[] }).priceLabels.length);
+    const shown = await prices();
+    const sentBefore = await page.evaluate(() => window.D.server.sent.length);
+    await bar.locator('.dr-phone-price').tap();
+    assert.equal(await prices(), shown - 1);
+    assert.equal(await bar.locator('.dr-phone-price').textContent(), '顯示價格');
+    await bar.locator('.dr-phone-price').tap();
+    assert.equal(await prices(), shown);
+    assert.equal(await page.evaluate(() => window.D.server.sent.length), sentBefore, '不送伺服器');
     await nextFrame(page);
     const dim = await ink();
     assert.ok(dim * 2 < bright, `其他線退淡：${bright} → ${dim}`);

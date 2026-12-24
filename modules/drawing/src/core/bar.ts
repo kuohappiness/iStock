@@ -2,15 +2,15 @@
 // 只在選取、拖完、畫面變了時改位置（transform），不每格量大小。內容照線的種類：
 // 名稱｜顏色｜粗細與線型｜延伸｜固定價格（水平線）｜買或賣（買賣點）｜改文字（文字）｜顯示週期｜鎖定｜隱藏｜刪除；臨時的量尺只有「釘住」與「關掉」。
 // 這是畫線模組唯一的 HTML 浮層；按這裡不讓圖表收到（不拖圖、不出十字線、鍵盤不給圖）。
-import { isFixedPrice } from '@istock/sdk';
+import { isFixedPrice, STROKES, strokeOf, withStroke } from '@istock/sdk';
 import type { Drawing, DrawingColor, DrawingDash } from '@istock/sdk';
 import { toolOf } from '../tools/index.ts';
 
 const SVG = 'http://www.w3.org/2000/svg';
 
-/** 小工具列上能選的顏色（主題的畫線 5 色，加上漲、跌色）。 */
-export const BAR_COLORS: readonly DrawingColor[] = ['c1', 'c2', 'c3', 'c4', 'c5', 'up', 'down'];
-const COLOR_NAMES: Record<string, string> = { c1: '青', c2: '白', c3: '粉', c4: '灰', c5: '紫', up: '漲色', down: '跌色', accent: '重點色' };
+/** 小工具列上能選的顏色（主題的畫線 8 色，加上漲、跌色）。 */
+export const BAR_COLORS: readonly DrawingColor[] = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'up', 'down'];
+const COLOR_NAMES: Record<string, string> = { c1: '青', c2: '白', c3: '粉', c4: '灰', c5: '紫', c6: '沙', c7: '藍', c8: '藕', up: '漲色', down: '跌色', accent: '重點色' };
 const DASH_NAMES: Record<DrawingDash, string> = { solid: '實線', dash: '虛線', dot: '點線' };
 /** 顯示週期能勾的（K 線圖的固定週期 MINUTE_CHOICES 與日週月；那邊加了這裡也要加）。 */
 export const BAR_INTERVALS: readonly { id: string; label: string }[] = [
@@ -30,6 +30,7 @@ const ICONS = {
   pin: 'M8 9 V15 M4 9 H12 M5 9 L6 2 H10 L11 9',
   close: 'M3 3 L13 13 M13 3 L3 13',
   edit: 'M3 13 L4 10 L11 3 L13 5 L6 12 Z',
+  price: 'M1 8 L5 4 H15 V12 H5 Z',
   side: 'M5 13 V3 M2 6 L5 3 L8 6 M11 3 V13 M8 10 L11 13 L14 10',
 } as const;
 
@@ -40,6 +41,10 @@ export interface BarActions {
   remove(): void;
   hide(): void;
   editText(): void;
+  /** 右側的價格標不標（只有這台裝置）。 */
+  togglePrice(): void;
+  /** 之後新畫的同一種線都用選取這一條的樣子。 */
+  saveDefault(): void;
   /** 臨時的量尺：釘住（存成線）、關掉。 */
   pin(): void;
   dismissRuler(): void;
@@ -51,6 +56,8 @@ export interface BarTarget {
   /** 選取的那一條；臨時的量尺是 undefined。 */
   drawing: Drawing | undefined;
   ruler: boolean;
+  /** 這一條的右側價格開著。 */
+  price: boolean;
   /** 線在畫面上的外框（CSS 像素，K 線那一格的左上角是 0）。 */
   box: { x0: number; y0: number; x1: number; y1: number } | undefined;
   /** K 線那一格的大小。 */
@@ -177,9 +184,9 @@ export function createBar(host: Element, actions: BarActions): Bar {
       el.append(b);
     }
     if (d.kind !== 'mark' && d.kind !== 'text' && d.kind !== 'measure') {
-      const b = button(`粗細與線型：${d.style.width} 點、${DASH_NAMES[d.style.dash]}`, d.style.dash === 'solid' ? 'M1 8 H15' : d.style.dash === 'dash' ? 'M1 8 H5 M8 8 H12' : 'M1 8 H2 M5 8 H6 M9 8 H10 M13 8 H14', () => openPop('line', (pop) => {
-        for (const w of [1, 2, 3, 4]) {
-          const o = button(`${w} 點`, 'M1 8 H15', () => actions.edit((x) => ({ ...x, style: { ...x.style, width: w } })), { on: d.style.width === w, cls: 'dr-opt' });
+      const b = button(`粗細與線型：${strokeOf(d.style)} 點、${DASH_NAMES[d.style.dash]}`, d.style.dash === 'solid' ? 'M1 8 H15' : d.style.dash === 'dash' ? 'M1 8 H5 M8 8 H12' : 'M1 8 H2 M5 8 H6 M9 8 H10 M13 8 H14', () => openPop('line', (pop) => {
+        for (const w of STROKES) {
+          const o = button(`${w} 點`, 'M1 8 H15', () => actions.edit((x) => ({ ...x, style: withStroke(x.style, w) })), { on: strokeOf(d.style) === w, cls: 'dr-opt' });
           (o.querySelector('path') as SVGPathElement).style.strokeWidth = String(w);
           pop.append(o);
         }
@@ -188,8 +195,9 @@ export function createBar(host: Element, actions: BarActions): Bar {
           pop.append(button(DASH_NAMES[dash], dash === 'solid' ? 'M1 8 H15' : dash === 'dash' ? 'M1 8 H5 M8 8 H12' : 'M1 8 H2 M5 8 H6 M9 8 H10 M13 8 H14',
             () => actions.edit((x) => ({ ...x, style: { ...x.style, dash } })), { on: d.style.dash === dash, cls: 'dr-opt' }));
         }
+        pop.append(sep(), button(`之後新畫的${def?.title}都用這個樣子`, ICONS.pin, () => { closePop(); actions.saveDefault(); }, { label: '設成預設', act: 'default' }));
       }), { disabled: locked, cls: 'dr-line', act: 'line' });
-      (b.querySelector('path') as SVGPathElement).style.strokeWidth = String(Math.min(d.style.width, 3));
+      (b.querySelector('path') as SVGPathElement).style.strokeWidth = String(Math.min(strokeOf(d.style), 3));
       el.append(b);
     }
     if (def?.extendable) {
@@ -230,6 +238,7 @@ export function createBar(host: Element, actions: BarActions): Bar {
     }), { on: !all, disabled: locked, act: 'intervals' }));
     el.append(sep());
     el.append(button(locked ? '解除鎖定' : '鎖定：不能拖、不能刪', locked ? ICONS.lock : ICONS.unlock, () => actions.edit((x) => ({ ...x, locked: !x.locked })), { on: locked, act: 'lock' }));
+    el.append(button(`${target.price ? '收起' : '顯示'}右側的價格（只有這台裝置）`, ICONS.price, actions.togglePrice, { on: target.price, act: 'price' }));
     el.append(button('隱藏這一條', ICONS.hide, actions.hide, { act: 'hide' }));
     const del = button('刪除（Delete）', ICONS.trash, actions.remove, { disabled: locked, cls: 'dr-del', act: 'delete' });
     const kbd = document.createElement('kbd');

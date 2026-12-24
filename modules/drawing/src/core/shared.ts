@@ -4,7 +4,29 @@
 // - 上一步、下一步：每檔各記最近 💡 100 步（設計 6.4），兩張圖看同一檔時共用。
 // - 剪貼簿：Ctrl＋C 的那一條（可以貼到同一檔或另一檔）。
 // 都只放記憶體：重新整理就清掉（不存線的文字）。
+// - 右側價格關掉的線（每台裝置各自記，和到價提醒的線一樣放 localStorage、不同步）：只記線的編號。
 import type { Drawing, InstrumentId } from '@istock/sdk';
+
+const PRICE_OFF = 'istock.drawing.price-off';
+const readPriceOff = (): string[] => {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(PRICE_OFF) ?? '[]');
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [];
+  } catch { return []; }
+};
+let priceOff: Set<string> | undefined;
+const priceListeners = new Set<() => void>();
+/** 這條線的價格要不要標在右側的價格軸上。 */
+export const priceShown = (id: string): boolean => !(priceOff ??= new Set(readPriceOff())).has(id);
+/** 打開或收起這幾條的右側價格；alive 說這條線還在不在（刪掉的順便不記了）。 */
+export function showPrices(ids: readonly string[], on: boolean, alive: (id: string) => boolean): void {
+  const next = new Set(readPriceOff().filter((id) => alive(id)));
+  for (const id of ids) if (on) next.delete(id); else next.add(id);
+  priceOff = next;
+  try { localStorage.setItem(PRICE_OFF, JSON.stringify([...next])); } catch { /* 存不了也照常 */ }
+  for (const fn of [...priceListeners]) fn();
+}
+export const onPrices = (fn: () => void): (() => void) => { priceListeners.add(fn); return () => { priceListeners.delete(fn); }; };
 
 export const HISTORY_LIMIT = 100;
 

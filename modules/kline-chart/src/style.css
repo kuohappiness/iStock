@@ -25,7 +25,14 @@
 .kl-lines-title { color: var(--muted); }
 .kl-lines-list { display: flex; flex-direction: column; gap: var(--space-xs); }
 .kl-line-row { display: flex; gap: var(--space-xs); align-items: center; }
-.kl-line-swatch { width: 12px; height: 3px; border-radius: var(--radius-sm); flex: none; }
+/* 一小段線：照這條的顏色與粗細；按了打開下面那一塊（顏色一排、粗細一排） */
+.kl-line-row .kl-line-swatch { flex: none; width: 34px; color: var(--line-color); align-self: stretch; padding: 0 var(--space-xs); }
+.kl-line-swatch::before, .kl-line-widths button::before { content: ''; display: block; height: var(--line-width); background: currentColor; }
+.kl-line-swatch[aria-expanded="true"] { border-color: var(--accent); }
+.kl-line-style { display: flex; flex-direction: column; gap: var(--space-xs); padding: 0 0 var(--space-sm) var(--space-xs); }
+.kl-line-colors, .kl-line-widths { display: flex; gap: var(--space-xs); }
+.kl-line-style button { flex: 1; min-width: 0; height: 24px; padding: 0 var(--space-xs); }
+.kl-line-colors button::before { content: ''; display: block; width: 14px; height: 14px; margin: auto; border-radius: 50%; background: var(--line-color); }
 .kl-line-row select, .kl-line-row button, .kl-lines-actions button { font-size: var(--fs-sm); padding: var(--space-3xs) var(--space-sm); }
 .kl-line-param { width: 4.5em; padding: var(--space-hair) var(--space-xs); }
 .kl-line-param[aria-invalid="true"] { border-color: var(--accent); }

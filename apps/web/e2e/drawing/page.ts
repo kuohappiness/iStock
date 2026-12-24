@@ -8,7 +8,7 @@ import { createDrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import type { DrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import { drawPerf } from '../../../../modules/drawing/src/perf.ts';
 import { tuning } from '../../../../modules/drawing/src/tuning.ts';
-import { adjustDailyBars, levelBars, localToMicros, marketDays, mergeBars, mergeDailyBars, parseInstrumentId } from '@istock/sdk';
+import { adjustDailyBars, levelBars, localToMicros, marketDays, mergeBars, mergeDailyBars, parseInstrumentId, strokeOf } from '@istock/sdk';
 import type {
   AlertAccess, Bar, ChartInterval, ChartSurface, ContinuousRoll, CorporateAction, DeviceData, Drawing, InstrumentId, LayerHost, PanelContext, Quote, SettingsAccess, WatchlistAccess,
 } from '@istock/sdk';
@@ -37,9 +37,12 @@ export interface DrawingPageConfig {
   lineLimit?: number;
   /** 畫線工具收著（App 一打開的樣子）。沒給：測試頁替使用者先按一下鉛筆展開，其他測試照舊直接點工具。 */
   closed?: boolean;
+  /** 這台裝置上先存好的（localStorage；例如右側價格收起來的線）。 */
+  storage?: Record<string, string>;
 }
 
 const config: DrawingPageConfig = JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{"layout":"desktop","panels":[]}') as DrawingPageConfig;
+for (const [name, value] of Object.entries(config.storage ?? {})) localStorage.setItem(name, value);
 drawPerf.enabled = !!config.perf;
 if (config.actionsRetryMs) tuning.actionsRetryMs = config.actionsRetryMs;
 
@@ -299,11 +302,19 @@ function stopFrames() {
 
 /** 線的顏色（主題的樣式變數，預設第 1 色）在一個點附近 r 個實際的點以內有幾個點（讀畫布；看線有沒有畫在那裡）。 */
 const lineInk = (key: string, xMedia: number, yMedia: number, r = 3, which: 'pane' | 'paneTop' = 'pane', cssVar = '--draw-1') => {
+  // 比實際的一個點還細的線畫淡一點（scene.ts 的 Batches.flush）：照第一條線的粗細，比混了底色之後的顏色
+  const first = server.lines()[0];
+  // 像素比看畫布（--force-device-scale-factor 時 devicePixelRatio 讀起來還是 1）
+  const pane = canvases(key).pane;
+  const ratio = pane.width / pane.getBoundingClientRect().width;
+  const fade = first ? Math.max(0.6, Math.min(1, strokeOf(first.style) * ratio)) : 1;
   const css = getComputedStyle(holderOf(key));
   const probe = document.createElement('canvas').getContext('2d')!;
   probe.fillStyle = css.getPropertyValue(cssVar).trim() || css.getPropertyValue('--accent').trim();
   const hex = String(probe.fillStyle);
-  const want = [1, 3, 5].map((k) => Number.parseInt(hex.slice(k, k + 2), 16));
+  probe.fillStyle = css.getPropertyValue('--chart-bg').trim();
+  const back = String(probe.fillStyle);
+  const want = [1, 3, 5].map((k) => Number.parseInt(hex.slice(k, k + 2), 16) * fade + Number.parseInt(back.slice(k, k + 2), 16) * (1 - fade));
   let n = 0;
   for (const [red, green, blue, alpha] of inkNear(key, xMedia, yMedia, r, which)) {
     if (alpha! > 100 && Math.abs(red! - want[0]!) + Math.abs(green! - want[1]!) + Math.abs(blue! - want[2]!) < 90) n++;

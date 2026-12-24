@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros, venueSchedule } from '@istock/model';
-import { basisConverter, checkDrawing, DRAWING_KINDS, DRAWING_POINTS, drawingPricesAt, isFixedPrice, placeDrawing, slotView, tradingMinuteAxis } from '@istock/model/drawing';
+import { basisConverter, checkDrawing, checkStyle, DRAWING_KINDS, DRAWING_POINTS, drawingPricesAt, isFixedPrice, placeDrawing, slotView, STROKES, strokeOf, tradingMinuteAxis, withStroke } from '@istock/model/drawing';
 import type { Drawing } from '@istock/model/drawing';
 import { DRAWING_EXAMPLES } from './drawing-examples.ts';
 
@@ -95,6 +95,27 @@ test('DR-1-6 其他欄位：每一種錯各擋在自己的原因', () => {
   assert.ok(isFixedPrice({ kind: 'hline', points: [{ p: 55000 }] }));
   assert.ok(!isFixedPrice({ kind: 'hline', points: [{ t: 1, p: 55000 }] }));
   assert.ok(!isFixedPrice({ kind: 'text', points: [{ p: 55000 }] }), '只有水平線有固定價格');
+});
+
+test('細的線（style.px）：width 留進位的整數給舊裝置；px 和 width 對不起來時照 width；不合的 px 擋下', () => {
+  const trend = good();
+  const base = { color: 'c1', width: 1, dash: 'solid' } as const;
+  for (const px of [0.5, 1, 4]) assert.equal(code({ ...trend, style: { ...base, px } }), 'ok', String(px));
+  for (const px of [0, -1, 4.5, Number.NaN, Infinity, '0.5', null]) assert.equal(code({ ...trend, style: { ...base, px } }), 'badStyle', String(px));
+  assert.equal(strokeOf({ width: 2 }), 2, '沒有 px 的舊線照原本的粗細');
+  assert.equal(strokeOf({ width: 1, px: 0.5 }), 0.5);
+  assert.equal(strokeOf({ width: 3, px: 0.5 }), 3, '舊裝置把 width 改成 3：照 3');
+  assert.deepEqual(withStroke({ ...base, extend: 'both' }, 0.5), { ...base, width: 1, px: 0.5, extend: 'both' });
+  assert.deepEqual(withStroke({ ...base, px: 0.5 }, 3), { ...base, width: 3 }, '換成整數：不留 px');
+  assert.deepEqual([...STROKES], [0.5, 1, 1.5, 2, 3, 4]);
+  for (const w of STROKES) {
+    const style = withStroke(base, w);
+    assert.ok(Number.isInteger(style.width) && style.width >= 1 && style.width <= 4, '舊裝置收得下的 width');
+    assert.equal(strokeOf(style), w);
+    assert.equal(checkStyle(style), undefined);
+  }
+  assert.equal(checkStyle(undefined), 'badStyle');
+  assert.equal(checkStyle({ ...base, color: '#ff0000' }), 'badColor');
 });
 
 test('DR-1-6 不認得的新欄位保留不丟（最外層、錨點、樣式、吸附裡的都一樣）', () => {

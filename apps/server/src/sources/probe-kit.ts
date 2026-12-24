@@ -1,4 +1,4 @@
-// 試讀指令（futures-probe、index-probe）共用的零件：只讀、只數數。
+// 試讀指令（futures-probe、index-probe、us-probe）共用的零件：只讀、只數數。
 // - 名稱只回看起來像欄位名稱的（英數與底線、40 個字以內、沒有連續 3 個數字），每個物件最多 60 個，其他的只數個數。
 // - 錯誤只回種類、狀態碼與列過的錯誤碼；價格、量一律不回，也不寫進 log。
 // - 商品檔一頁一頁查（照轉接器查股票清單的停法）；歷史 1 分 K 只數根數與時間；推播只數事件與欄位名稱，結束時一定退訂。
@@ -51,12 +51,12 @@ export interface PagesSummary {
   fields: string[];
 }
 
-/** 一頁一頁查一種商品的清單（security_type 例如 FUT、IND），每一筆交給 onRow。 */
-export async function pageContracts(client: Pick<ShioajiClient, 'get'>, securityType: string, onRow: (row: unknown) => void): Promise<PagesSummary> {
+/** 一頁一頁查一種商品的清單（security_type 例如 FUT、IND；region 例如 TW、US），每一筆交給 onRow。 */
+export async function pageContracts(client: Pick<ShioajiClient, 'get'>, securityType: string, onRow: (row: unknown) => void, region = 'TW'): Promise<PagesSummary> {
   const out: PagesSummary = { ok: true, pages: 0, rows: 0, truncated: false, fields: [] };
   for (let page = 1; ; page++) {
     if (page > MAX_PAGES) { out.truncated = true; break; }
-    const got = await client.get<{ contracts?: unknown; total?: unknown; max_page?: unknown }>('/api/v1/data/contracts', { security_type: securityType, region: 'TW', page, page_size: PAGE_SIZE }) as Got<{ contracts?: unknown; total?: unknown; max_page?: unknown }>;
+    const got = await client.get<{ contracts?: unknown; total?: unknown; max_page?: unknown }>('/api/v1/data/contracts', { security_type: securityType, region, page, page_size: PAGE_SIZE }) as Got<{ contracts?: unknown; total?: unknown; max_page?: unknown }>;
     if (!got.ok) return { ...out, ok: false, error: errorOf(got.error) };
     out.pages = page;
     const list = Array.isArray(got.value?.contracts) ? got.value.contracts as unknown[] : [];
@@ -82,14 +82,19 @@ export interface BarsSummary {
   outOfRange: { before: number; after: number };
   /** 時間的寫法各幾根：沒帶時區、Z（UTC，byHour 會差 8 小時）、+08:00、其他位移。 */
   zones: { none: number; utc: number; taipei: number; otherOffset: number };
+  /** 給了 labelOf 才有：範圍裡的 K 棒，每一種標籤各幾根。 */
+  labels?: Record<string, number>;
 }
+
+/** extra：請求裡另外帶的欄位（例如美股的 sessions）；labelOf：第 i 根的標籤（我們自己定的字，不是外來的）。 */
+export interface BarsOptions { extra?: Record<string, unknown>; labelOf?: (reply: Record<string, unknown>, i: number) => string }
 
 /**
  * 歷史 1 分 K：只數根數與時間（datetime 是 K 棒結束的時間），不回價格與量。contract 照原樣送。
  * spillover：結束日的隔天也算在範圍裡（期貨的夜盤跨午夜）；指數沒有夜盤，傳 false，隔天的算範圍外（獨立查核第 2 輪 1）。
  */
-export async function probeBarsOf(client: Pick<ShioajiClient, 'post'>, contract: Record<string, unknown>, start: string, end: string, spillover = true): Promise<BarsSummary> {
-  const got = await client.post<{ datetime?: unknown }>('/api/v1/data/kbars', { contract, start, end }) as Got<{ datetime?: unknown }>;
+export async function probeBarsOf(client: Pick<ShioajiClient, 'post'>, contract: Record<string, unknown>, start: string, end: string, spillover = true, { extra, labelOf }: BarsOptions = {}): Promise<BarsSummary> {
+  const got = await client.post<{ datetime?: unknown }>('/api/v1/data/kbars', { contract, start, end, ...extra }) as Got<{ datetime?: unknown }>;
   const byHour = Array.from({ length: 24 }, () => 0);
   const zones = { none: 0, utc: 0, taipei: 0, otherOffset: 0 };
   const outOfRange = { before: 0, after: 0 };
@@ -101,7 +106,8 @@ export async function probeBarsOf(client: Pick<ShioajiClient, 'post'>, contract:
   let first: string | undefined;
   let last: string | undefined;
   let unparsed = 0;
-  for (const t of times) {
+  const labels = new Map<string, number>();
+  for (const [i, t] of times.entries()) {
     const m = typeof t === 'string' ? DATETIME.exec(t) : null;
     const hour = m ? Number(m[2]) : NaN;
     if (!m || !realDay(m[1]!) || !(hour >= 0 && hour <= 23) || Number(m[3]) > 59) { unparsed++; continue; }
@@ -113,8 +119,9 @@ export async function probeBarsOf(client: Pick<ShioajiClient, 'post'>, contract:
     last = text;
     days.add(m[1]!);
     byHour[hour]! += 1;
+    if (labelOf) { const label = labelOf(got.value as Record<string, unknown>, i); labels.set(label, (labels.get(label) ?? 0) + 1); }
   }
-  return { ok: true, count: times.length, unparsed, ...(first ? { first } : {}), ...(last ? { last } : {}), days: days.size, byHour, outOfRange, zones };
+  return { ok: true, count: times.length, unparsed, ...(first ? { first } : {}), ...(last ? { last } : {}), days: days.size, byHour, outOfRange, zones, ...(labelOf ? { labels: Object.fromEntries(labels) } : {}) };
 }
 
 /** 真的有這一天（2026-87-65、2026-11-31 這種不算）。 */

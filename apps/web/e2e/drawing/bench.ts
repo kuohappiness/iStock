@@ -5,6 +5,7 @@
 // - --headed：開真的視窗、不裝像素比，用這台電腦的螢幕縮放（基準機設 150%）與顯示卡；量的時候視窗不要被蓋住、不要縮小。
 import { chromium } from 'playwright';
 import type { Browser, BrowserContextOptions, Page } from 'playwright';
+import { withStroke } from '@istock/sdk';
 import type { Drawing } from '@istock/sdk';
 
 export const argOf = (name: string): string | undefined => {
@@ -50,11 +51,11 @@ function random(seed: number) {
 export const THREE_KINDS = ['trend', 'ray', 'hline'] as const;
 export const ALL_KINDS = ['trend', 'ray', 'hline', 'channel', 'rect', 'text', 'measure', 'mark'] as const;
 
-/** n 條線，固定種子散在這些 K 棒裡；instruments 有好幾檔時輪流分給每一檔。 */
-export function makeLines(bars: { start: number; high: number; low: number }[], n: number, options: { kinds?: readonly string[]; width?: number; instruments?: readonly string[] } = {}): Drawing[] {
+/** n 條線，固定種子散在這些 K 棒裡；instruments 有好幾檔時輪流分給每一檔；colors 是輪流用幾種顏色、stroke 是粗細（0.5～4）。 */
+export function makeLines(bars: { start: number; high: number; low: number }[], n: number, options: { kinds?: readonly string[]; stroke?: number; colors?: number; instruments?: readonly string[] } = {}): Drawing[] {
   const kinds = options.kinds ?? THREE_KINDS;
   const instruments = options.instruments ?? ['SIM:9101'];
-  const colors = kinds.length > 3 ? 5 : 4;
+  const colors = options.colors ?? (kinds.length > 3 ? 5 : 4);
   const rnd = random(42);
   const out: Drawing[] = [];
   const pick = () => Math.floor(rnd() * bars.length);
@@ -68,7 +69,7 @@ export function makeLines(bars: { start: number; high: number; low: number }[], 
     const points = kind === 'hline' || kind === 'text' || kind === 'mark' ? [one] : kind === 'channel' ? [one, two, { t: bars[j]!.start, p: two.p + 300 }] : [one, two];
     out.push({
       type: 'annotation', v: 0, id: k.toString(16).padStart(32, '0'), instrument: instruments[k % instruments.length], kind, basis: 'raw', points,
-      style: { color: `c${(k % colors) + 1}`, width: options.width ?? 1, dash: k % 5 === 0 ? 'dash' : 'solid' }, intervals: 'all', locked: false, hidden: false, revision: 1, updatedAt: 1,
+      style: withStroke({ color: `c${(k % colors) + 1}`, width: 1, dash: k % 5 === 0 ? 'dash' : 'solid' }, options.stroke ?? 1), intervals: 'all', locked: false, hidden: false, revision: 1, updatedAt: 1,
       ...(kind === 'text' ? { text: `測試文字 ${k}` } : {}), ...(kind === 'mark' ? { side: k % 2 ? 'sell' : 'buy' } : {}),
     } as unknown as Drawing);
   }

@@ -11,11 +11,11 @@
 //   畫到一半放上第二根手指（捏合）：丟掉畫到一半的、工具還在。沒接鍵盤時「取消」「完成」兩顆（touch.ts）。
 //   手機（layout phone）只畫線與點一下選取：選了出現「隱藏／刪除」，可以復原，其他線退成 60%；不能畫、不能拖。
 import {
-  basisConverter, continuousSource, checkDrawing, daysBetween, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
-  slotView, splitSlot, SURFACE_TAP, tradingMinuteAxis, venueSchedule,
+  basisConverter, continuousSource, checkDrawing, checkStyle, daysBetween, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
+  slotView, splitSlot, strokeOf, SURFACE_TAP, tradingMinuteAxis, venueSchedule,
 } from '@istock/sdk';
 import type {
-  ChartSurface, CorporateAction, DeviceData, Drawing, DrawingContext, DrawingKind, DrawingPoint, InstrumentId, PriceBasis, SettingsAccess, SlotView,
+  ChartSurface, CorporateAction, DeviceData, Drawing, DrawingContext, DrawingKind, DrawingPoint, DrawingStyle, InstrumentId, PriceBasis, SettingsAccess, SlotView,
   SurfaceChange, SurfaceData, SurfaceFrame, SurfaceKey, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, TradingMinuteAxis, ViewPrices,
 } from '@istock/sdk';
 import { newDrawingId } from '../store/store.ts';
@@ -31,7 +31,7 @@ import { Dots, drawMark, drawMeasure, drawText, Fills, inside } from './shapes.t
 import type { Box, Ink } from './shapes.ts';
 import { openTextEditor } from './text.ts';
 import type { TextEditor } from './text.ts';
-import { clipboardDrawing, copyDrawing, draftOf, draftsFor, onDraft, pushStep, setDraft, takeRedo, takeUndo } from './shared.ts';
+import { clipboardDrawing, copyDrawing, draftOf, draftsFor, onDraft, onPrices, priceShown, pushStep, setDraft, showPrices, takeRedo, takeUndo } from './shared.ts';
 import type { Step } from './shared.ts';
 import { createTouchUi } from './touch.ts';
 
@@ -55,6 +55,8 @@ export type ToolKind = DrawingKind;
 /** 跟著人走的設定（模組自己的）：吸附開關、每檔「隱藏全部」（存在伺服器上，和線一起跟著人走）。 */
 export const SETTING_SNAP = 'snap';
 export const SETTING_HIDE_ALL = 'hideAll';
+/** 每種線自己設的預設樣子（「設成預設」）：style.<種類>，跟著人走。 */
+const styleSetting = (kind: ToolKind) => `style.${kind}`;
 
 export interface CoreState {
   tool: ToolKind | undefined;
@@ -70,6 +72,8 @@ export interface CoreState {
   snap: boolean;
   /** 這一檔的線全部鎖住了。 */
   allLocked: boolean;
+  /** 這一檔的線在這台裝置都不標右側的價格。 */
+  pricesOff: boolean;
 }
 
 export interface CoreEnv {
@@ -100,6 +104,8 @@ export interface Core extends SurfaceLayer<CanvasRenderingContext2D> {
   /** 這一檔「隱藏全部」（不改線，只是這一檔不畫；跟著人走）。 */
   setHideAll(on: boolean): void;
   setSnap(on: boolean): void;
+  /** 這一檔的線右側的價格全部收起（已經都收起就全部顯示；只有這台裝置）。 */
+  togglePrices(): void;
   /** 給測試看：這一檔擺好的每一條線的端點在畫面上的位置（CSS 像素）。不帶線的文字。 */
   inspect(): Inspection;
   dispose(): void;
@@ -118,6 +124,8 @@ export interface Inspection {
   fills: number;
   /** 選取中的那一條在時間軸上的標籤（日期、時間；不是線的文字）。 */
   timeLabels: string[];
+  /** 右側價格軸上的標籤：價格、字的顏色、底色。 */
+  priceLabels: { text: string; color: string; background: string }[];
   /** 臨時的量尺（沒釘住的）：兩端在畫面上的位置與寫的數字。 */
   ruler: { a: { x: number; y: number }; b: { x: number; y: number }; bars: number; days: number; percent: number } | undefined;
   /** 文字框開著（打字中）。 */
@@ -129,15 +137,6 @@ export interface Inspection {
   /** 隱藏全部開著。 */
   hideAll: boolean;
 }
-
-/** 淡一點的顏色：#rrggbb 和底色混（線 45%、底色 55%）；不是 #rrggbb 的照原本的顏色。 */
-const dim = (color: string, bg: string): string => {
-  const hex = (c: string) => (/^#[0-9a-f]{6}$/i.test(c) ? [1, 3, 5].map((k) => Number.parseInt(c.slice(k, k + 2), 16)) : undefined);
-  const a = hex(color);
-  const b = hex(bg);
-  if (!a || !b) return color;
-  return `#${a.map((v, k) => Math.round(v * 0.45 + b[k]! * 0.55).toString(16).padStart(2, '0')).join('')}`;
-};
 
 const axes = new Map<string, TradingMinuteAxis>();
 const axisFor = (venue: string): TradingMinuteAxis => {
@@ -317,7 +316,7 @@ export function createCore(env: CoreEnv): Core {
   let lastState = '';
   const notify = () => {
     const state = core.state();
-    const key = `${state.tool}|${state.sticky}|${state.hidden}|${state.selected}|${state.count}|${state.hideAll}|${state.snap}|${state.allLocked}|${ruler ? 1 : 0}|${creating !== undefined}|${input}|${interactive()}`;
+    const key = `${state.tool}|${state.sticky}|${state.hidden}|${state.selected}|${state.count}|${state.hideAll}|${state.snap}|${state.allLocked}|${state.pricesOff}|${ruler ? 1 : 0}|${creating !== undefined}|${input}|${interactive()}`;
     if (key === lastState) return;
     lastState = key;
     try { env.onState?.(state); } catch (error) { reportOnce('onState', error); }
@@ -518,6 +517,12 @@ export function createCore(env: CoreEnv): Core {
     surface.requestDraw();
   };
 
+  /** 新畫的線的樣子：這種線設過預設的用設的（讀不懂就當沒設），沒有就用工具自己的。 */
+  const styleFor = (kind: ToolKind): DrawingStyle => {
+    const saved = settings?.get(styleSetting(kind));
+    return checkStyle(saved) ? toolOf(kind)!.style : saved as DrawingStyle;
+  };
+
   const newDrawing = (kind: ToolKind, points: DrawingPoint[], id = newDrawingId(), extra: { text?: string; side?: 'buy' | 'sell' } = {}): Drawing | undefined => {
     const def = toolOf(kind);
     if (!def || !instrument) return undefined;
@@ -525,7 +530,7 @@ export function createCore(env: CoreEnv): Core {
     const d = {
       type: 'annotation', v: 0, id, instrument, kind, basis: viewBasis(),
       points: points.map((p) => ({ ...(p.t === undefined ? {} : { t: p.t }), p: p.p, ...(p.snap ? { snap: { ...p.snap } } : {}) })),
-      style: { ...def.style, ...(side ? { color: side === 'sell' ? 'down' : 'up' } : {}) }, intervals: 'all', locked: false, hidden: false, revision: 0, updatedAt: 0,
+      style: { ...styleFor(kind), ...(side ? { color: side === 'sell' ? 'down' : 'up' } : {}) }, intervals: 'all', locked: false, hidden: false, revision: 0, updatedAt: 0,
       ...(kind === 'text' ? { text: extra.text ?? 'x' } : {}),
       ...(side ? { side } : {}),
     } as Drawing;
@@ -738,13 +743,14 @@ export function createCore(env: CoreEnv): Core {
       return true;
     },
     remove: () => removeSelected(),
+    togglePrice: () => togglePrice(),
     undo: () => { undoRedo(false); },
   });
   const renderTouch = () => {
     const d = phone() && selected ? store.get(selected) : undefined;
     touchUi.render({
       drawing: interactive() && tool !== undefined && input !== 'mouse',
-      phoneSelected: d && selectable() ? { locked: d.locked } : undefined,
+      phoneSelected: d && selectable() ? { locked: d.locked, price: priceShown(d.id) } : undefined,
     });
   };
   /** 「完成」：放掉工具（連續畫也結束）。畫到一半的只有點下去的點才算（點數夠了就存，和放開時一樣的檢查）；
@@ -777,6 +783,13 @@ export function createCore(env: CoreEnv): Core {
     remove: () => { removeSelected(); },
     hide: () => { edit((x) => ({ ...x, hidden: true })); select(undefined); },
     editText: () => { if (selected) startEditing(undefined, selected); },
+    togglePrice: () => togglePrice(),
+    saveDefault: () => {
+      const d = selected ? store.get(selected) : undefined;
+      if (!d || !settings) return;
+      settings.set(styleSetting(d.kind), { ...d.style });
+      hint.notice(`之後新畫的${toolOf(d.kind)!.title}都用這個樣子`);
+    },
     pin: () => pinRuler(),
     dismissRuler: () => dismissRuler(),
     colorOf: (c) => { readPalette(); return colorOf(c); },
@@ -801,7 +814,7 @@ export function createCore(env: CoreEnv): Core {
     } else if (ruler) {
       for (const p of ruler) { const sp = screenPoint(p, view); if (sp) add(sp.x, sp.y); }
     }
-    return { drawing: d, ruler: !d && !!ruler, box: x0 === Infinity ? undefined : { x0, y0, x1, y1 }, width: view.width, height: view.height };
+    return { drawing: d, ruler: !d && !!ruler, price: !!d && priceShown(d.id), box: x0 === Infinity ? undefined : { x0, y0, x1, y1 }, width: view.width, height: view.height };
   };
   const renderBar = () => bar.render(barTarget());
   let barPlaced = '';
@@ -851,6 +864,16 @@ export function createCore(env: CoreEnv): Core {
     }
     if (point) edit((d) => ({ ...d, points: [point] }));
   };
+
+  /** 右側的價格：這台裝置要不要標（不改線、不同步，沒有上一步）。 */
+  const togglePrice = () => { if (selected) showPrices([selected], !priceShown(selected), (id) => !!store.get(id)); };
+  const offPrices = onPrices(() => {
+    labels = { key: '', price: [], time: [] };
+    notify();
+    renderBar();
+    renderTouch();
+    surface.requestDraw();
+  });
 
   const removeSelected = (): boolean => {
     const d = selected ? store.get(selected) : undefined;
@@ -908,7 +931,7 @@ export function createCore(env: CoreEnv): Core {
     const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
     const accent = v('--accent', 'currentColor');
     palette = {
-      c1: v('--draw-1', accent), c2: v('--draw-2', v('--text', accent)), c3: v('--draw-3', accent), c4: v('--draw-4', v('--muted', accent)), c5: v('--draw-5', accent),
+      ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`c${n}`, v(`--draw-${n}`, accent)])),
       up: v('--chart-up', accent), down: v('--chart-down', accent), accent, bg: v('--chart-bg', v('--bg', 'transparent')), text: v('--text', accent),
       muted: v('--muted', accent),
     };
@@ -917,8 +940,8 @@ export function createCore(env: CoreEnv): Core {
       fontUi: v('--font-ui', 'sans-serif'), fontNum: v('--font-num', 'monospace'),
     };
   };
-  /** 主題色號 → 顏色；主題沒有的號碼輪回 c1～c5（格式收到 c99）。 */
-  const colorOf = (c: string) => palette[c] ?? palette[`c${((Number(c.slice(1)) - 1) % 5) + 1}`] ?? palette.accent ?? 'currentColor';
+  /** 主題色號 → 顏色；主題沒有的號碼輪回 c1～c8（格式收到 c99）。 */
+  const colorOf = (c: string) => palette[c] ?? palette[`c${((Number(c.slice(1)) - 1) % 8) + 1}`] ?? palette.accent ?? 'currentColor';
   let ink: Ink = { bg: 'transparent', text: 'currentColor', muted: 'currentColor', up: 'currentColor', down: 'currentColor', accent: 'currentColor', fontUi: 'sans-serif', fontNum: 'monospace' };
   /** 換主題（樣式變數換了）：下一格重讀顏色（不等 1 秒）。 */
   const themeWatch = new MutationObserver(() => { paletteAt = -1; surface.requestDraw(); });
@@ -1000,7 +1023,7 @@ export function createCore(env: CoreEnv): Core {
       const color = colorOf(s.color);
       const a = item.drawing.id === selected ? 1 : dim;
       const parts = screenOf(item);
-      for (const part of parts) batches.add(color, s.width, part.mid ? 'dash' : s.dash, (part.ext || part.mid ? 0.5 : 1) * a, part.line);
+      for (const part of parts) batches.add(color, strokeOf(s), part.mid ? 'dash' : s.dash, (part.ext || part.mid ? 0.5 : 1) * a, part.line);
       if (d.kind === 'channel' || d.kind === 'rect') { const poly = fillPolygon(fillParts(item, pr)); if (poly) fills.add(color, poly); }
       // 錨點的小方點（平常的樣子）：畫面外的跳過；縱座標用畫面的一次函數（不每個點問圖表）
       for (const an of item.anchors) {
@@ -1047,8 +1070,8 @@ export function createCore(env: CoreEnv): Core {
         if (!parts.length) return;
         const glow = new Batches();
         glow.begin();
-        for (const p of parts) glow.add(color, s.width + 5, 'solid', strong ? 0.18 : 0.12, p.line);
-        for (const p of parts) if (!p.ext && !p.mid) glow.add(color, s.width + (strong ? 1 : 0.5), s.dash, 1, p.line);
+        for (const p of parts) glow.add(color, strokeOf(s) + 5, 'solid', strong ? 0.18 : 0.12, p.line);
+        for (const p of parts) if (!p.ext && !p.mid) glow.add(color, strokeOf(s) + (strong ? 1 : 0.5), s.dash, 1, p.line);
         glow.flush(frame);
       }
       if (d.kind === 'mark' || d.kind === 'text') return;
@@ -1100,7 +1123,8 @@ export function createCore(env: CoreEnv): Core {
           else {
             const b = new Batches();
             b.begin();
-            for (const p of screenOf(item)) b.add(colorOf(def.style.color), def.style.width, p.mid ? 'dash' : def.style.dash, p.ext || p.mid ? 0.5 : 1, p.line);
+            const s = styleFor(creating.kind);
+            for (const p of screenOf(item)) b.add(colorOf(s.color), strokeOf(s), p.mid ? 'dash' : s.dash, p.ext || p.mid ? 0.5 : 1, p.line);
             b.flush(frame);
             highlight(item, true);
           }
@@ -1163,27 +1187,27 @@ export function createCore(env: CoreEnv): Core {
   };
 
   // ── 軸標籤：選取中的那一條的價格與時間 ──────────────────────────────
-  /** 軸上標籤都是實心的（✅ 使用者 2026-12-18：P11-O 的空心做不出來）；現在這一條用線的顏色，其他水平線用淡一點的（和底色混）。 */
+  /** 軸上標籤只寫字、用線的顏色，底色和圖一樣（✅ 使用者 2026-12-24：不要高亮的色塊；墊著底色才不會和刻度的字疊在一起）。右側價格收起來的不標（shared.ts）。 */
   const axisLabels = () => {
     const sel = selected ? items.get(selected) : undefined;
     const hide = hiddenAll();
     const key = `${sel ? `${sel.drawing.id}|${sel.anchors.map((a) => `${a.x},${a.price}`).join(';')}` : ''}|${itemsVersion}|${paletteAt}|${hide}|${data?.interval}`;
     if (key === labels.key) return labels;
     if (!data || !pr) { labels = { key: '', price: [], time: [] }; return labels; }
-    const text = palette.bg ?? 'transparent';
+    const background = palette.bg ?? 'transparent';
     const price: SurfaceLabel[] = [];
     const time: SurfaceLabel[] = [];
     if (!hide) {
-      // 其他的水平線：淡的實心標籤（線在哪個價位，不用點開也知道）
+      // 其他的水平線：線在哪個價位，不用點開也知道
       for (const item of order) {
-        if (item.drawing.kind !== 'hline' || item === sel || !visibleOn(item, data.interval, pr)) continue;
+        if (item.drawing.kind !== 'hline' || item === sel || !priceShown(item.drawing.id) || !visibleOn(item, data.interval, pr)) continue;
         const a = item.anchors[0]!;
-        price.push({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data.priceDecimals), color: palette.text ?? text, background: dim(colorOf(item.drawing.style.color), palette.bg ?? '') });
+        price.push({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data.priceDecimals), color: colorOf(item.drawing.style.color), background });
       }
       if (sel) {
-        const background = colorOf(sel.drawing.kind === 'mark' ? (sel.drawing.side === 'sell' ? 'down' : 'up') : sel.drawing.style.color);
-        for (const a of sel.anchors) price.push({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data.priceDecimals), color: text, background });
-        sel.anchors.forEach((a, j) => { if (Number.isFinite(a.x)) time.push({ at: a.x, text: timeText(a.x, sel.drawing.points[j]), color: text, background }); });
+        const color = colorOf(sel.drawing.kind === 'mark' ? (sel.drawing.side === 'sell' ? 'down' : 'up') : sel.drawing.style.color);
+        if (priceShown(sel.drawing.id)) for (const a of sel.anchors) price.push({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data.priceDecimals), color, background });
+        sel.anchors.forEach((a, j) => { if (Number.isFinite(a.x)) time.push({ at: a.x, text: timeText(a.x, sel.drawing.points[j]), color, background }); });
       }
     }
     labels = { key, price, time };
@@ -1458,6 +1482,7 @@ export function createCore(env: CoreEnv): Core {
         hideAll: hiddenAll(),
         snap: snapOn(),
         allLocked: list.length > 0 && list.every((d) => d.locked),
+        pricesOff: list.length > 0 && !list.some((d) => priceShown(d.id)),
       };
     },
     showHidden() {
@@ -1492,10 +1517,14 @@ export function createCore(env: CoreEnv): Core {
       settings?.set(SETTING_SNAP, on ? undefined : false);
       notify();
     },
+    togglePrices() {
+      if (instrument) showPrices(store.list(instrument).map((d) => d.id), core.state().pricesOff, (id) => !!store.get(id));
+    },
     inspect() {
       const view = surface.view();
       return {
         instrument, tool, selected, creating: creating !== undefined, input, timeLabels: axisLabels().time.map((l) => l.text),
+        priceLabels: axisLabels().price.map(({ text, color, background }) => ({ text, color, background })),
         items: order.map((item) => ({
           id: item.drawing.id,
           kind: item.drawing.kind,
@@ -1525,6 +1554,7 @@ export function createCore(env: CoreEnv): Core {
       clearTimeout(actionsTimer);
       editor?.close();
       offReject();
+      offPrices();
       offSettings.forEach((off) => off());
       themeWatch.disconnect();
       bar.dispose();

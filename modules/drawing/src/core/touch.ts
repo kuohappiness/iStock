@@ -16,6 +16,8 @@ export interface TouchActions {
   /** 手機：隱藏、刪除選取中的那一條（回 false 是沒做，例如鎖定的不能刪）。 */
   hide(): boolean;
   remove(): boolean;
+  /** 手機：選取中的那一條，右側的價格標不標（只有這台裝置）。 */
+  togglePrice(): void;
   /** 復原上一步。 */
   undo(): void;
 }
@@ -23,8 +25,8 @@ export interface TouchActions {
 export interface TouchView {
   /** iPad：選了工具、上一下是手指或筆。 */
   drawing: boolean;
-  /** 手機：選取中的那一條（undefined 是沒選）；locked 的不能刪。 */
-  phoneSelected: { locked: boolean } | undefined;
+  /** 手機：選取中的那一條（undefined 是沒選）；locked 的不能刪；price 是右側的價格開著。 */
+  phoneSelected: { locked: boolean; price: boolean } | undefined;
 }
 
 export interface TouchUi {
@@ -63,7 +65,8 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
   phone.hidden = true;
   const hide = button('dr-phone-hide', '隱藏', () => { if (act.hide()) offer('已隱藏 1 條'); });
   const remove = button('dr-phone-del', '刪除', () => { if (act.remove()) offer('已刪除 1 條'); });
-  phone.append(hide, remove);
+  const price = button('dr-phone-price', '', () => act.togglePrice());
+  phone.append(price, hide, remove);
 
   // 復原
   const undoBar = document.createElement('div');
@@ -96,6 +99,7 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
     render(view) {
       pen.hidden = !view.drawing;
       phone.hidden = !view.phoneSelected;
+      price.textContent = view.phoneSelected?.price ? '收起價格' : '顯示價格';
       remove.disabled = !!view.phoneSelected?.locked;
       // 選了另一條：復原留著（還是這一檔的上一步），排到「隱藏／刪除」上面（style.css）
     },
