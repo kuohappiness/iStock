@@ -3,7 +3,7 @@
 // 不比日曆日：夜盤開在前一個交易日的晚上，過了午夜照樣是同一個交易日。
 import { marketOf } from './market.ts';
 import type { Market, SessionTimes } from './market.ts';
-import type { MarketPhase, Micros, TradingDay, Venue } from './types.ts';
+import type { MarketPhase, Micros, Trade, TradingDay, Venue } from './types.ts';
 import { addDays, localParts, localToMicros, MICROS_PER_MINUTE, weekday } from './time.ts';
 
 /** 一個交易日裡的一段，換成時間點。 */
@@ -35,8 +35,17 @@ export interface MarketDays {
   previous(day: TradingDay): TradingDay;
   /** 這個交易日有開的每一段，照時間排。不看是不是交易日：不是的話回平常的那幾段。 */
   sessions(day: TradingDay): readonly SessionTime[];
+  /** 這個交易日算進日 K 的那幾段（盤外的不算）；沒有盤外的市場就是每一段。 */
+  regular(day: TradingDay): readonly SessionTime[];
+  /** 有沒有盤外的時段（說明書的 extended）。 */
+  readonly hasExtended: boolean;
   /** 時間點落在哪一段（開盤到 lateEnd）；都不在是 undefined。 */
   at(ts: Micros): SessionTime | undefined;
+  /**
+   * 一筆成交算哪一段：來源標了時段（marketSession）就照它，晚到 💡 15 分鐘以內、早到 💡 1 分鐘以內都算那一段的；
+   * 沒標、標的那一段不認得、或差太多的，照時間（同 at）。
+   */
+  place(trade: Pick<Trade, 'ts' | 'marketSession'>): SessionTime | undefined;
   /** 時間點屬於哪個交易日：在某一段裡的照那一段，都不在的是當地的日期。 */
   tradingDayOf(ts: Micros): TradingDay;
   /** 換到這個交易日的時刻：第一段的開盤前（沒有開盤前就是開盤）。 */
@@ -51,6 +60,10 @@ export interface MarketDays {
 
 /** 找上一個、下一個交易日時最多看幾天（休市最長也不會這麼久）。 */
 export const MAX_GAP_DAYS = 400;
+
+/** 💡 來源標了時段的成交，比那一段的收盤晚、比開盤早多久以內還照它標的算。 */
+const TAGGED_LATE = 15 * MICROS_PER_MINUTE;
+const TAGGED_EARLY = MICROS_PER_MINUTE;
 
 /** 沒有休市日的表是星期一到五都開；表上沒有的年份是「不知道」，照交易日處理。 */
 export function openByRules(market: Market): (day: TradingDay) => boolean {
@@ -73,7 +86,7 @@ export function createMarketDays(venue: Venue, isOpen: (day: TradingDay) => bool
   const next = (day: TradingDay) => step(day, 1);
   const previous = (day: TradingDay) => step(day, -1);
 
-  const place = (s: SessionTimes, day: TradingDay): SessionTime => {
+  const timesOf = (s: SessionTimes, day: TradingDay): SessionTime => {
     const opensOn = s.dayBefore ? addDays(day, -1) : s.previous ? previous(day) : day;
     const at = (minute: number) => localToMicros(venue, opensOn, 0, minute);
     const endsOn = addDays(opensOn, Math.ceil(s.lateUntil / 1440) - 1);
@@ -89,7 +102,7 @@ export function createMarketDays(venue: Venue, isOpen: (day: TradingDay) => bool
   const sessions = (day: TradingDay): readonly SessionTime[] => {
     let list = placed.get(day);
     if (!list) {
-      list = (market.exceptions.get(day) ?? market.sessions).map((s) => place(s, day));
+      list = (market.exceptions.get(day) ?? market.sessions).map((s) => timesOf(s, day));
       if (placed.size >= 64) placed.clear();
       placed.set(day, list);
     }
@@ -117,9 +130,26 @@ export function createMarketDays(venue: Venue, isOpen: (day: TradingDay) => bool
     return list;
   };
   const at = (ts: Micros) => around(ts).find((s) => ts >= s.start && ts < s.lateEnd);
+  const place = ({ ts, marketSession: id }: Pick<Trade, 'ts' | 'marketSession'>): SessionTime | undefined => {
+    if (id === undefined) return at(ts);
+    return around(ts).find((s) => s.id === id && ts >= s.start - TAGGED_EARLY && ts < s.end + TAGGED_LATE) ?? at(ts);
+  };
+  const hasExtended = market.sessions.some((s) => s.extended);
+  /** 同上，盤外的拿掉。 */
+  const main = new Map<TradingDay, readonly SessionTime[]>();
+  const regular = (day: TradingDay): readonly SessionTime[] => {
+    if (!hasExtended) return sessions(day);
+    let list = main.get(day);
+    if (!list) {
+      list = sessions(day).filter((s) => !s.extended);
+      if (main.size >= 64) main.clear();
+      main.set(day, list);
+    }
+    return list;
+  };
 
   return {
-    venue, isOpen, next, previous, sessions, at,
+    venue, isOpen, next, previous, sessions, regular, hasExtended, at, place,
     tradingDayOf: (ts) => at(ts)?.tradingDay ?? localParts(ts, venue).day,
     startsAt: (day) => startOf(sessions(day), day),
     current(ts) {
@@ -137,7 +167,7 @@ export function createMarketDays(venue: Venue, isOpen: (day: TradingDay) => bool
       }
       return 'closed';
     },
-    refresh() { near.clear(); placed.clear(); },
+    refresh() { near.clear(); placed.clear(); main.clear(); },
   };
 }
 

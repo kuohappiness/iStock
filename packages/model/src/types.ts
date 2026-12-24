@@ -63,6 +63,11 @@ export interface Trade extends Common {
   side: 'buy' | 'sell' | 'unknown';
   /** 不寫就是 regular。 */
   session?: Session;
+  /**
+   * 來源標的交易時段：市場規則裡那一段的 id（美股的 overnight、pre、regular、post）。有寫就照它分，不只看時間：正規盤收盤那一筆
+   * 在 16:00 整之後才到。和 session（整股、零股、盤後定價）是兩回事；來源沒標時段的不寫。
+   */
+  marketSession?: string;
   cumVolume?: number;
   cumTurnover?: number;
   cumBuyVolume?: number;
@@ -120,7 +125,14 @@ export interface Snapshot extends Common {
   instrument: InstrumentId;
   tradingDay: TradingDay;
   referencePrice: number;
+  /** 最新價；有盤外時段的市場，盤外的成交也算。 */
   last?: number;
+  /**
+   * 正規盤的最新價（只有盤外時段的市場才有，美股）：正規盤開盤以前沒有，盤中等於 last，盤後停在當天的收盤價。
+   * 盤後的漲跌是 last 和它比，正規盤當天的漲跌是它和 referencePrice 比。
+   */
+  regularLast?: number;
+  /** 開高低只算正規盤；還沒開盤的不放。 */
   open?: number;
   high?: number;
   low?: number;

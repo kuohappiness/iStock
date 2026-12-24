@@ -1,6 +1,7 @@
 // 全市場快照（docs/tasks/skeleton.md 3a 第 4 點）：即時的成交與五檔怎麼更新快照、刷新回來的舊資料不蓋掉即時的、推給裝置每秒最多 4 次。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { localTextToMicros } from '@istock/sdk';
 import type { Book, InstrumentDay, Snapshot, Trade } from '@istock/sdk';
 import { createSnapshotStore, SNAPSHOT_BATCH } from '../src/core/snapshots.ts';
 import type { Scheduler } from '../src/core/scheduler.ts';
@@ -335,4 +336,37 @@ test('第一批 4c 第 2 點 只查幾檔（補查）：經過查詢的排程，
   h.sim.setSnapshotResult('rateLimited');
   assert.equal(await h.core.snapshots.query(ids), undefined, '超過限制：當天停掉');
   assert.equal(await h.core.snapshots.query(ids), undefined, '停掉之後不再查');
+});
+
+test('美股的正規盤最新價（regularLast）：來源的快照沒給時，資料時間在正規盤裡的才算；手上比較新的、晚到的收盤那一筆不被蓋掉', async () => {
+  const US = 'US:SPY';
+  const us = (text: string) => localTextToMicros(`2026-12-02T${text}`, 'US');
+  const refreshed: Snapshot[] = [];
+  const scheduler = { async markSnapshotSlot() {}, async markClosingFetched() {}, async request(r: { run(): Promise<unknown> }) { return r.run(); } } as unknown as Scheduler;
+  const s = createSnapshotStore({ source: 'test', venue: 'US', scheduler, publish() {}, onVersion() {}, adapter: { snapshots: async () => ({ ok: true, value: refreshed }) } });
+  const open = () => { s.reset('2026-12-02', [{ ...day, instrument: US, tradingDay: '2026-12-02', referencePrice: 600 }]); s.setInstruments([US]); };
+  const from = (text: string, last: number, extra: Partial<Snapshot> = {}): Snapshot => ({ type: 'snapshot', v: 0, instrument: US, source: 'test', ts: us(text), tradingDay: '2026-12-02', referencePrice: 600, last, volume: 10, ...extra });
+  const got = async (...list: Snapshot[]) => { refreshed.splice(0, refreshed.length, ...list); await s.query([US]); const x = s.get(US)!; return [x.last, x.regularLast]; };
+  const deal = (text: string, price: number, cumVolume: number, marketSession: string): Trade => ({ ...trade(us(text), price, 1, cumVolume), instrument: US, marketSession });
+  open();
+  assert.deepEqual(await got(from('08:00:00', 605)), [605, undefined], '盤前的不算');
+  assert.deepEqual(await got(from('10:00:00', 610)), [610, 610]);
+  assert.deepEqual(await got(from('17:00:00', 620)), [620, 610], '盤後的留著手上的');
+  assert.deepEqual(await got(from('17:01:00', 621, { regularLast: 611 })), [621, 611], '來源給的照用');
+  s.applyTrade(deal('17:02:00', 622, 20, 'post'));
+  s.applyTrade(deal('16:00:03', 700, 19, 'regular'));
+  assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.volume], [622, 611, 20], '比手上的正規盤價還舊的不用');
+  // 收盤那一筆晚到：改正規盤的，不動最新價；之後比較舊的快照不蓋掉
+  open();
+  s.applyTrade(deal('15:59:59', 612, 10, 'regular'));
+  s.applyTrade(deal('16:00:05', 630, 12, 'post'));
+  s.applyTrade(deal('16:00:03', 613, 11, 'regular'));
+  assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.high, s.get(US)!.volume], [630, 613, 613, 12]);
+  assert.deepEqual(await got(from('15:59:58', 611)), [630, 613]);
+  // 重開放回來的：之後比較舊的不蓋掉
+  const kept = { ...s.get(US)! };
+  open();
+  s.restore([kept]);
+  s.applyTrade(deal('15:59:00', 500, 9, 'regular'));
+  assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.low], [630, 613, 612]);
 });

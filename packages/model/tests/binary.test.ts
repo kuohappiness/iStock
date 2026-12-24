@@ -112,3 +112,11 @@ test('字串欄與空的表', () => {
   assert.deepEqual([...(table.columns.n as Float64Array)], [1, NaN, -2.5]);
   assert.deepEqual(decodeBars(encodeBars([])), []);
 });
+
+test('regularLast（美股的正規盤收盤價）：有值才多一欄；整批都沒有時不放那一欄', () => {
+  const plain: Snapshot = { type: 'snapshot', v: 0, source: 'core', instrument: 'SIM:A001', ts: 1000, tradingDay: '2026-12-01', referencePrice: 1000, volume: 1000, last: 4835 };
+  const us: Snapshot = { ...plain, instrument: 'US:SPY', regularLast: 4800 };
+  assert.deepEqual(decodeSnapshots(encodeSnapshots([plain, us])), [plain, us]);
+  assert.ok(Buffer.from(encodeSnapshots([us])).includes('regularLast'));
+  assert.ok(!Buffer.from(encodeSnapshots([plain])).includes('regularLast'));
+});

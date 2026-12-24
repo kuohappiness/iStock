@@ -23,7 +23,7 @@
 //   就記一個事件（不知道原因，kind 不寫），存進 market.sqlite、推給所有連著的裝置。前一天的收盤先看記憶體裡前一天有成交的快照；
 //   沒有（剛啟動、只有換日時放的參考價）時看資料庫裡前一個交易日量大於 0 的日 K（以前的事件由歷史資料的來源補，第一版）。
 //   前一天沒有成交時不記、也不往前找：交易所照前一天收盤時的買賣申報價調整了參考價，不是除權息（結果檔第 21 項）。
-import { marketOf } from '@istock/model';
+import { marketOf, MICROS_PER_MINUTE } from '@istock/model';
 import type { Adapter, Instrument, InstrumentId, MarketClock, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import type { BarSynthesizer } from './bars.ts';
 import { createBus } from './bus.ts';
@@ -46,6 +46,7 @@ import type { WatchlistService } from './watchlist.ts';
 import type { MarketDayInfo, WatchlistAlways } from '@istock/model';
 import { createAlertService, SLEEP_GAP_MICROS } from './alerts.ts';
 import type { AlertService } from './alerts.ts';
+import type { ExtendedHours } from './alert-hours.ts';
 import { createStaleWatch } from './stale.ts';
 import type { StaleLimits, StaleWatch } from './stale.ts';
 import type { Storage, StorageStats } from '../storage/storage.ts';
@@ -284,7 +285,7 @@ export function createCore(options: CoreOptions): Core {
           if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
           noteLive(data.ts);
         }
-        if (!data.trial && (data.session ?? 'regular') === 'regular') day.seen();
+        if (!data.trial && (data.session ?? 'regular') === 'regular') day.seen(data);
         bus.publish(data);
         day.bars.trade(data);
         day.applyLive(data);
@@ -623,6 +624,21 @@ export function createCore(options: CoreOptions): Core {
       return open === undefined ? undefined : open - ahead;
     },
   });
+  /** 盤外漏掉的到價提醒補判（有盤外時段的市場；alert-hours.ts）：系統時鐘換成行情時鐘問。 */
+  const extendedOf = (day: MarketDay): { extended?: ExtendedHours } => {
+    if (!day.days.hasExtended) return {};
+    const ahead = () => clock.now() - systemNow();
+    return {
+      extended: {
+        touches: (from, to) => day.touchesExtended(from + ahead(), to + ahead()),
+        earliest: () => (day.tradingDay === undefined ? undefined : day.days.startsAt(day.days.previous(day.tradingDay)) - ahead()),
+        aliveUntil: () => (aliveUntil === undefined ? undefined : aliveUntil - ahead()),
+        minutes: (ids, from, to) => day.extendedMinutes(ids, from + ahead(), to + ahead()),
+      },
+    };
+  };
+  /** 重開之前最後還在收資料的時間（行情時鐘）：資料庫裡每一檔 1 分 K 的最後一根取最晚的。 */
+  let aliveUntil: Micros | undefined;
   const alerts: AlertService = createAlertService({
     storage,
     systemNow,
@@ -637,7 +653,8 @@ export function createCore(options: CoreOptions): Core {
       watching: (id) => sourceState === 'connected' && dayOf(id).phaseAt(clock.now()) === 'open',
       connected: () => sourceState === 'connected',
       ...sessionsOf(primary),
-      others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, ready: () => day.ready, ...sessionsOf(day) })),
+      others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, ready: () => day.ready, ...sessionsOf(day), ...extendedOf(day) })),
+      outside: (trade) => dayOf(trade.instrument).days.place(trade)?.extended === true,
     },
     quota: () => subscriptions.baseLimit,
     // 補查（4c 第 2 點）：只查那幾檔的快照，併進快照之後回傳有回來的那幾檔。
@@ -655,6 +672,7 @@ export function createCore(options: CoreOptions): Core {
   const resume = async () => {
     for (const day of allDays) await day.adopt().catch((error: unknown) => log?.error('core.reassign-failed', error, { venue: day.venue }));
     const watermarks = await storage.watermarks();
+    for (const mark of watermarks) if (mark.interval === '1m') aliveUntil = Math.max(aliveUntil ?? -Infinity, mark.lastStart + MICROS_PER_MINUTE);
     const gaps = await storage.openGaps();
     for (const day of allDays) day.resume(watermarks, gaps);
   };

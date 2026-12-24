@@ -42,7 +42,7 @@ export const shownLevel = (condition: AlertCondition, level: number): number =>
   (isDayExtremeCondition(condition) ? (isUpCondition(condition) ? level - 1 : level + 1) : level);
 
 /** 這筆成交算不算數：試撮、零股、盤後定價、開盤前與 14:00 以後的都不算（和 K 棒合成同一套規則）。 */
-export function countsForAlert(trade: Pick<Trade, 'ts' | 'trial' | 'session'>, venue: Venue): boolean {
+export function countsForAlert(trade: Pick<Trade, 'ts' | 'trial' | 'session' | 'marketSession'>, venue: Venue): boolean {
   if ((trade.session ?? 'regular') !== 'regular') return false;
   return minuteBarStart(trade, venue) !== undefined;
 }

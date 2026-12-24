@@ -26,6 +26,9 @@
 //   試撮之後一直沒有真的成交（最後幾秒撤單、冷門股）也不能整天掛著：行情時鐘過了開盤後的時段（09:05），09:00 以前的試撮價拿掉；
 //   過了收盤後的時段（13:45），之前的都拿掉（獨立查核第 1 輪 1）。一天有好幾段的市場，每一段照自己的開盤、收盤算。拿掉試撮價時快照的 ts 不往回退（裝置不收比手上舊的快照）。
 //   存起來的那一份放回來時不留試撮價（重開之前的，可能已經開盤了；下一筆試撮幾秒內就到）。
+// - 有盤外時段的市場（美股，docs/tasks/us-stocks.md 第 1 段第 3 點）：盤外的成交只改最新價（last）與累計量，開高低只算正規盤；
+//   正規盤的最新價另外記在 regularLast，盤後停在收盤價。收盤那一筆比盤後的第一筆晚到、時間又比較早時，照樣改 regularLast 與開高低，
+//   不動最新價。不屬於任何一段的（休市的那一晚）不用。沒有盤外的市場沒有 regularLast，全部照舊。
 import { localParts, localToMicros, marketDays, MICROS_PER_MINUTE } from '@istock/sdk';
 import type { Adapter, Book, InstrumentDay, InstrumentId, MarketDays, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { QueryOutcome, Scheduler, SnapshotSlots } from './scheduler.ts';
@@ -144,6 +147,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   const bookTs = new Map<InstrumentId, Micros>();
   /** 每一檔最近一次試撮的時間（手上有 trialPrice 的那幾檔）。 */
   const trialTs = new Map<InstrumentId, Micros>();
+  /** 每一檔手上 regularLast 的時間（有盤外時段的市場）。 */
+  const regularTs = new Map<InstrumentId, Micros>();
   const references = new Map<InstrumentId, number>();
   const dirty = new Set<InstrumentId>();
   let instruments: InstrumentId[] = [];
@@ -175,8 +180,9 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   const BOOK_FIELDS = ['bidPrice', 'bidSize', 'askPrice', 'askSize'] as const;
 
   /** 刷新回來的一檔和手上的合起來：成交與五檔各比各的時間（見檔頭）。 */
-  const combine = (current: Snapshot | undefined, incoming: Snapshot): Snapshot => {
-    const id = incoming.instrument;
+  const combine = (current: Snapshot | undefined, from: Snapshot): Snapshot => {
+    const id = from.instrument;
+    const incoming = withRegular(current, from);
     const keepTrade = current !== undefined && current.last !== undefined && (tradeTs.get(id) ?? -Infinity) > incoming.ts;
     const keepBook = current !== undefined && (bookTs.get(id) ?? -Infinity) > incoming.ts;
     if (!keepTrade) tradeTs.set(id, incoming.ts);
@@ -193,6 +199,22 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       next.ts = Math.max(next.ts, at);
     }
     return next;
+  };
+
+  /**
+   * 正規盤的最新價（有盤外時段的市場）：手上的比較新就用手上的；來源沒給的，資料時間在正規盤裡就是它的最新價，不然留著手上的。
+   */
+  const withRegular = (current: Snapshot | undefined, incoming: Snapshot): Snapshot => {
+    if (!days.hasExtended) return incoming;
+    const id = incoming.instrument;
+    const { regularLast: given, ...next }: Snapshot = incoming;
+    const session = days.at(incoming.ts);
+    const theirs = given ?? (session && !session.extended ? incoming.last : undefined);
+    const mine = current?.regularLast;
+    if (mine !== undefined && (theirs === undefined || (regularTs.get(id) ?? -Infinity) > incoming.ts)) return { ...next, regularLast: mine };
+    if (theirs === undefined) return next;
+    regularTs.set(id, incoming.ts);
+    return { ...next, regularLast: theirs };
   };
 
   const merge = (current: Snapshot | undefined, incoming: Snapshot, keepTrade: boolean, keepBook: boolean): Snapshot => {
@@ -239,6 +261,33 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     if (trade.ts < (trialTs.get(id) ?? -Infinity) || trade.ts < (tradeTs.get(id) ?? -Infinity)) return;
     trialTs.set(id, trade.ts);
     set({ ...current, ts: Math.max(current.ts, trade.ts), trialPrice: trade.price });
+  };
+
+  /** 有盤外時段的市場的一筆成交（見檔頭）：最新價與正規盤的那幾欄各比各的時間。 */
+  const applyByHours = (trade: Trade) => {
+    const id = trade.instrument;
+    const session = days.place(trade);
+    if (!session) return;
+    const current = base(id, trade.ts);
+    if (!current) return;
+    const newest = trade.ts >= (tradeTs.get(id) ?? -Infinity);
+    const regular = !session.extended && trade.ts >= (regularTs.get(id) ?? -Infinity);
+    if (!newest && !regular) return;
+    const next: Snapshot = { ...current, source: 'core', ts: Math.max(current.ts, trade.ts) };
+    if (newest) {
+      tradeTs.set(id, trade.ts);
+      next.last = trade.price;
+      if (trade.cumTurnover !== undefined) next.turnover = trade.cumTurnover;
+    }
+    next.volume = trade.cumVolume === undefined ? current.volume + trade.size : newest ? trade.cumVolume : Math.max(current.volume, trade.cumVolume);
+    if (regular) {
+      regularTs.set(id, trade.ts);
+      next.regularLast = trade.price;
+      next.open = current.open ?? trade.price;
+      next.high = Math.max(current.high ?? trade.price, trade.price);
+      next.low = Math.min(current.low ?? trade.price, trade.price);
+    }
+    set(next);
   };
 
   /** 試撮之後一直沒有真的成交的那幾檔：過了每一段開盤後、收盤後的時段就拿掉（見檔頭）。 */
@@ -322,6 +371,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       snapshots.clear();
       tradeTs.clear();
       bookTs.clear();
+      regularTs.clear();
       trialTs.clear();
       dirty.clear();
       references.clear();
@@ -365,11 +415,13 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         // 存起來的只有一個 ts（兩者裡晚的）：成交與五檔都當成那個時間。
         tradeTs.set(snapshot.instrument, snapshot.ts);
         bookTs.set(snapshot.instrument, snapshot.ts);
+        if (snapshot.regularLast !== undefined) regularTs.set(snapshot.instrument, snapshot.ts);
       }
     },
     applyTrade(trade) {
       if ((trade.session ?? 'regular') !== 'regular') return;
       if (trade.trial) { applyTrial(trade); return; }
+      if (days.hasExtended) { applyByHours(trade); return; }
       const current = base(trade.instrument, trade.ts);
       if (!current || trade.ts < (tradeTs.get(trade.instrument) ?? -Infinity)) return;
       // 刷新回來的快照比這一筆新：這一筆已經算在裡面了。

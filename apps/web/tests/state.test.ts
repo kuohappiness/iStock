@@ -2,7 +2,7 @@
 // 預期值都是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { localToMicros } from '@istock/sdk';
+import { localTextToMicros, localToMicros } from '@istock/sdk';
 import type { ConnectionState, Snapshot, Trade } from '@istock/sdk';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, isLive, resetTape, startTape, TAPE_LIMIT, toQuote } from '../src/data/state.ts';
 
@@ -302,4 +302,22 @@ test('成交金額：開 App 先畫的那一份之後第一筆成交清掉存的
   assert.equal(q.turnover, 6_000_000);
   applySnapshot(q, snapshot(at('09:31:10'), 10020, { turnover: 6_100_000 }));
   assert.equal(q.turnover, 6_100_000);
+});
+
+test('有盤外時段的市場（美股）：盤外的成交只改最新價與量，今天那根日 K 的開高低收只算正規盤', () => {
+  const US = 'US:SPY';
+  const when = (text: string) => localTextToMicros(`2026-12-02T${text}`, 'US');
+  const us = (text: string, price: number, extra: Partial<Trade> = {}) => trade(when(text), price, { instrument: US, ...extra });
+  const q = emptyQuote(US);
+  const day = () => [q.last, q.close, q.open, q.high, q.low, q.volume];
+  applySnapshot(q, { type: 'snapshot', v: 0, source: 'core', ts: when('08:00:00'), instrument: US, tradingDay: '2026-12-02', referencePrice: 600, last: 605, volume: 10 });
+  assert.deepEqual(day(), [605, undefined, undefined, undefined, undefined, 10], '盤前：正規盤還沒有成交');
+  applyTrade(q, us('09:00:00', 700, { marketSession: 'pre' }));
+  assert.deepEqual(day(), [700, undefined, undefined, undefined, undefined, 12]);
+  applyTrade(q, us('09:30:00', 610, { marketSession: 'regular' }));
+  applyTrade(q, us('16:00:03', 620, { marketSession: 'regular' }));
+  applyTrade(q, us('17:00:00', 590, { marketSession: 'post' }));
+  assert.deepEqual(day(), [590, 620, 610, 620, 610, 18]);
+  applySnapshot(q, { type: 'snapshot', v: 0, source: 'core', ts: when('18:00:00'), instrument: US, tradingDay: '2026-12-02', referencePrice: 600, last: 588, regularLast: 621, open: 610, high: 621, low: 609, volume: 20 });
+  assert.deepEqual(day(), [588, 621, 610, 621, 609, 20]);
 });

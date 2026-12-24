@@ -86,19 +86,19 @@ export function createCalendar(tables: Partial<Record<Venue, HolidayTable>>): Tr
 
 /**
  * 這個交易日的盤：還沒開盤（含夜盤收了、日盤還沒開）、盤中（開盤到收盤，不含盤後定價）、收盤後；
- * 不是交易日、或日期已經過了是 undefined（到價提醒 4c）。
+ * 不是交易日、或日期已經過了是 undefined（到價提醒 4c）。有盤外時段的市場（美股）只看正規盤：夜盤、盤前是還沒開盤，盤後是收盤後。
  */
 export function stageOf(market: MarketDays, tradingDay: TradingDay, now: Micros): 'pre' | 'open' | 'post' | undefined {
   if (!market.isOpen(tradingDay)) return undefined;
-  const sessions = market.sessions(tradingDay);
+  const sessions = market.regular(tradingDay);
   if (sessions.some((s) => now >= s.start && now < s.end)) return 'open';
   if (now < sessions.at(-1)!.start) return 'pre';
   return localParts(now, market.venue).day <= sessions.at(-1)!.endsOn ? 'post' : undefined;
 }
 
-/** 這個交易日最近開盤的那一段是什麼時候開的；都還沒開是第一段。 */
+/** 這個交易日最近開盤的那一段是什麼時候開的；都還沒開是第一段（盤外的不算）。 */
 export function openedAt(market: MarketDays, tradingDay: TradingDay, now: Micros): Micros {
-  const sessions = market.sessions(tradingDay);
+  const sessions = market.regular(tradingDay);
   return (sessions.filter((s) => s.start <= now).at(-1) ?? sessions[0]!).start;
 }
 
