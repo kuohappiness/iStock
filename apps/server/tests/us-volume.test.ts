@@ -355,6 +355,33 @@ test('一次加很多檔：每次最多查 100 檔，剩的下一個 tick 接著
   assert.equal(new Set(h.asked.details.slice(2).flat()).size, 150);
 });
 
+test('換日後前 100 檔都還沒有今天的參考價：後面那幾檔照樣問得到；來源換好之後不用再等 30 分鐘', async (t) => {
+  const ids = Array.from({ length: 150 }, (_, i) => `US:L${String.fromCharCode(65 + Math.floor(i / 26), 65 + (i % 26))}`);
+  const late = new Set([...ids.slice(0, 100), ids[149]!]);
+  let ready = false;
+  const h = await startUs(t, '2026-12-02T20:50:00', { viewing: [TW], listed: false, setup(s) {
+    s.listed = [TW, ...ids]; s.snapshot = (id) => (id === TW ? {} : undefined);
+    const { dated } = s; s.dated = (id) => (late.has(id) && !ready ? '2026-12-02' : dated(id));
+  } });
+  h.core.setDemand('d2', 'watchlist', ids);
+  // 150 檔收盤後的回補會排到查詢的次數上限，要時間往前走才輪得到：不等它（beat）
+  const to = (text: string) => h.beat(ny(`2026-12-02T${text}`));
+  await to('20:51:00');
+  await h.until(() => h.core.instrumentList().length === 151);
+  await to('20:59:55');
+  const before = h.asked.details.length;
+  await to('21:00:30');
+  const day = (id: string) => h.core.snapshots.get(id)?.tradingDay;
+  await h.until(() => day(ids[148]!) === '2026-12-03');
+  assert.equal(day(ids[0]!), undefined);
+  assert.equal(h.asked.details.slice(before).filter((d) => d.includes(ids[0]!)).length, 1, '前 100 檔不多問一次');
+  ready = true;
+  await to('21:10:30');
+  await h.until(() => day(ids[0]!) === '2026-12-03');
+  await to('21:11:30');
+  await h.until(() => day(ids[149]!) === '2026-12-03');
+});
+
 test('台股換日時清單查不到：手上的整份清單留著，不照有沒有人要拿掉', async (t) => {
   const h = await startUs(t, '2026-12-02T18:58:00', { viewing: [TW], setup(s) { s.listed = [TW, 'SIM:X2', US]; } });
   h.source.listFails = true;

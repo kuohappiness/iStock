@@ -414,6 +414,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     else {
       // 一次最多 LOOKUP_BATCH 檔，剩下的由 lookUp 接著查
       const ids = catalog && deps.demanded().slice(0, LOOKUP_BATCH);
+      for (const id of ids ?? []) lookedUp.set(id, systemNow() + INSTRUMENTS_RETRY_MS * 1000);
       // 還沒有人要（開機時自選股還沒讀進來）：不查，之後有人要的由 lookUp 查。
       if (ids && !ids.length) { instrumentsFailure = undefined; referencesPartial = false; return true; }
       const outcome = await (ids ? deps.queryDetails(ids.map(request)) : deps.queryInstruments(retry, primary));
@@ -462,9 +463,9 @@ export function createMarketDay(deps: MarketDayDeps) {
   let lookupRetryMs = INSTRUMENTS_RETRY_MS;
   /** 有人要的變了、或有查不到的要再試：下一次 tick 看一次。 */
   let lookAt = -Infinity;
-  /** 還要查的：沒查過商品資料，或別檔都有今天的參考價、只有它沒有（整份都沒有的由 retryReferences 重查）。 */
+  /** 還要查的：沒查過商品資料，或沒有今天的參考價。整批都還沒有的時候，這一天問過的由 retryReferences 重查，這裡只查還沒輪到的。 */
   const unknown = (now: Micros) => deps.demanded().filter((id) => (lookedUp.get(id) ?? -Infinity) <= now
-    && (!instruments.has(id) || (!referencesPending && !sourced(dayOf.get(id)))));
+    && (!instruments.has(id) || ((!referencesPending || !lookedUp.has(id)) && !sourced(dayOf.get(id)))));
   /** 查剛有人要的那幾檔：名稱與參考價補進手上的，告訴裝置，再查一次它們現在的快照。別檔的不動。 */
   const lookUp = async (day: TradingDay, ids: readonly InstrumentId[]) => {
     const failedUntil = systemNow() + lookupRetryMs * 1000;
@@ -671,6 +672,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     // 先把拿到的用上（同步做完，status 才不會比快照早說拿到了），再看除權息（用的是換日時記下的快照，不依賴順序）。
     prepared(day);
     referencesPending = undefined;
+    lookedUp.clear(); // 來源換好了：這一批以外的馬上接著問
     dayPrevious = new Map();
     log?.info('core.references-loaded', { tradingDay: day, tries: pending.tries, instruments: instruments.size, references: days.length });
     await detectActions(day, pending.previous).catch((error: unknown) => log?.error('core.corporate-actions-failed', error));
