@@ -166,6 +166,8 @@ export function createMarketDay(deps: MarketDayDeps) {
   /** 清單留在伺服器的市場才有。 */
   const catalog: Catalog | undefined = marketOf(venue).rules.listing === 'search'
     ? createCatalog({ venue, storage, query: deps.queryCatalog, systemNow, log }) : undefined;
+  /** 這一檔的商品資料；清單留在伺服器的市場，還沒查過的是暫時的（名稱就是代號）。 */
+  const known = (id: InstrumentId): Instrument | undefined => instruments.get(id) ?? catalog?.provisional(id);
   let days: InstrumentDay[] = [];
   let tradingDay: TradingDay | undefined;
   /** 換到（或改算到）這個交易日時它的那幾段：臨時休市改了時段之後，用第一段的開盤看手上這一天現在算哪一天。 */
@@ -246,7 +248,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   const traded = (s: Snapshot) => s.volume > 0 || (isIndex(s.instrument) && s.last !== undefined && s.last > 0);
 
   const bars = createBarSynthesizer({
-    priceDecimals: (id) => instruments.get(id)?.priceDecimals ?? 2,
+    priceDecimals: (id) => known(id)?.priceDecimals ?? 2,
     isIndex,
     graceMicros: grace,
     days: (v) => calendar.days(v),
@@ -1286,10 +1288,9 @@ export function createMarketDay(deps: MarketDayDeps) {
     get rolling() { return rolling; },
     /** 有人要的那幾檔變了：沒查過商品資料的馬上查（清單留在伺服器的市場）。 */
     demandChanged() { lookAt = -Infinity; },
-    /** 這一檔的商品資料；清單留在伺服器的市場，還沒查過的是暫時的（名稱就是代號）。 */
-    instrument: (id: InstrumentId) => instruments.get(id) ?? catalog?.provisional(id),
+    instrument: known,
     /** 照打的字找（清單留在伺服器的市場）；別的市場裝置自己有整份清單，回空的。 */
-    search: (text: string): Instrument[] => (catalog?.search(text, instruments) ?? []).map((id) => instruments.get(id) ?? catalog!.provisional(id)!),
+    search: (text: string): Instrument[] => (catalog?.search(text, instruments) ?? []).map((id) => known(id)!),
     /** 換日換好、這一天的商品清單也有了：到價提醒的補查查得到東西。 */
     get ready() { return !rolling && preparedDay !== undefined; },
     /** 裝置要知道的這個市場現在的交易日（主要市場的不走這裡）；還沒換日過是 undefined。 */

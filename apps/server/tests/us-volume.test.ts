@@ -217,6 +217,17 @@ test('商品資料查不到的 30 秒後再試；清單裡有、商品資料回�
   assert.equal(h.core.instrument('US:GONE')?.name, 'GONE');
 });
 
+test('商品資料還沒查到就收到成交：1 分 K 的成交金額照這個市場的小數位數算', async (t) => {
+  const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], listed: false });
+  await h.go('2026-12-02T10:00:05');
+  await h.until(() => h.core.search('SPY').length > 0);
+  h.source.listFails = true;
+  h.core.setDemand('d2', 'viewing', [US]);
+  await h.go('2026-12-02T10:00:10');
+  await h.deal('2026-12-02T10:00:20', 600, { size: 10 });
+  assert.deepEqual(h.core.bars.bars(US).map((b) => b.turnover), [6_000]);
+});
+
 test('商品資料一直查不到：隔 0.5、1、2、4、5、5 分鐘再試；查到之後從頭算', async (t) => {
   const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], listed: false, setup(s) { s.catalog = ['SPY', 'NEW']; s.listed = [TW, US, 'US:NEW']; } });
   await h.go('2026-12-02T10:00:05');
