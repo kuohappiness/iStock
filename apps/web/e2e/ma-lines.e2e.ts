@@ -347,6 +347,22 @@ test('每條線自己挑顏色與粗細：預設 0.5，改了圖上、左上角�
   assert.ok(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === '1.5 點'), '焦點留在剛按的那一顆');
   const css = (s: string) => k.locator(s).evaluate((e) => getComputedStyle(e).color);
   assert.equal(await css('.kl-legend-item:nth-child(2)'), await css('.kl-line-row[data-line="1"] .kl-line-swatch'), '左上角的字跟著換');
+  // 關掉面板再打開：顏色與粗細那一塊收著，按第一下就打開
+  await toggleLines(k);
+  await toggleLines(k);
+  assert.equal(await k.locator('.kl-line-style').count(), 0, '重新打開面板時收著');
+  await k.locator('.kl-line-row[data-line="1"] .kl-line-swatch').click();
+  assert.equal(await k.locator('.kl-line-style').count(), 1, '第一下就打開');
+  // 刪掉前面一條：第 1 列換成另一條，收起來，不會改錯條
+  await k.locator('.kl-line-row[data-line="0"] .kl-line-remove').click();
+  await waitLines(k, ['MA20', 'MA60']);
+  assert.equal(await k.locator('.kl-line-style').count(), 0, '線數變了就收起');
+  await k.locator('.kl-line-reset').click();
+  await waitLines(k, ['MA5', 'MA20', 'MA60']);
+  await k.locator('.kl-line-row[data-line="1"] .kl-line-swatch').click();
+  await k.locator('.kl-line-colors button[aria-label="第 8 色"]').click();
+  await k.locator('.kl-line-widths button[aria-label="1.5 點"]').click();
+  await want(k, next);
   // 改根數、藏起來再打開：顏色與粗細都留著
   await setLine(k, 1, 'ma', 30);
   await waitLines(k, ['MA5', 'MA30', 'MA60']);

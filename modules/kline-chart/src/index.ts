@@ -375,11 +375,20 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   linesActions.className = 'kl-lines-actions';
   linesActions.append(addLine, resetLines);
   linesBox.append(linesTitle, linesList, linesActions, linesError);
-  const closeLines = () => { linesBox.hidden = true; styling = undefined; linesButton.setAttribute('aria-expanded', 'false'); };
+  /** 收起打開著的「顏色與粗細」那一塊。 */
+  const closeStyle = () => {
+    styling = undefined;
+    linesList.querySelector('.kl-line-style')?.remove();
+    linesList.querySelector('.kl-line-swatch[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false');
+  };
+  const closeLines = () => { linesBox.hidden = true; closeStyle(); linesButton.setAttribute('aria-expanded', 'false'); };
   const toggleLines = () => {
-    linesBox.hidden = !linesBox.hidden;
-    linesButton.setAttribute('aria-expanded', String(!linesBox.hidden));
-    if (!linesBox.hidden) { closeMore(); linesError.textContent = ''; renderLines(); }
+    if (!linesBox.hidden) { closeLines(); return; }
+    linesBox.hidden = false;
+    linesButton.setAttribute('aria-expanded', 'true');
+    closeMore();
+    linesError.textContent = '';
+    renderLines();
   };
   // 電腦版：週期列右邊的「⋯」（草稿 P07）打開 K 線的設定清單，先只有「均線設定」（指標包做好時加在這裡；第 4 段第 6 點）
   const dotsButton = document.createElement('button');
@@ -509,6 +518,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const CONTROLS = ['.kl-line-swatch', 'select', '.kl-line-param', '.kl-line-hide', '.kl-line-remove'];
   const renderLines = () => {
     if (patchLines()) return;
+    // 加了、刪了（別台也可能刪）：第幾列對到的可能換了一條，收起顏色與粗細，不改錯條
+    if (linesList.querySelectorAll('.kl-line-row').length !== lines.length) styling = undefined;
     const active = document.activeElement;
     const row = active instanceof HTMLElement && linesList.contains(active) ? active.closest<HTMLElement>('.kl-line-row') : null;
     const control = row ? CONTROLS.find((c) => active!.matches(c)) : undefined;
@@ -522,7 +533,6 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   };
   const paintLines = () => {
     linesTitle.textContent = linesTitleText();
-    if (styling !== undefined && styling >= lines.length) styling = undefined;
     linesList.replaceChildren(...lines.flatMap((line, n) => {
       const row = document.createElement('div');
       row.className = 'kl-line-row';
@@ -595,7 +605,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       remove.className = 'kl-line-remove';
       remove.textContent = '✕';
       remove.setAttribute('aria-label', `刪除：${name}`);
-      remove.addEventListener('click', () => { styling = undefined; changeLines(lines.filter((_, i) => i !== n)); });
+      remove.addEventListener('click', () => changeLines(lines.filter((_, i) => i !== n)));
       row.append(eye, remove);
       return styling === n ? [row, styleBox(line, n)] : [row];
     }));
