@@ -226,6 +226,11 @@ test('商品資料還沒查到就收到成交：1 分 K 的成交金額照這個
   await h.go('2026-12-02T10:00:10');
   await h.deal('2026-12-02T10:00:20', 600, { size: 10 });
   assert.deepEqual(h.core.bars.bars(US).map((b) => b.turnover), [6_000]);
+  // 連清單都還沒拿到過
+  const none = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW, US], listed: false, setup(s) { s.catalogFails = true; s.listed = [TW]; } });
+  await none.go('2026-12-02T10:00:05');
+  await none.deal('2026-12-02T10:00:20', 600, { size: 10 });
+  assert.deepEqual(none.core.bars.bars(US).map((b) => b.turnover), [6_000]);
 });
 
 test('商品資料一直查不到：隔 0.5、1、2、4、5、5 分鐘再試；查到之後從頭算', async (t) => {

@@ -3,7 +3,7 @@
 // 共用的，在 core.ts。這裡的規則（換日、回補、日 K、除權息、參考價重查）寫在 core.ts 檔頭。
 // 臨時休市（dayChanged）：夜盤算下一個交易日，休市常常在夜盤開始之後才宣布，那一晚要改算進再下一個交易日。手上的成交、K 棒、快照、
 // 提醒的邊都不清掉，只改日期；已經寫進資料庫的 1 分 K 與缺口一起改。取消標記（標錯了）照同一條路改回來。
-import { addDays, kindRules, localParts, localToMicros, marketOf, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/model';
+import { addDays, kindRules, localParts, localToMicros, marketOf, MICROS_PER_MINUTE, parseInstrumentId, tickRule } from '@istock/model';
 import type { MarketDayInfo } from '@istock/model';
 import type { Adapter, Bar, CatalogEntry, CorporateAction, DetailRequest, Instrument, InstrumentDay, InstrumentId, MarketData, Micros, SessionTime, Snapshot, SourceStatus, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { AlertService } from './alerts.ts';
@@ -247,8 +247,10 @@ export function createMarketDay(deps: MarketDayDeps) {
   /** 這一份快照裡今天有成交：股票看量，指數看有沒有成交價。 */
   const traded = (s: Snapshot) => s.volume > 0 || (isIndex(s.instrument) && s.last !== undefined && s.last > 0);
 
+  /** 連商品清單都沒有時：清單留在伺服器的市場照股票的升降單位（美股 4 位），別的照台股。 */
+  const decimals = catalog ? tickRule(marketOf(venue).rules.kinds.stock!.tickRule).decimals : 2;
   const bars = createBarSynthesizer({
-    priceDecimals: (id) => known(id)?.priceDecimals ?? 2,
+    priceDecimals: (id) => known(id)?.priceDecimals ?? decimals,
     isIndex,
     graceMicros: grace,
     days: (v) => calendar.days(v),
