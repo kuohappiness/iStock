@@ -8,6 +8,6 @@ export const channel: ToolDef = {
   icon: 'M1 11 L11 1 M5 15 L15 5',
   points: 3,
   steps: ['點一下放下底線的起點', '點一下放下底線的終點', '點一下定通道的寬'],
-  style: { color: 'c5', width: 1, dash: 'solid' },
+  style: { color: 'c5', width: 1, px: 0.5, dash: 'solid' },
   extendable: true,
 };

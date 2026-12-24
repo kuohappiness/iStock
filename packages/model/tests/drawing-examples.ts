@@ -15,6 +15,7 @@ export const DRAWING_EXAMPLES: readonly Drawing[] = [
   { ...base, id: 'ex-trend-adj1', kind: 'trend', basis: 'adjusted', points: [{ t: T(2, 11, 15), p: 9876.543210987, snap: { at: 'low', span: '1d' } }, { t: T(5, 11, 15), p: 10234.5 }] },
   { ...base, id: 'ex-hline-0001', kind: 'hline', points: [{ t: T(3, 11, 15), p: 60000, snap: { at: 'high', span: '1d' } }], text: '自編的壓力線', basis: 'adjusted' },
   { ...base, id: 'ex-hline-fix1', kind: 'hline', points: [{ p: 55000 }], text: '停損', style: { color: 'down', width: 2, dash: 'dash' } },
+  { ...base, id: 'ex-hline-thin', kind: 'hline', points: [{ p: 54000 }], style: { color: 'c8', width: 1, px: 0.5, dash: 'dash' } },
   { ...base, id: 'ex-ray-000001', kind: 'ray', points: [{ t: T(4, 9, 30), p: 10100 }, { t: T(2, 9, 30), p: 9900 }] },
   { ...base, id: 'ex-channel-01', kind: 'channel', points: [{ t: T(2, 10), p: 10000 }, { t: T(5, 10), p: 10300 }, { t: T(3, 10), p: 10500 }], style: { color: 'c5', width: 1, dash: 'solid', extend: 'both' } },
   { ...base, id: 'ex-rect-00001', kind: 'rect', points: [{ t: T(2, 9), p: 9800 }, { t: T(5, 13), p: 10400 }], style: { color: 'accent', width: 1, dash: 'dot', extend: 'right' }, intervals: ['1d', '1w'] },

@@ -24,15 +24,15 @@
 //   （價格軸與今天的分鐘），不認得接上來的面板。
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
-import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
-import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf, volumeUnit } from '@istock/sdk';
+import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LineWidth, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
+import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf, STROKES, volumeUnit } from '@istock/sdk';
 import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
 import { createStepper } from './stepper.ts';
 import { chartDate, infoText, tickLabel, volumeValue } from './info.ts';
 import { axisTime, blend, createPressBox, pressInfo, futureReference, referenceClose } from './press.ts';
-import { lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
+import { colorIndex, LINE_COLORS, lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor, widthOf } from './lines.ts';
 import type { Line } from './lines.ts';
 import { createStockPicker } from './pick.ts';
 import { createSyncGroup } from './sync.ts';
@@ -90,8 +90,10 @@ export function readChartStyle(element: Element): ChartStyle {
   for (const [key, name] of Object.entries(STYLE_VARS) as [keyof ChartStyle, string][]) out[key] = style.getPropertyValue(name).trim();
   return out;
 }
-/** 第 n 條線（從 0 數）的顏色。 */
-export const lineColor = (c: ChartStyle, n: number): string => [c.ma, c.ma2, c.ma3, c.ma4, c.ma5, c.ma6, c.ma7, c.ma8][n % MAX_LINES]!;
+/** 主題的第幾個線色（從 0 數）。 */
+const paletteColor = (c: ChartStyle, k: number): string => [c.ma, c.ma2, c.ma3, c.ma4, c.ma5, c.ma6, c.ma7, c.ma8][k]!;
+/** 第 n 條線（從 0 數）的顏色：自己挑的，沒挑照第幾條。 */
+export const lineColor = (c: ChartStyle, n: number, line?: Line): string => paletteColor(c, colorIndex(line, n));
 /** 字級的變數（例如 12px）換成圖表要的數字；讀不懂的用圖表的預設 12。 */
 const pixels = (value: string) => { const n = Number.parseFloat(value); return Number.isFinite(n) && n > 0 ? n : 12; };
 
@@ -373,11 +375,20 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   linesActions.className = 'kl-lines-actions';
   linesActions.append(addLine, resetLines);
   linesBox.append(linesTitle, linesList, linesActions, linesError);
-  const closeLines = () => { linesBox.hidden = true; linesButton.setAttribute('aria-expanded', 'false'); };
+  /** 收起打開著的「顏色與粗細」那一塊。 */
+  const closeStyle = () => {
+    styling = undefined;
+    linesList.querySelector('.kl-line-style')?.remove();
+    linesList.querySelector('.kl-line-swatch[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false');
+  };
+  const closeLines = () => { linesBox.hidden = true; closeStyle(); linesButton.setAttribute('aria-expanded', 'false'); };
   const toggleLines = () => {
-    linesBox.hidden = !linesBox.hidden;
-    linesButton.setAttribute('aria-expanded', String(!linesBox.hidden));
-    if (!linesBox.hidden) { closeMore(); linesError.textContent = ''; renderLines(); }
+    if (!linesBox.hidden) { closeLines(); return; }
+    linesBox.hidden = false;
+    linesButton.setAttribute('aria-expanded', 'true');
+    closeMore();
+    linesError.textContent = '';
+    renderLines();
   };
   // 電腦版：週期列右邊的「⋯」（草稿 P07）打開 K 線的設定清單，先只有「均線設定」（指標包做好時加在這裡；第 4 段第 6 點）
   const dotsButton = document.createElement('button');
@@ -445,7 +456,15 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     lines.forEach((line, n) => {
       const row = rows[n]!;
       const name = lineLabel(line, infos);
-      row.querySelector<HTMLElement>('.kl-line-swatch')!.style.background = lineColor(colors, n);
+      paintSwatch(row.querySelector<HTMLElement>('.kl-line-swatch')!, line, n);
+      const pop = row.nextElementSibling;
+      if (pop?.matches('.kl-line-style')) {
+        // 焦點留在剛按的那一顆（換掉之後照名稱找回來）
+        const label = pop.contains(document.activeElement) ? document.activeElement!.getAttribute('aria-label') : null;
+        const next = styleBox(line, n);
+        pop.replaceWith(next);
+        if (label) next.querySelector<HTMLElement>(`button[aria-label="${label}"]`)?.focus({ preventScroll: true });
+      }
       row.querySelector('select')!.setAttribute('aria-label', `種類：${name}`);
       const inputs = row.querySelectorAll<HTMLInputElement>('.kl-line-param');
       numericParams(line.indicator).forEach((p, j) => {
@@ -464,9 +483,43 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     });
     return true;
   };
-  const CONTROLS = ['select', '.kl-line-param', '.kl-line-hide', '.kl-line-remove'];
+  /** 每列最前面的一小段線：照這條的顏色與粗細畫，按了在下面打開顏色與粗細。 */
+  const paintSwatch = (swatch: HTMLElement, line: Line, n: number) => {
+    swatch.style.setProperty('--line-color', lineColor(colors, n, line));
+    swatch.style.setProperty('--line-width', `${widthOf(line)}px`);
+    swatch.setAttribute('aria-label', `顏色與粗細：${lineLabel(line, infos)}`);
+  };
+  /** 打開著顏色與粗細的是第幾列（一次一列）。 */
+  let styling: number | undefined;
+  const styleBox = (line: Line, n: number): HTMLElement => {
+    const box = document.createElement('div');
+    box.className = 'kl-line-style';
+    const row = (cls: string, choices: readonly { label: string; on: boolean; pick: Partial<Line>; css: [string, string] }[]) => {
+      const group = document.createElement('div');
+      group.className = cls;
+      for (const c of choices) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.title = c.label;
+        b.setAttribute('aria-label', c.label);
+        b.setAttribute('aria-pressed', String(c.on));
+        b.style.setProperty(...c.css);
+        b.addEventListener('click', () => changeLines(lines.map((x, i) => (i === n ? { ...x, ...c.pick } : x))));
+        group.append(b);
+      }
+      return group;
+    };
+    box.append(
+      row('kl-line-colors', Array.from({ length: LINE_COLORS }, (_, k) => ({ label: `第 ${k + 1} 色`, on: colorIndex(line, n) === k, pick: { color: k + 1 }, css: ['--line-color', paletteColor(colors, k)] }))),
+      row('kl-line-widths', STROKES.map((w) => ({ label: `${w} 點`, on: widthOf(line) === w, pick: { width: w }, css: ['--line-width', `${w}px`] }))),
+    );
+    return box;
+  };
+  const CONTROLS = ['.kl-line-swatch', 'select', '.kl-line-param', '.kl-line-hide', '.kl-line-remove'];
   const renderLines = () => {
     if (patchLines()) return;
+    // 加了、刪了（別台也可能刪）：第幾列對到的可能換了一條，收起顏色與粗細，不改錯條
+    if (linesList.querySelectorAll('.kl-line-row').length !== lines.length) styling = undefined;
     const active = document.activeElement;
     const row = active instanceof HTMLElement && linesList.contains(active) ? active.closest<HTMLElement>('.kl-line-row') : null;
     const control = row ? CONTROLS.find((c) => active!.matches(c)) : undefined;
@@ -480,14 +533,22 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   };
   const paintLines = () => {
     linesTitle.textContent = linesTitleText();
-    linesList.replaceChildren(...lines.map((line, n) => {
+    linesList.replaceChildren(...lines.flatMap((line, n) => {
       const row = document.createElement('div');
       row.className = 'kl-line-row';
       row.dataset.line = String(n);
       const name = lineLabel(line, infos);
-      const swatch = document.createElement('span');
+      const swatch = document.createElement('button');
+      swatch.type = 'button';
       swatch.className = 'kl-line-swatch';
-      swatch.style.background = lineColor(colors, n);
+      swatch.title = '顏色與粗細';
+      swatch.setAttribute('aria-expanded', String(styling === n));
+      paintSwatch(swatch, line, n);
+      swatch.addEventListener('click', () => {
+        styling = styling === n ? undefined : n;
+        paintLines();
+        linesList.querySelector<HTMLElement>(`.kl-line-row[data-line="${n}"] .kl-line-swatch`)?.focus({ preventScroll: true });
+      });
       const kind = document.createElement('select');
       kind.setAttribute('aria-label', `種類：${name}`);
       for (const info of overlayInfos) {
@@ -546,7 +607,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       remove.setAttribute('aria-label', `刪除：${name}`);
       remove.addEventListener('click', () => changeLines(lines.filter((_, i) => i !== n)));
       row.append(eye, remove);
-      return row;
+      return styling === n ? [row, styleBox(line, n)] : [row];
     }));
     addLine.disabled = lines.length >= MAX_LINES || overlayInfos.length === 0;
     addLine.title = lines.length >= MAX_LINES ? `最多 ${MAX_LINES} 條` : '';
@@ -650,7 +711,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     chart.panes()[0]?.setStretchFactor(1);
     chart.panes()[1]?.setStretchFactor(VOLUME_STRETCH);
   }
-  const lineOptions = { lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false } as const;
+  const lineOptions = { lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false } as const;
   /** 第 n 條線（第一條輸出）畫在 slots[n]，建圖時就建好 MAX_LINES 個（不重建圖表）；指標有第二條以上的輸出時另外加在 extra，顏色跟著那條線。 */
   const slots: ISeriesApi<'Line'>[] = Array.from({ length: MAX_LINES }, () => chart.addSeries(LineSeries, lineOptions));
   const extra: { series: ISeriesApi<'Line'>; line: number }[] = [];
@@ -802,6 +863,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     resizeFrame = requestAnimationFrame(() => { if (member) syncGroup.moved(member, false); });
   }) : undefined;
   syncResize?.observe(holder);
+  /** 第 n 條線交給圖表的顏色與粗細（圖表庫的型別只寫 1～4 的整數，畫的時候照數字乘像素比，0.5 可以）。 */
+  const seriesStyle = (n: number) => ({ color: lineColor(colors, n, lines[n]), lineWidth: widthOf(lines[n]) as LineWidth });
+  /** 樣子沒變的不交（每交一次圖表就整個重畫）。 */
+  const paintSeries = () => {
+    slots.forEach((x, n) => {
+      const next = seriesStyle(n);
+      const now = x.options();
+      if (now.color !== next.color || now.lineWidth !== next.lineWidth) x.applyOptions(next);
+    });
+  };
   /** 把顏色與字交給圖表（建好時與換主題時；換主題不重建圖表，canvas 還是同一個）。 */
   const paint = () => {
     const c = colors;
@@ -812,8 +883,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       layout: { background: { type: ColorType.Solid, color: c.background }, textColor: c.text, fontFamily: c.font, fontSize: phone ? Math.round(pixels(c.fontSize) * 0.85) : pixels(c.fontSize), panes: { separatorColor: c.border, separatorHoverColor: c.grid, enableResize: false } },
     });
     candles.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
-    slots.forEach((x, n) => x.applyOptions({ color: lineColor(c, n) }));
-    for (const x of extra) x.series.applyOptions({ color: lineColor(c, x.line) });
+    paintSeries();
+    for (const x of extra) x.series.applyOptions(seriesStyle(x.line));
     // 十字線在時間軸上的標籤用看起來半透明的重點色（疊在圖的底色上），不要太重（使用者 2026-12-15，電腦版照用）
     chart.applyOptions({ crosshair: { vertLine: { labelBackgroundColor: blend(c.accent, c.background, 0.45) } } });
   };
@@ -1009,7 +1080,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     legend.replaceChildren(...lineValues.map(({ n, label: name, values }) => {
       const item = document.createElement('span');
       item.className = 'kl-legend-item';
-      item.style.color = lineColor(colors, n);
+      item.style.color = lineColor(colors, n, lines[n]);
       const v = at >= 0 ? values[at] : Number.NaN;
       item.textContent = `${name} ${v !== undefined && Number.isFinite(v) ? v.toFixed(decimals) : '—'}`;
       return item;
@@ -1108,6 +1179,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const my = ++drawToken;
     const id = current;
     const want = lines;
+    if (tail === undefined) paintSeries();
     const clear = () => {
       for (const x of slots) x.setData([]);
       for (const x of extra) x.series.setData([]);
@@ -1163,7 +1235,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         let e = extra[extraUsed];
         if (!e) { e = { series: chart.addSeries(LineSeries, lineOptions), line: k }; extra.push(e); }
         e.line = k;
-        e.series.applyOptions({ color: lineColor(colors, k) });
+        e.series.applyOptions(seriesStyle(k));
         put(e.series, series);
         extraUsed++;
       });
@@ -1180,6 +1252,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       const drawn = slots[x.n]!.data() as readonly LineData<Time>[];
       return {
         label: x.label,
+        width: slots[x.n]!.options().lineWidth,
+        color: slots[x.n]!.options().color,
         firstIndex: x.values.findIndex((v) => !Number.isNaN(v)),
         first: drawn[0]?.value ?? null,
         last: drawn.at(-1)?.value ?? null,

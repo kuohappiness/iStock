@@ -42,7 +42,7 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: str
   }
 }
 
-interface Drawn { label: string; firstIndex: number; first: number | null; last: number | null; points: number; expectLast: number | null; expectPoints: number }
+interface Drawn { label: string; width: number; color: string; firstIndex: number; first: number | null; last: number | null; points: number; expectLast: number | null; expectPoints: number }
 const drawn = async (panel: Locator): Promise<Drawn[]> => JSON.parse(await panel.locator('.kl-chart').getAttribute('data-lines') ?? '[]');
 const legend = (panel: Locator) => panel.locator('.kl-legend-item').allTextContents();
 /** 等圖上畫的線是這幾條（照順序）。 */
@@ -144,7 +144,7 @@ test('MA-3、MA-5 預設、每個週期各一組、重新整理還在、同一�
   // 藏起來：不畫、不列，顏色不讓出去（第 3 條還是第 3 個顏色）
   await p.locator('.kl-line-row[data-line="1"] .kl-line-hide').click();
   await waitLines(p, ['MA5', 'MA60', 'MA89', 'MA240']);
-  const colorOf = (n: number) => p.locator(`.kl-line-row[data-line="${n}"] .kl-line-swatch`).evaluate((e) => getComputedStyle(e).backgroundColor);
+  const colorOf = (n: number) => p.locator(`.kl-line-row[data-line="${n}"] .kl-line-swatch`).evaluate((e) => getComputedStyle(e).color);
   const third = await colorOf(2);
   assert.equal(await p.locator('.kl-legend-item').nth(1).evaluate((e) => getComputedStyle(e).color), third, '左上角第二個是第 3 條，顏色是第 3 個');
   await p.locator('.kl-line-row[data-line="1"] .kl-line-hide').click();
@@ -322,6 +322,63 @@ test('均線面板：改了根數直接按「藏」兩個都算數；按 Enter �
   await waitLines(k, ['MA40']);
   await k.locator('.kl-line-reset').click();
   await waitLines(k, ['MA20']);
+  assert.deepEqual(errors, []);
+});
+
+test('每條線自己挑顏色與粗細：預設 0.5，改了圖上、左上角、重新整理都是新的；別條不變；恢復預設變回來', async () => {
+  const k = kline();
+  await chooseMode(k, '1d');
+  await waitMode(k, '1d');
+  await openLines(k);
+  await k.locator('.kl-line-reset').click();
+  await waitLines(k, ['MA5', 'MA20', 'MA60']);
+  const token = (n: number) => page.evaluate((i) => getComputedStyle(document.documentElement).getPropertyValue(i === 1 ? '--chart-ma' : `--chart-ma-${i}`).trim(), n);
+  const look = async (p: Locator) => (await drawn(p)).map((x) => [x.color, x.width]);
+  const want = async (p: Locator, v: [string, number][]) => until(() => look(p), (x) => JSON.stringify(x) === JSON.stringify(v), JSON.stringify(v));
+  const first = await want(k, [[await token(1), 0.5], [await token(2), 0.5], [await token(3), 0.5]]);
+  await k.locator('.kl-line-row[data-line="1"] .kl-line-swatch').click();
+  assert.equal(await k.locator('.kl-line-style').count(), 1, '打開那一列的顏色與粗細');
+  assert.equal(await k.locator('.kl-line-colors button').count(), 8);
+  await k.locator('.kl-line-colors button[aria-label="第 8 色"]').click();
+  await k.locator('.kl-line-widths button[aria-label="1.5 點"]').click();
+  const next: [string, number][] = [first[0] as [string, number], [await token(8), 1.5], first[2] as [string, number]];
+  await want(k, next);
+  assert.equal(await k.locator('.kl-line-widths button[aria-label="1.5 點"]').getAttribute('aria-pressed'), 'true');
+  assert.ok(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === '1.5 點'), '焦點留在剛按的那一顆');
+  const css = (s: string) => k.locator(s).evaluate((e) => getComputedStyle(e).color);
+  assert.equal(await css('.kl-legend-item:nth-child(2)'), await css('.kl-line-row[data-line="1"] .kl-line-swatch'), '左上角的字跟著換');
+  // 關掉面板再打開：顏色與粗細那一塊收著，按第一下就打開
+  await toggleLines(k);
+  await toggleLines(k);
+  assert.equal(await k.locator('.kl-line-style').count(), 0, '重新打開面板時收著');
+  await k.locator('.kl-line-row[data-line="1"] .kl-line-swatch').click();
+  assert.equal(await k.locator('.kl-line-style').count(), 1, '第一下就打開');
+  // 刪掉前面一條：第 1 列換成另一條，收起來，不會改錯條
+  await k.locator('.kl-line-row[data-line="0"] .kl-line-remove').click();
+  await waitLines(k, ['MA20', 'MA60']);
+  assert.equal(await k.locator('.kl-line-style').count(), 0, '線數變了就收起');
+  await k.locator('.kl-line-reset').click();
+  await waitLines(k, ['MA5', 'MA20', 'MA60']);
+  await k.locator('.kl-line-row[data-line="1"] .kl-line-swatch').click();
+  await k.locator('.kl-line-colors button[aria-label="第 8 色"]').click();
+  await k.locator('.kl-line-widths button[aria-label="1.5 點"]').click();
+  await want(k, next);
+  // 改根數、藏起來再打開：顏色與粗細都留著
+  await setLine(k, 1, 'ma', 30);
+  await waitLines(k, ['MA5', 'MA30', 'MA60']);
+  await want(k, next);
+  await k.locator('.kl-line-row[data-line="1"] .kl-line-hide').click();
+  await waitLines(k, ['MA5', 'MA60']);
+  await k.locator('.kl-line-row[data-line="1"] .kl-line-hide').click();
+  await want(k, next);
+  await page.reload();
+  await waitMode(kline(), '1d');
+  await waitLines(kline(), ['MA5', 'MA30', 'MA60']);
+  await want(kline(), next);
+  await openLines(kline());
+  await kline().locator('.kl-line-reset').click();
+  await waitLines(kline(), ['MA5', 'MA20', 'MA60']);
+  await want(kline(), first as [string, number][]);
   assert.deepEqual(errors, []);
 });
 
