@@ -319,6 +319,13 @@ test('一次加很多檔：每次最多查 100 檔，剩的下一個 tick 接著
   await h.go('2026-12-02T10:00:06');
   await h.until(() => h.core.instrumentList().length === 151);
   assert.deepEqual(h.asked.details.map((d) => d.length), [100, 50]);
+  await h.go('2026-12-02T21:00:01');
+  await h.core.rolled();
+  await h.go('2026-12-02T21:00:05');
+  await h.until(() => h.asked.details.length >= 4);
+  await h.settle();
+  assert.deepEqual(h.asked.details.slice(2).map((d) => d.length), [100, 50], '換日時也一樣');
+  assert.equal(new Set(h.asked.details.slice(2).flat()).size, 150);
 });
 
 test('台股換日時清單查不到：手上的整份清單留著，不照有沒有人要拿掉', async (t) => {

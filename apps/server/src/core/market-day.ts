@@ -59,7 +59,7 @@ const OTHER_INSTRUMENTS_RETRY_MAX_MS = 30 * 60_000;
  */
 const REFERENCES_RETRY_MS = 10 * 60_000;
 const REFERENCES_SLOW_RETRY_MS = 30 * 60_000;
-/** 💡 清單留在伺服器的市場，一次最多查幾檔的商品資料；多的下一個 tick 接著查。 */
+/** 💡 清單留在伺服器的市場，一次最多查幾檔的商品資料（換日時也是）；多的接著查。 */
 const LOOKUP_BATCH = 100;
 const REFERENCES_FAST_TRIES = 6;
 /** 今天的參考價至少要有來源給的（有日期的）幾成才算換好了。 */
@@ -410,7 +410,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     let queried = false;
     if (value?.instruments.length) log?.info('core.instruments-cached', { instruments: value.instruments.length });
     else {
-      const ids = catalog && deps.demanded();
+      // 一次最多 LOOKUP_BATCH 檔，剩下的由 lookUp 接著查
+      const ids = catalog && deps.demanded().slice(0, LOOKUP_BATCH);
       // 還沒有人要（開機時自選股還沒讀進來）：不查，之後有人要的由 lookUp 查。
       if (ids && !ids.length) { instrumentsFailure = undefined; referencesPartial = false; return true; }
       const outcome = await (ids ? deps.queryDetails(ids.map(request)) : deps.queryInstruments(retry, primary));
