@@ -412,6 +412,8 @@ export class DataCenter implements DeviceData {
   /** 第幾次向伺服器拿商品清單、已經用上的是第幾次的：比較早送出、晚到的那一份不蓋掉比較新的（PR #234 獨立查核 4）。 */
   #instrumentsSeq = 0;
   #instrumentsApplied = 0;
+  /** 這次連上之後，因為訂到的那一檔沒有商品資料重拿過清單。 */
+  #askedMissing = false;
   /** 伺服器推來的商品資料，和推來時已經送出第幾次清單的請求。 */
   readonly #pushedInstruments = new Map<InstrumentId, { info: InstrumentInfo; seq: number }>();
 
@@ -771,6 +773,7 @@ export class DataCenter implements DeviceData {
     switch (m.type) {
       case 'hello':
         this.clock.hello(m.now);
+        this.#askedMissing = false;
         this.#marketDays(m.others, true);
         {
           // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）。
@@ -855,6 +858,11 @@ export class DataCenter implements DeviceData {
   #subscribed(s: StreamPosition): void {
     const [type, id] = s.stream.split('|');
     if (!id) return;
+    // 斷線期間別台加的美股：查到商品資料的那一則沒收到，重拿一次清單（連上一次最多一次）
+    if (this.#instrumentsLoaded && !this.#info.has(id) && !this.#askedMissing) {
+      this.#askedMissing = true;
+      void this.#loadInstruments().catch(() => undefined);
+    }
     if (type === 'snapshot') {
       this.#snapshotSubscribed.set(s.stream, s);
       if (this.#watchlistWanted.has(id)) {

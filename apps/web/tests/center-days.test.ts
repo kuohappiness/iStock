@@ -30,7 +30,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
   const asked: string[] = [];
   const froms: [string, string][] = [];
   /** K 棒、快照的回應要等它（沒給就馬上回）；down 是 K 棒連不上。 */
-  const extra: { rolls?: Record<string, ContinuousRoll[]>; actionsAsked: string[] } = { actionsAsked: [] };
+  const extra: { rolls?: Record<string, ContinuousRoll[]>; actionsAsked: string[]; listed: InstrumentInfo[] } = { actionsAsked: [], listed: [] };
   const gate: { instruments?: Promise<void>; bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
   /** 拿過幾次全市場快照、商品清單。 */
   const loads = { snapshots: 0, instruments: 0 };
@@ -58,7 +58,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
     const url = new URL(path, 'http://test');
     switch (url.pathname) {
       case '/api/instruments': {
-        const list = json({ tradingDay: today, instruments: [info(TW, 'stock'), info(TX, 'future')] });
+        const list = json({ tradingDay: today, instruments: [info(TW, 'stock'), info(TX, 'future'), ...extra.listed] });
         await gate.instruments;
         loads.instruments++;
         return list;
@@ -749,4 +749,24 @@ test('伺服器推來一檔剛查到的商品資料（美股的清單留在伺�
   while (h.loads.instruments === before + 1) await new Promise((r) => setTimeout(r, 1));
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(h.center.info('US:SPY'), undefined);
+});
+
+test('斷線期間別台加的美股：重新連上、訂到它時沒有商品資料，重拿一次清單；同一次連線不一直重拿', async (t) => {
+  const h = await open(t, '2026-12-23T10:00:00');
+  const position = (id: string) => ({ stream: `snapshot|${id}|regular`, generation: 'g', seq: 0 });
+  h.receive({ type: 'subscribed', streams: [position(TW)] });
+  const before = h.loads.instruments;
+  h.extra.listed = [{ ...info('US:SPY', 'etf'), priceDecimals: 4 }];
+  await h.reconnect('2026-12-23T10:05:00', '2026-12-23');
+  assert.equal(h.center.info('US:SPY'), undefined);
+  h.receive({ type: 'subscribed', streams: [position('US:SPY'), position('US:NOPE')] });
+  while (h.loads.instruments === before) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(h.center.info('US:SPY')?.priceDecimals, 4);
+  h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(h.loads.instruments, before + 1);
+  await h.reconnect('2026-12-23T10:10:00', '2026-12-23');
+  h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
+  while (h.loads.instruments === before + 1) await new Promise((r) => setTimeout(r, 1));
 });
