@@ -734,7 +734,7 @@ test('問換月的價差在路上時歷史補好了：這一次的不留著，�
 test('伺服器推來一檔剛查到的商品資料（美股的清單留在伺服器）：名稱、小數位數馬上用得到，搜尋也找得到；再推一次是換掉', async (t) => {
   const h = await open(t, '2026-12-23T10:00:00');
   const us = { ...info('US:SPY', 'etf'), name: '虛構基金', priceDecimals: 4 };
-  assert.equal(h.center.info('US:SPY')!.kind, 'stock', '還沒查到：暫時的那一份');
+  assert.equal(h.center.info('US:SPY'), undefined);
   const drawn: string[] = [];
   const stop = h.center.watch(['US:SPY'], (changed) => drawn.push(...changed));
   await new Promise((r) => setTimeout(r, 5));
@@ -765,7 +765,7 @@ test('伺服器推來一檔剛查到的商品資料（美股的清單留在伺�
   h.receive({ type: 'tradingDay', tradingDay: '2026-12-25' });
   while (h.loads.instruments === before + 1) await new Promise((r) => setTimeout(r, 1));
   await new Promise((r) => setTimeout(r, 5));
-  assert.equal(h.center.info('US:SPY')!.kind, 'stock', '還沒查到：暫時的那一份');
+  assert.equal(h.center.info('US:SPY'), undefined);
 });
 
 test('斷線期間別台加的美股：重新連上、訂到它時沒有商品資料，重拿一次清單；同一次連線不一直重拿', async (t) => {
@@ -775,11 +775,11 @@ test('斷線期間別台加的美股：重新連上、訂到它時沒有商品�
   const before = h.loads.instruments;
   h.extra.listed = [{ ...info('US:SPY', 'etf'), priceDecimals: 4 }];
   await h.reconnect('2026-12-23T10:05:00', '2026-12-23');
-  assert.equal(h.center.info('US:SPY')!.kind, 'stock', '還沒查到：暫時的那一份');
+  assert.equal(h.center.info('US:SPY'), undefined);
   h.receive({ type: 'subscribed', streams: [position('US:SPY'), position('US:NOPE')] });
   while (h.loads.instruments === before) await new Promise((r) => setTimeout(r, 1));
   await new Promise((r) => setTimeout(r, 5));
-  assert.equal(h.center.info('US:SPY')!.kind, 'etf');
+  assert.equal(h.center.info('US:SPY')?.priceDecimals, 4);
   h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(h.loads.instruments, before + 1);
@@ -810,6 +810,7 @@ test('加進自選股：手上不認得的先問伺服器有沒有這一檔美�
   const none = await open(t, '2026-12-23T10:30:00');
   assert.deepEqual(await none.center.watchlist.add('g1', 'SPY'), { ok: false, reason: '找不到這個代號' });
   assert.deepEqual(none.searched, []);
+  assert.equal(none.center.info('US:SPY'), undefined, '沒跑美股：網址、最近選過的裡有美股也當成沒有這一檔');
   const h = await open(t, '2026-12-23T10:30:00', '2026-12-23', [us('2026-12-23')]);
   assert.equal(h.center.resolve('spy'), undefined);
   const added = h.center.watchlist.add('g1', 'spy');

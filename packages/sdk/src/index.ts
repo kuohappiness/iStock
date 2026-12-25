@@ -320,7 +320,7 @@ export interface DeviceData {
   quote(instrument: InstrumentId): Quote | undefined;
   /**
    * 商品清單裡的這一檔（種類、代碼、名稱）；清單還沒拿到或沒有這一檔是 undefined。
-   * 清單留在伺服器的市場還沒查過的，先給一份暫時的（名稱就是代號），查到之後換掉。
+   * 清單留在伺服器的市場（伺服器現在有跑的）還沒查過的，先給一份暫時的（名稱就是代號），查到之後換掉。
    */
   info(instrument: InstrumentId): InstrumentBasics | undefined;
   /**

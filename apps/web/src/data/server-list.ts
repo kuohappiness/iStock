@@ -24,6 +24,9 @@ export class ServerListed implements ServerList {
     this.#markets = installedMarkets().filter((m) => m.rules.listing === 'search' && ids.includes(m.rules.id));
   }
 
+  /** 這一檔是不是伺服器現在有跑的那種市場的。 */
+  runs(id: InstrumentId): boolean { return this.#markets.some((m) => m.rules.venues.includes(id.slice(0, id.indexOf(':')))); }
+
   markets(): readonly string[] { return this.#markets.map((m) => m.rules.title); }
 
   /** 查到過的代號（或完整的代碼）是哪一檔。 */

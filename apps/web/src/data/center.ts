@@ -1437,7 +1437,7 @@ export class DataCenter implements DeviceData {
 
   now(): Micros { return this.clock.now(); }
   connection(): ConnectionState { return this.#state; }
-  info(id: InstrumentId): InstrumentInfo | undefined { return this.#info.get(id) ?? provisionalInfo(id); }
+  info(id: InstrumentId): InstrumentInfo | undefined { return this.#info.get(id) ?? (this.serverList.runs(id) ? provisionalInfo(id) : undefined); }
   instruments(): readonly InstrumentInfo[] { return this.#instrumentList; }
   /** search() 用的索引：商品清單換了才重建（search.ts）。 */
   #searchIndex: { list: readonly InstrumentInfo[]; index: SearchIndex } | undefined;
