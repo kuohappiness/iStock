@@ -1,4 +1,4 @@
-// 美股的核對（docs/tasks/us-stocks.md 第 2 段第 3 點）：官方文件沒寫清楚的，用真行情對一次，2b 打開之前跑。只讀，不經過核心：伺服器還沒打開美股也能跑。
+// 美股的核對（docs/tasks/us-stocks.md 第 2 段第 3 點）：官方文件沒寫清楚的，用真行情對一次，打開美股（3c）之前跑。只讀，不經過核心：伺服器還沒打開美股也能跑。
 // 用轉接器那一套換算（createUsMarket）自己算一遍，再和來源的原始資料比。夜盤、盤前、正規盤、盤後各跑一次，答案才齊。
 // 結果是一行一行的「是、否、筆數、比例、時間」；價格、量、金額一律不回，也不寫進 log。比例是兩個量相除，四捨五入到兩位。
 import { createUsMarket, SSE_US_BIDASK, SSE_US_TICK, usTime } from '@istock/adapter-sinopac';
@@ -114,7 +114,8 @@ export interface UsCheck { lines: string[]; conditions: Record<string, number>; 
 type RawBars = { datetime?: unknown; Session?: unknown; Volume?: unknown };
 
 /**
- * 正規盤 1 分 K 最後一根的收盤，和換日後的參考價（來源的昨收）是不是剛好一樣；順便量查一檔商品資料要多久。
+ * 來源的歷史 1 分 K 裡正規盤最後一根的收盤，和換日後核心與畫面用的參考價是不是剛好一樣；順便量查商品資料要多久。
+ * 那個參考價平常是快照推出來的前收，不是來源的 reference 欄位（adapters/sinopac/src/us.ts 的 usReference）。
  * 不一樣的再看是不是等於盤後第一根的開盤：收盤集合競價那一筆可能落在 16:00 那一根。一檔查一次商品資料、一次歷史 K。
  */
 async function compareCloses(market: ReturnType<typeof createUsMarket>, symbols: readonly string[], days: MarketDays, now: () => Micros, say: (name: string, value: string | number) => void) {

@@ -19,11 +19,11 @@ const reply = (bars: readonly Kbar[]) => ({
 const YESTERDAY: Kbar[] = [['2026-11-30T21:01:00', 4, 777.1, 10], ['2026-12-01T05:00:00', 1, 777.1, 10], ['2026-12-01T09:31:00', 2, 777.1, 100], ['2026-12-01T12:00:00', 2, 777.1, 100], ['2026-12-01T16:00:00', 2, 777.1, 900], ['2026-12-01T16:01:00', 3, 777.1, 50]];
 const TODAY: Kbar[] = [['2026-12-02T09:00:00', 1, 777.1, 100], ['2026-12-02T10:31:00', 2, 777.4, 400], ['2026-12-02T10:32:00', 2, 777.5, 500]];
 
-/** 比收盤與參考價的那幾檔：參考價（沒寫就是查不到商品資料）、參考價的日期、上一個交易日的 1 分 K。 */
-type Close = { reference?: number; date?: string; bars?: Kbar[] };
+/** 比收盤與參考價的那幾檔：參考價（沒寫就是查不到商品資料）、快照推出來的前收、參考價的日期、上一個交易日的 1 分 K。 */
+type Close = { reference?: number; date?: string; previous?: number; bars?: Kbar[] };
 function source(options: { now: () => number; down?: boolean; today?: Kbar[]; closes?: Record<string, Close>; noInfo?: boolean }) {
   const row = (code: string) => ({
-    region: 'US', security_type: 'STK', code, ts: options.now() * 1000, trade_date: '2026-12-02', session: 'Regular', open: 776, high: 779, low: 775, close: 777.5, last_price: 777.5, ext_close: 771, change_price: 1.5,
+    region: 'US', security_type: 'STK', code, ts: options.now() * 1000, trade_date: '2026-12-02', session: 'Regular', open: 776, high: 779, low: 775, close: 777.5, last_price: 777.5, ext_close: 771, change_price: 777.5 - (options.closes?.[code]?.previous ?? 776),
     total_volume: 900, total_amount: 1, buy_price: 777.4, buy_volume: 1, sell_price: 777.6, sell_volume: 1,
   });
   const ok = (value: unknown) => ({ ok: true, value });
@@ -94,7 +94,7 @@ test('來源整個查不到、或轉接器說不要訂：照樣走完，寫查�
 test('正規盤最後一根的收盤和換日後的參考價：一樣、差一分錢、差更多、不能比的各幾檔；台股盤中不查', async () => {
   const bars = (last: number, next: number): Kbar[] => [['2026-12-01T15:59:00', 2, 555, 10], ['2026-12-01T16:00:00', 2, last, 10], ['2026-12-01T16:01:00', 3, 555, 10, next], ['2026-12-02T10:30:00', 2, 555, 10]];
   const closes: Record<string, Close> = {
-    QQQ: { reference: 600.1, bars: bars(600.1, 600.2) }, VTI: { reference: 600.1, bars: bars(600.1, 600.1) },
+    QQQ: { reference: 600.1, bars: bars(600.1, 600.2) }, VTI: { reference: 599.6, previous: 600.1, bars: bars(600.1, 600.1) },
     NVDA: { reference: 600.1, bars: bars(600.11, 600.1) }, AAPL: { reference: 600.1, bars: bars(600.1101, 600.1) }, MSFT: { reference: 600.1, bars: bars(600.08, 600.09) },
     TSLA: { reference: 600.1, bars: [['2026-12-01T15:59:00', 2, 600.1, 10]] }, AMZN: { reference: 600.1 }, META: { reference: 600.1, date: '2026-11-30', bars: bars(600.1, 600.1) }, KO: { reference: 600.1, bars: bars(600.1001, 600.2) }, JPM: {},
   };
