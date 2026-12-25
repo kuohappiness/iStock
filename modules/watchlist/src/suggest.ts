@@ -1,8 +1,8 @@
 // 新增個股那一排的候選清單：只打一檔時，照打的字列出可能的股票（代號開頭、名稱；比對在主程式 DeviceData.search，
 // 和外殼的代號搜尋同一套），上下鍵換、Enter 或點一下就加；打了兩檔以上（有空白、逗號）不列，改看貼上的預覽。
-// 手機與電腦共用。只在裝置上比對，不問伺服器。
-import { shownSymbol } from '@istock/sdk';
-import type { InstrumentBasics, InstrumentId } from '@istock/sdk';
+// 手機與電腦共用。在裝置上比對；清單留在伺服器的市場（美股）打字停一下另外問，結果接在後面、標出市場，已經列出來的不動。
+import { appendFound, createLateAsk, marketTag, shownName, shownSymbol } from '@istock/sdk';
+import type { InstrumentBasics, InstrumentId, ServerList } from '@istock/sdk';
 
 /** 💡 最多列幾筆（清單自己捲，一次看得到約 6 筆）。 */
 export const SUGGEST_LIMIT = 20;
@@ -21,6 +21,10 @@ export const composing = (e: KeyboardEvent): boolean => e.isComposing || e.keyCo
 
 export interface SuggestHooks {
   search(query: string, limit: number): InstrumentBasics[];
+  /** 清單留在伺服器的市場；沒有就不問。 */
+  serverList?: ServerList | undefined;
+  /** 沒問到伺服器（連不上）。 */
+  askFailed(markets: string): void;
   /** 這一檔已經在目前的群組裡（列出來但標「已在群組」）。 */
   has(id: InstrumentId): boolean;
   pick(id: InstrumentId): void;
@@ -62,8 +66,10 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
     if (li.offsetTop < list.scrollTop) list.scrollTop = li.offsetTop;
     else if (li.offsetTop + li.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = li.offsetTop + li.offsetHeight - list.clientHeight;
   };
-  const render = () => {
-    list.replaceChildren(...items.map((info, i) => {
+  /** from：前面的已經列出來了，只接上後面的（選著的、捲到哪裡都不動）。 */
+  const render = (from = 0) => {
+    const rows = items.slice(from).map((info, n) => {
+      const i = from + n;
       const li = document.createElement('li');
       li.id = `${list.id}-${i}`;
       li.setAttribute('role', 'option');
@@ -73,8 +79,15 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
       code.textContent = shownSymbol(info.instrument, info);
       const name = document.createElement('span');
       name.className = 'wl-suggest-name';
-      name.textContent = info.name;
+      name.textContent = shownName(info);
       li.append(code, name);
+      const market = marketTag(info.instrument);
+      if (market) {
+        const tag = document.createElement('span');
+        tag.className = 'wl-suggest-tag';
+        tag.textContent = market;
+        li.append(tag);
+      }
       if (hooks.has(info.instrument)) {
         li.setAttribute('aria-disabled', 'true');
         const tag = document.createElement('span');
@@ -83,13 +96,16 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
         li.append(tag);
       }
       return li;
-    }));
+    });
+    if (from) list.append(...rows); else list.replaceChildren(...rows);
     list.hidden = !items.length;
-    list.scrollTop = 0;
+    if (!from) list.scrollTop = 0;
     input.setAttribute('aria-expanded', String(!list.hidden));
     mark();
   };
+  const late = createLateAsk();
   const clear = () => {
+    late.cancel();
     if (!items.length && list.hidden) return;
     items = [];
     active = 0;
@@ -117,6 +133,14 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
       items = q ? hooks.search(q, SUGGEST_LIMIT) : [];
       active = 0;
       render();
+      const { serverList } = hooks;
+      if (!q || !serverList?.markets().length) { late.cancel(); return; }
+      late.ask(() => serverList.search(q), (more) => {
+        if (!more) { hooks.askFailed(serverList.markets().join('、')); return; }
+        const from = items.length;
+        items = appendFound(items, more);
+        if (items.length > from) render(from);
+      });
     },
     clear,
     shown: () => !list.hidden,

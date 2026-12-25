@@ -4,15 +4,17 @@
 // - 加進自選股（Shift+Enter、點那一列右邊的 ＋）：加進下面選的群組，預設是目前看的那個；指令列不關，可以接著加。
 // - 貼進一串代號（兩個以上，空白、逗號、換行分開；自選股第 3 段收掉的技術債）：列出「認得 N 檔・不認得…・已經在群組裡 N 檔」，
 //   Enter（或 Shift+Enter）一次加進下面選的群組；解析和自選股面板的代號框是同一份（@istock/sdk 的 parseCodes）。
+// - 清單留在伺服器的市場（美股）打字停一下另外問，結果接在裝置上找到的後面、標出市場：已經列出來的不動（docs/tasks/us-stocks.md 第 3 段）。
 // 用 <dialog> 的 showModal()：焦點留在裡面、Esc 關閉、蓋在所有面板上面都由瀏覽器做。
-import { parseCodes, pasteSummary, splitCodes } from '@istock/sdk';
-import type { InstrumentId, InstrumentInfo, PasteResult, SwitchInput, WatchlistAccess } from '@istock/sdk';
+import { appendFound, createLateAsk, marketTag, parseCodes, pasteSummary, shownName, splitCodes } from '@istock/sdk';
+import type { InstrumentBasics, InstrumentId, InstrumentInfo, PasteResult, ServerList, SwitchInput, WatchlistAccess } from '@istock/sdk';
 import { buildIndex, RecentPicks, search } from './search.ts';
 import type { SearchIndex } from './search.ts';
 
 export interface PaletteDeps {
   instruments(): readonly InstrumentInfo[];
   info(id: InstrumentId): InstrumentInfo | undefined;
+  serverList: ServerList;
   watchlist: WatchlistAccess;
   /** 連動群組（顯示用）。 */
   activeLink(): string;
@@ -94,10 +96,38 @@ export function createPalette(deps: PaletteDeps): Palette {
   const recent = new RecentPicks((() => { try { return localStorage; } catch { return undefined; } })());
   let indexOf: readonly InstrumentInfo[] | undefined;
   let index: SearchIndex = buildIndex([]);
-  let results: InstrumentInfo[] = [];
+  let results: InstrumentBasics[] = [];
   let active = 0;
   /** 貼進一串代號時的解析結果（不是一串時是 undefined）。 */
   let batch: PasteResult | undefined;
+
+  /** 問伺服器的（清單留在伺服器的市場）：more 是照現在打的字找到的；停一下才問，又打了字舊的不算。 */
+  const late = createLateAsk();
+  let more: readonly InstrumentBasics[] = [];
+  let askFailed = false;
+  const codesOf = (query: string) => new Set(splitCodes(query).map((c) => deps.watchlist.resolve(c)).filter((id) => id !== undefined));
+  const askServer = () => {
+    more = [];
+    if (askFailed) { askFailed = false; note.textContent = ''; }
+    const query = input.value;
+    if (!deps.serverList.markets().length || !query.trim()) { late.cancel(); return; }
+    late.ask(async () => {
+      const codes = splitCodes(query);
+      if (codes.length >= 2) {
+        await deps.serverList.lookup(codes);
+        if (codesOf(query).size >= 2) return [];
+      }
+      return deps.serverList.search(query);
+    }, (answer) => {
+      more = answer ?? [];
+      if (!answer) {
+        askFailed = true;
+        note.dataset.tone = 'warn';
+        note.textContent = `連不上伺服器，沒有找${deps.serverList.markets().join('、')}`;
+      }
+      render(true);
+    });
+  };
 
   const currentIndex = (): SearchIndex => {
     const list = deps.instruments();
@@ -132,13 +162,13 @@ export function createPalette(deps: PaletteDeps): Palette {
     const typed = query.trim() !== '';
     // 一串代號：兩個以上不同的、認得的代號才算（商品名稱裡有空白的，例如「Sample Fund」，照原本的搜尋；獨立查核第 2 輪）
     const codes = splitCodes(query);
-    if (codes.length >= 2 && new Set(codes.map((c) => deps.watchlist.resolve(c)).filter((id) => id !== undefined)).size >= 2) {
+    if (codes.length >= 2 && codesOf(query).size >= 2) {
       const group = deps.watchlist.groups().find((g) => g.id === groupSelect.value);
       // 等著移除、還藏著的那幾檔不算「已經在」：再加一次就是取消移除（和自選股面板一樣）
       batch = parseCodes(query, (c) => deps.watchlist.resolve(c), new Set(group?.items ?? []));
       results = batch.fresh.flatMap((id) => { const i = deps.info(id); return i ? [i] : []; });
       keepActive();
-      caption.textContent = `${pasteSummary(batch)}${batch.fresh.length ? '・按 Enter 一次加進下面的群組' : ''}`;
+      caption.textContent = `${pasteSummary(batch, late.pending)}${batch.fresh.length ? '・按 Enter 一次加進下面的群組' : ''}`;
       caption.hidden = false;
       list.replaceChildren(...results.map((info, i) => {
         const li = document.createElement('li');
@@ -150,7 +180,7 @@ export function createPalette(deps: PaletteDeps): Palette {
         symbol.textContent = info.symbol;
         const name = document.createElement('span');
         name.className = 'pl-name';
-        name.textContent = info.name;
+        name.textContent = shownName(info);
         li.append(symbol, name);
         return li;
       }));
@@ -159,11 +189,11 @@ export function createPalette(deps: PaletteDeps): Palette {
     }
     batch = undefined;
     results = typed
-      ? search(currentIndex(), query)
+      ? appendFound<InstrumentBasics>(search(currentIndex(), query), more)
       : recent.list().flatMap((id) => { const i = deps.info(id); return i ? [i] : []; });
     keepActive();
     caption.textContent = typed
-      ? (results.length ? '' : `找不到「${query.trim()}」`)
+      ? (results.length ? '' : late.pending ? '搜尋中…' : `找不到「${query.trim()}」`)
       : (results.length ? '最近選過' : '打代號或名稱搜尋');
     caption.hidden = caption.textContent === '';
     list.replaceChildren(...results.map((info, i) => {
@@ -176,10 +206,10 @@ export function createPalette(deps: PaletteDeps): Palette {
       symbol.textContent = info.symbol;
       const name = document.createElement('span');
       name.className = 'pl-name';
-      name.textContent = info.name;
+      name.textContent = shownName(info);
       const kind = document.createElement('span');
       kind.className = 'pl-kind';
-      kind.textContent = KIND_LABEL[info.kind] ?? '';
+      kind.textContent = [marketTag(info.instrument), KIND_LABEL[info.kind]].filter(Boolean).join(' ');
       const add = document.createElement('button');
       add.type = 'button';
       add.className = 'pl-add';
@@ -192,14 +222,14 @@ export function createPalette(deps: PaletteDeps): Palette {
     highlight();
   };
 
-  const choose = (info: InstrumentInfo, how: SwitchInput) => {
+  const choose = (info: InstrumentBasics, how: SwitchInput) => {
     recent.add(info.instrument);
     close();
     deps.select(info.instrument, how);
   };
 
   let adding = 0;
-  const addToWatchlist = (info: InstrumentInfo) => {
+  const addToWatchlist = (info: InstrumentBasics) => {
     const groupId = groupSelect.value || undefined;
     const groupName = groupSelect.selectedOptions[0]?.text.replace(/（\d+）$/, '').replace(/（新建）$/, '') ?? '自選股';
     recent.add(info.instrument);
@@ -209,7 +239,7 @@ export function createPalette(deps: PaletteDeps): Palette {
     void deps.watchlist.add(groupId, info.instrument).then((r) => {
       if (mine !== adding) return; // 之後又加了別的：只寫最後一次的結果
       note.dataset.tone = r.ok ? 'ok' : 'warn';
-      note.textContent = r.ok ? `已把 ${info.symbol} ${info.name} 加進「${groupName}」` : `${info.symbol} ${addFailureText(r.reason, groupName)}`;
+      note.textContent = r.ok ? `已把 ${[info.symbol, shownName(info)].filter(Boolean).join(' ')} 加進「${groupName}」` : `${info.symbol} ${addFailureText(r.reason, groupName)}`;
     });
   };
 
@@ -262,18 +292,30 @@ export function createPalette(deps: PaletteDeps): Palette {
     highlight();
   };
 
-  input.addEventListener('input', () => { edits++; render(); });
+  /** 按 Enter：一串代號一次加，其他的切過去（Shift 是加進自選股）。 */
+  const enter = (e: KeyboardEvent) => {
+    if (batch) { if (batch.fresh.length && !e.repeat) void addBatch(batch.fresh); return; }
+    const info = results[active];
+    if (!info) return;
+    if (e.shiftKey) addToWatchlist(info);
+    else choose(info, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat });
+  };
+
+  input.addEventListener('input', () => { edits++; askServer(); render(); });
   input.addEventListener('keydown', (e) => {
     // 注音、倉頡選字時的 Enter 與方向鍵是給輸入法的
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1); return; }
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    if (batch) { if (batch.fresh.length && !e.repeat) void addBatch(batch.fresh); return; }
-    const info = results[active];
-    if (!info) return;
-    if (e.shiftKey) addToWatchlist(info);
-    else choose(info, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat });
+    // 伺服器還沒回、裝置上又沒找到（或一串裡有還在找的）：等它回來再做，不漏掉
+    if (late.pending && (batch || !results.length)) {
+      if (e.repeat) return;
+      const [opened, edit] = [openCount, edits];
+      void late.settle().then(() => { if (dialog.open && opened === openCount && edit === edits) enter(e); });
+      return;
+    }
+    enter(e);
   });
   list.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
@@ -305,6 +347,7 @@ export function createPalette(deps: PaletteDeps): Palette {
   function close(): void {
     if (dialog.open) dialog.close();
   }
+  dialog.addEventListener('close', () => { late.cancel(); more = []; });
 
   const onKey = (e: KeyboardEvent) => {
     if (!isPaletteShortcut(e)) return;

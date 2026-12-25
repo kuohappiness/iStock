@@ -5,7 +5,7 @@
 // - 重連（從背景切回來、網路恢復）時送 resume，帶每條逐筆最後收到的流水號，並重新拿自選股與快照。
 // - K 線：日 K 先看記憶體、再看 IndexedDB、最後才問伺服器；分 K 只放記憶體。每次記下這次的資料從哪裡來（效能紀錄用）。
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
-import { addDays, currentRolls, encodeBars, kindRules, localParts, levelBar, localToMicros, MICROS_PER_MINUTE, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, rollTable, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
+import { addDays, currentRolls, encodeBars, kindRules, localParts, levelBar, localToMicros, MICROS_PER_MINUTE, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, provisionalInfo, rollTable, serverListed, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
   Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, ContinuousRoll, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, MarketDayInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleListener, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
@@ -16,6 +16,7 @@ import { ownDayMarket, TradingDays } from './days.ts';
 import { UserSettingsStore } from './user-settings.ts';
 import { Pins, planViewing } from './viewing.ts';
 import * as api from './api.ts';
+import { ServerListed } from './server-list.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
 import { Coalesced } from './coalesce.ts';
@@ -118,6 +119,8 @@ export class DataCenter implements DeviceData {
   readonly #bySymbol = new Map<string, InstrumentId>();
   /** 商品清單（代號搜尋用）：重新拿到時換成新的陣列，搜尋看陣列換了才重建索引。 */
   #instrumentList: readonly InstrumentInfo[] = [];
+  /** 清單留在伺服器的市場（美股）：打字、貼代號時另外問（server-list.ts）。 */
+  readonly serverList = new ServerListed((code) => this.resolve(code) !== undefined);
   /** 目前看的自選股群組（最後一個自選股面板切到的）。 */
   #currentGroup: string | undefined;
   readonly #quotes = new Map<InstrumentId, QuoteState>();
@@ -433,9 +436,9 @@ export class DataCenter implements DeviceData {
     // 打的字先比畫面上的代號，再比代碼冒號後面那段（指數畫面上是 TAIEX，打 IX0001 也認得；撞到別檔的代號時以代號為準）
     for (const info of res.instruments) {
       this.#info.set(info.instrument, info);
-      this.#bySymbol.set(info.instrument.slice(info.instrument.indexOf(':') + 1).toUpperCase(), info.instrument);
+      this.#nameSymbol(info.instrument.slice(info.instrument.indexOf(':') + 1), info.instrument);
     }
-    for (const info of res.instruments) this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
+    for (const info of res.instruments) this.#nameSymbol(info.symbol, info.instrument);
     // 這一份在路上時伺服器推來的那幾檔，這一份裡可能還沒有
     for (const [id, pushed] of this.#pushedInstruments) {
       if (pushed.seq < seq) this.#pushedInstruments.delete(id);
@@ -463,9 +466,17 @@ export class DataCenter implements DeviceData {
     this.#schedule();
   }
 
+  /** 打這個代號是哪一檔。清單留在伺服器的市場（美股）不搶別的市場已經有的代號（例如畫面上寫 TPEX 的指數），反過來蓋掉它。 */
+  #nameSymbol(symbol: string, id: InstrumentId): void {
+    const key = symbol.toUpperCase();
+    const taken = this.#bySymbol.get(key);
+    if (taken !== undefined && taken !== id && serverListed(parseInstrumentId(id).venue) && !serverListed(parseInstrumentId(taken).venue)) return;
+    this.#bySymbol.set(key, id);
+  }
+
   #putInstrument(info: InstrumentInfo): void {
     this.#info.set(info.instrument, info);
-    this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
+    this.#nameSymbol(info.symbol, info.instrument);
     this.#instrumentList = [...this.#instrumentList.filter((i) => i.instrument !== info.instrument), info];
   }
 
@@ -733,6 +744,7 @@ export class DataCenter implements DeviceData {
    */
   #marketDays(others: readonly MarketDayInfo[] | undefined, opening: boolean): void {
     this.#othersRun = !!others?.length;
+    this.serverList.running((others ?? []).map((info) => info.market));
     for (const info of others ?? []) {
       const how = this.#days.tell(info);
       if (!how) continue;
@@ -1310,7 +1322,10 @@ export class DataCenter implements DeviceData {
     add: async (groupId, text) => {
       // 自動群組唯讀（第 5 段）：不送
       if (isAutoGroupId(groupId)) return { ok: false, reason: 'autoGroup' };
-      const id = this.resolve(text);
+      let id = this.resolve(text);
+      if (!id && this.serverList.markets().length) {
+        try { id = await this.#resolveOrAsk(text); } catch { return { ok: false, reason: `連不上伺服器，沒有找${this.serverList.markets().join('、')}` }; }
+      }
       if (!id) return { ok: false, reason: '找不到這個代號' };
       let group = groupId ?? this.watchlist.groups()[0]?.id;
       // 剛移除、還在等 10 秒的那一檔：從那一批拿掉，就不會被移除（又出現在原本的位置）。
@@ -1400,7 +1415,13 @@ export class DataCenter implements DeviceData {
   resolve(text: string): InstrumentId | undefined {
     const t = text.trim();
     if (this.#info.has(t)) return t;
-    return this.#bySymbol.get(t.toUpperCase());
+    return this.#bySymbol.get(t.toUpperCase()) ?? this.serverList.found(t);
+  }
+
+  /** 同上，手上不認得的先問伺服器（清單留在伺服器的市場）；沒有是 undefined，連不上丟錯。 */
+  async #resolveOrAsk(text: string): Promise<InstrumentId | undefined> {
+    await this.serverList.lookup([text]);
+    return this.resolve(text);
   }
 
   #command(command: WatchlistCommand): Promise<WatchlistResult> {
@@ -1416,7 +1437,7 @@ export class DataCenter implements DeviceData {
 
   now(): Micros { return this.clock.now(); }
   connection(): ConnectionState { return this.#state; }
-  info(id: InstrumentId): InstrumentInfo | undefined { return this.#info.get(id); }
+  info(id: InstrumentId): InstrumentInfo | undefined { return this.#info.get(id) ?? provisionalInfo(id); }
   instruments(): readonly InstrumentInfo[] { return this.#instrumentList; }
   /** search() 用的索引：商品清單換了才重建（search.ts）。 */
   #searchIndex: { list: readonly InstrumentInfo[]; index: SearchIndex } | undefined;
@@ -1432,7 +1453,7 @@ export class DataCenter implements DeviceData {
     const subscribed = this.#live.has(id);
     // 開 App 先畫的那一份（上次存的）不算即時：畫成灰的，和斷線時一樣
     const live = !q.cached && isLive(this.#state, { instrument: id, subscribed, dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now: this.now() });
-    return toQuote(q, this.#info.get(id), live, subscribed, this.#realtime(id, subscribed));
+    return toQuote(q, this.info(id), live, subscribed, this.#realtime(id, subscribed));
   }
 
   book(id: InstrumentId): Book | undefined { return this.#quotes.get(id)?.book; }

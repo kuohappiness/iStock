@@ -1,5 +1,5 @@
 // 畫面模組共用的顯示格式（docs/tasks/skeleton.md 5a 第 3 點）：漲跌、漲跌幅、量、時間。純計算，伺服器也載得了。
-import { displayOffsetMinutes, displayParts, formatPrice, kindRules, minutesOf, parseInstrumentId, utcOffsetMinutes } from '@istock/model';
+import { displayOffsetMinutes, displayParts, formatPrice, kindRules, minutesOf, parseInstrumentId, serverListed, utcOffsetMinutes } from '@istock/model';
 import type { Instrument, InstrumentId, Micros } from '@istock/model';
 
 export type Direction = 'up' | 'down' | 'flat';
@@ -71,3 +71,9 @@ export function shownSymbol(instrument: InstrumentId, info: { symbol: string } |
   // 不用 parseInstrumentId：看不懂的代碼它會丟例外，畫面上照原樣寫（第 3 輪小 9）
   return info?.symbol || instrument.slice(instrument.indexOf(':') + 1) || instrument;
 }
+
+/** 名稱：還沒查到名稱、先拿代號頂著的（清單留在伺服器的市場）不寫，畫面上才不會同一個字寫兩次。 */
+export const shownName = (info: { symbol: string; name: string } | undefined): string => (info && info.name !== info.symbol ? info.name : '');
+
+/** 搜尋結果旁標的市場名稱（說明書的 title，例如「美股」）：只有清單留在伺服器的市場才標，和主要市場的混在一起才分得出來；其他是空的。 */
+export const marketTag = (instrument: InstrumentId): string => serverListed(instrument.slice(0, instrument.indexOf(':')))?.rules.title ?? '';

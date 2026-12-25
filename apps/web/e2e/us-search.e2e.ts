@@ -1,0 +1,192 @@
+// 網頁 App 的端對端測試：美股第 3 段的搜尋與加進自選股（docs/tasks/us-stocks.md）。伺服器多一個自編的美股市場
+// （apps/server/tests/support/us-server.ts），整份清單在伺服器；查商品資料故意慢 1.5 秒，看得到「先加進去、名稱晚一點才到」。
+// 代號搜尋、自選股的輸入框、貼一串代號三個入口；台股的不等伺服器，已經列出來的不動。
+// 測試照順序跑。跑法：pnpm build:web && node --test apps/web/e2e/us-search.e2e.ts
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { devices } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { addToWatchlist, deskEdit, launchBrowser, pairedPage, startServer } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+const DELAY = '1500';
+const SPY_ID = 'US:SPY';
+let server: E2EServer;
+let browser: Browser;
+let context: BrowserContext;
+let page: Page;
+let errors: string[];
+/** 問過伺服器的（q 或 codes）；hold 不是 undefined 時先卡著不回；down 是連不上。 */
+const asked: string[] = [];
+let hold: Promise<void> | undefined;
+let down = false;
+
+async function watchSearch(p: Page): Promise<void> {
+  await p.route('**/api/search?*', async (route) => {
+    asked.push(new URL(route.request().url()).searchParams.toString());
+    await hold;
+    if (down) await route.abort(); else await route.continue();
+  });
+}
+/** 卡住伺服器的回答，回傳放行的函式。 */
+function holdSearch(): () => void {
+  let release!: () => void;
+  hold = new Promise<void>((r) => { release = r; });
+  return () => { hold = undefined; release(); };
+}
+
+before(async () => {
+  process.env.US_DETAILS_DELAY = DELAY;
+  server = await startServer({ instruments: 30, startAt: '13:00', main: fileURLToPath(new URL('../../server/tests/support/us-server.ts', import.meta.url)) });
+  browser = await launchBrowser();
+  ({ context, page, errors } = await pairedPage(browser, server, { viewport: { width: 1536, height: 864 }, serviceWorkers: 'block' }));
+  page.setDefaultTimeout(10_000);
+  await watchSearch(page);
+  await addToWatchlist(page, ['A001', 'A002']);
+});
+after(async () => {
+  delete process.env.US_DETAILS_DELAY;
+  await context?.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const palette = () => page.locator('dialog.palette');
+const rows = (selector: string) => page.locator(selector).evaluateAll((list) => list.map((li) => (li as HTMLElement).dataset.instrument ?? (li as HTMLElement).dataset.id));
+const found = () => rows('dialog.palette [role=option]');
+const waitFound = (id: string) => page.locator(`dialog.palette [data-instrument="${id}"]`).waitFor();
+const wl = () => page.locator('[data-panel="watchlist"][data-link="A"]').first();
+const row = (id: string, p = page) => p.locator(`[data-panel="watchlist"] tr[data-instrument="${id}"]`);
+const caption = (text: string) => page.waitForFunction((t) => document.querySelector('.pl-caption')?.textContent === t, text);
+const note = (selector: string, text: string) => page.waitForFunction(([s, t]) => document.querySelector(s!)?.textContent === t, [selector, text]);
+
+test('代號搜尋：打的代號一樣的排第一、標「美股」，名稱還沒查到的不重複寫代號；台股的不等伺服器', async () => {
+  assert.deepEqual(asked, [], '加兩檔認得的，不問伺服器');
+  await page.keyboard.press('Control+k');
+  const release = holdSearch();
+  await page.keyboard.type('spy');
+  await caption('搜尋中…');
+  release();
+  await waitFound('US:SPY');
+  assert.equal((await found())[0], 'US:SPY');
+  const first = page.locator('dialog.palette [role=option]').first();
+  assert.deepEqual([await first.locator('.pl-symbol').textContent(), await first.locator('.pl-name').textContent(), await first.locator('.pl-kind').textContent()], ['SPY', '', '美股']);
+  assert.deepEqual(asked, ['q=SPY'], '一個字一個字打，停下來才問一次');
+});
+
+test('伺服器晚回：台股的先列出來，美股的接在後面；選著的、已經列出來的都不動', async () => {
+  const release = holdSearch();
+  await page.locator('.pl-input').fill('A00');
+  assert.equal((await found()).length, 9, '不等伺服器');
+  release();
+  // 伺服器回一檔已經列出來的、一檔沒有的
+  await page.route('**/api/search?*', (route) => route.fulfill({ json: { instruments: ['A001', 'AAPL'].map((symbol) => ({ instrument: symbol === 'A001' ? 'SIM:A001' : 'US:AAPL', symbol, name: symbol, kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' })) } }), { times: 1 });
+  await page.locator('.pl-input').fill('A0');
+  const before = await found();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await waitFound('US:AAPL');
+  assert.deepEqual(await found(), [...before, 'US:AAPL'], '重複的不列兩次');
+  assert.equal(await page.locator('dialog.palette [aria-selected=true]').getAttribute('data-instrument'), before[2]);
+});
+
+test('打完馬上按 Enter：等伺服器回來才切過去，不會說找不到；今日走勢與報價跟著換', async () => {
+  const release = holdSearch();
+  await page.locator('.pl-input').fill('nvda');
+  await page.keyboard.press('Enter');
+  assert.equal(await palette().evaluate((d) => (d as HTMLDialogElement).open), true);
+  release();
+  await palette().waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => /US:NVDA /.test(document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('aria-label') ?? ''), null, { timeout: 15_000 });
+  // 等的時候改了字：前一次的 Enter 不算
+  await page.keyboard.press('Control+k');
+  assert.deepEqual((await found())[0], 'US:NVDA', '最近選過的列得出來');
+  const again = holdSearch();
+  await page.locator('.pl-input').fill('spy');
+  await page.keyboard.press('Enter');
+  await page.locator('.pl-input').fill('A003');
+  again();
+  await page.waitForTimeout(400);
+  assert.equal(await palette().evaluate((d) => (d as HTMLDialogElement).open), true);
+});
+
+test('從代號搜尋加進自選股：先加進去，名稱與價格自己補上', async () => {
+  await page.locator('.pl-input').fill('spy');
+  await waitFound('US:SPY');
+  await page.keyboard.press('Shift+Enter');
+  await note('.pl-note', '已把 SPY 加進「自選股」');
+  await row(SPY_ID).waitFor();
+  assert.match(await row(SPY_ID).locator('.wl-name').textContent() ?? '', /^SPY/);
+  await page.waitForFunction((id) => { const r = document.querySelector(`tr[data-instrument="${id}"]`); return /Sample 500 ETF/.test(r?.textContent ?? '') && /^\d{3}\.\d\d/.test(r?.querySelector('.wl-c-last')?.textContent ?? ''); }, SPY_ID, { timeout: 15_000 });
+  await page.keyboard.press('Escape');
+});
+
+test('自選股的輸入框：候選接在後面、標「美股」，Enter 加進去；整個代號打完馬上按 Enter 也加得進去', async () => {
+  await deskEdit(page, wl());
+  const input = wl().locator('.wl-add input');
+  await input.fill('qq');
+  await wl().locator('.wl-suggest [data-id="US:QQQ"]').waitFor();
+  assert.deepEqual(await wl().locator('.wl-suggest [data-id="US:QQQ"] span').allTextContents(), ['QQQ', '', '美股']);
+  await input.press('Enter');
+  await row('US:QQQ').waitFor();
+  await note('[data-panel="watchlist"] .wl-note', '已新增 QQQ');
+  await input.fill('BRK.B');
+  await input.press('Enter');
+  await row('US:BRK.B').waitFor();
+  await input.fill('ZZZZ');
+  await input.press('Enter');
+  await note('[data-panel="watchlist"] .wl-note', '找不到這個代號');
+});
+
+test('貼一串代號：台股、美股混著也認得；還在找時寫「正在找」，馬上按 Enter 等找完才加', async () => {
+  const input = wl().locator('.wl-add input');
+  const release = holdSearch();
+  await input.fill('A004 SAA SPY nope F');
+  const preview = wl().locator('.wl-paste');
+  assert.equal(await preview.textContent(), '認得 1 檔・正在找 SAA、nope、F・已經在群組裡 1 檔');
+  await input.press('Enter');
+  release();
+  for (const id of ['SIM:A004', 'US:SAA', 'US:F']) await row(id).waitFor();
+  await page.waitForFunction(() => (document.querySelector('[data-panel="watchlist"] .wl-add input') as HTMLInputElement).value === 'nope');
+  assert.equal(asked.at(-1), 'codes=SAA%2CNOPE%2CF');
+  await input.fill('');
+  // 代號搜尋也能貼一串
+  await page.keyboard.press('Control+k');
+  await page.locator('.pl-input').fill('A005 AAPL');
+  await caption('認得 2 檔・按 Enter 一次加進下面的群組');
+  await page.keyboard.press('Enter');
+  await row('US:AAPL').waitFor();
+});
+
+test('連不上伺服器：台股照樣找得到，寫出美股沒有找', async () => {
+  down = true;
+  await page.locator('.pl-input').fill('A006');
+  await note('.pl-note', '連不上伺服器，沒有找美股');
+  assert.deepEqual(await found(), ['SIM:A006']);
+  await page.keyboard.press('Escape');
+  const input = wl().locator('.wl-add input');
+  await input.fill('SDV');
+  await note('[data-panel="watchlist"] .wl-note', '連不上伺服器，沒有找美股');
+  await input.press('Enter');
+  await note('[data-panel="watchlist"] .wl-note', '連不上伺服器，沒有找美股');
+  down = false;
+  await input.fill('');
+  assert.deepEqual(errors, []);
+});
+
+test('手機：編輯時的輸入框也找得到美股', async () => {
+  const phone = await pairedPage(browser, server, { ...devices['iPhone 15'], serviceWorkers: 'block' });
+  try {
+    await phone.page.locator('.wl-grow-edit').click();
+    const input = phone.page.locator('.wl-add input').first();
+    await input.fill('SC');
+    const option = phone.page.locator('.wl-suggest li').first();
+    await option.waitFor();
+    const id = (await option.getAttribute('data-id'))!;
+    assert.match(id, /^US:SC/);
+    await option.click();
+    await row(id, phone.page).waitFor({ timeout: 15_000 });
+    assert.deepEqual(phone.errors, []);
+  } finally { await phone.context.close(); }
+});

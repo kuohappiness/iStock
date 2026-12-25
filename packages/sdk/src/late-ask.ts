@@ -1,0 +1,62 @@
+// 打字時要問伺服器的（清單留在伺服器的市場，DeviceData.serverList）：停一下才問、又打了字舊的就不算。
+// 代號搜尋（外殼）與自選股的輸入框共用。純計算，不碰 DOM。
+
+/** 💡 打字停多久才問（毫秒）。 */
+export const LATE_ASK_MS = 150;
+
+export interface LateAsk {
+  /** 停一下之後叫 run；問完叫 done（answer 是 undefined 表示沒問到）。又叫了 ask 或 cancel，之前的那一次不再叫 done。 */
+  ask<T>(run: () => Promise<T>, done: (answer: T | undefined) => void): void;
+  cancel(): void;
+  /** 還在等（停一下的那段也算）。 */
+  readonly pending: boolean;
+  /** 不等那一下、馬上問；問完、done 叫過之後 resolve（中途被換掉、取消也會）。沒有在等的馬上 resolve。 */
+  settle(): Promise<void>;
+}
+
+export function createLateAsk(delayMs = LATE_ASK_MS): LateAsk {
+  let current: { start(): void; finished: Promise<void>; finish(): void } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    clearTimeout(timer);
+    const old = current;
+    current = undefined;
+    old?.finish();
+  };
+  return {
+    ask(run, done) {
+      cancel();
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => { finish = resolve; });
+      let started = false;
+      const mine = {
+        finished, finish,
+        start: () => {
+          if (started) return;
+          started = true;
+          clearTimeout(timer);
+          void run().then((answer) => ({ answer }), () => ({ answer: undefined })).then(({ answer }) => {
+            if (current !== mine) return;
+            current = undefined;
+            try { done(answer); } finally { finish(); }
+          });
+        },
+      };
+      current = mine;
+      timer = setTimeout(mine.start, delayMs);
+    },
+    cancel,
+    get pending() { return current !== undefined; },
+    settle() {
+      const mine = current;
+      mine?.start();
+      return mine?.finished ?? Promise.resolve();
+    },
+  };
+}
+
+/** 伺服器的結果接在裝置上找到的後面：已經列出來的不動、不重複。 */
+export function appendFound<T extends { instrument: string }>(shown: readonly T[], more: readonly T[]): T[] {
+  const has = new Set(shown.map((i) => i.instrument));
+  return [...shown, ...more.filter((i) => !has.has(i.instrument))];
+}

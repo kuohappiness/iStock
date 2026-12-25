@@ -27,11 +27,14 @@ const futures = (tradingDay: string, from?: string, revision = 0): MarketDayInfo
 /** others 沒給就照行事曆說；null 是伺服器只跑台股。 */
 async function open(t: TestContext, now: string, today = now.slice(0, 10), others: MarketDayInfo[] | null = [futures(marketDays('TAIFEX').current(at(now)))], cache?: object) {
   const bars = new Map<string, Bar[]>();
+  /** 送給伺服器的訊息、問過伺服器哪些代號（searchDown 是連不上）。 */
+  const sent: { type: string; opId?: string; command?: unknown }[] = [];
+  const searched: string[] = [];
   const asked: string[] = [];
   const froms: [string, string][] = [];
   /** K 棒、快照的回應要等它（沒給就馬上回）；down 是 K 棒連不上。 */
   const extra: { rolls?: Record<string, ContinuousRoll[]>; actionsAsked: string[]; listed: InstrumentInfo[] } = { actionsAsked: [], listed: [] };
-  const gate: { instruments?: Promise<void>; listDown?: boolean; bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
+  const gate: { instruments?: Promise<void>; listDown?: boolean; searchDown?: boolean; bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
   /** 拿過幾次全市場快照、商品清單。 */
   const loads = { snapshots: 0, instruments: 0 };
   const sockets: { onmessage?: (e: { data: string }) => void; onclose?: () => void; readyState: number }[] = [];
@@ -51,7 +54,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
     static OPEN = 1;
     readyState = 1;
     constructor() { sockets.push(this as never); }
-    send() {}
+    send(text: string) { sent.push(JSON.parse(text)); }
     close() {}
   });
   stub('fetch', async (path: string, init?: RequestInit) => {
@@ -63,6 +66,12 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
         loads.instruments++;
         if (gate.listDown) throw new TypeError('test');
         return list;
+      }
+      case '/api/search': {
+        searched.push(url.search);
+        if (gate.searchDown) throw new TypeError('test');
+        const codes = (url.searchParams.get('codes') ?? '').split(',').filter((c) => ['SPY', 'A001'].includes(c));
+        return json({ instruments: codes.map((symbol) => ({ ...info(`US:${symbol}`, 'stock'), priceDecimals: 4 })) });
       }
       case '/api/watchlist': return json({ format: 0, groupsRevision: 0, groups: [] });
       case '/api/snapshot': {
@@ -108,7 +117,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
   const stale: [string, boolean, boolean, ...'clear'[]][] = [];
   center.onStale((scope, touches, clear) => stale.push([scope, touches(TW), touches(TX), ...(clear ? ['clear' as const] : [])]));
   return {
-    center, bars, asked, froms, sockets, stale, receive, push, hello, gate, loads, extra,
+    center, bars, asked, sent, searched, froms, sockets, stale, receive, push, hello, gate, loads, extra,
     async reconnect(text: string, tradingDay: string, list?: MarketDayInfo[]) {
       const before = sockets.length;
       sockets.at(-1)!.onclose!();
@@ -725,7 +734,7 @@ test('問換月的價差在路上時歷史補好了：這一次的不留著，�
 test('伺服器推來一檔剛查到的商品資料（美股的清單留在伺服器）：名稱、小數位數馬上用得到，搜尋也找得到；再推一次是換掉', async (t) => {
   const h = await open(t, '2026-12-23T10:00:00');
   const us = { ...info('US:SPY', 'etf'), name: '虛構基金', priceDecimals: 4 };
-  assert.equal(h.center.info('US:SPY'), undefined);
+  assert.equal(h.center.info('US:SPY')!.kind, 'stock', '還沒查到：暫時的那一份');
   const drawn: string[] = [];
   const stop = h.center.watch(['US:SPY'], (changed) => drawn.push(...changed));
   await new Promise((r) => setTimeout(r, 5));
@@ -756,7 +765,7 @@ test('伺服器推來一檔剛查到的商品資料（美股的清單留在伺�
   h.receive({ type: 'tradingDay', tradingDay: '2026-12-25' });
   while (h.loads.instruments === before + 1) await new Promise((r) => setTimeout(r, 1));
   await new Promise((r) => setTimeout(r, 5));
-  assert.equal(h.center.info('US:SPY'), undefined);
+  assert.equal(h.center.info('US:SPY')!.kind, 'stock', '還沒查到：暫時的那一份');
 });
 
 test('斷線期間別台加的美股：重新連上、訂到它時沒有商品資料，重拿一次清單；同一次連線不一直重拿', async (t) => {
@@ -766,11 +775,11 @@ test('斷線期間別台加的美股：重新連上、訂到它時沒有商品�
   const before = h.loads.instruments;
   h.extra.listed = [{ ...info('US:SPY', 'etf'), priceDecimals: 4 }];
   await h.reconnect('2026-12-23T10:05:00', '2026-12-23');
-  assert.equal(h.center.info('US:SPY'), undefined);
+  assert.equal(h.center.info('US:SPY')!.kind, 'stock', '還沒查到：暫時的那一份');
   h.receive({ type: 'subscribed', streams: [position('US:SPY'), position('US:NOPE')] });
   while (h.loads.instruments === before) await new Promise((r) => setTimeout(r, 1));
   await new Promise((r) => setTimeout(r, 5));
-  assert.equal(h.center.info('US:SPY')?.priceDecimals, 4);
+  assert.equal(h.center.info('US:SPY')!.kind, 'etf');
   h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(h.loads.instruments, before + 1);
@@ -790,4 +799,42 @@ test('斷線期間別台加的美股：重新連上、訂到它時沒有商品�
   while (h.loads.instruments === before + 3) await new Promise((r) => setTimeout(r, 1));
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(h.loads.instruments, before + 4);
+});
+
+const us = (tradingDay: string): MarketDayInfo => {
+  const sessions = marketDays('US').sessions(tradingDay);
+  return { market: 'us', tradingDay, from: sessions[0]!.start, to: sessions.at(-1)!.end, revision: 0 };
+};
+
+test('加進自選股：手上不認得的先問伺服器有沒有這一檔美股；沒有、連不上各有原因；伺服器沒跑美股時不問', async (t) => {
+  const none = await open(t, '2026-12-23T10:30:00');
+  assert.deepEqual(await none.center.watchlist.add('g1', 'SPY'), { ok: false, reason: '找不到這個代號' });
+  assert.deepEqual(none.searched, []);
+  const h = await open(t, '2026-12-23T10:30:00', '2026-12-23', [us('2026-12-23')]);
+  assert.equal(h.center.resolve('spy'), undefined);
+  const added = h.center.watchlist.add('g1', 'spy');
+  while (!h.sent.some((m) => m.type === 'watchlist.command')) await new Promise((r) => setTimeout(r, 1));
+  const command = h.sent.find((m) => m.type === 'watchlist.command')!;
+  assert.deepEqual(command.command, { op: 'add', groupId: 'g1', instrument: 'US:SPY' });
+  h.receive({ type: 'watchlist.result', opId: command.opId, result: { ok: true } });
+  assert.deepEqual(await added, { ok: true });
+  assert.deepEqual([h.center.resolve('SPY'), h.center.resolve('us:spy')], ['US:SPY', 'US:SPY']);
+  // 名稱還沒查到：先有一份暫時的，價格的小數位數是對的；查到之後換掉
+  assert.deepEqual([h.center.info('US:SPY')!.name, h.center.info('US:SPY')!.priceDecimals], ['SPY', 4]);
+  h.receive({ type: 'instrument', instrument: { ...info('US:SPY', 'etf'), name: '虛構基金', priceDecimals: 4 } });
+  assert.equal(h.center.info('US:SPY')!.name, '虛構基金');
+  assert.deepEqual(await h.center.watchlist.add('g1', 'NOPE'), { ok: false, reason: '找不到這個代號' });
+  h.gate.searchDown = true;
+  assert.deepEqual(await h.center.watchlist.add('g1', 'QQQ'), { ok: false, reason: '連不上伺服器，沒有找美股' });
+  assert.deepEqual(h.searched, ['?codes=SPY', '?codes=NOPE', '?codes=QQQ']);
+});
+
+test('美股的代號和別的市場撞到時，打代號還是別的市場的那一檔；哪一邊先到都一樣', async (t) => {
+  const h = await open(t, '2026-12-23T10:30:00', '2026-12-23', [us('2026-12-23')]);
+  h.receive({ type: 'instrument', instrument: { ...info('US:A001', 'stock'), priceDecimals: 4 } });
+  assert.equal(h.center.resolve('A001'), TW);
+  h.extra.listed = [{ ...info('US:B1', 'stock') }, { ...info('SIM:B1', 'stock') }, { ...info('US:B1', 'stock') }];
+  h.receive({ type: 'tradingDay', tradingDay: '2026-12-23', others: [us('2026-12-23')] });
+  while (!h.center.info('SIM:B1')) await new Promise((r) => setTimeout(r, 1));
+  assert.deepEqual([h.center.resolve('B1'), h.center.resolve('US:B1')], ['SIM:B1', 'US:B1']);
 });
