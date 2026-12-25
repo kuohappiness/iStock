@@ -13,11 +13,25 @@ const quotes: Record<string, Partial<Quote>> = {
   [B]: { referencePrice: 100, last: 102, outside: { now: '盤前', regularLast: undefined, after: undefined } },
   [C]: { referencePrice: 500, last: 505 },
 };
-const quote = (id: InstrumentId) => ({ instrument: id, name: id, priceDecimals: 4, live: true, trial: false, ...quotes[id] }) as Quote;
+const quote = (id: InstrumentId) => ({ instrument: id, name: id, priceDecimals: 0, live: true, trial: false, ...quotes[id] }) as Quote;
 
 test('照漲跌、幅度排：盤後的和當天的收盤比，和那一列寫的一樣', () => {
   assert.deepEqual([sortValue(A, quote(A), 'diff'), sortValue(B, quote(B), 'diff'), sortValue(C, quote(C), 'diff')], [-10, 2, 5]);
   assert.deepEqual(sortIds([A, B, C], { key: 'pct', dir: 'desc' }, quote), [B, C, A]);
+});
+
+test('台股、台指期、美股混在一組：成交、漲跌、量照畫面上寫的數字排，不管內部存幾位小數、一張幾股', () => {
+  const F = 'TAIFEX:TXFR1' as InstrumentId;
+  const mixed: Record<string, Partial<Quote>> = {
+    [A]: { priceDecimals: 4, referencePrice: 131_000, last: 131_500, volume: 4_000 }, // 13.15、+0.05、4,000 股
+    [C]: { priceDecimals: 2, referencePrice: 57_000, last: 57_500, volume: 5_000_000 }, // 575.00、+5.00、5,000 張
+    [F]: { priceDecimals: 0, referencePrice: 23_001, last: 23_000, volume: 4_500, future: true }, // 23000、-1、4,500 口
+  };
+  const at = (id: InstrumentId) => ({ instrument: id, name: id, live: true, trial: false, ...mixed[id] }) as Quote;
+  const sorted = (key: 'last' | 'diff' | 'volume') => sortIds([A, C, F], { key, dir: 'desc' }, at);
+  assert.deepEqual(sorted('last'), [F, C, A]);
+  assert.deepEqual(sorted('diff'), [C, A, F]);
+  assert.deepEqual(sorted('volume'), [C, F, A]);
 });
 
 test('群組摘要：盤後跌的那一檔算下跌，不算當天的漲', () => {
