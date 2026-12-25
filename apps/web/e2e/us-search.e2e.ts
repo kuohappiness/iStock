@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addToWatchlist, deskEdit, launchBrowser, pairedPage, startServer } from './harness.ts';
+import { deskDone, deskEdit, launchBrowser, pairedPage, startServer } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const DELAY = '1500';
@@ -43,7 +43,6 @@ before(async () => {
   ({ context, page, errors } = await pairedPage(browser, server, { viewport: { width: 1536, height: 864 }, serviceWorkers: 'block' }));
   page.setDefaultTimeout(10_000);
   await watchSearch(page);
-  await addToWatchlist(page, ['A001', 'A002']);
 });
 after(async () => {
   delete process.env.US_DETAILS_DELAY;
@@ -60,6 +59,16 @@ const wl = () => page.locator('[data-panel="watchlist"][data-link="A"]').first()
 const row = (id: string, p = page) => p.locator(`[data-panel="watchlist"] tr[data-instrument="${id}"]`);
 const caption = (text: string) => page.waitForFunction((t) => document.querySelector('.pl-caption')?.textContent === t, text);
 const note = (selector: string, text: string) => page.waitForFunction(([s, t]) => document.querySelector(s!)?.textContent === t, [selector, text]);
+
+test('一個群組都沒有時第一次加：自動建一組，只寫新增幾檔', async () => {
+  await deskEdit(page, wl());
+  await wl().locator('.wl-add input').fill('A001 A002');
+  await wl().locator('.wl-add input').press('Enter');
+  await row('SIM:A002').waitFor();
+  await note('[data-panel="watchlist"] .wl-note', '已新增 2 檔');
+  await wl().locator('.wl-add input').fill('');
+  await deskDone(wl());
+});
 
 test('代號搜尋：打的代號一樣的排第一、標「美股」，名稱還沒查到的不重複寫代號；台股的不等伺服器', async () => {
   assert.deepEqual(asked, [], '加兩檔認得的，不問伺服器');

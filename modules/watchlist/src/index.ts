@@ -837,8 +837,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       if (!disposed && input.value === typed) submit(target);
     });
   });
-  /** 等的時候換了群組：寫出加到哪一組（加的是按下去時看的那一組）。 */
-  const into = (target: string | undefined) => (target === groupId ? '' : ` 到「${context.watchlist.groups().find((g) => g.id === target)?.name ?? '原本的群組'}」`);
+  /** 等的時候換了群組：寫出加到哪一組（加的是按下去時看的那一組）。還沒有群組時主程式會建一個，不算換。 */
+  const into = (target: string | undefined) => (target === undefined || target === groupId ? '' : ` 到「${context.watchlist.groups().find((g) => g.id === target)?.name ?? '原本的群組'}」`);
   function submit(target: string | undefined): void {
     const many = pasted(target);
     if (many) {
