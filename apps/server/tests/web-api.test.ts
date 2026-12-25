@@ -163,6 +163,7 @@ test('美股第 1 段第 6 點：搜尋清單留在伺服器的市場，商品�
   assert.deepEqual(await codes(['QA', 'NOPE', 'spy', 'A001']), ['US:QA', 'US:SPY']);
   assert.deepEqual(await codes(['']), []);
   assert.deepEqual(await codes(Array.from({ length: 100 }, () => 'SPY')), ['US:SPY']);
+  assert.deepEqual((JSON.parse((await json(s, cookie, '/api/search?q=A&codes=SPY')).body.toString()) as { instruments: { instrument: string }[] }).instruments.map((i) => i.instrument), ['US:SPY'], '兩個都給：照 codes');
   for (const bad of [Array.from({ length: 101 }, () => 'A'), ['SPY', 'A'.repeat(41)]]) assert.equal((await json(s, cookie, `/api/search?codes=${bad.join()}`)).status, 400);
   // 有人要的那一檔查到了，推給連著的裝置
   const ws = await wsConnect(s.port, { headers: { Cookie: cookie } });

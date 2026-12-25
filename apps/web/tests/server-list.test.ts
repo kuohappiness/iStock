@@ -8,7 +8,8 @@ import { ServerListed } from '../src/data/server-list.ts';
 function open(t: TestContext, known: string[] = []) {
   const asked: string[] = [];
   let down = false;
-  t.mock.method(globalThis, 'fetch', async (path: string) => {
+  t.mock.method(globalThis, 'fetch', async (path: string, init?: RequestInit) => {
+    assert.ok(init?.signal, '有時限：伺服器一直不回，Enter 不會一直等');
     const params = new URL(path, 'http://test').searchParams;
     asked.push(params.has('q') ? `q=${params.get('q')}` : `codes=${params.get('codes')}`);
     if (down) throw new TypeError('test');

@@ -152,13 +152,19 @@ test('自選股的輸入框：候選接在後面、標「美股」，Enter 加�
   await input.press('Enter');
   await note('[data-panel="watchlist"] .wl-note', '找不到這個代號');
   // 補進來時前面的不重畫；收起候選、清空之後才回來的不算
-  const once = () => page.route('**/api/search?*', async (route) => { await hold; await route.fulfill({ json: { instruments: [{ instrument: 'US:AAPL', symbol: 'AAPL', name: 'AAPL', kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' }] } }); }, { times: 1 });
+  const once = () => page.route('**/api/search?*', async (route) => { await hold; await route.fulfill({ json: { instruments: [{ instrument: 'SIM:A001', symbol: 'A001', name: 'A001', kind: 'stock', priceDecimals: 2, tickRule: 'tw-stock' }, { instrument: 'US:AAPL', symbol: 'AAPL', name: 'AAPL', kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' }] } }); }, { times: 1 });
   const late = wl().locator('.wl-suggest [data-id="US:AAPL"]');
   await once();
+  const letGo = holdSearch();
   await input.fill('A0');
   const first = await wl().locator('.wl-suggest li').first().elementHandle();
+  const count = await wl().locator('.wl-suggest li').count();
+  await input.press('ArrowDown');
+  await wl().locator('.wl-suggest').evaluate((el) => { el.scrollTop = 60; });
+  letGo();
   await late.waitFor();
   assert.equal(await first!.evaluate((li) => li.isConnected), true);
+  assert.deepEqual([await wl().locator('.wl-suggest li').count(), await wl().locator('.wl-suggest').evaluate((el) => el.scrollTop), await wl().locator('.wl-suggest [aria-selected=true]').getAttribute('data-id')], [count + 1, 60, 'SIM:A002'], '不重複列，選著的、捲到哪裡都不動');
   for (const leave of [() => input.press('Escape'), () => input.fill('')]) {
     const release = holdSearch();
     await once();
@@ -241,6 +247,7 @@ test('貼一串代號：台股、美股混著也認得；還在找時寫「正�
   const again = holdSearch();
   await input.fill('SEC SPY');
   await input.press('Enter');
+  assert.equal(await wl().locator('.wl-add button').first().isDisabled(), true, '等的時候不能再按一次');
   await input.fill('SFJ SPY');
   again();
   await page.waitForFunction(() => document.querySelector('[data-panel="watchlist"] .wl-paste')?.textContent === '認得 1 檔・已經在群組裡 1 檔');
@@ -277,6 +284,15 @@ test('貼一串代號：台股、美股混著也認得；還在找時寫「正�
   assert.equal(asked.at(-1), 'codes=SNN', '一串代號不另外當成名稱找');
   await page.keyboard.press('Enter');
   await row('US:SNN').waitFor();
+  // 等的時候關掉：不加
+  const closed = holdSearch();
+  await page.locator('.pl-input').fill('A009 SPY SLZ');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  closed();
+  await page.waitForTimeout(400);
+  assert.equal(await row('SIM:A009').count(), 0);
+  await page.keyboard.press('Control+k');
   const last = holdSearch();
   assert.equal(await page.locator('dialog.palette select').isEnabled(), true);
   await page.locator('.pl-input').fill('A009 SPY SHX');

@@ -70,7 +70,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
       case '/api/search': {
         searched.push(url.search);
         if (gate.searchDown) throw new TypeError('test');
-        const codes = (url.searchParams.get('codes') ?? '').split(',').filter((c) => ['SPY', 'A001'].includes(c));
+        const codes = (url.searchParams.get('codes') ?? url.searchParams.get('q') ?? '').split(',').filter((c) => ['SPY', 'A001'].includes(c));
         return json({ instruments: codes.map((symbol) => ({ ...info(`US:${symbol}`, 'stock'), priceDecimals: 4 })) });
       }
       case '/api/watchlist': return json({ format: 0, groupsRevision: 0, groups: [] });
@@ -837,6 +837,8 @@ test('美股的代號和別的市場撞到時，打代號還是別的市場的�
   const h = await open(t, '2026-12-23T10:30:00', '2026-12-23', [us('2026-12-23')]);
   h.receive({ type: 'instrument', instrument: { ...info('US:A001', 'stock'), priceDecimals: 4 } });
   assert.equal(h.center.resolve('A001'), TW);
+  await h.center.serverList.search('A001');
+  assert.deepEqual([h.center.serverList.found('A001'), h.center.resolve('A001')], ['US:A001', TW], '搜尋查到過的也不搶');
   h.extra.listed = [{ ...info('US:B1', 'stock') }, { ...info('SIM:B1', 'stock') }, { ...info('US:B1', 'stock') },
     info('SIM:IX9', 'index'), { ...info('SIM:B9', 'stock'), symbol: 'IX9' }];
   h.receive({ type: 'tradingDay', tradingDay: '2026-12-23', others: [us('2026-12-23')] });
