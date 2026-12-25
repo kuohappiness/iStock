@@ -38,11 +38,13 @@ for (const batchMs of [undefined, 20]) {
     const { got, until } = await open(t, batchMs, (res) => { stream(res); out = res; });
     await until(() => got.opened === 1, '連上');
     // 同一輪裡寫的會被 Node 併成一段：一輪寫一筆
+    const started = Date.now();
     for (let i = 0; i < 300; i++) { out.write(`event: tick\ndata: ${i}\n\n`); await wait(1); }
     await until(() => got.events.length === 300, '300 筆');
     assert.deepEqual(got.events.map(([, d]) => Number(d)), Array.from({ length: 300 }, (_, i) => i));
     assert.equal(got.chunks, 300, '一段算一次，不因為一起讀就併起來');
-    if (batchMs) assert.ok(got.turns < 80, `叫醒 ${got.turns} 次`);
+    // 照實際送了多久算：Windows 的計時器一格約 15 毫秒，送得比較久。
+    if (batchMs) assert.ok(got.turns <= (Date.now() - started) / batchMs + 5, `叫醒 ${got.turns} 次`);
     out.write(': ping\n\n');
     await until(() => got.chunks === 301, '心跳');
     assert.equal(got.events.length, 300);
