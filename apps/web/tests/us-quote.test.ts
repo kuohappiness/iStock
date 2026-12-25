@@ -93,6 +93,12 @@ test('現在是哪一段：四段的名稱、正規盤是空的、都沒開與�
   assert.equal(days.outsideNow('TAIFEX:TXFR1', at('2026-12-15T10:00:00')), undefined);
 });
 
+test('個股頁盤外那一行後面的「休市」：四段都沒開才寫，已經寫在前面的不重複', () => {
+  const closed = (now: string, regularLast: number | undefined, after: string | undefined) => stockPrices({ last: 615, referencePrice: 600, outside: { now, regularLast, after } }).closed;
+  assert.deepEqual([closed('休市', 610, '盤後'), closed('休市', 615, undefined), closed('休市', undefined, undefined), closed('盤後', 610, '盤後'), closed('', 610, undefined)], ['休市', '休市', '', '', '']);
+  assert.equal(stockPrices({ last: 615, referencePrice: 600 }).closed, '');
+});
+
 test('個股頁的兩種價格', () => {
   const price = (q: Parameters<typeof stockPrices>[0], before?: number) => {
     const { main, outside } = stockPrices(q, before);

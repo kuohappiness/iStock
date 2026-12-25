@@ -45,6 +45,8 @@ export interface StockPrices {
   main: PriceLine;
   /** 盤外的那一行：label 是哪一段；今天正規盤中、收盤後沒有再成交、沒有盤外的市場是 undefined。 */
   outside: (PriceLine & { label: string }) | undefined;
+  /** 盤外那一行後面寫的「休市」；四段有開著的、已經當成 label 寫了的是空的。 */
+  closed: string;
 }
 
 /**
@@ -52,6 +54,11 @@ export interface StockPrices {
  * 夜盤、盤前時算「上一個正規盤那天的漲跌」用；不知道就不寫漲跌。
  */
 export function stockPrices(q: Priced | undefined, beforeLast?: number): StockPrices {
+  const lines = priceLines(q, beforeLast);
+  return { ...lines, closed: q?.outside?.now === CLOSED && lines.outside?.label !== CLOSED ? CLOSED : '' };
+}
+
+function priceLines(q: Priced | undefined, beforeLast: number | undefined): Omit<StockPrices, 'closed'> {
   const outside = q?.outside;
   const latest = { price: q?.last, change: quoteChange(q) };
   if (!q || !outside) return { main: latest, outside: undefined };

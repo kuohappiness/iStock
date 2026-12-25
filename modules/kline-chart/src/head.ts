@@ -9,7 +9,7 @@
 // - 有兩張以上的 K 線時（第 5 段）：股名變成按鈕（旁邊 ▾），點了打開換股清單（pick.ts），挑了就固定看那一檔，股名後面標「固定」；
 //   週期列左邊出現連結圖示（打開時幾張同步，sync.ts）。只有一張時兩個都不出現（固定著的那一張股名照樣能點，才改得回來）。
 // 手機不用這個：手機個股頁的標題與價格是報價面板（modules/quote）。
-import { CLOSED, createBeforeLast, formatClock, formatPct, formatPrice, sideName, stockPrices } from '@istock/sdk';
+import { createBeforeLast, formatClock, formatPct, formatPrice, sideName, stockPrices } from '@istock/sdk';
 import type { Change, InstrumentId, PanelContext } from '@istock/sdk';
 
 /** 標題列比這個窄（像素）就把試撮、快照那段字移到下一行：放得下股名、價格與「固定」，再加那段字就放不下。 */
@@ -117,8 +117,8 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     const prices = stockPrices(q, beforeLast.of(q));
     last.dataset.value = prices.main.price === undefined ? '' : String(prices.main.price);
     paint(last, diff, pct, prices.main, d);
-    put(closed, q?.outside?.now === CLOSED && prices.outside?.label !== CLOSED ? CLOSED : '');
-    const extended = prices.outside !== undefined || closed.textContent !== '';
+    put(closed, prices.closed);
+    const extended = prices.outside !== undefined || prices.closed !== '';
     if (extended !== (outside.parentElement !== null)) { if (extended) flags.before(outside); else outside.remove(); }
     put(outsideLabel, prices.outside?.label ?? '');
     if (prices.outside) paint(outsideLast, outsideDiff, outsidePct, prices.outside, d);

@@ -3,7 +3,7 @@
 // 標題列留一塊位置（instrumentActions）給別的模組的小元件（自選股的 ☆，自選股第 3 段）：這裡只留位置、換股票時告訴它，不認得它的規則。
 // 標題下面也留一整行（instrumentNote，自選股第 4 段的備註）；沒有模組放東西時那一行是空的、不佔高度。
 // 價格寫進畫面在 requestAnimationFrame 的回呼裡，寫完回報效能紀錄（價格延遲用回呼開始時的 performance.now()）。
-import { CLOSED, createBeforeLast, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, sideName, stockPrices, volumeUnit } from '@istock/sdk';
+import { createBeforeLast, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, sideName, stockPrices, volumeUnit } from '@istock/sdk';
 import type { Change, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 
 const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
@@ -109,8 +109,8 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     // 漲停、跌停：價格框整塊填色、白字（和自選股成交價那一格一樣，草稿 P10）
     if (last.dataset.limit !== (q?.limit ?? '')) last.dataset.limit = q?.limit ?? '';
     paint(last, diff, pct, prices.main.change, d);
-    closed.textContent = q?.outside?.now === CLOSED && prices.outside?.label !== CLOSED ? CLOSED : '';
-    const extended = prices.outside !== undefined || closed.textContent !== '';
+    closed.textContent = prices.closed;
+    const extended = prices.outside !== undefined || prices.closed !== '';
     if (extended !== (outside.parentElement !== null)) { if (extended) priceRow.after(outside); else outside.remove(); }
     outsideLabel.textContent = prices.outside?.label ?? '';
     outsideLast.textContent = prices.outside ? fmt(prices.outside.price) : '';
