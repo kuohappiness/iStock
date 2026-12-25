@@ -594,11 +594,18 @@ test('閃色：長短設 0、系統設「減少動態效果」都不閃；重新
     const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
     try {
       await addToWatchlist(page, symbols(8));
+      // 只管得到之後開的連線：重新整理讓第一條也經過這裡
+      let blocked = false;
+      await page.routeWebSocket('**/ws', (ws) => { if (blocked) void ws.close(); else ws.connectToServer(); });
+      await page.reload();
+      await page.waitForSelector('[data-panel="watchlist"] tr[data-from="live"]', { timeout: 15_000 });
       await page.waitForSelector('[data-panel="watchlist"] tr[data-from="snapshot"]', { timeout: 15_000 });
       const values = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-panel="watchlist"] tr[data-from="snapshot"]')]
         .map((tr) => [tr.getAttribute('data-instrument'), tr.querySelector('td.wl-last .wl-price')?.getAttribute('data-value')])));
-      // 先讓伺服器切斷，等斷線後正在看的那兩列也改成快照（第三輪審查的小 2：不然它們一回來就算「變了」，沒驗到補送），再斷網；
-      // 網頁至少等 1 秒才重連。先斷網的話，瀏覽器偶爾收不到伺服器的切斷，畫面一直是「即時連線」，等不到這兩列改成快照
+      // 先讓伺服器切斷，等斷線後正在看的那兩列也改成快照（第三輪審查的小 2：不然它們一回來就算「變了」，沒驗到補送），再斷網。
+      // 先斷網的話，瀏覽器偶爾收不到伺服器的切斷，畫面一直是「即時連線」，等不到這兩列改成快照。
+      // 網頁約 1 秒後會自己重連，斷網切不掉已經接好的：切斷以前先擋住新的連線，要接回時才放行
+      blocked = true;
       await server.admin('sim.drop');
       await page.waitForFunction(() => !document.querySelector('[data-panel="watchlist"] tr[data-from="live"]'), undefined, { timeout: 15_000 });
       await context.setOffline(true);
@@ -609,6 +616,7 @@ test('閃色：長短設 0、系統設「減少動態效果」都不閃；重新
       await page.waitForTimeout(1500);
       await page.route('**/api/snapshot', async (route) => { await new Promise((r) => setTimeout(r, 3000)); await route.continue().catch(() => undefined); });
       await recordFlashes(page);
+      blocked = false;
       await context.setOffline(false);
       // 接回、訂好（正在看的那一列回到即時）之後再等 1 秒
       await page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A001"][data-from="live"]', { timeout: 15_000 });

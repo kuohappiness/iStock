@@ -264,8 +264,10 @@ const holdFramesUntilResize = () => page.evaluate(() => {
   }, { once: true, capture: true });
 });
 
-// 要在重新整理過、直放那一份是之後才排出來的（前面的測試做過）：這樣兩份版面的組代號才會重複，舊的那一份才套得到新的上面
 test('收起左欄後馬上轉直放（上一次重排還差一個畫面）：下方還是拖過的高度，不會變成橫放那一份的大小', async () => {
+  // 直放那一份在重新整理之後才第一次排：組的代號會和橫放那一份重複，橫放的大小才套得到直放上面（沒重複的話，沒修也會過）
+  await page.evaluate((k) => { const { portrait: _drop, ...rest } = JSON.parse(localStorage.getItem(k)!) as Record<string, unknown>; localStorage.setItem(k, JSON.stringify(rest)); }, STORE);
+  await reload();
   await rotate(PORTRAIT);
   const start = await bottomHeight();
   await dragGrip(0, -100);
