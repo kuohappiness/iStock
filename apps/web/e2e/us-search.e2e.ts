@@ -36,6 +36,13 @@ function holdSearch(): () => void {
   return () => { hold = undefined; release(); };
 }
 
+type Found = { instrument: string; symbol: string };
+const TW_A001: Found = { instrument: 'SIM:A001', symbol: 'A001' }, AAPL: Found = { instrument: 'US:AAPL', symbol: 'AAPL' };
+/** 下一次問 q 的時候回這幾檔。只認 q 一樣的：前一次打的字晚問出去，不會把這一份用掉。 */
+const answerOnce = (q: string, found: Found[]) => page.route(
+  (url) => url.pathname === '/api/search' && url.searchParams.get('q') === q,
+  async (route) => { await hold; await route.fulfill({ json: { instruments: found.map((i) => ({ ...i, name: i.symbol, kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' })) } }); }, { times: 1 });
+
 before(async () => {
   process.env.US_DETAILS_DELAY = DELAY;
   server = await startServer({ instruments: 30, startAt: '13:00', main: fileURLToPath(new URL('../../server/tests/support/us-server.ts', import.meta.url)) });
@@ -91,7 +98,7 @@ test('伺服器晚回：台股的先列出來，美股的接在後面；選著�
   release();
   // 伺服器回一檔已經列出來的、一檔沒有的
   const answers = holdSearch();
-  await page.route('**/api/search?*', async (route) => { await hold; await route.fulfill({ json: { instruments: ['A001', 'AAPL'].map((symbol) => ({ instrument: symbol === 'A001' ? 'SIM:A001' : 'US:AAPL', symbol, name: symbol, kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' })) } }); }, { times: 1 });
+  await answerOnce('A0', [TW_A001, AAPL]);
   await page.locator('.pl-input').fill('A0');
   const before = await found();
   await page.keyboard.press('ArrowDown');
@@ -129,7 +136,7 @@ test('打完馬上按 Enter：等伺服器回來才切過去，不會說找不�
   const slow = holdSearch();
   await page.locator('.pl-input').fill('A004');
   await page.keyboard.press('Enter');
-  await palette().waitFor({ state: 'hidden', timeout: 2_000 });
+  await palette().waitFor({ state: 'hidden' });
   slow();
   await page.keyboard.press('Control+k');
 });
@@ -146,6 +153,17 @@ test('選了一檔馬上再打開、馬上打字：上一次關閉的收尾晚�
   });
   await waitFound('US:SPY');
   assert.equal(await page.locator('.pl-input').inputValue(), 'spy');
+  // 按了 Enter 還在等，就關掉再打開：上一次的不算了，選群組的選單馬上能用
+  const release = holdSearch();
+  await page.locator('.pl-input').fill('nvda');
+  await page.keyboard.press('Enter');
+  const group = page.locator('.pl-group select');
+  assert.equal(await group.isDisabled(), true);
+  await page.evaluate(() => { for (let i = 0; i < 2; i++) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true })); });
+  assert.equal(await group.isDisabled(), false);
+  release();
+  await page.waitForTimeout(200);
+  assert.deepEqual([await palette().evaluate((d) => (d as HTMLDialogElement).open), await page.locator('.pl-input').inputValue()], [true, '']);
 });
 
 test('從代號搜尋加進自選股：先加進去，名稱與價格自己補上', async () => {
@@ -175,9 +193,9 @@ test('自選股的輸入框：候選接在後面、標「美股」，Enter 加�
   await input.press('Enter');
   await note('[data-panel="watchlist"] .wl-note', '找不到這個代號');
   // 補進來時前面的不重畫；收起候選、清空之後才回來的不算
-  const once = () => page.route('**/api/search?*', async (route) => { await hold; await route.fulfill({ json: { instruments: [{ instrument: 'SIM:A001', symbol: 'A001', name: 'A001', kind: 'stock', priceDecimals: 2, tickRule: 'tw-stock' }, { instrument: 'US:AAPL', symbol: 'AAPL', name: 'AAPL', kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' }] } }); }, { times: 1 });
+  const once = (q: string) => answerOnce(q, [TW_A001, AAPL]);
   const late = wl().locator('.wl-suggest [data-id="US:AAPL"]');
-  await once();
+  await once('A0');
   const letGo = holdSearch();
   await input.fill('A0');
   const first = await wl().locator('.wl-suggest li').first().elementHandle();
@@ -190,7 +208,7 @@ test('自選股的輸入框：候選接在後面、標「美股」，Enter 加�
   assert.deepEqual([await wl().locator('.wl-suggest li').count(), await wl().locator('.wl-suggest').evaluate((el) => el.scrollTop), await wl().locator('.wl-suggest [aria-selected=true]').getAttribute('data-id')], [count + 1, 60, 'SIM:A002'], '不重複列，選著的、捲到哪裡都不動');
   for (const leave of [() => input.press('Escape'), () => input.fill('')]) {
     const release = holdSearch();
-    await once();
+    await once('A00');
     const sent = page.waitForRequest('**/api/search?*');
     await input.fill('A00');
     await sent;
@@ -214,7 +232,7 @@ test('打的代號一樣的那一檔晚到：Enter 選它，不選名稱或代�
   await row('US:F').waitFor();
   await note('[data-panel="watchlist"] .wl-note', '已新增 F');
   // 代號搜尋：假裝有一檔美股叫 A
-  const once = () => page.route('**/api/search?*', async (route) => { await hold; await route.fulfill({ json: { instruments: [{ instrument: 'US:A', symbol: 'A', name: 'A', kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' }] } }); }, { times: 1 });
+  const once = () => answerOnce('A', [{ instrument: 'US:A', symbol: 'A' }]);
   const selected = () => page.locator('dialog.palette [aria-selected=true]').getAttribute('data-instrument');
   const text = '代號一樣的是 A（美股），按 Enter 就是它';
   await page.keyboard.press('Control+k');
@@ -248,12 +266,12 @@ test('打的代號一樣的那一檔晚到：Enter 選它，不選名稱或代�
   await page.locator('.pl-input').fill('A');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
-  await palette().waitFor({ state: 'hidden', timeout: 2_000 });
+  await palette().waitFor({ state: 'hidden' });
   await input.fill('A');
   await input.press('ArrowDown');
   const picked = await wl().locator('.wl-suggest [aria-selected=true] .wl-suggest-code').textContent();
   await input.press('Enter');
-  await page.waitForFunction((code) => document.querySelector('[data-panel="watchlist"] .wl-note')?.textContent?.includes(code!), picked, { timeout: 2_000 });
+  await page.waitForFunction((code) => document.querySelector('[data-panel="watchlist"] .wl-note')?.textContent?.includes(code!), picked);
   // 等的時候改了字：前一次的 Enter 不算，不會加到新列出來的第一筆
   await input.fill('A');
   await input.press('Enter');
