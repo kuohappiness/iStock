@@ -1,9 +1,10 @@
 // 手機 K 線長按那一塊與時間軸標籤（src/press.ts，草稿 P09）。預期值都是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chartTime, localToMicros } from '@istock/sdk';
+import '../../../apps/server/src/markets.ts';
+import { chartTime, localTextToMicros, localToMicros } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { axisTime, blend, futureReference, pressInfo, pressTime, referenceClose } from '../src/press.ts';
+import { axisTime, blend, futureReference, outsideBar, pressInfo, pressTime, referenceClose } from '../src/press.ts';
 
 const ID = 'TWSE:0000A1';
 const bar = (day: string, hour: number, minute: number, o: number, h: number, l: number, c: number, volume = 1000): Bar =>
@@ -42,6 +43,13 @@ test('昨收：期貨比交易日、不比日期——午夜前後的夜盤和�
   const f = (day: string, hour: number, tradingDay: string, close: number) => ({ start: localToMicros('TAIFEX', day, hour), tradingDay, close } as Bar);
   const bars = [f('2026-12-14', 13, '2026-12-14', 100), f('2026-12-14', 15, '2026-12-15', 101), f('2026-12-15', 0, '2026-12-15', 102), f('2026-12-15', 9, '2026-12-15', 103)];
   assert.deepEqual([1, 2, 3].map((i) => referenceClose(bars, i, '60m')), [100, 100, 100]);
+});
+
+test('昨收：美股是前一個交易日正規盤最後一根的收盤，不是盤後的', () => {
+  const b = (text: string, tradingDay: string, close: number) => ({ instrument: 'US:SPY', start: localTextToMicros(text, 'US'), tradingDay, close } as Bar);
+  const bars = [b('2026-12-14T15:55:00', '2026-12-14', 600), b('2026-12-14T16:00:00', '2026-12-14', 601), b('2026-12-14T19:55:00', '2026-12-14', 603), b('2026-12-14T21:00:00', '2026-12-15', 604), b('2026-12-15T09:30:00', '2026-12-15', 605)];
+  assert.deepEqual([3, 4].map((i) => referenceClose(bars, i, '5m', undefined, outsideBar)), [600, 600]);
+  assert.deepEqual(bars.map(outsideBar), [false, true, true, true, false]);
 });
 
 test('那一塊：時、開高低收（和昨收比上色）、量；沒有昨收不上色', () => {
