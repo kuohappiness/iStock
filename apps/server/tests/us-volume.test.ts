@@ -486,24 +486,45 @@ test('來源的商品資料還沒換成今天的、先給了前收：夜盤剛�
   assert.equal(h.asked.details.length, before + 1, '有來源給的了就不再問');
 });
 
+test('換日時來源還沒換、先給了前收：用它給的，不用自己帶過來的收盤；它沒給的才用自己的，前一天給過的不留到今天', async (t) => {
+  for (const [given, wanted] of [[611, 611], [undefined, 610]] as const) {
+    let early: number | undefined = 599;
+    const h = await startUs(t, '2026-12-02T15:00:00', { viewing: [TW], setup(s) { s.dated = () => '2026-12-01'; s.early = (id) => (id === US && early !== undefined ? usd(early) : undefined); } });
+    assert.equal(h.snap()?.ref, usd(599));
+    await h.deal('2026-12-02T15:30:00', 610);
+    early = given;
+    await h.go('2026-12-02T21:00:01');
+    await h.core.rolled();
+    await h.settle();
+    assert.equal(h.core.status().markets!.us!.tradingDay, '2026-12-03');
+    assert.equal(h.snap()?.ref, usd(wanted));
+  }
+});
+
 test('美股把自己那一份查詢用完：台股照樣查得到；查清單與商品資料也算在它那一份裡，台指期沒有這個上限', async (t) => {
   // 台北 10:30：台股盤中（歷史 K 算次數），美股是夜盤
   const h = await startUs(t, '2026-12-01T21:30:00', { viewing: [TW, US], core: { schedulerLimits: { queryTimeoutMs: 24 * 3600_000, windowCount: 1_000 } } });
   const { scheduler } = h.core;
   const used = scheduler.status().shares!.us!;
-  assert.ok(used.bytes > 2_000_000, '清單與商品資料');
+  assert.ok(used.bytes >= 2_000_000 + 2_000, `清單與商品資料：${used.bytes}`);
+  // 補今天的 1 分 K：從前一個日曆日查起、一天四段，照一檔 675 KB 算（台股的十倍）
+  const before = used.bytes;
+  await h.deal('2026-12-01T21:32:00', 601);
+  for (const when of ['21:32:30', '21:33:30', '21:34:30', '21:36:00']) { await h.go(`2026-12-01T${when}`); await h.settle(); }
+  const filled = scheduler.status().shares!.us!;
+  assert.ok(filled.history > 0 && filled.bytes - before >= filled.history * 675_000, JSON.stringify(filled));
   const ask = async (market?: string) => {
     const request = { kind: 'history.bar' as const, key: `t${Math.random()}`, estimateBytes: 1, expectData: false, isEmpty: () => false, run: async () => ({ ok: true as const, value: [] }) };
     const got = await (market ? scheduler.market(market) : scheduler).request(request);
     return got.ok ? 'ok' : got.code;
   };
-  let sent = used.history;
+  let sent = filled.history;
   while (await ask('us') === 'ok') sent++;
   assert.equal(sent, 27, '一天 54 次的一半');
   assert.deepEqual([await ask(), await ask('taifex')], ['ok', 'ok']);
   // 流量：預算是 500 MB 的兩成，美股最多四分之一；用完之後台股的快照照查
   const bytes = async (market: string | undefined, estimateBytes: number) => { const got = await (market ? scheduler.market(market) : scheduler).request({ kind: 'snapshot', key: `b${Math.random()}`, estimateBytes, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) }); return got.ok ? 'ok' : got.code; };
-  assert.deepEqual([await bytes('us', 25_000_000), await bytes('us', 22_000_000), await bytes('us', 4_000_000), await bytes(undefined, 4_000_000)], ['marketBytes', 'ok', 'marketBytes', 'ok']);
+  assert.deepEqual([await bytes('us', 25_000_000), await bytes('us', 20_000_000), await bytes('us', 4_000_000), await bytes(undefined, 4_000_000)], ['marketBytes', 'ok', 'marketBytes', 'ok']);
 });
 
 test('同一個交易日重開：存著的商品資料與清單直接用，不再問來源；開機後才有人要的另外查', async (t) => {

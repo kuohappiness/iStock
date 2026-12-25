@@ -57,6 +57,7 @@ test('成交的時間：比現在晚超過 10 分鐘的、看不懂的、不在�
   assert.deepEqual(trade(tick(at, 'Regular', { exchange_datetime: 'x' })), ['us.time-invalid']);
   assert.deepEqual(trade(tick('2026-12-02T20:30:00', 'Overnight')), ['us.off-session'], '20:05～21:00 沒有盤');
   assert.deepEqual(trade(tick('2026-12-24T21:30:00', 'Overnight')), ['us.off-session'], '12-25 休市，前一晚沒有夜盤');
+  assert.deepEqual(trade(tick('2026-12-25T10:00:00', 'Regular')), ['us.off-session'], '休市日白天來源照樣推來的');
   const closed = createMarketDays('US', (d: TradingDay) => d !== '2026-12-03' && days().isOpen(d));
   assert.deepEqual(trade(tick('2026-12-02T21:30:00', 'Overnight'), LATER, closed), ['us.off-session'], '使用者標的臨時休市也是');
   assert.ok(!Array.isArray(trade(tick('2026-12-02T21:30:00', 'Overnight'))));
@@ -84,6 +85,7 @@ test('買賣價：最佳一檔；價格是 0 或沒有的那一邊是空的；�
   const quote = { code: 'SPY', exchange_datetime: et('2026-12-02T10:00:00'), bid_price: ['601.24'], bid_volume: [300], ask_price: ['0'], ask_volume: [0] };
   assert.deepEqual(toUsBook(quote, ID, LATER, []), { type: 'book', v: 0, source: 'sinopac', ts: et('2026-12-02T10:00:00'), instrument: ID, bids: [{ price: 6_012_400, size: 300 }], asks: [] });
   assert.deepEqual(toUsBook({ ...quote, bid_price: [], bid_volume: [], ask_price: ['601.26'], ask_volume: [200] }, ID, LATER, [])?.asks, [{ price: 6_012_600, size: 200 }]);
+  assert.deepEqual(toUsBook({ ...quote, bid_volume: [0] }, ID, LATER, [])?.bids, [], '有價格、量是 0：沒有掛單');
   const w: Warning[] = [];
   assert.equal(toUsBook(quote, ID, et('2026-12-02T09:00:00'), w), undefined);
   assert.equal(toUsBook({ ...quote, exchange_datetime: 1 }, ID, LATER, w), undefined);
@@ -110,6 +112,7 @@ test('快照：正規盤的收盤只進 regularLast；盤後的最新價是盤�
   assert.deepEqual(convert(snap('2026-12-02T17:00:00', 'AfterHours', { ext_close: 605 })), ['2026-12-02', 600, 605, 602, 598, 603, 597]);
   assert.deepEqual(convert(snap('2026-12-02T17:00:00', 'AfterHours')), ['2026-12-02', 600, 602, 602, 598, 603, 597], '盤後還沒有成交');
   assert.deepEqual(convert(snap('2026-12-02T05:00:00', 'PreMarket', early)), ['2026-12-02', 600, 604, undefined, undefined, undefined, undefined]);
+  assert.deepEqual(convert(snap('2026-12-02T10:00:00', 'Regular', { ext_close: 604 })).slice(2, 4), [602, 602], '正規盤裡帶著盤前最後的價：不用');
   // 帶著前一天的開高低（待核對會不會）：盤前與夜盤照樣拿掉
   assert.deepEqual(convert(snap('2026-12-02T05:00:00', 'PreMarket', { ext_close: 604 })), ['2026-12-02', 602, 604, undefined, undefined, undefined, undefined]);
   assert.deepEqual(convert(snap('2026-12-01T22:00:00', 'Overnight', { ...early, ext_close: null })), ['2026-12-02', 600, undefined, undefined, undefined, undefined, undefined], '夜盤算隔天的；還沒成交沒有最新價');
@@ -157,6 +160,8 @@ test('參考價：配息日還是前一個交易日的收盤，分割用來源�
   // 快照已經是今天的：盤前的 close 是前收；開盤後用漲跌推
   assert.deepEqual(says(info(1, null), row(snap('2026-12-02T05:00:00', 'PreMarket', early))), [600, false]);
   assert.deepEqual(says(info(1, null), row(snap('2026-12-02T10:00:00', 'Regular'))), [600, false]);
+  // 快照已經是下一個交易日的（剛好跨過換日）：不拿來推今天的
+  assert.equal(says(info(1, null), row(snap('2026-12-02T21:30:00', 'Overnight', early))), undefined);
   // 連假：11-25（三）的收盤是 11-27（五）的參考價
   assert.equal(usReference(info(600, '2026-11-25'), undefined, days(), '2026-11-27')?.final, true);
 });

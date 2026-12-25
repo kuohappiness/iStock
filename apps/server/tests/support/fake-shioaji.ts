@@ -179,9 +179,9 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const failure = fails.get(route);
     if (failure) { fails.delete(route); json(res, failure.status, { code: failure.code ?? 'ERROR', message: 'test' }); return; }
     const empty = empties.delete(route);
-    const answerUs = (request: Record<string, unknown>) => {
+    const answerUs = async (request: Record<string, unknown>) => {
       if (!fake.us) { bad(res); return; }
-      const value = fake.us(path, request);
+      const value = await fake.us(path, request);
       if (value instanceof UsStatus) { json(res, value.status, { code: 'TEST', message: 'test' }); return; }
       if (value === undefined) json(res, 404, { code: 404, message: 'not found', details: {} }); else json(res, 200, value);
     };

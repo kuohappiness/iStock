@@ -2,7 +2,7 @@
 // 假的 shioaji 的美股照 fake.us 回；格式照官方文件。價格、量都是自編的。2026-12 是冬令：美東＝UTC−5、台北＝美東＋13 小時。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createShioajiClient, createSinopacAdapter } from '@istock/adapter-sinopac';
+import { createShioajiClient, createSinopacAdapter, US_BATCH_MS } from '@istock/adapter-sinopac';
 import type { SinopacAdapterOptions } from '@istock/adapter-sinopac';
 import { marketDays } from '@istock/model';
 import type { Book, MarketData, SourceStatus, Trade } from '@istock/sdk';
@@ -23,7 +23,14 @@ function usSource(now: () => number) {
     status: {} as Record<string, number>, info: {} as Record<string, unknown>, snapshot: {} as object, kbars: {} as object,
     /** 每一種查詢收到的內文（或網址參數）。 */
     asked: { list: [] as Record<string, unknown>[], info: [] as [string, Record<string, unknown>][], snapshots: [] as Record<string, unknown>[], kbars: [] as Record<string, unknown>[], subscribe: [] as Record<string, unknown>[] },
-    subscribed, subscribeStatus: undefined as number | undefined, largest: 0, running: 0,
+    subscribed, subscribeStatus: undefined as number | undefined,
+    /** 商品資料同時有幾個在查：最多的時候；要等才回的時候設 slow。 */
+    slow: false, largest: 0, running: 0,
+  };
+  const one = (code: string): unknown => {
+    if (code in us.info) return us.info[code];
+    if (!us.codes.includes(code)) return undefined;
+    return { code, exchange: EXCHANGES[code] ?? 'NYSE', region: 'US', security_type: 'STK', name: `Fake ${code} Inc`, short_name: `FAKE ${code}`, instrument_type: code === 'SPY' ? 'ETF' : 'CS', reference: us.reference, reference_date: us.reference_date, trading_suspended: us.suspended };
   };
   const answer = (path: string, request: Record<string, unknown>): unknown => {
     const kind = path.split('/').at(-1)!;
@@ -32,9 +39,8 @@ function usSource(now: () => number) {
     if (info) {
       const code = decodeURIComponent(info[1]!);
       us.asked.info.push([code, request]);
-      if (code in us.info) return us.info[code];
-      if (!us.codes.includes(code)) return undefined;
-      return { code, exchange: EXCHANGES[code] ?? 'NYSE', region: 'US', security_type: 'STK', name: `Fake ${code} Inc`, short_name: `FAKE ${code}`, instrument_type: code === 'SPY' ? 'ETF' : 'CS', reference: us.reference, reference_date: us.reference_date, trading_suspended: us.suspended };
+      if (us.slow) { us.largest = Math.max(us.largest, ++us.running); return new Promise((r) => setTimeout(r, 5)).then(() => { us.running--; return one(code); }); }
+      return one(code);
     }
     if (kind === 'contracts') {
       us.asked.list.push(request);
@@ -67,7 +73,7 @@ async function setup(t: { after(fn: () => Promise<void> | void): void }, now = e
   const { us, answer } = usSource(() => fake.clock.now());
   fake.us = answer;
   const received: MarketData[] = [];
-  const client = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
+  const client = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000, batchMs: US_BATCH_MS });
   // 等待的時間縮短：重連、再試一次都很快。
   const timers = { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, Math.min(ms, 20)), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
   const adapter = createSinopacAdapter({ client, expectSimulation: true, emit: (d) => received.push(d), systemNow: () => fake.clock.now(), timers, silenceMs: 1e9, us: { days: marketDays('US') }, ...options });
@@ -174,7 +180,30 @@ test('商品資料：一檔查不到不讓整批失敗；暫時的錯再試一�
   // 一檔都不認得、清單也是空的：是還沒下載好
   Object.assign(s.us, { status: {}, codes: [] });
   assert.equal(code(await s.adapter.details([{ instrument: 'US:NOPE' }])), 'disconnected');
-  assert.equal((await s.adapter.details([{ instrument: 'US:N/A' }])).ok, false);
+  s.us.codes = ['SPY'];
+  const asked = s.fake.requests.length;
+  assert.equal(code(await s.adapter.subscribe('US:N/A', 'trade')), 'unknownInstrument');
+  assert.ok(s.fake.requests.slice(asked).every((r) => !(r.path.includes('/contracts/') && r.path.endsWith('/info'))), '不合規則的代號不送出去');
+});
+
+test('商品資料：一部分連不上時，查到的照樣回；同時最多查 8 檔；換了交易所之後照新的訂', async (t) => {
+  const s = await setup(t);
+  s.us.codes = Array.from({ length: 30 }, (_, i) => `Q${i}`);
+  s.us.slow = true;
+  // 兩邊同時在問：合起來也是 8 檔，同一檔只查一次
+  const [all, half] = await Promise.all([30, 15].map((n) => s.adapter.details(s.us.codes.slice(-n).map((c) => ({ instrument: `US:${c}` })))));
+  assert.ok(all!.ok && half!.ok);
+  assert.deepEqual([all!.value.instruments.length, half!.value.instruments.length, s.us.largest], [30, 15, 8]);
+  s.us.slow = false;
+  s.us.info.Q1 = new UsStatus(503);
+  const some = await s.adapter.details([{ instrument: 'US:Q1' }, { instrument: 'US:Q2' }]);
+  assert.ok(some.ok);
+  assert.deepEqual(some.value.instruments.map((i) => i.instrument), ['US:Q2']);
+  s.us.info.Q3 = { code: 'Q3', exchange: 'BATS' };
+  await s.adapter.details([{ instrument: 'US:Q3' }]);
+  const before = s.us.asked.info.length;
+  await s.adapter.subscribe('US:Q3', 'trade');
+  assert.deepEqual([s.us.asked.subscribe.at(-1)?.exchange, s.us.asked.info.length], ['BATS', before], '查過的不再查');
 });
 
 test('訂閱：交易所照原樣、成交用精簡版；重開之後沒有來問過商品資料也訂得到；推播換成標準資料；退訂', async (t) => {
@@ -255,6 +284,17 @@ test('快照：美股自己一批；和台股混在一起問時，美股出錯�
   const taiwan = s.us.asked.snapshots.length;
   assert.ok((await s.adapter.snapshots()).ok, '沒給代號是台股全市場');
   assert.equal(s.us.asked.snapshots.length, taiwan, '不碰美股');
+  // 別的市場同一個代號的那一列不能當成美股的
+  Object.assign(s.us, { status: {}, snapshot: { region: 'TW' } });
+  assert.deepEqual(await s.adapter.snapshots([SPY]), { ok: true, value: [] });
+});
+
+test('快照一次最多 500 檔，多的分批', async (t) => {
+  const s = await setup(t);
+  s.us.codes = Array.from({ length: 501 }, (_, i) => `Q${i}`);
+  const got = await s.adapter.snapshots(s.us.codes.map((c) => `US:${c}`));
+  assert.ok(got.ok);
+  assert.deepEqual([got.value.length, s.us.asked.snapshots.map((q) => (q.contracts as unknown[]).length)], [501, [500, 1]]);
 });
 
 test('歷史 1 分 K：四個時段都要、時間當 UTC、標在開始的時間、照我們的規則分交易日；不在任何一段的不放；多查後面一天、一次最多 30 天', async (t) => {
@@ -274,6 +314,11 @@ test('歷史 1 分 K：四個時段都要、時間當 UTC、標在開始的時�
   s.us.asked.kbars.length = 0;
   await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-10-27', end: '2026-12-02' });
   assert.deepEqual(s.us.asked.kbars.map((q) => [q.start, q.end]), [['2026-10-27', '2026-11-25'], ['2026-11-26', '2026-12-02']], '還沒到的那一天不問');
+  // 休市日（2026-11-26 感恩節）來源照樣給的不放
+  s.us.kbars = { datetime: ['2026-11-25 15:01:00', '2026-11-26 15:01:00'], Open: [1, 1], High: [1, 1], Low: [1, 1], Close: [1, 1], Volume: [1, 1], Amount: [1, 1], Session: [0, 0] };
+  const holiday = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-11-25', end: '2026-11-26' });
+  assert.ok(holiday.ok);
+  assert.deepEqual(holiday.value.map((b) => b.tradingDay), ['2026-11-25']);
   s.us.kbars = {};
   assert.equal(code(await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-01', end: '2026-12-01' })), 'disconnected');
   assert.equal(code(await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-02', end: '2026-12-01' })), 'invalidRequest');
