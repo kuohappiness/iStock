@@ -103,8 +103,8 @@ export const accountingDirs = (dir: string): AccountingDirs => ({
   bin: join(dir, 'bin', SHIOAJI_VERSION), work: join(dir, 'work'), home: join(dir, 'home'), logs: join(dir, 'logs'), stateFile: join(dir, 'shioaji-state.json'),
 });
 
-/** 從輸出抽出來的錯誤碼裡，有連續三個以上數字的不要：帳號也可能長成大寫字母、數字加底線，這時還不知道帳號是什麼，沒東西可比。 */
-const safeCodes = (codes: readonly string[]): string[] => codes.filter((c) => !/\d{3}/.test(c));
+/** 從輸出抽出來的錯誤碼裡，有連續兩個以上數字的不要：帳號、分公司代碼也可能長成大寫字母、數字加底線，這時還不知道帳號是什麼，沒東西可比。 */
+const safeCodes = (codes: readonly string[]): string[] => codes.filter((c) => !/\d{2}/.test(c));
 const safeFields = (fields: Record<string, unknown> | undefined) => (Array.isArray(fields?.codes) ? { ...fields, codes: safeCodes(fields.codes.map(String)) } : fields);
 /** log 的事件名稱換成 accounting. 開頭，和看盤那支分得開；錯誤碼先過濾。 */
 const accountingLog = (log: Log | undefined): Log | undefined => log && {

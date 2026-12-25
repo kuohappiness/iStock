@@ -66,8 +66,8 @@ export interface ProbeResult {
   left?: LeftBehind;
   report?: ProbeReport;
   compare?: CompareRow[];
-  /** 這次的雜湊留著給後面比；或三次都跑完、刪掉了。 */
-  saved: 'kept' | 'deleted' | 'none';
+  /** kept 這次的雜湊留著給後面比；deleted 比完、刪掉了；earlier 這次沒留，前面幾次的還在；none 什麼都沒有。 */
+  saved: 'kept' | 'deleted' | 'earlier' | 'none';
   /** 第 3 次才有：第 2 次沒跑、超過 08:30 才跑。 */
   notes?: ('noSecond' | 'late')[];
   /** 結果裡看得到不該有的字，整份不給。 */
@@ -178,7 +178,10 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
   const daysSince = (day: string, today: string) => (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / 86_400_000;
   /** 過期的（或看不懂的）雜湊刪掉：伺服器啟動時、每小時、每次叫指令都看一次。正在跑的那一次還要用，不動。 */
   const tidy = () => {
-    if (running || !existsSync(stateFile)) return;
+    if (running) return;
+    // 寫到一半當掉、換名失敗留下的。
+    try { rmSync(`${stateFile}.tmp`, { force: true }); } catch { options.log.warn('accounting.remove-failed'); }
+    if (!existsSync(stateFile)) return;
     const age = daysSince(readState()?.runs[0]?.day ?? '', taipei(nowMs()).slice(0, 10));
     if (age >= 0 && age <= KEEP_DAYS) return;
     try { dropState(); } catch { options.log.warn('accounting.remove-failed'); }
@@ -223,7 +226,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     const [day, time] = [stamp.slice(0, 10), stamp.slice(11, 16)];
     const before = options.market();
     const result: ProbeResult = { run, day, time, opened: false, startSeconds: 0, totalSeconds: 0, memoryMB: null, market: { samePid: true, connected: before.connected, drops: 0 }, saved: 'none' };
-    let identifiers: Identifiers = { account: [], person: [], name: [] };
+    let identifiers: Identifiers = { account: [], person: [], name: [], branch: [] };
     const sampler = options.platform.measure.sampler();
     let timer: ReturnType<typeof setInterval> | undefined;
     try {
@@ -253,7 +256,8 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
           const outcome = await runProbe({ client: session.client, mode: run === 'test' || run === '1' ? 'full' : 'light', today: day, salt: state.salt, firstDay: state.runs[0]?.day ?? day, alive: session.alive, signal, progress, ...options.probe });
           identifiers = outcome.identifiers;
           result.report = outcome.report;
-          if (run !== 'test' && Object.keys(outcome.fingerprint).length) {
+          // 伺服器要停了、只查到一半的不存：不蓋掉前面完整的那一份。
+          if (run !== 'test' && !signal.aborted && Object.keys(outcome.fingerprint).length) {
             const runs = [...state.runs, { run: Number(run), day, time, print: outcome.fingerprint }];
             if (runs.length > 1) result.compare = compareRuns(runs);
             if (run === '3') {
@@ -266,7 +270,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
             const done = run === '3' && Object.keys(runs[0]!.print).every(sameKind);
             if (done) dropState(); else {
               // 新的一輪換新的隨機值：先刪舊的雜湊，舊雜湊不會配到新的值。
-              if (run === '1') { dropState(); await options.store(SALT_NAME, state.salt); }
+              if (run === '1') { dropState(); await options.store(SALT_NAME, state.salt).catch(() => { throw Object.assign(new Error(), { code: 'vault' }); }); }
               writeState({ v: 1, runs });
             }
             result.saved = done ? 'deleted' : 'kept';
@@ -289,12 +293,13 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     }
     const keys = [options.secret(ACCOUNTING_SECRETS.apiKey), options.secret(ACCOUNTING_SECRETS.secretKey)].filter((k): k is string => !!k).map((k) => k.slice(0, 10)); // leak-ok: 保管處裡的名稱，不是金鑰
     result.left = await scanAndRemove(dir, { ...identifiers, key: keys });
+    if (result.saved === 'none' && readState()?.runs.length) result.saved = 'earlier';
     const after = options.market();
     result.market = { samePid: before.pid === after.pid, connected: after.connected, drops: after.drops - before.drops };
     result.totalSeconds = seconds();
     // 最後一關：結果裡看得到帳號、身分證字號、姓名或金鑰的開頭，整份不給。
     const text = JSON.stringify(result);
-    if ([...identifiers.account, ...identifiers.person, ...identifiers.name, ...keys].some((w) => w.length >= 2 && text.includes(w))) {
+    if ([...identifiers.account, ...identifiers.person, ...identifiers.name, ...identifiers.branch, ...keys].some((w) => w.length >= 2 && text.includes(w))) {
       return { run, day, time, opened: result.opened, startSeconds: result.startSeconds, totalSeconds: result.totalSeconds, memoryMB: null, market: result.market, saved: result.saved, blocked: true };
     }
     return result;

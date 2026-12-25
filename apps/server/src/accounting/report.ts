@@ -92,7 +92,7 @@ export function probeLines(result: ProbeResult): string[] {
     `帳務查詢：${{ all: '每一種都查得到', some: '有的查不到（看下面）', none: '都查不到' }[v.accounting]}`,
   );
   const f = result.failure;
-  if (f) out.push(`原因：${OPEN_FAILURES[f.reason]}${f.detail ? `（${f.detail}）` : ''}${f.exit ? `｜${exitText(f.exit)}` : ''}`);
+  if (f) out.push(`原因：${OPEN_FAILURES[f.reason]}${f.detail ? `（${f.detail === 'vault' ? '比對用的隨機值存不進保管處' : f.detail}）` : ''}${f.exit ? `｜${exitText(f.exit)}` : ''}`);
   const r = result.report;
   if (r) {
     if (r.accountsError) out.push(`帳戶清單查不到：${r.accountsError}`);
@@ -119,7 +119,7 @@ export function probeLines(result: ProbeResult): string[] {
   if (l) out.push(`它留下的 ${l.files} 個檔裡，${personal}、金鑰開頭的 ${l.key} 個${l.unread ? `，${l.unread} 個讀不到` : ''}；${l.removed ? '已經全部刪掉' : '有的刪不掉，下次重開伺服器再刪'}`);
   if (result.notes?.includes('noSecond')) out.push('第 2 次（同一天 20:30 以後）沒跑，只能和第 1 次比');
   if (result.notes?.includes('late')) out.push('這一次在 08:30 以後才跑，看不出清晨還沒開盤時的樣子');
-  out.push({ kept: result.run === '3' ? '這次有的沒查到，比對用的雜湊先留著：今天可以再跑一次 3；過了今天會自己刪掉' : '留下比對用的雜湊（算它用的隨機值另外放在保管處），給後面的次數比；過了隔天會自己刪掉', deleted: '三次都跑完了，比對用的雜湊已經刪掉', none: '沒有留下任何東西' }[result.saved]);
+  out.push({ kept: result.run === '3' ? '這次有的沒查到，比對用的雜湊先留著：今天可以再跑一次 3；過了今天會自己刪掉' : '留下比對用的雜湊（算它用的隨機值另外放在保管處），給後面的次數比；過了隔天會自己刪掉', deleted: '比完了，比對用的雜湊已經刪掉', earlier: '這次沒有留下東西；前面幾次的雜湊還在，可以再跑一次這一次的', none: '沒有留下任何東西' }[result.saved]);
   return out;
 }
 

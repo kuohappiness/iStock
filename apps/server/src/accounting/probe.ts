@@ -24,6 +24,8 @@ const DETAILS_PER_MONTH = 6;
 const HEALTH_TRIES = 10;
 const HEALTH_WAIT_MS = 2_000;
 const KIND_FAILS = 3;
+/** 市值不到這麼多（元）的不判斷未實現怎麼算。 */
+const SMALL_VALUE = 1_400;
 /** 三次比的「最近的已實現」從第 1 次那天往前幾天查起。 */
 const RECENT_DAYS = 7;
 
@@ -129,7 +131,7 @@ export interface ProbeOutcome {
   /** 不能出現在任何輸出裡的字：只給 command.ts 檢查輸出與掃 log，不回、不存。 */
   identifiers: Identifiers;
 }
-export interface Identifiers { account: string[]; person: string[]; name: string[] }
+export interface Identifiers { account: string[]; person: string[]; name: string[]; /** 分公司代碼。 */ branch: string[] }
 
 /** 錯誤歸成一句：種類、狀態碼、列過的錯誤碼，加上我們認得的原因；原文不回。 */
 export function errorLabel(error: ClientError): string {
@@ -179,17 +181,19 @@ const feeOver = (row: Row) => (num(row.fee) ?? 0) > Math.max(20, (num(row.price)
 const short = (row: Row) => row.cond === 'ShortSelling' || row.cond === 'SBLShort' || row.cond === 'SBLShortPriceExempt' || row.direction === 'Sell';
 
 /**
- * 問題 9：現股的未實現照哪一種算法對得上（手續費 0.1425%，最低 20 元）。金額太小、不只一種對得上的另外算；
+ * 問題 9：現股的未實現照哪一種算法對得上（手續費 0.1425%，最低 20 元）。金額太小、不只一種對得上的（例如成本是 0）算分不出來；
  * 都對不上但落在扣稅與扣全部之間的，多半是手續費打折或零股的最低手續費比較低。
  */
 export function unrealizedClass(row: Row): string {
   const [q, price, last, pnl] = [num(row.quantity), num(row.price), num(row.last_price), num(row.pnl)];
   if (q === undefined || price === undefined || last === undefined || pnl === undefined || q === 0) return '缺欄位';
+  // 零股的最低手續費可能比 20 元低：金額太小時幾種算法差不到幾元，不猜。
+  if (last * q < SMALL_VALUE) return '分不出來';
   const gross = (last - price) * q;
   const tax = last * q * (isEtf(row.code) ? 0.001 : 0.003);
-  const [sell, buy] = [last, price].map((p) => Math.max(20, p * q * 0.001425)) as [number, number];
+  const [sell, buy] = [last, price].map((p) => (p === 0 ? 0 : Math.max(20, p * q * 0.001425))) as [number, number];
   const found = ([['沒扣', gross], ['扣稅', gross - tax], ['扣稅與賣出手續費', gross - tax - sell], ['扣稅與買賣手續費', gross - tax - sell - buy]] as const).filter(([, value]) => near(pnl, value));
-  if (found.length) return found.length > 1 ? '金額太小分不出來' : found[0]![0];
+  if (found.length) return found.length > 1 ? '分不出來' : found[0]![0];
   return pnl < gross - tax && pnl > gross - tax - sell - buy ? '扣稅與打折的手續費' : '對不上';
 }
 
@@ -226,7 +230,7 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
   const progress = options.progress ?? (() => {});
   const began = nowMs();
   const maxMs = options.maxMs ?? PROBE_MAX_MS;
-  const identifiers: Identifiers = { account: [], person: [], name: [] };
+  const identifiers: Identifiers = { account: [], person: [], name: [], branch: [] };
   const fingerprint: Fingerprint = {};
   const report: ProbeReport = { accounts: { S: 0, F: 0, H: 0, other: 0 }, health: { start: '沒查', end: '沒查' }, detail: [], requests: 0, seconds: 0 };
   let lastAt = -Infinity;
@@ -461,7 +465,7 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
     if (!list) { report.accountsError = got.ok ? '看不懂回應' : failed(got.error); return { report, fingerprint, identifiers }; }
     const selectors = new Map<AccountReport, Record<string, unknown>>();
     for (const a of list) {
-      for (const [f, kind] of [['account_id', 'account'], ['person_id', 'person'], ['username', 'name']] as const) {
+      for (const [f, kind] of [['account_id', 'account'], ['person_id', 'person'], ['username', 'name'], ['broker_id', 'branch']] as const) {
         const value = a[f];
         if (typeof value === 'string' && value !== '' && !identifiers[kind].includes(value)) identifiers[kind].push(value);
       }
