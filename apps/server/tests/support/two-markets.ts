@@ -57,6 +57,8 @@ export interface Source {
   snapshot(instrument: string): Partial<Snapshot> | undefined;
   /** 歷史 K：預設回一根不在交易時段裡的（不是空的，也補不到缺口）。 */
   history(request: HistoryBarRequest): Bar[];
+  /** 商品資料還沒換成今天的時，來源先給的參考價（details 的 early）。 */
+  early?(instrument: string): number | undefined;
   /** 歷史 K 要等它才回（沒給就馬上回）。 */
   historyGate?(): Promise<void> | undefined;
   /** 訂不到的那幾檔。 */
@@ -122,7 +124,12 @@ export async function startTwo(t: TestContext, start: string, options: Options =
           if (source.catalogFails) return { ok: false, error: { code: 'disconnected', message: 'test' } };
           return { ok: true, value: (source.catalog ?? source.listed.filter((id) => parseInstrumentId(id).venue === venue).map((id) => parseInstrumentId(id).symbol)).map((symbol) => ({ symbol, exchange: 'NYSE' })) };
         },
-        details: (list) => { asked.details.push(list.map((d) => d.instrument).sort()); asked.exchanges.push(...list.map((d) => d.exchange)); return listing(source.listed.filter((id) => list.some((d) => d.instrument === id))); },
+        details: (list) => { asked.details.push(list.map((d) => d.instrument).sort()); asked.exchanges.push(...list.map((d) => d.exchange));
+          return listing(source.listed.filter((id) => list.some((d) => d.instrument === id))).then((got) => (!got.ok || !source.early ? got : { ok: true, value: { ...got.value, early: list.flatMap(({ instrument }): InstrumentDay[] => {
+            const referencePrice = source.early!(instrument);
+            return referencePrice === undefined ? [] : [{ type: 'instrumentDay', v: 0, source: 'fake', ts: now, instrument, tradingDay: dayOf(instrument), referencePrice }];
+          }) } }));
+        },
         async snapshots(ids = []) {
           asked.snapshots.push(`${hm(now)} ${ids.join(',')}`);
           if (ids.some((id) => source.stuck.includes(id))) await new Promise(() => {});
