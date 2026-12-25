@@ -6,7 +6,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
-import { addDesktopPanel, addToWatchlist, chooseMode, launchBrowser, pairedPage, startServer, symbols, tabLocator } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, chooseMode, launchBrowser, openAlertAboveLast, pairedPage, startServer, symbols, tabLocator } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const, serviceWorkers: 'block' as const };
@@ -62,10 +62,32 @@ async function pickIn(k: Locator, code: string): Promise<void> {
   await input.press('Enter');
   await shows(k, `SIM:${code}`, undefined, 0);
 }
-/** 兩張的格數一樣、看的是同一段時間（同步對齊好了）。 */
+/** 連著幾個畫面都沒變才算對齊好了。 */
+const STILL_FRAMES = 5;
+/**
+ * 兩張的格數一樣、看的是同一段時間，而且定下來了（同步對齊好了）。
+ * 換股、換週期時格子馬上換成新的那一串，看的範圍要下一個畫面才套上：中間那一下兩張也一樣，寫的卻是還沒套上範圍的日期，
+ * 剛好讀到就會差一天。
+ */
 async function aligned(): Promise<void> {
   const [a, b] = [await chartOf(first()).elementHandle(), await chartOf(second()).elementHandle()];
-  await page.waitForFunction(([x, y]) => ['data-slots', 'data-from-time', 'data-to-time'].every((n) => x!.getAttribute(n) && x!.getAttribute(n) === y!.getAttribute(n)), [a, b] as const, { timeout: 10_000 });
+  const problem = await page.evaluate(([x, y, still]) => new Promise<string | undefined>((resolve) => {
+    const read = (el: Element) => ['data-slots', 'data-from-time', 'data-to-time'].map((n) => el.getAttribute(n) ?? '');
+    const until = performance.now() + 10_000;
+    let last: string | undefined;
+    let frames = 0;
+    const look = () => {
+      const [p, q] = [read(x!), read(y!)];
+      const now = p.every((v) => v) && p.join() === q.join() ? p.join() : undefined;
+      frames = now !== undefined && now === last ? frames + 1 : 0;
+      last = now;
+      if (frames >= still) resolve(undefined);
+      else if (performance.now() > until) resolve(`${p.join()}／${q.join()}`);
+      else requestAnimationFrame(look);
+    };
+    look();
+  }), [a, b, STILL_FRAMES] as const);
+  assert.equal(problem, undefined, '兩張的格數、看的時間 10 秒內對齊');
 }
 const infoDate = async (k: Locator) => (await k.locator('.kl-ohlc').getAttribute('data-date')) ?? '';
 /** 游標在第一張由右往左移，直到左上角寫的是 date 開頭的那一根（或那一格）；回傳 x。 */
@@ -695,7 +717,7 @@ test('日 K 拉回去看時加第二張、換股、關掉它，來回 6 次：�
   assert.deepEqual(errors, []);
 });
 
-test('到價提醒線兩張共用一份收起的清單：兩張不同檔各收一條，重新整理後都還收著；同一檔時點一張，另一張跟著（查核 M1，2026-12-17）', async () => {
+test('到價提醒線兩張共用一份收起的清單：兩張不同檔各收一條，重新整理後都還收著；同一檔時點一張，另一張跟著（查核 M1，2026-12-17）', async (t) => {
   await addDesktopPanel(page, 'kline', 'A');
   await pickIn(second(), 'A003');
   await pick('A001');
@@ -707,10 +729,7 @@ test('到價提醒線兩張共用一份收起的清單：兩張不同檔各收�
   /** 在 k 那一張點現價標籤上面一點設一條提醒，回傳那一條的鈴鐺（最上面那一顆）。 */
   const addAlert = async (k: Locator) => {
     const n = await k.locator('.kl-alert-bell').count();
-    await k.locator('.kl-tag-last').click({ trial: true });
-    const last = (await k.locator('.kl-tag-last').boundingBox())!;
-    await page.mouse.click(last.x + last.width / 2, last.y - 30);
-    await dialog.waitFor({ state: 'visible' });
+    await openAlertAboveLast(page, k);
     await dialog.locator('.ae-submit').click();
     // 還沒有裝置開通知時，存好後視窗留著說明，按鈕變「完成」（和 desktop-kline 的 DL-4-4 一樣）
     await dialog.locator('.ae-submit', { hasText: '完成' }).click();
@@ -718,6 +737,8 @@ test('到價提醒線兩張共用一份收起的清單：兩張不同檔各收�
     await page.waitForFunction(([el, c]) => el!.querySelectorAll('.kl-alert-bell').length > c, [await k.elementHandle(), n] as const);
   };
   const pressed = (k: Locator) => k.locator('.kl-alert-bell:not([hidden])').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-pressed')));
+  t.after(() => server.resume());
+  await server.pause();
   await addAlert(first());
   await addAlert(second());
   // 鈴鐺在下一個畫面才重畫：點完等那一張變成收起再往下

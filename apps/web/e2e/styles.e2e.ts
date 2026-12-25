@@ -597,10 +597,11 @@ test('閃色：長短設 0、系統設「減少動態效果」都不閃；重新
       await page.waitForSelector('[data-panel="watchlist"] tr[data-from="snapshot"]', { timeout: 15_000 });
       const values = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-panel="watchlist"] tr[data-from="snapshot"]')]
         .map((tr) => [tr.getAttribute('data-instrument'), tr.querySelector('td.wl-last .wl-price')?.getAttribute('data-value')])));
-      await context.setOffline(true);
+      // 先讓伺服器切斷，等斷線後正在看的那兩列也改成快照（第三輪審查的小 2：不然它們一回來就算「變了」，沒驗到補送），再斷網；
+      // 網頁至少等 1 秒才重連。先斷網的話，瀏覽器偶爾收不到伺服器的切斷，畫面一直是「即時連線」，等不到這兩列改成快照
       await server.admin('sim.drop');
-      // 斷線後正在看的那兩列也改成快照（第三輪審查的小 2：不然它們一回來就算「變了」，沒驗到補送）
       await page.waitForFunction(() => !document.querySelector('[data-panel="watchlist"] tr[data-from="live"]'), undefined, { timeout: 15_000 });
+      await context.setOffline(true);
       const offline = await values();
       // 斷線期間行情往後跳 2 分鐘（價格一定有幾檔變了），之後停住
       const paused = await server.pause();
