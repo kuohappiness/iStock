@@ -256,8 +256,19 @@ test('貼一串代號：台股、美股混著也認得；還在找時寫「正�
   await input.press('Enter');
   await wl().locator('.wl-tabs [role=tab]', { hasText: '自選股' }).click();
   third();
-  await note('[data-panel="watchlist"] .wl-note', '換了群組，還沒有加');
-  assert.equal(await row('US:SGQ').count(), 0);
+  await note('[data-panel="watchlist"] .wl-note', '已新增 2 檔 到「另一組」');
+  assert.equal(await row('US:SGQ').count(), 0, '加進按下去時看的那一組');
+  // 一個代號也一樣；等的時候又打了別的字，留著
+  await wl().locator('.wl-tabs [role=tab]', { hasText: '另一組' }).click();
+  await row('US:SGQ').waitFor();
+  const fourth = holdSearch();
+  await input.fill('SKS');
+  await input.press('Enter');
+  await wl().locator('.wl-tabs [role=tab]', { hasText: '自選股' }).click();
+  await input.fill('A0');
+  fourth();
+  await note('[data-panel="watchlist"] .wl-note', '已新增 SKS 到「另一組」');
+  assert.deepEqual([await input.inputValue(), await row('US:SKS').count()], ['A0', 0]);
   await input.fill('');
   // 代號搜尋也能貼一串
   await page.keyboard.press('Control+k');
@@ -267,11 +278,14 @@ test('貼一串代號：台股、美股混著也認得；還在找時寫「正�
   await page.keyboard.press('Enter');
   await row('US:SNN').waitFor();
   const last = holdSearch();
+  assert.equal(await page.locator('dialog.palette select').isEnabled(), true);
   await page.locator('.pl-input').fill('A009 SPY SHX');
   await caption('認得 1 檔・正在找 SHX・已經在群組裡 1 檔・按 Enter 一次加進下面的群組');
   await page.keyboard.press('Enter');
+  assert.equal(await page.locator('dialog.palette select').isEnabled(), false, '等的時候不能換群組');
   last();
   await row('US:SHX').waitFor();
+  assert.equal(await page.locator('dialog.palette select').isEnabled(), true);
 });
 
 test('連不上伺服器：台股照樣找得到，寫出美股沒有找', async () => {

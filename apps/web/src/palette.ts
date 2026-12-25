@@ -331,7 +331,9 @@ export function createPalette(deps: PaletteDeps): Palette {
     if (late.pending && (batch || !results.length || maybe)) {
       if (e.repeat) return;
       const [opened, edit] = [openCount, edits];
-      void late.settle().then(() => { if (dialog.open && opened === openCount && edit === edits && !(maybe && askFailed)) enter(e); });
+      // 等的時候不能換下面選的群組：加進按下去時選的那一組
+      groupSelect.disabled = true;
+      void late.settle().then(() => { groupSelect.disabled = false; if (dialog.open && opened === openCount && edit === edits && !(maybe && askFailed)) enter(e); });
       return;
     }
     enter(e);

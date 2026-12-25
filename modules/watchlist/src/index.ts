@@ -769,10 +769,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   });
 
   /** 輸入框裡有兩個以上的代號：先列出認得幾檔、不認得哪些、幾檔已經在群組裡，按「新增 N 檔」才送（第 1 段第 5 點）。 */
-  const pasted = () => {
+  const pasted = (target = groupId) => {
     const codes = splitCodes(input.value);
     if (codes.length < 2) return undefined;
-    const group = context.watchlist.groups().find((g) => g.id === groupId);
+    const group = context.watchlist.groups().find((g) => g.id === target);
     return parseCodes(input.value, (c) => context.watchlist.resolve(c), new Set(group?.items ?? []));
   };
   /** 一串代號裡手上不認得的，停一下問伺服器（清單留在伺服器的市場，美股）。 */
@@ -826,23 +826,24 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   }
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (!codesAsk.pending) { submit(); return; }
-    // 一串代號裡有還在問伺服器的：問完再加，不漏掉
+    // 自動群組不能加（輸入框也藏起來了）
+    if (rowsAuto) return;
+    if (!codesAsk.pending) { submit(groupId); return; }
+    // 一串代號裡有還在問伺服器的：問完再加，不漏掉；中間改了字就不算
     const [typed, target] = [input.value, groupId];
     addButton.disabled = true;
     void codesAsk.settle().then(() => {
       addButton.disabled = false;
-      if (disposed || input.value !== typed) return;
-      if (groupId === target) submit(); else note.textContent = '換了群組，還沒有加';
+      if (!disposed && input.value === typed) submit(target);
     });
   });
-  function submit(): void {
-    // 自動群組不能加（輸入框也藏起來了）
-    if (rowsAuto) return;
-    const many = pasted();
+  /** 等的時候換了群組：寫出加到哪一組（加的是按下去時看的那一組）。 */
+  const into = (target: string | undefined) => (target === groupId ? '' : ` 到「${context.watchlist.groups().find((g) => g.id === target)?.name ?? '原本的群組'}」`);
+  function submit(target: string | undefined): void {
+    const many = pasted(target);
     if (many) {
       // 一串代號：只送認得、還不在群組裡的；不認得的留在輸入框裡
-      const target = groupId;
+      const typed = input.value;
       if (!many.fresh.length) { note.textContent = many.unknown.length ? codesMissed || '沒有認得的代號' : '都已經在這個群組裡'; return; }
       addButton.disabled = true;
       void (async () => {
@@ -852,10 +853,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         addButton.disabled = false;
         if (disposed) return;
         const left = r.failed ? many.fresh.map((id) => shownSymbol(id, context.data.info(id))) : [];
-        input.value = [...left, ...many.unknown].join(' ');
-        renderPreview();
+        if (input.value === typed) { input.value = [...left, ...many.unknown].join(' '); renderPreview(); }
         const already = r.already.length ? `（${r.already.length} 檔已經在了）` : '';
-        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : [`已新增 ${r.added.length} 檔${already}`, codesMissed].filter(Boolean).join('；');
+        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : [`已新增 ${r.added.length} 檔${into(target)}${already}`, codesMissed].filter(Boolean).join('；');
         if (addRowShown()) input.focus();
       })();
       return;
@@ -863,10 +863,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 一個代號：直接加
     const codes = splitCodes(input.value);
     if (!codes.length) return;
+    const typed = input.value;
     addButton.disabled = true;
     note.textContent = '';
     // 加進按下去時看的那個群組：加到一半切了群組、那個群組被藏起來，剩下的不會跑到別的群組（審查 m6）
-    const target = groupId;
     void (async () => {
       const failed: string[] = [];
       let reason: string | undefined;
@@ -879,11 +879,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       }
       addButton.disabled = false;
       if (disposed) return;
-      input.value = failed.join(' ');
-      renderPreview();
-      suggest.clear();
+      // 等回來的時候又打了別的字：留著
+      if (input.value === typed) { input.value = failed.join(' '); renderPreview(); suggest.clear(); }
       if (reason) note.textContent = failed.length > 1 ? `${reason}（${failed.length} 檔沒加進去）` : reason;
-      else note.textContent = `已新增 ${codes.length === 1 ? codes[0] : `${codes.length} 檔`}`;
+      else note.textContent = `已新增 ${codes.length === 1 ? codes[0] : `${codes.length} 檔`}${into(target)}`;
       if (addRowShown()) input.focus();
     })();
   }
