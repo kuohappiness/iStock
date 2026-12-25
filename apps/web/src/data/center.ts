@@ -470,7 +470,7 @@ export class DataCenter implements DeviceData {
   #nameSymbol(symbol: string, id: InstrumentId): void {
     const key = symbol.toUpperCase();
     const taken = this.#bySymbol.get(key);
-    if (taken !== undefined && taken !== id && serverListed(parseInstrumentId(id).venue)) return;
+    if (taken !== undefined && taken !== id && serverListed(id.slice(0, id.indexOf(':')))) return;
     this.#bySymbol.set(key, id);
   }
 

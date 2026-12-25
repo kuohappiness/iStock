@@ -842,6 +842,8 @@ test('美股的代號和別的市場撞到時，打代號還是別的市場的�
   h.receive({ type: 'tradingDay', tradingDay: '2026-12-23', others: [us('2026-12-23')] });
   while (!h.center.info('SIM:B1')) await new Promise((r) => setTimeout(r, 1));
   assert.deepEqual([h.center.resolve('B1'), h.center.resolve('US:B1')], ['SIM:B1', 'US:B1']);
+  h.receive({ type: 'instrument', instrument: { ...info('SIM:X', 'stock'), instrument: 'NEWMARKET:B9', symbol: 'B9' } });
+  assert.equal(h.center.resolve('B9'), 'NEWMARKET:B9', '裝置不認得的市場撞到代號，不會丟錯');
   assert.equal(h.center.resolve('IX9'), 'SIM:B9', '台股自己撞到的照舊：畫面上的代號優先');
   h.receive({ type: 'tradingDay', tradingDay: '2026-12-23' });
   assert.deepEqual(h.center.serverList.markets(), [], '伺服器改成沒有跑：不再問');
