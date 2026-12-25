@@ -134,6 +134,20 @@ test('打完馬上按 Enter：等伺服器回來才切過去，不會說找不�
   await page.keyboard.press('Control+k');
 });
 
+test('選了一檔馬上再打開、馬上打字：上一次關閉的收尾晚到，也不會把正在問伺服器的取消掉', async () => {
+  // 瀏覽器把 dialog 的 close 事件排到下一個畫面才送；畫面忙的時候，重新打開、打好字了它才到。這裡在同一個工作裡做完，每次都會碰到
+  await page.locator('.pl-input').fill('A004');
+  await page.evaluate(() => {
+    const input = document.querySelector<HTMLInputElement>('.pl-input')!;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true }));
+    input.value = 'spy';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await waitFound('US:SPY');
+  assert.equal(await page.locator('.pl-input').inputValue(), 'spy');
+});
+
 test('從代號搜尋加進自選股：先加進去，名稱與價格自己補上', async () => {
   await page.locator('.pl-input').fill('spy');
   await waitFound('US:SPY');
