@@ -768,22 +768,26 @@ test('伺服器推來一檔剛查到的商品資料（美股的清單留在伺�
   assert.equal(h.center.info('US:SPY'), undefined);
 });
 
-test('美股夜盤很久沒有成交：伺服器有即時訂閱的照樣算即時、寫夜盤；只有快照的太舊就不算', async (t) => {
+test('美股夜盤很久沒有成交：伺服器有即時訂閱的照樣算即時、寫夜盤；只有快照的太舊就不算；台股照舊看資料時間', async (t) => {
   const SPY = 'US:SPY';
   const usDay = { market: 'us', tradingDay: '2026-12-23', from: at('2026-12-23T10:00:00'), to: at('2026-12-24T09:05:00'), revision: 0 };
-  const h = await open(t, '2026-12-23T14:00:00', '2026-12-23', [futures('2026-12-23'), usDay]);
+  const h = await open(t, '2026-12-23T13:00:00', '2026-12-23', [futures('2026-12-23'), usDay]);
   h.extra.listed = [{ ...info(SPY, 'etf'), priceDecimals: 4 }];
   h.receive({ type: 'instrument', instrument: h.extra.listed[0] });
   const viewer = h.center.watchlist.viewer();
-  h.receive({ type: 'watchlist.change', change: { groupsRevision: 1, order: ['g1'], groups: [{ id: 'g1', name: 'g', items: [SPY], revision: 1 }], deleted: [] } });
+  h.receive({ type: 'watchlist.change', change: { groupsRevision: 1, order: ['g1'], groups: [{ id: 'g1', name: 'g', items: [SPY, TW], revision: 1 }], deleted: [] } });
   viewer.show('g1');
-  h.receive({ type: 'subscribed', streams: [{ stream: `snapshot|${SPY}|regular`, generation: 'g', seq: 0 }] });
+  h.center.setViewing([]);
+  h.receive({ type: 'subscribed', streams: [SPY, TW].map((id) => ({ stream: `snapshot|${id}|regular`, generation: 'g', seq: 0 })) });
   h.push(snapshot(SPY, '2026-12-23T10:05:00', '2026-12-23', 101));
-  const q = () => { const x = h.center.quote(SPY)!; return [x.live, x.realtime, x.outside?.now]; };
+  h.push(snapshot(TW, '2026-12-23T10:05:00', '2026-12-23', 102));
+  const q = (id = SPY) => { const x = h.center.quote(id)!; return [x.live, x.realtime, x.outside?.now]; };
   h.receive({ type: 'mode', instrument: SPY, mode: 'snapshot' });
   assert.deepEqual(q(), [false, false, '夜盤']);
   h.receive({ type: 'mode', instrument: SPY, mode: 'realtime' });
   assert.deepEqual(q(), [true, true, '夜盤']);
+  h.receive({ type: 'mode', instrument: TW, mode: 'realtime' });
+  assert.deepEqual(q(TW), [false, true, undefined]);
 });
 
 test('斷線期間別台加的美股：重新連上、訂到它時沒有商品資料，重拿一次清單；同一次連線不一直重拿', async (t) => {
