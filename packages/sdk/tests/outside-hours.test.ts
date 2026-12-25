@@ -43,10 +43,28 @@ test('需要時才拿日 K，一天一次；拿到了通知；重新連上後再
   before.dispose();
 });
 
+test('換了一檔、換了一天：重新拿；前一檔晚到的不算在這一檔上', async () => {
+  const waiting: ((close: number) => void)[] = [];
+  let ready = 0;
+  const data = { series: () => new Promise<never>((done) => { waiting.push((close) => done({ bars: [bar('2026-12-23', close), bar('2026-12-24', 600)], origin: 'network' } as never)); }), onStale: () => () => {} };
+  const before = createBeforeLast(data, () => { ready++; });
+  const quote = (instrument: string, tradingDay = '2026-12-28') => ({ ...q(tradingDay, 600), instrument, outside: { now: '夜盤', regularLast: undefined, after: undefined } }) as Quote;
+  const settle = () => new Promise((r) => setImmediate(r));
+  before.of(quote('US:SPY'));
+  before.of(quote('US:QQQ'));
+  waiting[1]!(594);
+  await settle();
+  waiting[0]!(111);
+  await settle();
+  assert.deepEqual([before.of(quote('US:QQQ')), ready], [594, 1]);
+  assert.equal(before.of(quote('US:QQQ', '2026-12-29')), undefined);
+  assert.equal(waiting.length, 3, '換了一天再拿一次');
+});
+
 test('畫面上一個位置的價格：美股 1 美元以上 2 位、以下 4 位；台股、期貨照原本的位數', () => {
   assert.deepEqual([shownDecimals(SPY, 4, 600.12), shownDecimals(SPY, 4, 1), shownDecimals(SPY, 4, 0.9999), shownDecimals(SPY, 4, undefined)], [2, 2, 4, 4]);
   assert.deepEqual([shownDecimals('SIM:A001', 2, 600), shownDecimals('TAIFEX:TXFR1', 0, 23_000)], [2, 0]);
-  assert.deepEqual([formatPointed(SPY, 600.1267, 4), formatPointed(SPY, 0.51234, 4), formatPointed(SPY, -0.4567, 4, 600), formatPointed('SIM:A001', 48.355, 2)], ['600.13', '0.5123', '-0.46', '48.36']);
+  assert.deepEqual([formatPointed(SPY, 600.1267, 4), formatPointed(SPY, 0.51234, 4), formatPointed(SPY, -0.4567, 4, 600), formatPointed(SPY, -600.1234, 4), formatPointed('SIM:A001', 48.355, 2)], ['600.13', '0.5123', '-0.46', '-600.12', '48.36']);
 });
 
 test('名稱：美股主要寫代號、旁邊寫英文短名，還沒查到的不寫兩次；台股照舊', () => {

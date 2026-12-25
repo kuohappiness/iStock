@@ -50,7 +50,7 @@
 .qt-phone .qt-note > .widget { display: block; }
 /* 盤外的那一行（美股）：接在正規盤的價格下面 */
 .qt-outside { display: flex; align-items: baseline; gap: var(--space-lg); margin: calc(-1 * var(--space-xs)) 0 var(--space-lg); }
-.qt-outside[hidden], .qt-outside > :empty { display: none; }
+.qt-outside > :empty { display: none; }
 .qt-outside-label { color: var(--muted); font-size: var(--fs-sm); }
 .qt-outside-last { font-size: var(--fs-lg); }
 .qt-phone .qt-outside { padding: 0 var(--space-xl); font-family: var(--font-ui); }

@@ -57,9 +57,9 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   last.dataset.testid = 'kline-last';
   const diff = el('span', 'kl-diff num', title);
   const pct = el('span', 'kl-pct num', title);
-  // 盤外的價格（美股的夜盤、盤前、盤後），都沒開時最後寫休市；前面那一組是正規盤的；沒有盤外的市場整塊不出現
-  const outside = el('span', 'kl-outside', title);
-  outside.hidden = true;
+  // 盤外的價格（美股的夜盤、盤前、盤後），都沒開時最後寫休市；前面那一組是正規盤的；要寫的時候才放進來，沒有盤外的市場和以前一樣
+  const outside = document.createElement('span');
+  outside.className = 'kl-outside';
   const outsideLabel = el('span', 'kl-outside-label', outside);
   const outsideLast = el('span', 'kl-last num', outside);
   const outsideDiff = el('span', 'kl-diff num', outside);
@@ -72,7 +72,8 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     const on = element.clientWidth > 0 && element.clientWidth < NARROW_PX;
     if (element.classList.contains('kl-narrow') === on) return;
     element.classList.toggle('kl-narrow', on);
-    if (on) title.after(outside, flags); else title.append(outside, flags);
+    if (on) title.after(flags); else title.append(flags);
+    if (outside.parentElement) flags.before(outside);
   }) : undefined;
   narrow?.observe(element);
   const note = el('div', 'kl-note');
@@ -117,7 +118,8 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     last.dataset.value = prices.main.price === undefined ? '' : String(prices.main.price);
     paint(last, diff, pct, prices.main, d);
     put(closed, q?.outside?.now === CLOSED && prices.outside?.label !== CLOSED ? CLOSED : '');
-    outside.hidden = !prices.outside && !closed.textContent;
+    const extended = prices.outside !== undefined || closed.textContent !== '';
+    if (extended !== (outside.parentElement !== null)) { if (extended) flags.before(outside); else outside.remove(); }
     put(outsideLabel, prices.outside?.label ?? '');
     if (prices.outside) paint(outsideLast, outsideDiff, outsidePct, prices.outside, d);
     outsideLast.hidden = !prices.outside;

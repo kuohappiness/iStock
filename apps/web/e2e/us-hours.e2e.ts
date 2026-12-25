@@ -76,13 +76,13 @@ const labelIs = async (text: string) => {
 /** 大字的價格與盤外那一行：電腦在 K 線標題列，手機在個股頁。同一次讀完，兩次讀的中間價格會變。 */
 const prices = (p: Page) => p.evaluate(() => {
   const box = document.querySelector('.phone-stock [data-panel="quote"]') ?? document.querySelector('[data-panel="kline"] .kl-title')!;
-  const side = box.querySelector<HTMLElement>('.qt-outside, .kl-outside') ?? document.querySelector<HTMLElement>('.kl-outside')!;
+  const side = box.querySelector<HTMLElement>('.qt-outside, .kl-outside') ?? document.querySelector<HTMLElement>('.kl-outside');
   const list = document.querySelector('[data-panel="watchlist"] tr[data-instrument="US:NVDA"]')!;
   const text = (e: Element | null) => e?.textContent ?? '';
   const seen = (e: HTMLElement) => [...e.children].map((c) => text(c)).filter(Boolean);
   return {
     main: [text(box.querySelector('[data-testid="quote-last"], [data-testid="kline-last"]')), text(box.querySelector('.qt-pct, .kl-pct'))],
-    outside: side.hidden || !side.getClientRects().length ? undefined : seen(side),
+    outside: !side?.getClientRects().length ? undefined : seen(side),
     list: [text(list.querySelector('.wl-price') ?? list.querySelector('.wl-c-last')), text(list.querySelector('.wl-c-pct'))],
   };
 });
@@ -108,7 +108,7 @@ test('正規盤：只有一個價格，自選股不寫標籤；股名是代號�
   await row(desk.page, TW).locator('.wl-name').click();
   await desk.page.waitForFunction(() => !document.querySelector('[data-panel="book"]')?.querySelector('.bk-one') && !document.querySelector('.bk-one'));
   assert.equal(await shown(), 5);
-  assert.deepEqual([await desk.page.locator('.kl-name').first().textContent(), await desk.page.locator('.kl-outside').first().isVisible()], ['模擬一號', false]);
+  assert.deepEqual([await desk.page.locator('.kl-name').first().textContent(), await desk.page.locator('.kl-outside').count()], ['模擬一號', 0]);
   await row(desk.page).locator('.wl-name').click();
   await showTab(desk.page, '今日走勢');
 });
@@ -279,7 +279,7 @@ test('盤前、正規盤開盤：標籤跟著換，開盤後大字換成今天�
   await jump('22:29:50');
   await labelIs('');
   for (const { page } of [desk, phone]) {
-    await page.waitForFunction(() => { const e = document.querySelector<HTMLElement>('.phone-stock .qt-outside, .kl-outside'); return e?.hidden; }, undefined, { timeout: 45_000 });
+    await page.waitForFunction(() => !document.querySelector('.phone-stock .qt-outside, .kl-outside'), undefined, { timeout: 45_000 });
     const p = await prices(page);
     assert.deepEqual(p.list, p.main);
     assert.equal(p.main[1], pct(Number(p.main[0]) * 10_000, referenceOf(NVDA, D2)));

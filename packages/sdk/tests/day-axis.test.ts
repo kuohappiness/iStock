@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installMarkets, localToMicros } from '@istock/model';
-import { dayAxis, hourLabels, sessionBreaks } from '../src/index.ts';
+import { dayAxis, hasOutside, hourLabels, sessionBreaks } from '../src/index.ts';
 import type { InstrumentId } from '../src/index.ts';
 import '../../model/tests/fake-markets.ts';
 
@@ -74,6 +74,7 @@ test('美股：一整天 22 小時四段接成一條；整點寫台北時間，�
     { id: 'regular', title: '正規盤', offset: 750, length: 390 }, { id: 'post', title: '盤後', extended: true, offset: 1140, length: 240 },
   ]);
   assert.deepEqual([winter.total, summer.total, sessionBreaks(winter)], [1380, 1380, [420, 750, 1140]]);
+  assert.deepEqual([hasOutside(winter), hasOutside(dayAxis('TAIFEX:TXFR1')), hasOutside(dayAxis('SIM:A001'))], [true, false, false], '有夜盤不等於有盤外');
   // 夜盤前一晚 21:00 是第 0 分鐘，09:30 是第 750 分鐘：兩邊都一樣
   for (const [axis, day, before] of [[winter, '2027-03-12', '2027-03-11'], [summer, '2027-03-15', '2027-03-14']] as const) {
     assert.deepEqual([east(before, 21, 0), east(day, 0, 0), east(day, 9, 30), east(day, 16, 0), east(day, 19, 59)].map(axis.minuteOf), [0, 180, 750, 1140, 1379], day);

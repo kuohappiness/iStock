@@ -39,9 +39,9 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   if (phone) priceRow.append(noteRow);
   const diff = el('span', 'qt-diff num', changeBox);
   const pct = el('span', 'qt-pct num', changeBox);
-  // 盤外的那一行（美股的夜盤、盤前、盤後）：哪一段、盤外的價格、漲跌與幅度，都沒開時最後寫休市；上面是正規盤的。沒有盤外的市場不佔高度
-  const outside = el('div', 'qt-outside');
-  outside.hidden = true;
+  // 盤外的那一行（美股的夜盤、盤前、盤後）：哪一段、盤外的價格、漲跌與幅度，都沒開時最後寫休市；上面是正規盤的。要寫的時候才放進來，沒有盤外的市場和以前一樣
+  const outside = document.createElement('div');
+  outside.className = 'qt-outside';
   const outsideLabel = el('span', 'qt-outside-label', outside);
   const outsideLast = el('span', 'qt-outside-last num', outside);
   const outsideDiff = el('span', 'qt-diff num', outside);
@@ -110,7 +110,8 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (last.dataset.limit !== (q?.limit ?? '')) last.dataset.limit = q?.limit ?? '';
     paint(last, diff, pct, prices.main.change, d);
     closed.textContent = q?.outside?.now === CLOSED && prices.outside?.label !== CLOSED ? CLOSED : '';
-    outside.hidden = !prices.outside && !closed.textContent;
+    const extended = prices.outside !== undefined || closed.textContent !== '';
+    if (extended !== (outside.parentElement !== null)) { if (extended) priceRow.after(outside); else outside.remove(); }
     outsideLabel.textContent = prices.outside?.label ?? '';
     outsideLast.textContent = prices.outside ? fmt(prices.outside.price) : '';
     paint(outsideLast, outsideDiff, outsidePct, prices.outside?.change, d);

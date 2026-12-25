@@ -1,7 +1,6 @@
 // 手機 K 線長按那一塊與時間軸標籤（src/press.ts，草稿 P09）。預期值都是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import '../../../apps/server/src/markets.ts';
 import { chartTime, localTextToMicros, localToMicros } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
 import { axisTime, blend, futureReference, outsideBar, pressInfo, pressTime, referenceClose } from '../src/press.ts';

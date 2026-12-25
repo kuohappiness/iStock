@@ -64,6 +64,10 @@ test('開 App 先畫的那一份之後先到一筆盤後的成交：不當成正
   assert.deepEqual([view(q).outside!.regularLast, after(q), quoteChange(view(q))!.diff], [undefined, undefined, 50_000]);
   applySnapshot(q, snapshot('2026-12-15T17:00:00', 6_050_000, 6_030_000));
   assert.deepEqual([after(q), quoteChange(view(q))!.diff], ['盤後', 20_000]);
+  // 上次存的是昨天盤後的，今天盤前的成交先到：昨天的記號不留
+  const old = { ...q, cached: true };
+  applyTrade(old, trade('2026-12-16T05:00:00', 6_040_000, 'pre'), '2026-12-16');
+  assert.deepEqual([view(old).outside!.regularLast, after(old)], [undefined, undefined]);
 });
 
 test('沒有漲跌停：股票漲跌超過 10% 也不標；台股照舊。主要名稱是代號', () => {
