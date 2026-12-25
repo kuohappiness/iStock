@@ -12,9 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { ACCOUNTING_SECRETS, accountingDirs, SINOPAC_SECRETS, sinopacPlatform } from '@istock/adapter-sinopac';
 import type { ShioajiPin } from '@istock/adapter-sinopac';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
-import { compareRuns, createAccountingProbe } from '../src/accounting/command.ts';
+import { compareRuns, createAccountingProbe, wait } from '../src/accounting/command.ts';
 import type { AccountingProbe, ProbeResult, ProbeStatus } from '../src/accounting/command.ts';
-import { errorLabel, monthRange, PACE_MS, PROBE_MAX_MS, runProbe, unrealizedClass } from '../src/accounting/probe.ts';
+import { costClass, errorLabel, monthRange, PACE_MS, PROBE_MAX_MS, realizedParts, runProbe, unrealizedParts } from '../src/accounting/probe.ts';
 import { probeExit, probeLines, verdict } from '../src/accounting/report.ts';
 import { classCounts, columnHashes, duplicateGroups, fieldsReport, num, readDate } from '../src/accounting/shape.ts';
 import { createAdminChannel } from '../src/admin/channel.ts';
@@ -47,7 +47,11 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, keyStar
   const clock = { now: at('2026-12-28T15:00') };
   /** 帳務的 shioaji 跑的程式：和真的一樣，自己的 log 裡寫了帳號與身分證字號。 */
   const script = `require('fs').writeFileSync(process.env.SJ_LOG_DIR + '/shioaji.log', 'login ${FAKE_PERSON.person_id} 7654321 ok'); setInterval(() => {}, 1000)`;
+  /** 看盤那支問到的連線：自己 1 條，帳務那支開著時多 1 條。 */
+  const links: { count: () => number | undefined; asked: number } = { count: () => 1 + children.filter(alive).length, asked: 0 };
+  const pauses: number[] = [];
   const options = {
+    connections: async () => { links.asked++; return links.count(); },
     dataDir, platform: currentPlatform(), secret: (name: string) => secrets[name], store: async (name: string, value: string) => { secrets[name] = value; }, log, market: () => ({ pid: 4321, connected: true, drops: 0 }), nowMs: () => clock.now,
     session: {
       pin, port: fake.port, pollMs: 20, portFreeMs: 200, readEnv: () => undefined, execArgv: [],
@@ -61,7 +65,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, keyStar
         return child;
       },
     },
-    probe: { sleep: async () => {} },
+    probe: { sleep: async (ms: number) => { pauses.push(ms); } },
   };
   const probe = createAccountingProbe(options);
   t.after(async () => {
@@ -82,7 +86,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, keyStar
   const run = (name: string) => { probe.command({ action: 'start', run: name }); return finish(); };
   /** 資料夾裡所有檔的內容。 */
   const files = (dir = dataDir): string => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).map((e) => (e.isDirectory() ? files(join(dir, e.name)) : `${e.name}\n${readFileSync(join(dir, e.name), 'utf8')}`)).join('\n') : '');
-  return { fake, dataDir, dirs, probe, options, run, finish, logs, clock, secrets, children, logouts: () => logouts, files, stateFile: join(dataDir, 'accounting-shioaji', 'probe-state.json') };
+  return { fake, links, pauses, dataDir, dirs, probe, options, run, finish, logs, clock, secrets, children, logouts: () => logouts, files, stateFile: join(dataDir, 'accounting-shioaji', 'probe-state.json') };
 }
 
 test('試跑：10 個問題都有答案，數字和手算的一樣；結束後帳務的程序關掉、登出，它的檔刪掉，不留東西', async (t) => {
@@ -109,7 +113,7 @@ test('試跑：10 個問題都有答案，數字和手算的一樣；結束後�
   assert.deepEqual([stock.realized!.duplicates, stock.realized!.seqAcrossDays], [{ dateCodeSeq: 1, plusPriceQuantity: 1, all: 1 }, 1]);
   assert.deepEqual(stock.recent, { rows: 1, onFirstDay: 1 });
   // 庫存與明細。
-  assert.deepEqual(stock.positions, { rows: 4, direction: { Buy: 3, Sell: 1 }, cond: { Cash: 2, MarginTrading: 1, ShortSelling: 1 }, lots: { whole: 3, odd: 1, mixed: 0 }, splitCodes: 1, duplicates: 0, unrealized: { 扣稅: 1, 沒扣: 1 } });
+  assert.deepEqual(stock.positions, { rows: 4, direction: { Buy: 3, Sell: 1 }, cond: { Cash: 2, MarginTrading: 1, ShortSelling: 1 }, lots: { whole: 3, odd: 1, mixed: 0 }, splitCodes: 1, duplicates: 0, unrealized: { Cash: { 扣估的賣出稅: 1, 對不上: 1 }, MarginTrading: { 扣利息欄: 1 } } });
   const { date, ...lots } = stock.lots!;
   assert.deepEqual(date, { forms: { day: 5 }, today: 0, future: 0, weekend: 0, first: '2026-11-02', last: '2026-12-01' });
   assert.deepEqual(lots, {
@@ -121,8 +125,11 @@ test('試跑：10 個問題都有答案，數字和手算的一樣；結束後�
   const d = stock.realizedLots!;
   assert.deepEqual([d.checked, d.empty, d.rows, d.sumEqual, d.codeMismatch, d.dayTradeRows, d.dayTradeSameDay], [4, 0, 4, 4, 0, 2, 2]);
   assert.deepEqual(d.tradeType, { Common: 2, DayTrade: 2 });
-  assert.deepEqual(d.pnl, { 賣出減成本欄減手續費減稅: 1, 賣出減買進價乘股數減手續費減稅: 1, 對不上: 2 });
-  assert.deepEqual([d.fee, d.tax], [{ '超過 0.3%': 1, '0.15～0.3%': 2 }, { '約 0.3%': 1, '約 0.15%': 2 }]);
+  assert.deepEqual(d.byKind, {
+    Cash: { checked: 1, pnl: { '扣手續費欄＋稅欄': 1 }, cost: { 價格乘股數: 1 }, fee: { '超過 0.3%': 1 }, tax: { '約 0.3%': 1 } },
+    當沖: { checked: 2, pnl: { '扣手續費欄＋稅欄': 2 }, cost: { 價格乘股數: 2 }, fee: { '0.15～0.3%': 2 }, tax: { '約 0.15%': 2 } },
+    ShortSelling: { checked: 1, pnl: { '扣手續費欄＋稅欄＋借券費欄': 1 }, cost: { 價格乘股數: 1 }, fee: { '0.15～0.3%': 1 }, tax: { '約 0.3%': 1 } },
+  });
   assert.deepEqual(d.duplicates, { dateSeq: 1, dateSeqPrice: 1, all: 1 });
   // 代號、欄位、交割款。
   assert.deepEqual(p.codes, { listOk: true, listTruncated: false, total: 5, found: { TSE: 1, OTC: 1, OES: 1, 查不到: 2 } });
@@ -135,6 +142,83 @@ test('試跑：10 個問題都有答案，數字和手算的一樣；結束後�
   assert.equal(us.kinds.dividends!.rows, 1);
   assert.equal(probeExit(r), 0);
   assert.deepEqual(verdict(r), { login: true, market: true, accounting: 'all' });
+  assert.deepEqual(r.connections, { before: 1, after: 1, waited: 0 });
+});
+
+test('永豐那邊的連線：開始前、查詢時、登出後各幾條；沒退回去就每 5 秒再看，最多等一分鐘；問不到就不等', async (t) => {
+  const s = await setup(t);
+  // 登出後第三次看才退回去。
+  s.links.count = () => [2, 3, 3, 2][s.links.asked - 1];
+  const slow = await s.run('test');
+  assert.deepEqual(slow.connections, { before: 2, after: 2, waited: 10 });
+  assert.deepEqual(s.pauses.filter((ms) => ms === 5000), [5000, 5000]);
+  assert.ok(probeLines(slow).includes('永豐那邊的連線（一個人最多 5 條）：開始前 2 條、查詢時 2 條、登出 10 秒後 2 條'));
+  s.links.asked = 0;
+  s.links.count = () => (s.links.asked === 1 ? 2 : 3);
+  assert.deepEqual((await s.run('test')).connections, { before: 2, after: 3, waited: 60 });
+  s.links.asked = 0;
+  s.links.count = () => undefined;
+  assert.deepEqual((await s.run('test')).connections, { waited: 0 });
+  assert.equal(s.links.asked, 2);
+});
+
+test('等永豐那邊的連線退回去時：它的檔已經刪掉；伺服器停下、問連線的卡住不回，都馬上結束', async (t) => {
+  const s = await setup(t);
+  for (const stuck of [false, true]) {
+    let waiting = () => {};
+    const reached = new Promise<void>((resolve) => { waiting = resolve; });
+    let asked = 0;
+    const probe = createAccountingProbe({
+      // 查詢之間不等，只有等連線的那一段用真的等法。
+      ...s.options, probe: { sleep: (ms: number, signal?: AbortSignal) => (ms === 5000 ? wait(ms, signal!) : Promise.resolve()) },
+      connections: async () => {
+        if (++asked === 1) return 0;
+        waiting();
+        return stuck ? new Promise<never>(() => {}) : 1;
+      },
+    });
+    s.fake.closed = [];
+    s.fake.soldOut = true;
+    s.fake.accounts = s.fake.accounts.slice(0, 1);
+    probe.command({ action: 'start', run: 'test' });
+    await reached;
+    assert.ok(![s.dirs.logs, s.dirs.work, s.dirs.home].some((p) => existsSync(p)), '等之前就刪掉了');
+    if (!stuck) await new Promise((r) => setTimeout(r, 50));
+    const began = performance.now();
+    await probe.close();
+    assert.ok(performance.now() - began < 2000, `${stuck ? '卡住' : '等 5 秒'}時停下`);
+    assert.equal((probe.command({ action: 'status' }) as ProbeStatus).running, false);
+  }
+});
+
+test('某一種的明細一律失敗：試 3 次就不再看那一種，別種照樣抽', async (t) => {
+  const s = await setup(t);
+  const cash = s.fake.closed[0]!;
+  const at0 = (back: number) => monthRange('2026-12-28', back).begin;
+  s.fake.closed = Array.from({ length: 10 }, (_, back) => [[{ ...cash[0], date: at0(back) }, cash[1]], ...(back >= 3 ? Array.from({ length: 7 }, () => [{ ...cash[0], date: at0(back), cond: 'ShortSelling' }, cash[1]]) : [])] as typeof s.fake.closed).flat();
+  s.fake.failDetails.add('ShortSelling');
+  const stock = (await s.run('test')).report!.detail[0]!;
+  assert.deepEqual([stock.realizedLots!.checked, stock.kinds.realizedDetail!.calls], [10, 13]);
+});
+
+test('已實現明細的抽樣：筆數少、日期舊的種類也看得到；筆數多的夠了就每個月一筆，總數有上限', async (t) => {
+  const s = await setup(t);
+  const cash = s.fake.closed[0]!;
+  const short = s.fake.closed.at(-1)!;
+  const month = (back: number) => monthRange('2026-12-28', back).begin;
+  s.fake.closed = [
+    ...Array.from({ length: 60 }, (_, back) => Array.from({ length: 12 }, () => [{ ...cash[0], code: '8804', date: month(back) }, cash[1]] as typeof cash)).flat(),
+    ...Array.from({ length: 3 }, () => [{ ...short[0], date: month(50) }, short[1]] as typeof cash),
+    [{ ...cash[0], date: month(55), cond: 'MarginTrading' }, cash[1]],
+  ];
+  const d = (await s.run('test')).report!.detail[0]!.realizedLots!;
+  // 現股：前 3 個月 6＋6＋3 筆就夠 15 筆，之後每個月 1 筆；有別種的那兩個月看別種。
+  assert.deepEqual(Object.fromEntries(Object.entries(d.byKind).map(([k, v]) => [k, v.checked])), { Cash: 15 + 57 - 2, ShortSelling: 3, MarginTrading: 1 });
+  // 還有庫存的那幾檔（8801）最近兩個月多看 20 筆：第 1 個月 20＋6、第 2 個月 20、第 3 個月 1；總數不超過 160。
+  s.fake.closed = Array.from({ length: 3 }, (_, back) => Array.from({ length: 30 }, () => [{ ...cash[0], date: month(back) }, cash[1]] as typeof cash)).flat();
+  assert.equal((await s.run('test')).report!.detail[0]!.realizedLots!.checked, 47);
+  s.fake.closed = Array.from({ length: 180 }, (_, back) => Array.from({ length: 30 }, () => [{ ...cash[0], date: month(back) }, cash[1]] as typeof cash)).flat();
+  assert.equal((await s.run('test')).report!.detail[0]!.realizedLots!.checked, 160);
 });
 
 test('AC-0-1：帳號、姓名、代號、金額、書號不在結果、印出來的字、log、進度、留下的檔裡（查得到與查不到都一樣）', async (t) => {
@@ -167,7 +251,7 @@ test('AC-0-1：帳號、姓名、代號、金額、書號不在結果、印出�
 test('AC-0-1：萬一結果裡看得到帳號（例如欄位名稱、錯誤碼帶出來），整份不給', async (t) => {
   const s = await setup(t);
   // 帳號剛好是我們自己會印的字：最後一關照樣擋。
-  s.fake.accounts = [{ ...s.fake.accounts[0], username: '沒扣' }];
+  s.fake.accounts = [{ ...s.fake.accounts[0], username: '對不上' }];
   const r = await s.run('test');
   assert.equal(r.blocked, true);
   assert.equal(r.report, undefined);
@@ -536,15 +620,76 @@ test('接上永豐的來源：accounting-probe 是它的指令；沒有帳務的
   assert.equal(s.children.length, 0);
   // 比對用的隨機值真的存進伺服器的保管處。
   for (const name of Object.values(ACCOUNTING_SECRETS)) await vault.set(name, s.secrets[name]!);
+  // 連線數是看盤那支問到的；丟錯就當成不知道，照樣跑完。
+  const usage = { bytes: 0, limitBytes: 1, remainingBytes: 1 };
+  server.source!.usage = async () => ({ ok: true, value: { ...usage, connections: 3 } });
   await commands['accounting-probe']!({ action: 'start', run: '1' });
   do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as ProbeStatus; } while (status.running);
   assert.equal(status.result!.saved, 'kept');
+  assert.deepEqual(status.result!.connections, { before: 3, after: 3, waited: 0 });
+  server.source!.usage = async () => { throw new Error('x'); };
+  await commands['accounting-probe']!({ action: 'start', run: 'test' });
+  do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as ProbeStatus; } while (status.running);
+  assert.deepEqual([status.result!.opened, status.result!.connections], [true, { waited: 0 }]);
   assert.match(vault.get('sinopac-accounting.probe-salt')!, /^[0-9a-f]{64}$/);
   for (const stop of stops) await stop();
   assert.throws(() => commands['accounting-probe']!({ action: 'start', run: 'test' }), /正在停/);
 });
 
-test('零件：月份的範圍、日期的寫法、數字、重複、未實現的算法、欄位、雜湊、錯誤的說法', () => {
+test('損益扣了哪幾項：明細沒有給的賣出稅與平倉手續費用估的；一筆可能不只一種，猜不出來就不猜', () => {
+  // 1,000 股、100 買、110 賣：毛利 10,000，買進手續費 142（整數）、賣出 156.75，稅 330。
+  const lots = (over: object = {}) => [{ quantity: 1000, price: 100, fee: 142, tax: 0, cost: 100_000, trade_type: 'Common', ...over }];
+  const sold = (pnl: number, over: object = {}, parent: object = {}) => realizedParts({ code: '8801', quantity: 1000, price: 110, pnl, cond: 'Cash', ...parent }, lots(over));
+  assert.deepEqual([10_000, 9858, 9670, 10_000 - 142 - 330, 10_000 - 142 - 330 - 157, 5000].map((pnl) => sold(pnl)), [
+    ['沒扣'], ['扣手續費欄'], ['扣估的賣出稅'], ['扣手續費欄＋估的賣出稅'], ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）'], ['對不上'],
+  ]);
+  // 買進手續費打六折（85）：賣出的也打六折（93.5），或沒打折（156.75），分得開。
+  assert.deepEqual(sold(10_000 - 85 - 330 - 94, { fee: 85 }), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（照建立時的折扣）']);
+  assert.deepEqual(sold(10_000 - 85 - 330 - 157, { fee: 85 }), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);
+  // 兩種賣出手續費不會一起扣。
+  assert.deepEqual(sold(10_000 - 85 - 330 - 94 - 157, { fee: 85 }), ['對不上']);
+  // 明細有稅就不估；手續費欄已經是買賣兩邊的，也不估賣出的。
+  assert.deepEqual(sold(10_000 - 299 - 330, { fee: 299, tax: 330 }), ['扣手續費欄＋稅欄']);
+  assert.deepEqual(sold(10_000 - 299 - 330 - 157, { fee: 299, tax: 330 }), ['對不上']);
+  // ETF 的稅 0.1%；當沖減半，先賣後買的方向反過來。
+  assert.deepEqual(sold(9890, {}, { code: '0099' }), ['扣估的賣出稅']);
+  assert.deepEqual(sold(10_000 - 142 - 165, { trade_type: 'DayTrade' }), ['扣手續費欄＋估的賣出稅']);
+  assert.deepEqual(sold(-10_000 - 142 - 150, { trade_type: 'DayTrade' }), ['先賣後買：扣手續費欄＋估的賣出稅']);
+  assert.deepEqual(sold(5000, { trade_type: 'DayTrade' }), ['對不上']);
+  // 資券當沖（種類是融資或融券）的稅不減半。
+  assert.deepEqual(sold(10_000 - 142 - 330, { trade_type: 'DayTrade' }, { cond: 'MarginTrading' }), ['扣手續費欄＋估的賣出稅']);
+  // 上市、上櫃的權證、ETN、存託憑證 0.1%；債券 ETF 沒有稅。
+  for (const code of ['030001', '700001', '020001', '9199', '919999']) assert.deepEqual(sold(10_000 - 142 - 110, {}, { code }), ['扣手續費欄＋估的賣出稅'], code);
+  assert.deepEqual(sold(10_000 - 142 - 157, {}, { code: '00999B' }), ['扣手續費欄＋估的平倉手續費（沒打折）']);
+  assert.deepEqual(sold(10_000 - 142 - 110, {}, { code: '00999B' }), ['對不上']);
+  // 5 批零股每批 8,000 元、手續費各 20 元：不會當成已經含了賣出的。
+  const small = Array.from({ length: 5 }, () => ({ quantity: 100, price: 80, fee: 20, tax: 0 }));
+  assert.deepEqual(realizedParts({ code: '8801', quantity: 500, price: 100, pnl: 10_000 - 100 - 150 - 71, cond: 'Cash' }, small.map((l) => ({ ...l }))), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);
+  // 融券的上一層如果是賣出價、明細是買回價：110 賣、100 買回。
+  assert.deepEqual(sold(10_000 - 142 - 80, { shortselling_fee: 80 }, { cond: 'ShortSelling' }), ['上一層是賣出價：扣手續費欄＋借券費欄']);
+  assert.deepEqual(sold(10_000 - 142 - 80 + 40, { interest: 40, shortselling_fee: 80 }, { cond: 'ShortSelling' }), ['上一層是賣出價：扣手續費欄＋利息欄＋借券費欄'], '利息照樣是收進來的');
+  // 融資扣利息；融券是賣的時候先賣，利息是收進來的，另有借券費。
+  assert.deepEqual(sold(10_000 - 142 - 777, { interest: 777 }, { cond: 'MarginTrading' }), ['扣手續費欄＋利息欄']);
+  assert.deepEqual(sold(-10_000 - 142 - 80 + 25, { interest: 25, shortselling_fee: 80 }, { cond: 'ShortSelling' }), ['扣手續費欄＋利息欄＋借券費欄']);
+  // 金額太小分不出來；好幾種都對得上就都寫，超過 3 種就不寫。
+  assert.deepEqual(realizedParts({ code: '8801', quantity: 1, price: 11, pnl: 1, cond: 'Cash' }, [{ quantity: 1, price: 10, fee: 1, tax: 0 }]), ['分不出來']);
+  assert.deepEqual(sold(10_000 - 142 - 330, { interest: 4 }), ['分不出來'], '4 元的利息有沒有扣看不出來');
+  assert.deepEqual(sold(10_000 - 142, { interest: 142 }), ['扣手續費欄', '扣利息欄']);
+  assert.deepEqual(sold(10_000 - 142, { interest: 142, shortselling_fee: 142, tax: 142 }), ['分不出來']);
+  assert.deepEqual(realizedParts({ code: '8801', quantity: 1000, cond: 'Cash' }, lots()), ['缺欄位']);
+  // 庫存：照現價算，融券反過來。
+  const held = (pnl: number, over: object = {}) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 110, pnl, cond: 'Cash', direction: 'Buy', ...over }, lots());
+  assert.deepEqual([10_000, 9670, 10_000 - 142 - 330 - 157].map((pnl) => held(pnl)), [['沒扣'], ['扣估的賣出稅'], ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']]);
+  assert.deepEqual(held(-10_000 - 300, { cond: 'ShortSelling', direction: 'Sell' }), ['扣估的賣出稅', '扣手續費欄＋估的平倉手續費（沒打折）'], '賣出稅照賣出的金額；兩種剛好差不多就都寫');
+  assert.deepEqual(held(1, { quantity: 0 }), ['缺欄位']);
+  const lent = (pnl: number) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 90, pnl, cond: 'ShortSelling', direction: 'Sell' }, lots({ interest: 40 }));
+  assert.deepEqual(lent(10_000 - 142 + 40), ['扣手續費欄＋利息欄'], '融券的利息是收進來的');
+  // 賣出 6,000 元：手續費不到 20 元算 20 元。
+  assert.deepEqual(realizedParts({ code: '8801', quantity: 100, price: 60, pnl: 1000 - 20 - 18 - 20, cond: 'Cash' }, [{ quantity: 100, price: 50, fee: 20, tax: 0 }]), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);
+  assert.deepEqual([{}, { cost: 100_142 }, { cost: 40_000 }, { cost: 0 }].map((o) => costClass(lots(o))), ['價格乘股數', '價格乘股數加手續費', '別的', '0']);
+});
+
+test('零件：月份的範圍、日期的寫法、數字、重複、欄位、雜湊、錯誤的說法', () => {
   assert.deepEqual([0, 1, 12].map((n) => monthRange('2026-01-15', n)), [{ begin: '2026-01-01', end: '2026-01-15' }, { begin: '2025-12-01', end: '2025-12-31' }, { begin: '2025-01-01', end: '2025-01-31' }]);
   assert.deepEqual(monthRange('2024-03-31', 1), { begin: '2024-02-01', end: '2024-02-29' });
   assert.deepEqual(['2026-12-28', '20261228', 20261228, '2026-12-28T13:30:00', '2026-12-28 09:00', '2026-13-01', '7654321', '', null].map(readDate), [
@@ -554,17 +699,8 @@ test('零件：月份的範圍、日期的寫法、數字、重複、未實現�
   assert.deepEqual([num('12.50'), num(3), num('x'), num(''), num(null)], [12.5, 3, undefined, undefined, undefined]);
   assert.equal(duplicateGroups([{ a: 1, b: 1 }, { a: 1, b: 2 }, { a: 1, b: 1 }, { a: 2 }], ['a', 'b']), 1);
   assert.deepEqual(classCounts([{ cond: 'Cash' }, { cond: 'A7654321' }, {}, { cond: '' }], 'cond'), { Cash: 1, 其他: 1, 沒有: 1, 空的: 1 }, '不認得的值不印');
-  // 1,000 股、買 100、現價 110：毛利 10,000，稅 330，賣出手續費 156.75，買進手續費 142.5。ETF 的稅是 110。
-  const row = (pnl: number, code = '9101') => unrealizedClass({ code, quantity: 1000, price: 100, last_price: 110, pnl });
-  assert.deepEqual([10_000, 9670, 9513, 9371, 9580, 5000].map((pnl) => row(pnl)), ['沒扣', '扣稅', '扣稅與賣出手續費', '扣稅與買賣手續費', '扣稅與打折的手續費', '對不上']);
-  assert.equal(row(9890, '0099'), '扣稅');
-  // 100 股、買 100、現價 110：手續費不到 20 元算 20 元；1 股的稅不到 1 元，分不出來。
-  assert.equal(unrealizedClass({ code: '9101', quantity: 100, price: 100, last_price: 110, pnl: 1000 - 33 - 20 - 20 }), '扣稅與買賣手續費');
-  assert.deepEqual([[1, 10], [10, 100 - 3 - 1 - 1]].map(([quantity, pnl]) => unrealizedClass({ code: '9101', quantity, price: 100, last_price: 110, pnl })), ['分不出來', '分不出來'], '零股的最低手續費可能是 1 元');
-  assert.equal(unrealizedClass({ code: '0099', quantity: 100, price: 20, last_price: 20.01, pnl: 0 }), '分不出來', '不只一種對得上');
-  assert.equal(unrealizedClass({ code: '9101', quantity: 1000, price: 0, last_price: 110, pnl: 110_000 - 330 - 157 }), '分不出來', '成本 0 沒有買進手續費，兩種算法一樣');
   assert.deepEqual(fieldsReport([{ a: 1, x7654321: 1 }, { a: '1' }], ['a', 'b']), { missing: ['b'], extra: 1, types: { a: 'number|string' } });
-  const rows = [{ id: 0, code: '9101', price: 1 }, { id: 1, code: '9102', price: 2 }];
+  const rows = [{ id: 0, code: '8801', price: 1 }, { id: 1, code: '8802', price: 2 }];
   const base = columnHashes(rows, ['id', 'code', 'price'], 's');
   assert.deepEqual(columnHashes([{ ...rows[1], id: 0 }, { ...rows[0], id: 1 }], ['id', 'code', 'price'], 's'), base, '順序與暫時的編號不影響');
   const moved = columnHashes([rows[0]!, { ...rows[1], price: 3 }], ['id', 'code', 'price'], 's');

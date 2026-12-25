@@ -17,6 +17,8 @@ const STOPS: Readonly<Record<StopReason, string>> = {
 };
 const FORMS: Readonly<Record<string, string>> = { day: '只有日期（YYYY-MM-DD）', compact: '只有日期（YYYYMMDD）', withTime: '有時刻', empty: '空的', other: '看不懂' };
 
+const CONDS: Readonly<Record<string, string>> = { Cash: '現股', MarginTrading: '融資', ShortSelling: '融券' };
+
 const counts = (c: Counts, names: Readonly<Record<string, string>> = {}): string => {
   const list = Object.entries(c).filter(([, n]) => n > 0);
   return list.length ? list.map(([k, n]) => `${names[k] ?? k} ${n}`).join('、') : '沒有';
@@ -40,7 +42,7 @@ function accountLines(a: AccountReport): string[] {
   const p = a.positions;
   if (p?.rows) {
     out.push(`  庫存：方向 ${counts(p.direction)}｜種類 ${counts(p.cond)}｜${lots(p.lots)}｜同一檔分成兩列以上 ${p.splitCodes} 檔｜代號、種類、方向重複 ${p.duplicates} 組`);
-    if (Object.keys(p.unrealized).length) out.push(`  未實現對得上：${counts(p.unrealized)}`);
+    for (const [kind, c] of Object.entries(p.unrealized)) out.push(`  未實現（${CONDS[kind] ?? kind}）扣了什麼：${counts(c)}`);
   }
   const l = a.lots;
   if (l?.rows || l?.empty) {
@@ -65,8 +67,9 @@ function accountLines(a: AccountReport): string[] {
   if (d) {
     out.push(`  已實現明細：看了 ${d.checked} 筆，空的 ${d.empty}｜${d.rows} 批｜股數加總相等 ${d.sumEqual} 筆、代號不一樣 ${d.codeMismatch} 列｜當沖欄 ${counts(d.tradeType)}｜種類 ${counts(d.cond)}`);
     out.push(`    日期：${dates(d.date)}｜當沖的 ${d.dayTradeRows} 批裡，和平倉同一天的 ${d.dayTradeSameDay} 批`);
-    out.push(`    損益對得上：${counts(d.pnl)}`);
-    out.push(`    手續費占買進金額：${counts(d.fee)}｜稅占賣出金額：${counts(d.tax)}`);
+    for (const [kind, k] of Object.entries(d.byKind)) {
+      out.push(`    ${CONDS[kind] ?? kind} ${k.checked} 筆：損益扣了什麼 ${counts(k.pnl)}｜成本欄是 ${counts(k.cost)}｜手續費占建立金額 ${counts(k.fee)}｜稅占賣出金額 ${counts(k.tax)}`);
+    }
     out.push(`    重複：日期＋代號＋書號 ${d.duplicates.dateSeq} 組、再加價格與股數 ${d.duplicates.dateSeqPrice} 組、全部的欄位 ${d.duplicates.all} 組`);
   }
   return out;
@@ -111,9 +114,11 @@ export function probeLines(result: ProbeResult): string[] {
   }
   const m = result.market;
   out.push(
-    '', `帳務的 shioaji（${SHIOAJI_VERSION}）：啟動加登入 ${result.startSeconds} 秒，全部 ${result.totalSeconds} 秒，送了 ${r?.requests ?? 0} 次查詢，記憶體最多 ${result.memoryMB ?? '—'} MB${r?.connections === undefined ? '' : `，永豐那邊的連線 ${r.connections} 條`}，登出：${{ ok: '成功', failed: '失敗', timeout: '逾時', skipped: '沒跑' }[result.logout ?? 'skipped']}`,
+    '', `帳務的 shioaji（${SHIOAJI_VERSION}）：啟動加登入 ${result.startSeconds} 秒，全部 ${result.totalSeconds} 秒，送了 ${r?.requests ?? 0} 次查詢，記憶體最多 ${result.memoryMB ?? '—'} MB，登出：${{ ok: '成功', failed: '失敗', timeout: '逾時', skipped: '沒跑' }[result.logout ?? 'skipped']}`,
     `看盤那支：${m.samePid ? '還是同一個程序' : '換過程序'}，這段時間斷了 ${m.drops} 次，現在${m.connected ? '連著' : '沒連上'}`,
   );
+  const c = result.connections;
+  if (c) out.push(`永豐那邊的連線（一個人最多 5 條）：開始前 ${c.before ?? '—'} 條、查詢時 ${r?.connections ?? '—'} 條、登出 ${c.waited} 秒後 ${c.after ?? '—'} 條`);
   const l = result.left;
   const personal = l?.compared ? `有帳號的 ${l.account} 個、身分證字號的 ${l.person} 個、姓名的 ${l.name} 個` : '有沒有帳號、身分證字號與姓名沒辦法比（沒查到帳戶清單，不知道是什麼）';
   if (l) out.push(`它留下的 ${l.files} 個檔裡，${personal}、金鑰開頭的 ${l.key} 個${l.unread ? `，${l.unread} 個讀不到` : ''}；${l.removed ? '已經全部刪掉' : '有的刪不掉，下次重開伺服器再刪'}`);

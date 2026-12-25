@@ -16,16 +16,20 @@ export const PROBE_MAX_MS = 15 * 60_000;
 /** 往回查：連續這麼多個月是空的就停；最多查幾個月（15 年）。 */
 const EMPTY_MONTHS = 24;
 const MAX_MONTHS = 180;
-/** 每個帳戶最多看幾檔庫存、幾筆已實現的明細（已實現每個月最多 6 筆，分散到不同的月）。 */
+/**
+ * 每個帳戶最多看幾檔庫存、幾筆已實現的明細。已實現的每一種（現股、融資、融券……）先看 KIND_DETAILS 筆，一個月最多 DETAILS_PER_MONTH 筆；
+ * 夠了之後每個月再看 1 筆，分散到每一年。最近 OPEN_MONTHS 個月裡還有庫存的那幾檔多看 OPEN_DETAILS 筆：找賣掉一部分的批。
+ */
 const MAX_POSITION_DETAILS = 80;
-const MAX_REALIZED_DETAILS = 40;
+const MAX_REALIZED_DETAILS = 160;
+const KIND_DETAILS = 15;
 const DETAILS_PER_MONTH = 6;
+const OPEN_MONTHS = 2;
+const OPEN_DETAILS = 20;
 /** 剛登入時等行情連線：最多再問幾次、隔多久。 */
 const HEALTH_TRIES = 10;
 const HEALTH_WAIT_MS = 2_000;
 const KIND_FAILS = 3;
-/** 市值不到這麼多（元）的不判斷未實現怎麼算。 */
-const SMALL_VALUE = 1_400;
 /** 三次比的「最近的已實現」從第 1 次那天往前幾天查起。 */
 const RECENT_DAYS = 7;
 
@@ -47,8 +51,8 @@ export interface PositionsReport {
   splitCodes: number;
   /** 代號、現股或融資融券、方向合起來重複幾組。 */
   duplicates: number;
-  /** 現股：券商給的未實現和哪一種算法對得上（差 2 元以內），各幾列。 */
-  unrealized: Counts;
+  /** 台股：券商給的未實現扣了哪幾項（costParts），照種類分，各幾檔（一檔可能不只一種）。 */
+  unrealized: Record<string, Counts>;
 }
 export interface LotsReport {
   positions: number; checked: number; empty: number; rows: number;
@@ -77,10 +81,14 @@ export interface RealizedLotsReport {
   tradeType: Counts; cond: Counts; date: DateReport;
   /** 當沖的那幾列：建立日和平倉的日期同一天的有幾列。 */
   dayTradeSameDay: number; dayTradeRows: number;
-  /** 損益和哪一種算法對得上（差 2 元以內），各幾筆（一筆可能不只一種）。 */
-  pnl: Counts;
-  /** 手續費加總是買進金額的幾 %、稅加總是賣出金額的幾 %（分級）。 */
-  fee: Counts; tax: Counts;
+  /** 台股：照種類（現股、融資、融券、當沖）分。 */
+  byKind: Record<string, {
+    checked: number;
+    /** 損益扣了哪幾項（costParts），各幾筆（一筆可能不只一種）。 */
+    pnl: Counts;
+    /** 成本欄是什麼；手續費加總是建立金額的幾 %、稅加總是賣出金額的幾 %（分級）。 */
+    cost: Counts; fee: Counts; tax: Counts;
+  }>;
   duplicates: { dateSeq: number; dateSeqPrice: number; all: number };
 }
 export interface AccountReport {
@@ -176,43 +184,101 @@ const sum = (rows: readonly Row[], field: string) => rows.reduce((a, r) => a + (
 const near = (a: number, b: number, tolerance = 2) => Math.abs(a - b) <= tolerance;
 /** 股數相等：美股有小數。 */
 const same = (a: number, b: number) => Math.abs(a - b) < 1e-6;
-const isEtf = (code: unknown) => typeof code === 'string' && code.startsWith('00');
 const feeOver = (row: Row) => (num(row.fee) ?? 0) > Math.max(20, (num(row.price) ?? 0) * Math.abs(num(row.quantity) ?? 0) * 0.001425) + 1;
 const short = (row: Row) => row.cond === 'ShortSelling' || row.cond === 'SBLShort' || row.cond === 'SBLShortPriceExempt' || row.direction === 'Sell';
 
+/** 損益裡扣掉（或加上）的一項：名稱是我們自己定的字。 */
+type Part = readonly [name: string, amount: number];
+/** 每一項四捨五入或無條件捨去差的元數。 */
+const toleranceOf = (lots: readonly Row[]) => 3 + 2 * lots.length;
+
+const CLOSE_FEE = '估的平倉手續費';
+
 /**
- * 問題 9：現股的未實現照哪一種算法對得上（手續費 0.1425%，最低 20 元）。金額太小、不只一種對得上的（例如成本是 0）算分不出來；
- * 都對不上但落在扣稅與扣全部之間的，多半是手續費打折或零股的最低手續費比較低。
+ * 問題 5、9：毛利和券商給的損益差多少，是哪幾項加起來（把每一種組合都算一次）。回對得上的那幾種組合，照我們自己定的字寫。
+ * 有一項小到和誤差差不多的不猜（有沒有扣看不出來）；對得上的組合太多（超過 3 種）也不猜。
  */
-export function unrealizedClass(row: Row): string {
-  const [q, price, last, pnl] = [num(row.quantity), num(row.price), num(row.last_price), num(row.pnl)];
-  if (q === undefined || price === undefined || last === undefined || pnl === undefined || q === 0) return '缺欄位';
-  // 零股的最低手續費可能比 20 元低：金額太小時幾種算法差不到幾元，不猜。
-  if (last * q < SMALL_VALUE) return '分不出來';
-  const gross = (last - price) * q;
-  const tax = last * q * (isEtf(row.code) ? 0.001 : 0.003);
-  const [sell, buy] = [last, price].map((p) => (p === 0 ? 0 : Math.max(20, p * q * 0.001425))) as [number, number];
-  const found = ([['沒扣', gross], ['扣稅', gross - tax], ['扣稅與賣出手續費', gross - tax - sell], ['扣稅與買賣手續費', gross - tax - sell - buy]] as const).filter(([, value]) => near(pnl, value));
-  if (found.length) return found.length > 1 ? '分不出來' : found[0]![0];
-  return pnl < gross - tax && pnl > gross - tax - sell - buy ? '扣稅與打折的手續費' : '對不上';
+export function costParts(gross: number, pnl: number, parts: readonly Part[], tolerance: number): string[] {
+  const useful = parts.filter(([, amount]) => amount !== 0);
+  if (!useful.length || useful.some(([, amount]) => Math.abs(amount) <= tolerance)) return ['分不出來'];
+  const found: string[] = [];
+  for (let mask = 0; mask < 2 ** useful.length; mask++) {
+    const picked = useful.filter((_, i) => mask & (1 << i));
+    // 平倉的手續費只有一筆：沒打折和打折的不會一起扣。
+    if (picked.filter(([name]) => name.startsWith(CLOSE_FEE)).length > 1) continue;
+    if (near(gross - pnl, picked.reduce((a, [, amount]) => a + amount, 0), tolerance)) found.push(picked.length ? `扣${picked.map(([name]) => name).join('＋')}` : '沒扣');
+  }
+  return found.length === 0 ? ['對不上'] : found.length > 3 ? ['分不出來'] : found;
 }
 
-/** 問題 5：已實現的損益和明細對不對得平（現股，先買後賣）；回對得上的那幾種算法。 */
-export function realizedFormulas(parent: Row, lots: readonly Row[]): string[] {
+/** 證交稅：股票 0.3%，現股當沖減半（資券當沖不減）；ETF、ETN、權證、存託憑證（91 開頭）0.1%，債券 ETF 停徵。 */
+const taxRate = (code: unknown, halved: boolean): number => {
+  const c = typeof code === 'string' ? code : '';
+  if (/^00.*B$/.test(c)) return 0;
+  if (c.startsWith('00') || c.startsWith('91') || /^(0[2-8]|7[0-3]).{4}$/.test(c)) return 0.001;
+  return halved ? 0.0015 : 0.003;
+};
+const FEE_RATE = 0.001425;
+const fullFee = (amount: number) => Math.max(20, amount * FEE_RATE);
+
+/**
+ * 平倉（或照現價平倉）那一邊沒有給、要自己估的：稅（taxRate），與手續費（0.1425%、最低 20 元；
+ * 另一種照建立時那幾批打的折扣）。openFee 比建立時那幾批該有的（一批至少 20 元）多很多時，表示平倉的手續費已經算在裡面，就不估。
+ */
+function estimated(lots: readonly Row[], o: { code: unknown; closeAmount: number; tax: number; shortSide: boolean; halved: boolean; tolerance: number }): Part[] {
+  const [openAmount, openFee] = [amountOf(lots), sum(lots, 'fee')];
+  const out: Part[] = [];
+  const sold = o.shortSide ? openAmount : o.closeAmount;
+  if (o.tax === 0) out.push(['估的賣出稅', Math.floor(sold * taxRate(o.code, o.halved))]);
+  if (openFee > lots.reduce((a, l) => a + fullFee(amountOf([l])), 0) * 1.5) return out;
+  out.push([`${CLOSE_FEE}（沒打折）`, fullFee(o.closeAmount)]);
+  const discounted = openAmount > 0 ? o.closeAmount * (openFee / openAmount) : 0;
+  if (!near(discounted, fullFee(o.closeAmount), o.tolerance)) out.push([`${CLOSE_FEE}（照建立時的折扣）`, discounted]);
+  return out;
+}
+const amountOf = (rows: readonly Row[]) => rows.reduce((a, l) => a + (num(l.price) ?? 0) * Math.abs(num(l.quantity) ?? 0), 0);
+
+/** 問題 9：庫存的未實現扣了哪幾項；要有這一檔的明細（手續費在明細裡）。 */
+export function unrealizedParts(row: Row, lots: readonly Row[]): string[] {
+  const [q, price, last, pnl] = [num(row.quantity), num(row.price), num(row.last_price), num(row.pnl)];
+  if (q === undefined || price === undefined || last === undefined || pnl === undefined || q === 0) return ['缺欄位'];
+  const [openAmount, closeAmount] = [amountOf(lots), last * Math.abs(q)];
+  const tolerance = toleranceOf(lots);
+  const [openFee, interest] = [sum(lots, 'fee'), sum(lots, 'interest')];
+  const isShort = short(row);
+  return costParts(isShort ? openAmount - closeAmount : closeAmount - openAmount, pnl, [
+    ['手續費欄', openFee], ['利息欄', isShort ? -interest : interest],
+    ...estimated(lots, { code: row.code, closeAmount, tax: 0, shortSide: isShort, halved: false, tolerance }),
+  ], tolerance);
+}
+
+/** 問題 5：已實現的損益和明細對不對得平：扣了哪幾欄、哪幾項明細沒有給要自己估。上一層的價格是平倉價，明細的是建立時的。 */
+export function realizedParts(parent: Row, lots: readonly Row[]): string[] {
   const [q, price, pnl] = [num(parent.quantity), num(parent.price), num(parent.pnl)];
   if (q === undefined || price === undefined || pnl === undefined) return ['缺欄位'];
-  const sold = price * q;
-  const bought = lots.reduce((a, l) => a + (num(l.price) ?? 0) * (num(l.quantity) ?? 0), 0);
-  const [cost, fee, tax] = [sum(lots, 'cost'), sum(lots, 'fee'), sum(lots, 'tax')];
-  const found: string[] = [];
-  for (const [name, base] of [['成本欄', cost], ['買進價乘股數', bought]] as const) {
-    if (near(pnl, sold - base, 2 + lots.length)) found.push(`賣出減${name}`);
-    if (near(pnl, sold - base - fee, 2 + lots.length)) found.push(`賣出減${name}減手續費`);
-    if (near(pnl, sold - base - tax, 2 + lots.length)) found.push(`賣出減${name}減稅`);
-    if (near(pnl, sold - base - fee - tax, 2 + lots.length)) found.push(`賣出減${name}減手續費減稅`);
-  }
-  return found.length ? found : ['對不上'];
+  const [openAmount, closeAmount] = [amountOf(lots), price * Math.abs(q)];
+  const tolerance = toleranceOf(lots);
+  const [openFee, tax, interest] = [sum(lots, 'fee'), sum(lots, 'tax'), sum(lots, 'interest')];
+  const dayTrade = lots.length > 0 && lots.every((l) => l.trade_type === 'DayTrade');
+  const parts = (shortSide: boolean) => costParts(shortSide ? openAmount - closeAmount : closeAmount - openAmount, pnl, [
+    ['手續費欄', openFee], ['稅欄', tax], ['利息欄', short(parent) ? -interest : interest], ['借券費欄', sum(lots, 'shortselling_fee')],
+    ...estimated(lots, { code: parent.code, closeAmount, tax, shortSide, halved: dayTrade && parent.cond === 'Cash', tolerance }),
+  ], tolerance);
+  const found = parts(short(parent));
+  if (!(dayTrade || short(parent)) || found[0] !== '對不上') return found;
+  // 現股當沖先賣後買的，種類還是現股；融券的上一層也可能是賣出價、明細是買回價。都反過來再算一次。
+  const other = parts(!short(parent));
+  return other[0] === '對不上' ? found : other.map((name) => `${short(parent) ? '上一層是賣出價' : '先賣後買'}：${name}`);
 }
+/** 成本欄是什麼：價格乘股數、再加手續費，或別的（例如融資的自備款）。 */
+export function costClass(lots: readonly Row[]): string {
+  const [cost, amount, fee] = [sum(lots, 'cost'), amountOf(lots), sum(lots, 'fee')];
+  const t = toleranceOf(lots);
+  if (cost === 0) return '0';
+  return near(cost, amount, t) ? '價格乘股數' : near(cost, amount + fee, t) ? '價格乘股數加手續費' : '別的';
+}
+/** 這一列屬於哪一種（只會是 shape.ts 列過的字）。 */
+const kindOf = (row: Row): string => Object.keys(classCounts([row], 'cond'))[0]!;
 /** 占金額的百分之幾，分級。 */
 const ratioClass = (part: number, whole: number, steps: readonly [number, string][], rest: string) => {
   if (part === 0) return '0';
@@ -291,8 +357,7 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
     noteCodes(account, rows);
     const perCode = new Map<unknown, number>();
     for (const r of rows) perCode.set(r.code, (perCode.get(r.code) ?? 0) + 1);
-    const unrealized: Counts = {};
-    if (account.type === 'S') for (const r of rows) if (r.cond === 'Cash' && !short(r)) bump(unrealized, unrealizedClass(r));
+    const unrealized: PositionsReport['unrealized'] = {};
     account.positions = {
       rows: rows.length, direction: classCounts(rows, 'direction'), cond: classCounts(rows, 'cond'), lots: lotSplit(rows),
       splitCodes: [...perCode.values()].filter((n) => n > 1).length, duplicates: duplicateGroups(rows, ['code', 'cond', 'direction']), unrealized,
@@ -311,6 +376,7 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
       if (same(Math.abs(sum(detail.rows, 'quantity')), Math.abs(num(parent.quantity) ?? NaN))) lots.sumEqual++;
       if (near(sum(detail.rows, 'pnl'), num(parent.pnl) ?? NaN, 2 + detail.rows.length)) lots.pnlEqual++;
       lots.codeMismatch += detail.rows.filter((r) => r.code !== parent.code).length;
+      if (account.type === 'S') for (const p of unrealizedParts(parent, detail.rows)) bump(unrealized[kindOf(parent)] ??= {}, p);
       all.push(...detail.rows);
     }
     const dateField = account.type === 'H' ? 'acquired_date' : 'date';
@@ -357,16 +423,31 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
     }
   };
 
-  const realizedLots = async (account: AccountReport, selector: Record<string, unknown>, parents: readonly Row[], out: RealizedLotsReport, all: Row[], state: { fails: number; seen: Set<unknown> }) => {
-    // 先挑還沒看過的種類（融資、融券……），再挑一般的。
-    const fresh = (r: Row) => (state.seen.has(r.cond) ? 1 : 0);
-    const picked = [...parents].sort((a, b) => fresh(a) - fresh(b)).slice(0, DETAILS_PER_MONTH);
+  const realizedLots = async (account: AccountReport, selector: Record<string, unknown>, listed: readonly Row[], out: RealizedLotsReport, all: Row[], state: { fails: Map<unknown, number>; seen: Map<unknown, number> }, back: number) => {
+    // 某一種連續 3 次失敗就不再看那一種，別種照看。
+    const given = (r: Row) => (state.fails.get(r.cond) ?? 0) >= KIND_FAILS;
+    const parents = listed.filter((r) => !given(r));
+    const picked = new Set<Row>();
+    if (back < OPEN_MONTHS) {
+      const open = new Set((openLots.get(account) ?? []).map((r) => r.code));
+      for (const r of parents) if (picked.size < OPEN_DETAILS && open.has(r.code)) picked.add(r);
+    }
+    // 看得最少的種類先挑，每一種看夠了就停。
+    const counts = new Map(state.seen);
+    for (let i = 0; i < DETAILS_PER_MONTH; i++) {
+      const next = parents.filter((r) => !picked.has(r) && (counts.get(r.cond) ?? 0) < KIND_DETAILS).sort((a, b) => (counts.get(a.cond) ?? 0) - (counts.get(b.cond) ?? 0))[0];
+      if (!next) break;
+      picked.add(next);
+      counts.set(next.cond, (counts.get(next.cond) ?? 0) + 1);
+    }
+    if (!picked.size && parents.length) picked.add(parents[back % parents.length]!);
     for (const parent of picked) {
-      if (out.checked >= MAX_REALIZED_DETAILS || state.fails >= KIND_FAILS) return;
+      if (out.checked >= MAX_REALIZED_DETAILS) return;
+      if (given(parent)) continue;
       const got = await ask(account, 'realizedDetail', 'profit_loss_detail', { ...selector, detail_id: account.type === 'H' ? parent.detail_id : parent.id, unit: 'Share' });
-      if (!got.ok) { state.fails++; continue; }
-      state.fails = 0;
-      state.seen.add(parent.cond);
+      if (!got.ok) { state.fails.set(parent.cond, (state.fails.get(parent.cond) ?? 0) + 1); continue; }
+      state.fails.delete(parent.cond);
+      state.seen.set(parent.cond, (state.seen.get(parent.cond) ?? 0) + 1);
       out.checked++;
       if (!got.rows.length) { out.empty++; continue; }
       all.push(...got.rows);
@@ -375,11 +456,13 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
       if (account.type !== 'H') out.codeMismatch += rows.filter((r) => r.code !== parent.code).length;
       const closed = readDate(parent.date).day;
       for (const r of rows) if (r.trade_type === 'DayTrade') { out.dayTradeRows++; if (closed !== undefined && readDate(r.date).day === closed) out.dayTradeSameDay++; }
-      if (account.type === 'S' && parent.cond === 'Cash') {
-        for (const f of realizedFormulas(parent, rows)) bump(out.pnl, f);
-        const bought = rows.reduce((a, l) => a + (num(l.price) ?? 0) * (num(l.quantity) ?? 0), 0);
-        bump(out.fee, ratioClass(sum(rows, 'fee'), bought, FEE_STEPS, '超過 0.3%'));
-        bump(out.tax, ratioClass(sum(rows, 'tax'), (num(parent.price) ?? 0) * (num(parent.quantity) ?? 0), TAX_STEPS, '超過 0.35%'));
+      if (account.type === 'S') {
+        const kind = out.byKind[rows.some((r) => r.trade_type === 'DayTrade') ? '當沖' : kindOf(parent)] ??= { checked: 0, pnl: {}, cost: {}, fee: {}, tax: {} };
+        kind.checked++;
+        for (const p of realizedParts(parent, rows)) bump(kind.pnl, p);
+        bump(kind.cost, costClass(rows));
+        bump(kind.fee, ratioClass(sum(rows, 'fee'), amountOf(rows), FEE_STEPS, '超過 0.3%'));
+        bump(kind.tax, ratioClass(sum(rows, 'tax'), short(parent) ? amountOf(rows) : (num(parent.price) ?? 0) * (num(parent.quantity) ?? 0), TAX_STEPS, '超過 0.35%'));
       }
     }
   };
@@ -391,9 +474,9 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
     const details: Row[] = [];
     const lots: RealizedLotsReport = {
       checked: 0, empty: 0, rows: 0, sumEqual: 0, codeMismatch: 0, tradeType: {}, cond: {}, date: dateReport([], 'date', today), dayTradeSameDay: 0, dayTradeRows: 0,
-      pnl: {}, fee: {}, tax: {}, duplicates: { dateSeq: 0, dateSeqPrice: 0, all: 0 },
+      byKind: {}, duplicates: { dateSeq: 0, dateSeqPrice: 0, all: 0 },
     };
-    const state = { fails: 0, seen: new Set<unknown>() };
+    const state = { fails: new Map<unknown, number>(), seen: new Map<unknown, number>() };
     const long: RealizedReport['long'] = { year: { ok: false, error: '沒查' }, threeYears: { ok: false, error: '沒查' } };
     let end: RealizedReport['end'] = 'unfinished';
     let firstMonth: string | undefined;
@@ -435,7 +518,7 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
         firstMonth = begin.slice(0, 7);
         all.push(...got.rows);
         outOfRange += got.rows.filter((r) => { const d = readDate(r.date).day; return d !== undefined && (d < begin || d > until); }).length;
-        await realizedLots(account, selector, got.rows, lots, details, state);
+        await realizedLots(account, selector, got.rows, lots, details, state, back);
       }
       for (const [name, months] of [['year', 12], ['threeYears', 36]] as const) {
         const got = await ask(account, 'realized', 'profit_loss', { ...selector, begin_date: monthRange(today, months - 1).begin, end_date: today, unit: 'Share' });
