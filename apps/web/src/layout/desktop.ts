@@ -545,6 +545,9 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     widenOldDefault();
     applyLock();
     applySide();
+    // 轉向前一刻剛排過的話，fit 排好的「下一個畫面再看一次」（settling）還等著，記的是另一個方向的版面：到時候大小不對就照那一份排，
+    // 會把這個方向的大小蓋掉（存檔也跟著錯）。在這裡換成照這一份看
+    if (element.clientWidth && element.clientHeight) fit(element.clientWidth, element.clientHeight);
     save();
   };
 
