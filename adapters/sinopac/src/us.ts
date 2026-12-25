@@ -48,6 +48,24 @@ const REGION = 'US';
 /** 時段的名稱（推播與快照）→ 市場規則的時段（modules/market-us）；Unknown 與不認得的照時間判斷。 */
 const SESSIONS: Readonly<Record<string, string>> = { PreMarket: 'pre', Regular: 'regular', AfterHours: 'post', Overnight: 'overnight' };
 const ALL_SESSIONS = Object.keys(SESSIONS);
+const SESSION_IDS = Object.values(SESSIONS);
+
+/**
+ * 同一分鐘來源給兩根時，留時段和我們算的一樣的那一根：正規盤的第一分鐘來源會另外給一根標盤前的（晚報的盤前成交），
+ * 開始的時間一樣，存起來會互相蓋掉。分不出來的都留著。歷史 K 的時段寫 1～4。
+ */
+function withoutTwins(k: WireKBars & { Session?: unknown }, days: MarketDays): WireKBars {
+  const labels = Array.isArray(k.Session) ? (k.Session as unknown[]) : [];
+  const fits = k.datetime.map((text, i) => {
+    const end = usTime(text);
+    const label = labels[i];
+    const id = typeof label === 'number' ? SESSION_IDS[label - 1] : typeof label === 'string' ? SESSIONS[label] : undefined;
+    return id !== undefined && end !== undefined && days.at(end - MICROS_PER_MINUTE)?.id === id;
+  });
+  const fitted = new Set(k.datetime.filter((_, i) => fits[i]));
+  const keep = <T>(column: T[]) => column.filter((_, i) => fits[i] || !fitted.has(k.datetime[i]!));
+  return { datetime: keep(k.datetime), Open: keep(k.Open), High: keep(k.High), Low: keep(k.Low), Close: keep(k.Close), Volume: keep(k.Volume), Amount: keep(k.Amount) };
+}
 
 /** 推播的成交：只列轉接器讀的欄位。價格與金額是文字，沒有的是 null。 */
 export interface WireUsTick {
@@ -400,7 +418,8 @@ export function createUsMarket({ client, days, now, note, failure }: UsMarketOpt
         if (!got.ok) return failure(got);
         if (!Array.isArray(got.value?.datetime)) { note([{ code: 'us.kbars-shape', message: '' }]); return fail('disconnected', 'kbars response has no datetime'); }
         // 沒寫時區的是 UTC。
-        const utc = { ...got.value, datetime: got.value.datetime.map((text) => (ISO.exec(text)?.[4] ? text : `${text}Z`)) };
+        const once = withoutTwins(got.value, days);
+        const utc = { ...once, datetime: once.datetime.map((text) => (ISO.exec(text)?.[4] ? text : `${text}Z`)) };
         for (const bar of toBars(request.instrument, RULE, utc, 1, (at) => days.at(at)?.tradingDay ?? '', list)) if (bar.tradingDay && days.isOpen(bar.tradingDay)) out.push(bar);
       }
       note(list);
