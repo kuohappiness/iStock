@@ -126,12 +126,13 @@ async function compareCloses(market: ReturnType<typeof createUsMarket>, symbols:
   const took = now() - asked;
   if (!details.ok || !ids.length) { say('沒有比正規盤的收盤和參考價', ids.length ? '商品資料查不到' : '清單查不到'); return; }
   say('一次查幾檔商品資料、共幾毫秒', `${ids.length}、${Math.round(took / 1000)}`);
-  const facts = { same: 0, cent: 0, more: 0, next: 0, missing: 0, failed: 0 };
+  const facts = { same: 0, cent: 0, more: 0, next: 0, missing: 0, failed: 0, noInfo: ids.length - details.value.days.length - (details.value.early?.length ?? 0) };
   for (const { instrument, referencePrice, tradingDay } of details.value.days) {
     const day = days.previous(tradingDay);
     const got = await market.historyBars({ instrument, interval: '1m', start: day, end: day });
-    if (!got.ok) { facts.failed++; continue; }
-    const bars = got.value.filter((b) => b.tradingDay === day);
+    const bars = got.ok ? got.value.filter((b) => b.tradingDay === day) : [];
+    // 流量用完時來源也回空的：和查不到算在一起，不當成那一分鐘沒有成交。
+    if (!bars.length) { facts.failed++; continue; }
     const last = bars.filter((b) => days.at(b.start)?.id === 'regular').at(-1);
     // 最後一分鐘沒有成交的不比：那一根不是收盤。
     if (!last || days.at(last.start + MICROS_PER_MINUTE)?.id === 'regular') { facts.missing++; continue; }
@@ -142,7 +143,7 @@ async function compareCloses(market: ReturnType<typeof createUsMarket>, symbols:
   }
   say('正規盤最後一根的收盤和參考價剛好一樣、差一分錢以內、差更多的各幾檔', `${facts.same}、${facts.cent}、${facts.more}`);
   say('不一樣的裡面，盤後第一根的開盤剛好是參考價的幾檔', facts.next);
-  say('沒有比的裡面，參考價還沒換、最後一分鐘沒有成交、歷史 K 查不到的各幾檔', `${details.value.early?.length ?? 0}、${facts.missing}、${facts.failed}`);
+  say('沒有比的裡面，參考價還沒換、沒有參考價或商品資料、最後一分鐘沒有成交、歷史 K 查不到或是空的各幾檔', `${details.value.early?.length ?? 0}、${facts.noInfo}、${facts.missing}、${facts.failed}`);
 }
 
 /** 整個核對。skip 在要訂之前才問：回了原因就不訂，其餘照樣核對。 */
