@@ -20,6 +20,9 @@ const LOT = 1000;
 /** 美股的交易所（官方文件的四個，加上 ETF 掛的 NYSE Arca）。 */
 const US_EXCHANGES: ReadonlySet<string> = new Set(['NASDAQ', 'NYSE', 'BATS', 'TXSE', 'ARCA']);
 
+/** fake.us 回這個就是回那個狀態碼。 */
+export class UsStatus { readonly status: number; constructor(status: number) { this.status = status; } }
+
 export interface FakeShioaji {
   port: number;
   /** 「金鑰:密鑰」（每次隨機產生的假值）。 */
@@ -71,7 +74,7 @@ export interface FakeShioaji {
   indexKbarRequests: { code: string; exchange: string; start: string; end: string }[];
   /**
    * 美股（us-probe 的試讀）：地區是 US 的商品檔、一檔的資料、歷史 K、快照，與訂閱、退訂交給它回（path、query 或內文原樣給）；
-   * 沒放就回 422；它回 undefined 是 404。
+   * 沒放就回 422；它回 undefined 是 404，回 UsStatus 是那個狀態碼。
    */
   us: ((path: string, request: Record<string, unknown>) => unknown) | null;
   /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
@@ -171,7 +174,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     if (!isAllowed(method, path)) { violations.push({ method, path }); json(res, 404, { code: 'NOT_FOUND' }); return; }
     if (path !== '/api/v1/health' && path !== '/api/v1/info' && req.headers.authorization !== `Bearer ${auth}`) { json(res, 401, { code: 'UNAUTHORIZED' }); return; }
     // 一檔的商品資料：路徑裡有代號，失敗與空的照統一的名稱登記（/api/v1/data/contracts/{code}/info）。
-    const info = /^\/api\/v1\/data\/contracts\/([A-Za-z0-9]+)\/info$/.exec(path);
+    const info = /^\/api\/v1\/data\/contracts\/([A-Za-z0-9.-]+)\/info$/.exec(path);
     const route = info ? '/api/v1/data/contracts/{code}/info' : path;
     const failure = fails.get(route);
     if (failure) { fails.delete(route); json(res, failure.status, { code: failure.code ?? 'ERROR', message: 'test' }); return; }
@@ -179,6 +182,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const answerUs = (request: Record<string, unknown>) => {
       if (!fake.us) { bad(res); return; }
       const value = fake.us(path, request);
+      if (value instanceof UsStatus) { json(res, value.status, { code: 'TEST', message: 'test' }); return; }
       if (value === undefined) json(res, 404, { code: 404, message: 'not found', details: {} }); else json(res, 200, value);
     };
     if (url.searchParams.get('region') === 'US') { answerUs(Object.fromEntries(url.searchParams)); return; }

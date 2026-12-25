@@ -14,7 +14,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
-import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
+import type { Adapter, AdapterDetails, AdapterResult, Bar, CatalogEntry, DetailRequest, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage, Venue } from '@istock/sdk';
 import { createSinopacAdapter, sourceVenues } from './adapter.ts';
 import type { SinopacAdapter, SinopacAdapterOptions } from './adapter.ts';
 import { ensureBinary, verifyBinary } from './binary.ts';
@@ -98,6 +98,8 @@ export interface SinopacSourceOptions {
   log?: { info(event: string, fields?: Record<string, unknown>): void; warn(event: string, fields?: Record<string, unknown>): void };
   /** 伺服器有開期貨市場才給（adapter.ts）。 */
   futures?: SinopacAdapterOptions['futures'];
+  /** 伺服器有開美股市場才給（us.ts）。 */
+  us?: SinopacAdapterOptions['us'];
   /** SSE 的原樣事件（錄行情）。 */
   onRaw?(event: { event: string; data: string }): void;
   /** 測試換掉。 */
@@ -185,11 +187,11 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   });
   const adapter = createSinopacAdapter({
     client, expectSimulation: !options.production, emit: options.emit, systemNow: options.systemNow,
-    ...(options.onRaw ? { onRaw: options.onRaw } : {}), ...(options.log ? { log: options.log } : {}), futures: options.futures,
+    ...(options.onRaw ? { onRaw: options.onRaw } : {}), ...(options.log ? { log: options.log } : {}), futures: options.futures, us: options.us,
   });
 
   const down = () => {
-    for (const venue of sourceVenues(options.futures !== undefined)) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: options.systemNow(), venue, state: 'down' });
+    for (const venue of sourceVenues(options.futures !== undefined, options.us !== undefined)) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: options.systemNow(), venue, state: 'down' });
   };
 
   /** 程序起來之後，等它聽埠，確認聽的全部是它、只在 127.0.0.1。 */
@@ -383,6 +385,8 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),
     liveKinds: (instrument: InstrumentId): readonly LiveKind[] | undefined => adapter.liveKinds(instrument),
     instruments: (): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> => adapter.instruments(),
+    catalog: (venue: Venue): Promise<AdapterResult<CatalogEntry[]>> => adapter.catalog(venue),
+    details: (instruments: readonly DetailRequest[]): Promise<AdapterResult<AdapterDetails>> => adapter.details(instruments),
     snapshots: (instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>> => adapter.snapshots(instruments),
     historyBars: (request: HistoryBarRequest): Promise<AdapterResult<Bar[]>> => adapter.historyBars(request),
     usage: (): Promise<AdapterResult<SourceUsage>> => adapter.usage(),

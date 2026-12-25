@@ -1,0 +1,279 @@
+// 美股第 2 段（docs/tasks/us-stocks.md、D-020）：永豐的轉接器接美股：查詢、訂閱、重送，與出錯時不拖累台股。換算的例子在 adapters/sinopac/tests/us.test.ts。
+// 假的 shioaji 的美股照 fake.us 回；格式照官方文件。價格、量都是自編的。2026-12 是冬令：美東＝UTC−5、台北＝美東＋13 小時。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createShioajiClient, createSinopacAdapter } from '@istock/adapter-sinopac';
+import type { SinopacAdapterOptions } from '@istock/adapter-sinopac';
+import { marketDays } from '@istock/model';
+import type { Book, MarketData, SourceStatus, Trade } from '@istock/sdk';
+import { startFakeShioaji, UsStatus } from './support/fake-shioaji.ts';
+
+const SPY = 'US:SPY';
+const BRK = 'US:BRK.A';
+const STOCK = ['TWSE', 'A001'].join(':');
+/** 美東的時刻 → epoch 微秒。 */
+const et = (text: string) => Date.parse(`${text}-05:00`) * 1000;
+const EXCHANGES: Record<string, string> = { SPY: 'NYSE', 'BRK.A': 'NYSE', FAKE: 'NASDAQ' };
+
+/** 自編的美股來源：每一檔昨收 600、現在 602。測試改 us 的欄位換掉回應。 */
+function usSource(now: () => number) {
+  const subscribed: string[] = [];
+  const us = {
+    codes: Object.keys(EXCHANGES), session: 'Regular', reference: 600 as number | null, reference_date: '2026-12-01' as string | null, suspended: false,
+    status: {} as Record<string, number>, info: {} as Record<string, unknown>, snapshot: {} as object, kbars: {} as object,
+    /** 每一種查詢收到的內文（或網址參數）。 */
+    asked: { list: [] as Record<string, unknown>[], info: [] as [string, Record<string, unknown>][], snapshots: [] as Record<string, unknown>[], kbars: [] as Record<string, unknown>[], subscribe: [] as Record<string, unknown>[] },
+    subscribed, subscribeStatus: undefined as number | undefined, largest: 0, running: 0,
+  };
+  const answer = (path: string, request: Record<string, unknown>): unknown => {
+    const kind = path.split('/').at(-1)!;
+    if (us.status[kind]) { (us.asked[kind as 'list'] ?? []).push(request as never); return new UsStatus(us.status[kind]); }
+    const info = /contracts\/(.+)\/info$/.exec(path);
+    if (info) {
+      const code = decodeURIComponent(info[1]!);
+      us.asked.info.push([code, request]);
+      if (code in us.info) return us.info[code];
+      if (!us.codes.includes(code)) return undefined;
+      return { code, exchange: EXCHANGES[code] ?? 'NYSE', region: 'US', security_type: 'STK', name: `Fake ${code} Inc`, short_name: `FAKE ${code}`, instrument_type: code === 'SPY' ? 'ETF' : 'CS', reference: us.reference, reference_date: us.reference_date, trading_suspended: us.suspended };
+    }
+    if (kind === 'contracts') {
+      us.asked.list.push(request);
+      const page = Number(request.page);
+      const size = Number(request.page_size);
+      return { contracts: us.codes.slice((page - 1) * size, page * size).map((code) => ({ code, exchange: EXCHANGES[code] ?? 'NYSE', region: 'US', security_type: 'STK' })), total: us.codes.length };
+    }
+    if (kind === 'snapshots') {
+      us.asked.snapshots.push(request);
+      return (request.contracts as { code: string }[]).map(({ code }) => ({
+        region: 'US', security_type: 'STK', ts: now() * 1000, trade_date: '2026-12-02', session: us.session, code, open: 598, high: 603, low: 597, close: 602, change_price: 2, total_volume: 1000, total_amount: 601000,
+        buy_price: 601.9, buy_volume: 200, sell_price: 602.1, sell_volume: 100, ext_close: null, ...us.snapshot,
+      }));
+    }
+    if (kind === 'kbars') { us.asked.kbars.push(request); return us.kbars; }
+    if (kind === 'subscribe' || kind === 'unsubscribe') {
+      us.asked.subscribe.push(request);
+      if (us.subscribeStatus && kind === 'subscribe') return new UsStatus(us.subscribeStatus);
+      const key = `${String(request.code)}|${String(request.quote_type)}`;
+      if (kind === 'subscribe') subscribed.push(key); else subscribed.splice(subscribed.indexOf(key), 1);
+      return { success: true };
+    }
+    return undefined;
+  };
+  return { us, answer };
+}
+
+async function setup(t: { after(fn: () => Promise<void> | void): void }, now = et('2026-12-02T10:00:00'), options: Partial<SinopacAdapterOptions> = {}) {
+  const fake = await startFakeShioaji({ start: now, day: '2026-12-02', instruments: 12 });
+  const { us, answer } = usSource(() => fake.clock.now());
+  fake.us = answer;
+  const received: MarketData[] = [];
+  const client = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
+  // 等待的時間縮短：重連、再試一次都很快。
+  const timers = { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, Math.min(ms, 20)), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
+  const adapter = createSinopacAdapter({ client, expectSimulation: true, emit: (d) => received.push(d), systemNow: () => fake.clock.now(), timers, silenceMs: 1e9, us: { days: marketDays('US') }, ...options });
+  t.after(async () => { adapter.stop(); await fake.close(); assert.deepEqual(fake.violations, [], '沒有清單外的請求'); });
+  const of = <T extends MarketData>(type: T['type']) => received.filter((d): d is T => d.type === type);
+  return { fake, us, adapter, received, trades: () => of<Trade>('trade'), books: () => of<Book>('book'), statuses: () => of<SourceStatus>('sourceStatus'), warned: (code: string) => adapter.warnings.get(code) ?? 0 };
+}
+type Setup = Awaited<ReturnType<typeof setup>>;
+const until = async (check: () => boolean, what = '') => {
+  const end = Date.now() + 10_000;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`等太久：${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+const connected = (s: Setup, count = 1) => until(() => s.statuses().filter((x) => x.state === 'connected' && x.venue === 'TWSE').length >= count, `第 ${count} 次連上`);
+const DONE = { ok: true, value: undefined };
+const code = (got: { ok: boolean; error?: { code: string } }) => (got.ok ? 'ok' : got.error!.code);
+const tick = (ts: number, more: object = {}) => ({ code: 'SPY', exchange_datetime: ts, price: '601.25', volume: 100, total_volume: 5000, total_amount: '3006250', tick_type: 1, odd_lot: false, updates_last: true, trade_cond: 0, ext_trade_cond: 0, session: 'Regular', ...more });
+const quote = (ts: number, more: object = {}) => ({ code: 'SPY', exchange_datetime: ts, bid_price: ['601.24'], bid_volume: [300], ask_price: ['601.26'], ask_volume: [200], ...more });
+
+test('沒有開美股市場：完全不碰美股，也不說美股的來源狀態；推播來了也不理', async (t) => {
+  const s = await setup(t, undefined, { us: undefined });
+  s.adapter.start();
+  await connected(s);
+  assert.equal(code(await s.adapter.subscribe(SPY, 'trade')), 'unknownInstrument');
+  assert.equal(code(await s.adapter.catalog('US')), 'notSupported');
+  assert.equal(code(await s.adapter.details([{ instrument: SPY }])), 'notSupported');
+  assert.equal((await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-01', end: '2026-12-02' })).ok, false);
+  s.fake.send('tick_stk_us', tick(s.fake.clock.now()));
+  s.fake.send('tick_stk', { code: 'A001' });
+  await until(() => s.received.length > 0);
+  assert.deepEqual([s.us.asked, s.trades().length], [{ list: [], info: [], snapshots: [], kbars: [], subscribe: [] }, 0]);
+  assert.deepEqual([...new Set(s.statuses().map((x) => x.venue))], ['TWSE', 'TPEX']);
+});
+
+test('清單：一頁一頁讀完；不合代號規則的跳過；空的當成還沒下載好；別的市場不接', async (t) => {
+  const s = await setup(t);
+  s.us.codes = [...Array.from({ length: 1201 }, (_, i) => `Q${i}`), 'BRK.A', 'AAC+'];
+  const got = await s.adapter.catalog('US');
+  assert.ok(got.ok);
+  assert.equal(got.value.length, 1202);
+  assert.deepEqual(got.value.at(-1), { symbol: 'BRK.A', exchange: 'NYSE' });
+  assert.deepEqual(s.us.asked.list.map((q) => [q.security_type, q.region, q.page, q.page_size]), [['STK', 'US', '1', '500'], ['STK', 'US', '2', '500'], ['STK', 'US', '3', '500']]);
+  assert.equal(s.warned('us.catalog-skipped'), 1);
+  s.us.codes = [];
+  assert.equal(code(await s.adapter.catalog('US')), 'disconnected');
+  assert.equal(code(await s.adapter.catalog('TWSE')), 'notSupported');
+});
+
+test('商品資料：帶清單給的交易所，沒有的不帶；參考價從收盤與來源的對出來，已經換好的放 days', async (t) => {
+  const s = await setup(t);
+  const got = await s.adapter.details([{ instrument: SPY, exchange: 'NYSE' }, { instrument: BRK }]);
+  assert.ok(got.ok);
+  assert.deepEqual(s.us.asked.info.map(([c, q]) => [c, q]).sort(), [['BRK.A', { security_type: 'STK', region: 'US' }], ['SPY', { security_type: 'STK', region: 'US', exchange: 'NYSE' }]]);
+  assert.deepEqual(got.value.instruments.map((i) => [i.instrument, i.name, i.kind]).sort(), [[BRK, 'FAKE BRK.A', 'stock'], [SPY, 'FAKE SPY', 'etf']]);
+  assert.deepEqual([got.value.days.map((d) => [d.instrument, d.tradingDay, d.referencePrice, d.suspended]).sort(), got.value.early], [[[BRK, '2026-12-02', 6_000_000, undefined], [SPY, '2026-12-02', 6_000_000, undefined]], []]);
+  assert.equal(s.us.asked.snapshots.length, 1, '兩檔一次問');
+  // 暫停交易；今天一股拆兩股：來源的參考價是一半，之後的快照也用它（close 減漲跌推出來的是拆之前的）
+  Object.assign(s.us, { suspended: true, reference: 300 });
+  const split = await s.adapter.details([{ instrument: SPY }]);
+  assert.ok(split.ok);
+  assert.deepEqual(split.value.days.map((d) => [d.referencePrice, d.suspended]), [[3_000_000, true]]);
+  const snap = await s.adapter.snapshots([SPY]);
+  assert.ok(snap.ok);
+  assert.equal(snap.value[0]!.referencePrice, 3_000_000);
+});
+
+test('商品檔還沒換成今天的（夜盤 10:00 就開了，17:30 才換）：前收放在 early，不算換好了', async (t) => {
+  const s = await setup(t, et('2026-12-01T21:30:00'));
+  Object.assign(s.us, { session: 'Overnight', reference: 590, reference_date: '2026-11-30', snapshot: { trade_date: '2026-12-02', open: 0, high: 0, low: 0, close: 600, change_price: 0 } });
+  const got = await s.adapter.details([{ instrument: SPY }]);
+  assert.ok(got.ok);
+  assert.deepEqual([got.value.days, got.value.early?.map((d) => [d.tradingDay, d.referencePrice])], [[], [['2026-12-02', 6_000_000]]]);
+  // 快照查不到：照樣回商品資料，只是沒有參考價
+  s.us.status = { snapshots: 503 };
+  const none = await s.adapter.details([{ instrument: SPY }]);
+  assert.ok(none.ok);
+  assert.deepEqual([none.value.instruments.length, none.value.days, none.value.early, s.warned('us.no-reference')], [1, [], [], 1]);
+});
+
+test('商品資料：一檔查不到不讓整批失敗；暫時的錯再試一次；連不上時不一檔一檔試到完', async (t) => {
+  const s = await setup(t);
+  const some = await s.adapter.details([{ instrument: SPY }, { instrument: 'US:NOPE' }]);
+  assert.ok(some.ok);
+  assert.deepEqual([some.value.instruments.map((i) => i.instrument), s.warned('us.info-missing')], [[SPY], 1]);
+  // 回來的是別檔的：不收
+  s.us.info.FAKE = { code: 'SPY', exchange: 'NYSE' };
+  assert.equal(code(await s.adapter.details([{ instrument: 'US:FAKE' }])), 'ok');
+  assert.equal(s.warned('us.info-mismatch'), 1);
+  // 只有一次的 503：再試就好了
+  delete s.us.info.FAKE;
+  s.fake.failNext('/api/v1/data/contracts/{code}/info', 503);
+  const again = await s.adapter.details([{ instrument: 'US:FAKE' }]);
+  assert.ok(again.ok && again.value.instruments.length === 1);
+  // 一直連不上：100 檔不會每一檔都試
+  s.us.status = { info: 503 };
+  s.fake.requests.length = 0;
+  assert.equal(code(await s.adapter.details(Array.from({ length: 100 }, (_, i) => ({ instrument: `US:Z${i}` })))), 'disconnected');
+  assert.ok(s.fake.requests.length <= 40, `問了 ${s.fake.requests.length} 次`);
+  // 超過來源的限制：說成還沒連上，核心晚一點再查，不停掉整個來源
+  s.us.status = { info: 429 };
+  assert.equal(code(await s.adapter.details([{ instrument: SPY }])), 'disconnected');
+  // 一檔都不認得、清單也是空的：是還沒下載好
+  Object.assign(s.us, { status: {}, codes: [] });
+  assert.equal(code(await s.adapter.details([{ instrument: 'US:NOPE' }])), 'disconnected');
+  assert.equal((await s.adapter.details([{ instrument: 'US:N/A' }])).ok, false);
+});
+
+test('訂閱：交易所照原樣、成交用精簡版；重開之後沒有來問過商品資料也訂得到；推播換成標準資料；退訂', async (t) => {
+  const s = await setup(t);
+  s.adapter.start();
+  await connected(s);
+  assert.deepEqual([await s.adapter.subscribe(SPY, 'trade'), await s.adapter.subscribe(SPY, 'book'), await s.adapter.subscribe(BRK, 'trade')], [DONE, DONE, DONE]);
+  assert.deepEqual(s.us.asked.subscribe, [
+    { security_type: 'STK', exchange: 'NYSE', code: 'SPY', quote_type: 'Tick' }, { security_type: 'STK', exchange: 'NYSE', code: 'SPY', quote_type: 'BidAsk' }, { security_type: 'STK', exchange: 'NYSE', code: 'BRK.A', quote_type: 'Tick' },
+  ]);
+  assert.deepEqual(s.fake.requests.filter((r) => r.path.startsWith('/api/v1/data/contracts') && r.query?.region !== 'US'), [], '只要美股的不等台股的清單');
+  const now = s.fake.clock.now();
+  s.fake.send('tick_stk_us', tick(now));
+  s.fake.send('tick_stk_us', tick(now, { updates_last: false }));
+  s.fake.send('tick_stk_us', tick(now, { code: 'QQQ' }));
+  s.fake.send('tick_stk_us', null);
+  s.fake.send('tick_stk_us', tick(now, { code: 'BRK.A', price: '700000' }));
+  s.fake.send('bidask_stk_us', quote(now));
+  await until(() => s.books().length === 1);
+  assert.deepEqual(s.trades().map((d) => [d.instrument, d.price, d.marketSession]), [[SPY, 6_012_500, 'regular'], [BRK, 7_000_000_000, 'regular']]);
+  assert.deepEqual([s.books()[0]!.bids, s.warned('us.not-price')], [[{ price: 6_012_400, size: 300 }], 1]);
+  await s.adapter.unsubscribe(SPY, 'book');
+  assert.deepEqual(s.us.subscribed, ['SPY|Tick', 'BRK.A|Tick']);
+  assert.equal(code(await s.adapter.subscribe('US:NOPE', 'trade')), 'unknownInstrument');
+  s.us.status = { info: 503 };
+  assert.equal(code(await s.adapter.subscribe('US:FAKE', 'trade')), 'disconnected', '不能說成不認得：核心會整天不再訂');
+});
+
+test('斷線再接回：台股先重送、美股排最後；美股訂不到不擋台股連上，之後自己再試，訂到了說美股從那時起斷過', async (t) => {
+  const s = await setup(t);
+  s.adapter.start();
+  await connected(s);
+  await s.adapter.subscribe(SPY, 'trade');
+  await s.adapter.subscribe(STOCK, 'trade');
+  s.us.subscribeStatus = 503;
+  const since = s.fake.clock.now();
+  const count = () => s.fake.requests.filter((r) => r.path.endsWith('/subscribe')).length;
+  const before = count();
+  s.fake.restart();
+  s.us.subscribed.length = 0;
+  await connected(s, 2);
+  assert.ok(s.fake.subscribed.has('A001|tick'));
+  assert.ok(count() >= before + 2, '美股也試過了才說連上');
+  assert.deepEqual(s.us.subscribed, []);
+  await until(() => s.us.asked.subscribe.length >= 4, '美股自己再試');
+  s.fake.clock.set(since + 60_000_000);
+  const from = s.statuses().length;
+  s.us.subscribeStatus = undefined;
+  await until(() => s.us.subscribed.length === 1, '訂到了');
+  await until(() => s.statuses().slice(from).some((x) => x.state === 'connected'));
+  const said = s.statuses().slice(from);
+  assert.deepEqual([said[0]!.venue, said[0]!.state], ['US', 'reconnecting']);
+  assert.ok(said[0]!.ts <= since + 1_000_000 && said.slice(1, 3).every((x) => x.venue !== 'US' && x.ts === since + 60_000_000), '只有美股從斷線那時起');
+  // 來源說沒有這一檔：不再試
+  s.us.subscribeStatus = 404;
+  s.fake.restart();
+  await connected(s, 4);
+  const tried = s.us.asked.subscribe.length;
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(s.us.asked.subscribe.length, tried);
+});
+
+test('快照：美股自己一批；和台股混在一起問時，美股出錯不拖累台股', async (t) => {
+  const s = await setup(t);
+  const only = await s.adapter.snapshots([SPY]);
+  assert.ok(only.ok);
+  assert.deepEqual(only.value.map((x) => [x.instrument, x.tradingDay, x.last]), [[SPY, '2026-12-02', 6_020_000]]);
+  assert.deepEqual(s.us.asked.snapshots.at(-1), { contracts: [{ security_type: 'STK', region: 'US', exchange: 'NYSE', code: 'SPY' }] });
+  const both = await s.adapter.snapshots([STOCK, SPY]);
+  assert.ok(both.ok);
+  assert.deepEqual(both.value.map((x) => x.instrument).sort(), [STOCK, SPY].sort());
+  s.us.status = { snapshots: 503 };
+  const partial = await s.adapter.snapshots([STOCK, SPY]);
+  assert.ok(partial.ok);
+  assert.deepEqual(partial.value.map((x) => x.instrument), [STOCK]);
+  assert.equal(code(await s.adapter.snapshots([SPY])), 'disconnected');
+  const taiwan = s.us.asked.snapshots.length;
+  assert.ok((await s.adapter.snapshots()).ok, '沒給代號是台股全市場');
+  assert.equal(s.us.asked.snapshots.length, taiwan, '不碰美股');
+});
+
+test('歷史 1 分 K：四個時段都要、時間當 UTC、標在開始的時間、照我們的規則分交易日；不在任何一段的不放；多查後面一天、一次最多 30 天', async (t) => {
+  const s = await setup(t, et('2026-12-02T10:00:00'));
+  const at = ['2026-12-01 14:31:00', '2026-12-01 21:00:00', '2026-12-02 00:30:00', '2026-12-02 01:30:00', '2026-12-02 02:01:00', '2026-12-02T14:31:00'];
+  const fill = (v: number) => at.map(() => v);
+  s.us.kbars = { datetime: at, Open: fill(600), High: fill(601), Low: fill(599), Close: fill(600.5), Volume: fill(120), Amount: fill(72_000), Session: fill(0) };
+  const got = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-01', end: '2026-12-01' });
+  assert.ok(got.ok);
+  assert.deepEqual(got.value.map((b) => [b.start, b.tradingDay]), [
+    [et('2026-12-01T09:30:00'), '2026-12-01'], [et('2026-12-01T15:59:00'), '2026-12-01'], [et('2026-12-01T19:29:00'), '2026-12-01'],
+    // 美東 20:29 沒有盤；21:00 起是隔天的夜盤
+    [et('2026-12-01T21:00:00'), '2026-12-02'], [et('2026-12-02T09:30:00'), '2026-12-02'],
+  ]);
+  assert.deepEqual([got.value[0]!.open, got.value[0]!.close, got.value[0]!.volume], [6_000_000, 6_005_000, 120]);
+  assert.deepEqual(s.us.asked.kbars, [{ contract: { security_type: 'STK', region: 'US', exchange: 'NYSE', code: 'SPY' }, start: '2026-12-01', end: '2026-12-02', sessions: ['PreMarket', 'Regular', 'AfterHours', 'Overnight'] }]);
+  s.us.asked.kbars.length = 0;
+  await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-10-27', end: '2026-12-02' });
+  assert.deepEqual(s.us.asked.kbars.map((q) => [q.start, q.end]), [['2026-10-27', '2026-11-25'], ['2026-11-26', '2026-12-02']], '還沒到的那一天不問');
+  s.us.kbars = {};
+  assert.equal(code(await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-01', end: '2026-12-01' })), 'disconnected');
+  assert.equal(code(await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-02', end: '2026-12-01' })), 'invalidRequest');
+});

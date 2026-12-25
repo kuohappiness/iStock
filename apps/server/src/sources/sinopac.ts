@@ -102,6 +102,8 @@ export interface SinopacServerOptions {
   secretChecks?: { capacity: number; refillMs: number; runNeeds: number };
   /** 伺服器有開期貨市場才給：期貨的交易日（核心的行事曆）；沒給就不接期貨。 */
   futures?: { days: MarketDays } | undefined;
+  /** 伺服器有開美股市場才給（adapters/sinopac/src/us.ts）。 */
+  us?: { days: MarketDays } | undefined;
   /** 每 10 秒取樣資源（第 8 段的量測）。 */
   measure?: boolean;
   repoRoot?: string;
@@ -217,7 +219,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       };
       source = createSinopacSource({
         emit: track, systemNow, secret: host.secret, programDir: dir, privateDir: dir, production: options.production,
-        today: () => taipeiDay(), log: host.log, futures: options.futures,
+        today: () => taipeiDay(), log: host.log, futures: options.futures, us: options.us,
         ...(options.port === undefined ? {} : { port: options.port }),
         onRaw: (event) => {
           if (recording) {
