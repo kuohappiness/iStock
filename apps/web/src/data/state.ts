@@ -103,7 +103,8 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.referencePrice = s.referencePrice;
   // 試撮中（伺服器記著最近一次的試撮價）：成交價那一格顯示試撮價、標試撮，K 線的收盤價照樣是真的成交（applyTrade 的試撮一樣）
   q.last = s.trialPrice ?? s.last;
-  q.close = s.last;
+  // 有盤外時段的市場（美股）：今天那根日 K 的收盤是正規盤的，盤外的成交不算
+  q.close = marketDays(parseInstrumentId(s.instrument).venue).hasExtended ? s.regularLast : s.last;
   q.day = s.tradingDay;
   q.open = s.open;
   q.high = s.high;
@@ -120,10 +121,13 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
 
 /** 一筆真的成交（不是試撮）接進今天的開高低收量。 */
 function addToDay(q: QuoteState, t: Trade): void {
-  q.close = t.price;
-  q.open ??= t.price;
-  q.high = q.high === undefined ? t.price : Math.max(q.high, t.price);
-  q.low = q.low === undefined ? t.price : Math.min(q.low, t.price);
+  // 盤外的成交（美股的夜盤、盤前、盤後）只算量，不算進開高低收
+  if (!marketDays(parseInstrumentId(t.instrument).venue).place(t)?.extended) {
+    q.close = t.price;
+    q.open ??= t.price;
+    q.high = q.high === undefined ? t.price : Math.max(q.high, t.price);
+    q.low = q.low === undefined ? t.price : Math.min(q.low, t.price);
+  }
   q.volume = t.cumVolume ?? (q.volume ?? 0) + t.size;
   if (t.cumTurnover !== undefined) q.turnover = t.cumTurnover;
 }

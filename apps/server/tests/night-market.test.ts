@@ -499,6 +499,12 @@ test('今天的盤與最近一次開盤（到價提醒用）：夜盤收了、�
     assert.equal(stageOf(night, '2026-12-02', nite(text)), stage, text);
     assert.equal(hm(openedAt(night, '2026-12-02', nite(text))), open, text);
   }
+  // 美股只看正規盤：夜盤、盤前是還沒開盤，盤後是收盤後
+  const us = calendar.days('US');
+  for (const [text, stage] of [['2026-12-01T21:00:00', 'pre'], ['2026-12-02T09:29:59', 'pre'], ['2026-12-02T09:30:00', 'open'], ['2026-12-02T16:00:00', 'post']] as const) {
+    assert.equal(stageOf(us, '2026-12-02', localTextToMicros(text, 'US')), stage, text);
+    assert.equal(openedAt(us, '2026-12-02', localTextToMicros(text, 'US')), localTextToMicros('2026-12-02T09:30:00', 'US'), text);
+  }
   const tw = calendar.days('TWSE');
   for (const [text, stage] of [['2026-12-02T08:59:59', 'pre'], ['2026-12-02T09:00:00', 'open'], ['2026-12-02T13:29:59', 'open'], ['2026-12-02T13:30:00', 'post'], ['2026-12-02T23:59:59', 'post'], ['2026-12-03T00:00:00', undefined]] as const) {
     assert.equal(stageOf(tw, '2026-12-02', nite(text)), stage, text);

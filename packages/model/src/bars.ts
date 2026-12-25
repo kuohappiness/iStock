@@ -2,7 +2,8 @@
 // - 一根涵蓋 [start, start + 週期)；分鐘 K 從它那一段的開盤起算，每一段各自重新起算（台股 09:00 起，60 分 K 最後一根 13:00～13:30 只有半小時）。
 // - 逐筆組 1 分 K：試撮不算；收盤到 lateUntil 之前的整股成交（台股 13:30 收盤與最晚 13:33 的延後收盤）併進收盤前最後一根，台股一天最多 270 根；
 //   之後的不算（台股 14:00 起的盤後定價，session 是 fixed，也不算）；零股（oddlot）是另一條序列，呼叫的人分開給。
-// - 其他分鐘週期都由 1 分 K 合併；日 K 一根包含整個交易日的每一段（夜盤算進下一個交易日），start 是交易日當地的 00:00。
+//   來源標了時段的（marketSession，美股）照它分：16:00:03 到的正規盤收盤那一筆併進 15:59 那一根，不算盤後的。
+// - 其他分鐘週期都由 1 分 K 合併；日 K 一根包含整個交易日的每一段（夜盤算進下一個交易日；盤外的那幾段不算），start 是交易日當地的 00:00。
 import { marketDays } from './market-days.ts';
 import type { MarketDays } from './market-days.ts';
 import type { Bar, InstrumentId, Micros, Session, Trade, TradingDay, Venue } from './types.ts';
@@ -29,16 +30,17 @@ export function minutesOf(interval: string): number | undefined {
 /**
  * 一筆逐筆成交屬於哪一根 1 分 K（start）；不放進 K 棒的（試撮、盤後定價、不在任何一段裡）回 undefined。
  */
-export function minuteBarStart(trade: Pick<Trade, 'ts' | 'trial' | 'session'>, venue: Venue): Micros | undefined {
+export function minuteBarStart(trade: Pick<Trade, 'ts' | 'trial' | 'session' | 'marketSession'>, venue: Venue): Micros | undefined {
   return minuteBarOf(trade, marketDays(venue))?.start;
 }
 
 /** 同上，另外回答屬於哪個交易日（伺服器用自己的行事曆，含使用者標的臨時休市）。 */
-export function minuteBarOf(trade: Pick<Trade, 'ts' | 'trial' | 'session'>, days: MarketDays): { start: Micros; tradingDay: TradingDay } | undefined {
+export function minuteBarOf(trade: Pick<Trade, 'ts' | 'trial' | 'session' | 'marketSession'>, days: MarketDays): { start: Micros; tradingDay: TradingDay } | undefined {
   if (trade.trial || trade.session === 'fixed') return undefined;
-  const session = days.at(trade.ts);
+  const session = days.place(trade);
   if (!session) return undefined;
-  const minute = Math.floor((trade.ts - session.start) / MICROS_PER_MINUTE);
+  // 照來源標的時段算的，時間可能比開盤早一點、比收盤晚一點：併進那一段的第一根、最後一根。
+  const minute = Math.max(0, Math.floor((trade.ts - session.start) / MICROS_PER_MINUTE));
   return { start: Math.min(session.start + minute * MICROS_PER_MINUTE, session.end - MICROS_PER_MINUTE), tradingDay: session.tradingDay };
 }
 
@@ -101,7 +103,7 @@ export function bucketStart(start: Micros, interval: Interval, venue: Venue): Mi
 
 /**
  * 1 分 K 合併成其他分鐘週期（例如 5m、60m）或 1d。輸入是同一檔、照時間排好的 1 分 K；
- * 輸出的 final 是「每一根都收完」，turnover 只有每一根都有時才放。
+ * 輸出的 final 是「每一根都收完」，turnover 只有每一根都有時才放。日 K 不算盤外的那幾段（美股的夜盤、盤前、盤後）。
  */
 export function mergeBars(bars: readonly Bar[], intervalText: string): Bar[] {
   const interval = parseInterval(intervalText);
@@ -120,6 +122,10 @@ export function mergeBars(bars: readonly Bar[], intervalText: string): Bar[] {
     if (bar.start <= lastStart) throw new Error('1 分 K 要照時間排好、不重複');
     lastStart = bar.start;
     const venue = parseInstrumentId(bar.instrument).venue;
+    if (daily) {
+      const days = marketDays(venue);
+      if (days.hasExtended && days.at(bar.start)?.extended) continue;
+    }
     // 交易日照 K 棒自己寫的，不重算：臨時休市標在伺服器上，裝置照規則表算會把前一晚的夜盤算成休市的那一天
     const start = daily ? localToMicros(venue, bar.tradingDay) : bucketStart(bar.start, interval, venue);
     if (current && (current.start !== start || current.instrument !== bar.instrument)) { finish(); current = undefined; }

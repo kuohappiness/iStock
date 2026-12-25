@@ -21,6 +21,9 @@
 //   接回後補查（recheckOutage）：還沒到的那幾檔查一次快照（💡 10 秒沒回、查詢停掉就記「沒補查到」、推一則），用當天最高、最低價
 //   和斷線那一刻記下的比（重開的用 4a 存的基準），比法和快照判斷同一套（checkSnapshot），觸發的標「晚到」與中斷的時段。
 //   接回之後每一檔的第一筆成交觸發的也標晚到（價格是在中斷期間越過的，還是那一筆才越過，看不出來）。
+// - 有盤外時段的市場（美股，docs/tasks/us-stocks.md 第 1 段）：價位照最新價判斷，盤外也響；漲跌幅、破當日低／過當日高的基準整個
+//   交易日都一樣（參考價、正規盤的高低），盤外的成交不拿來定當天的高低。上面的「中斷」只看正規盤，盤外漏掉的另外用歷史 1 分 K 補判
+//   （alert-hours.ts）。
 // - log 只寫提醒的 id、商品代碼與原因，不寫價位與成交價（docs/tasks/skeleton.md〈共同規則〉）。
 import {
   alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, describeCondition, extremeLevel, formatPrice, isAlertCondition, isChangeCondition,
@@ -33,6 +36,8 @@ import type { Storage } from '../storage/storage.ts';
 import type { AlertRecord } from '../storage/userdata-db.ts';
 import { ALERT_LIMITS, isValidId, isValidInstrument } from '../storage/userdata-db.ts';
 import type { Logger } from './log.ts';
+import { createHoursWatch } from './alert-hours.ts';
+import type { ExtendedHours } from './alert-hours.ts';
 import { realTimers } from './scheduler.ts';
 import type { Timers } from './scheduler.ts';
 
@@ -62,6 +67,7 @@ export const WAKE_SETTLE_MICROS = 10 * 1_000_000;
 const OUTAGES_KEPT = 50;
 /** 💡 接回之後最多等多久那個市場的清單（清單查不到時 30 秒起重查、每次加倍）；還沒好就照查，查不到的寫「沒補查到」。 */
 const READY_WAIT_MICROS = 10 * 60_000_000;
+const DAY_MICROS = 24 * 60 * 60_000_000;
 /** 💡 各段時間留最近幾則。 */
 const TIMINGS_KEPT = 100;
 /** 💡 即時訂閱斷了多久以上，才用快照補比那一段（剛設好、訂閱還在等回應的那一瞬間不算）。 */
@@ -104,6 +110,8 @@ export interface AlertMarket {
   openAt?(since: Micros): Micros | undefined;
   /** 主要市場以外、在跑的市場：各看各的交易日與時段。 */
   others?: readonly AlertSessions[];
+  /** 這一筆成交是不是盤外的（照來源標的與那個市場的行事曆）；沒有盤外時段的市場都不是。 */
+  outside?(trade: Trade): boolean;
 }
 
 /** 今天的盤：還沒開盤、盤中（開盤到收盤，不含盤後定價）、段與段中間（夜盤收了、日盤還沒開）、收盤後；不是交易日是 undefined。 */
@@ -119,6 +127,8 @@ export interface AlertSessions {
   openAt(since: Micros): Micros | undefined;
   /** 換日換好、清單也有了：補查要等到這時候，不然查不到那幾檔、那一次就白費了。沒給就不用等。 */
   ready?(): boolean;
+  /** 有盤外時段的市場（美股）才有：盤外漏掉的用歷史 1 分 K 補判。 */
+  extended?: ExtendedHours;
 }
 
 /** 推播的內容（還沒加密）：標題是代號與名稱，內文是條件與觸發的價格、時間；tag 讓重送合成一則。 */
@@ -240,6 +250,8 @@ export interface AlertService {
   onDay(day: TradingDay, owns?: (id: InstrumentId) => boolean): void;
   /** 同一個交易日改了日期（臨時休市標在夜盤開始之後）：邊、基準與今天觸發過沒有都不動，不重新定邊、不會再響一次。 */
   reassignDay(from: TradingDay, to: TradingDay, owns?: (id: InstrumentId) => boolean): void;
+  /** 這幾檔今天的參考價換了（先用昨天的收盤、來源後來給的不一樣：分割那天）：漲跌幅的照新的重新換算、定邊；今天響過的不動。 */
+  onReferences(instruments: ReadonlySet<InstrumentId>): void;
   /** 提醒改了（指令、觸發時停用）：推給連著的裝置。 */
   onChange(listener: (change: AlertChange) => void): () => void;
   /** 多了一筆紀錄。 */
@@ -381,6 +393,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     /** 等著補查的中斷（排著還沒開始的併成一次）。各市場各排各的：一個一直不回，別的照樣查。 */
     queue: OutageState[];
     rechecking: boolean;
+    /** 盤外漏掉的補判（有盤外時段的市場才有）。 */
+    hours?: ReturnType<typeof createHoursWatch>;
   }
   const outageTrack = (sessions: AlertSessions): OutageTrack => ({
     ...sessions, outage: undefined, count: new Map(), notices: new Map(), lastPhase: undefined, lastDay: undefined,
@@ -409,6 +423,39 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     void promise.finally(() => inflight.delete(promise)).catch(() => undefined);
     return promise;
   };
+
+  /**
+   * 盤外漏掉的那一段（有盤外時段的市場）同樣的紀錄，另外記：正規盤的補查只看快照的當天高低，查到了也不知道盤外碰過沒有，
+   * 要等盤外的補判（alert-hours.ts）比過才拿掉。
+   */
+  const lateHours = new Map<string, { from: Micros; to: Micros }>();
+  function hoursWatch(t: OutageTrack, hours: ExtendedHours) {
+    return createHoursWatch({
+      hours, systemNow, log, track: (work) => { track(work); },
+      records: () => [...alerts.values()].filter((r) => r.enabled && trackOf(r.instrument) === t),
+      today: () => t.tradingDay(), ready: () => t.ready?.() !== false,
+      reference: referenceOf, pendingSince: (id) => pendingAt.get(id),
+      hit(record, hit, gap) {
+        const last = priceNow(record.instrument);
+        const base = { via: 'backfill' as const, gapFrom: gap.from, gapTo: gap.to, ...(last === undefined ? {} : { price: last }) };
+        if (hit.kind === 'unsure') trigger(record, { kind: 'unsure', late: 'unknown', ...base }, hit.day);
+        else trigger(record, { kind: 'trigger', late: 'late', level: hit.level, ...base }, hit.day);
+        lastPrice.delete(record.instrument);
+      },
+      ended(gap) {
+        for (const [id, list] of index) {
+          if (trackOf(id) !== t) continue;
+          for (const record of list) if (record.side === 'pending') lateHours.set(record.id, gap);
+        }
+      },
+      judged(instruments, gap) {
+        for (const [id, late] of [...lateHours]) {
+          const instrument = alerts.get(id)?.instrument;
+          if (late.to <= gap.to && (instrument === undefined || instruments.has(instrument))) lateHours.delete(id);
+        }
+      },
+    });
+  }
 
   const today = (id?: InstrumentId) => market.tradingDay(id);
   const venueOf = (id: InstrumentId) => parseInstrumentId(id).venue;
@@ -483,14 +530,18 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
 
   /** 每一條提醒的基準記過幾次（4c：分得出中斷之中才重記的）。 */
   const baseSeq = new Map<string, number>();
+  /** 每一條提醒最近一次變成「還沒到」的時間（盤外補判：剛好那一分鐘的 K 棒可能是之前的）。 */
+  const pendingAt = new Map<string, Micros>();
   /** 邊變成「還沒到」的那一刻：記下補查的基準（今天的交易日、當天已知的高低）。 */
   const setBase = (record: AlertRecord) => {
     baseSeq.set(record.id, (baseSeq.get(record.id) ?? 0) + 1);
+    pendingAt.set(record.id, systemNow());
     const day = today(record.instrument);
     const s = todaySnapshot(record.instrument);
     if (day === undefined) { delete record.baseDay; delete record.baseHigh; delete record.baseLow; return; }
     recheck.delete(record.id);
     lateFirst.delete(record.id);
+    lateHours.delete(record.id);
     record.baseDay = day;
     if (s?.high !== undefined) record.baseHigh = s.high; else delete record.baseHigh;
     if (s?.low !== undefined) record.baseLow = s.low; else delete record.baseLow;
@@ -547,8 +598,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   /** 中斷的時段寫成字：「09:10～09:12」；重開的看不出從什麼時候開始：「伺服器重開，到 09:12」。 */
   const spanText = (from: Micros | undefined, to: Micros | undefined) => {
     if (to === undefined) return '';
-    return from === undefined ? `伺服器重開，到 ${hhmm(to)}` : `${hhmm(from)}～${hhmm(to)}`;
+    if (from === undefined) return `伺服器重開，到 ${hhmm(to)}`;
+    const date = longSpan(from, to) ? (ts: Micros) => `${monthDay(microsToDisplayText(ts, venue))} ` : () => '';
+    return `${date(from)}${hhmm(from)}～${date(to)}${hhmm(to)}`;
   };
+  /** 斷了一天以上（睡過好幾個交易日的盤外補判）：只寫時分看不出是哪一天，加上日期與碰到的那個交易日。 */
+  const longSpan = (from: Micros | undefined, to: Micros | undefined) => from !== undefined && to !== undefined && to - from >= DAY_MICROS;
+  const monthDay = (date: string) => date.slice(5, 10).replace('-', '/');
 
   const payloadFor = (record: Pick<AlertRecord, 'id' | 'instrument' | 'condition' | 'value'>, event: AlertEvent): AlertPayload => {
     const info = market.instrument(record.instrument);
@@ -556,12 +612,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const title = info ? `${info.symbol} ${info.name}` : parseInstrumentId(record.instrument).symbol;
     const parts = [describeCondition(record, decimals, event.level)];
     const span = spanText(event.gapFrom, event.gapTo);
-    if (event.kind === 'unsure') parts.push(event.via === 'backfill' ? `判斷不了行情中斷（${span}）時有沒有碰到` : '判斷不了這段時間有沒有碰到');
+    const onDate = longSpan(event.gapFrom, event.gapTo) ? ` ${monthDay(event.tradingDay)} 那個交易日` : '';
+    if (event.kind === 'unsure') parts.push(event.via === 'backfill' ? `判斷不了行情中斷（${span}）時${onDate}有沒有碰到` : '判斷不了這段時間有沒有碰到');
     if (event.price !== undefined && event.via === 'trade') parts.push(`成交 ${formatPrice(event.price, decimals)}`);
     if (event.price !== undefined && event.via !== 'trade') parts.push(`現價 ${formatPrice(event.price, decimals)}`);
     if (event.tradeTs !== undefined) parts.push(microsToDisplayText(event.tradeTs, venueOf(record.instrument)).slice(11, 19));
     if (event.via === 'snapshot') parts.push('快照判斷，最多晚 30 分鐘');
-    else if (event.via === 'backfill' && event.kind === 'trigger') parts.push(`行情中斷（${span}）時碰到，晚到`);
+    else if (event.via === 'backfill' && event.kind === 'trigger') parts.push(`行情中斷（${span}）時${onDate}碰到，晚到`);
     else if (event.late === 'late' && span) parts.push(`行情中斷（${span}）之後的第一筆，晚到`);
     else if (event.late === 'late') parts.push('晚到');
     return {
@@ -663,13 +720,16 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     late: AlertEvent['late'];
     gapFrom?: Micros;
     gapTo?: Micros;
+    /** 那時候的價位（跨過換日的盤外補判：漲跌幅的今天已經換算成別的了）；不寫是現在的。 */
+    level?: number;
   }
 
   /** 觸發：同一個交易寫紀錄、停用一次性的、記下最後觸發的交易日；寫好才送推播。判斷不了的只記下今天標過、寫紀錄、送推播。 */
   const trigger = (record: AlertRecord, hit: Hit, day: TradingDay) => {
     const now = systemNow();
     if (hit.kind === 'trigger') {
-      record.side = 'met';
+      // 前一個交易日碰到的（盤外補判）：今天已經重新定過邊，不動。
+      if (day === today(record.instrument)) record.side = 'met';
       record.lastTriggeredDay = day;
       if (!record.daily) record.enabled = false;
       record.revision += 1;
@@ -682,7 +742,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       alertId: record.id, instrument: record.instrument, condition: record.condition, value: record.value, tradingDay: day, kind: hit.kind,
       recvTs: hit.recvTs ?? now, late: hit.late, via: hit.via, push: 'pending', createdAt: now,
       ...(hit.ts === undefined ? {} : { tradeTs: hit.ts }), ...(hit.price === undefined ? {} : { price: hit.price }),
-      ...(record.level === undefined ? {} : { level: record.level }),
+      ...((hit.level ?? record.level) === undefined ? {} : { level: hit.level ?? record.level! }),
       ...(hit.gapFrom === undefined ? {} : { gapFrom: hit.gapFrom }), ...(hit.gapTo === undefined ? {} : { gapTo: hit.gapTo }),
     };
     log?.info(hit.kind === 'trigger' ? 'alert.triggered' : 'alert.unsure', { alert: record.id, instrument: record.instrument, via: hit.via });
@@ -855,10 +915,11 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
 
   const onTrade = (trade: Trade) => {
     const day = today(trade.instrument);
+    // 有盤外時段的市場：盤外的不拿來定當天的高低。
     const counts = day !== undefined && !trade.trial && countsForAlert(trade, venueOf(trade.instrument));
     // 停著等查快照的那幾條：只記最低最高（在 openLevels 之前：定價位的那一筆不算查詢期間的）
     if (counts && refreshing.size) noteHeld(trade);
-    if (counts && opening.has(trade.instrument)) openLevels(trade.instrument, trade.price, trade.ts, trade.cumVolume !== undefined && trade.cumVolume > trade.size);
+    if (counts && opening.has(trade.instrument) && !market.outside?.(trade)) openLevels(trade.instrument, trade.price, trade.ts, trade.cumVolume !== undefined && trade.cumVolume > trade.size);
     const list = index.get(trade.instrument);
     if (!list) return;
     if (day === undefined || trade.trial || !countsForAlert(trade, venueOf(trade.instrument))) return;
@@ -869,8 +930,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     // 中斷接回之後的第一筆：這一筆觸發的標晚到（越過價位的可能是中斷期間）。
     const gaps = new Map<string, { from?: Micros; to: Micros }>();
     for (const record of list) {
-      const gap = lateFirst.get(record.id);
-      if (gap) { gaps.set(record.id, gap); lateFirst.delete(record.id); }
+      const gap = lateFirst.get(record.id) ?? lateHours.get(record.id);
+      if (gap) { gaps.set(record.id, gap); lateFirst.delete(record.id); lateHours.delete(record.id); }
     }
     const price = trade.price;
     const previous = lastPrice.get(trade.instrument);
@@ -907,6 +968,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   };
 
   const onDay = (day: TradingDay, owns: (id: InstrumentId) => boolean = () => true) => {
+    if (lastTickAt !== undefined && systemNow() - lastTickAt >= sleepGap) for (const t of tracks) t.hours?.beforeDay(systemNow(), lastTickAt);
     // 只看換日的那個市場的：別的市場的邊、基準與上一筆的價格都還在它自己的那一天。
     const mine = (id: InstrumentId) => owns(id) && today(id) === day;
     const touched = new Set<InstrumentId>();
@@ -952,8 +1014,24 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     }
     for (const id of [...lastPrice.keys()]) if (mine(id)) lastPrice.delete(id);
     for (const id of [...lastTs.keys()]) if (mine(id)) lastTs.delete(id);
-    for (const id of [...lateFirst.keys()]) { const record = alerts.get(id); if (!record || mine(record.instrument)) lateFirst.delete(id); }
+    for (const late of [lateFirst, lateHours]) for (const id of [...late.keys()]) { const record = alerts.get(id); if (!record || mine(record.instrument)) late.delete(id); }
     if (touched.size) emitChange({ alerts: [...alerts.values()].filter((a) => touched.has(a.instrument)).map(alertView), deleted: [] });
+  };
+
+  const onReferences = (instruments: ReadonlySet<InstrumentId>) => {
+    const changed: AlertRecord[] = [];
+    for (const record of alerts.values()) {
+      if (!record.enabled || !isChangeCondition(record.condition) || !instruments.has(record.instrument)) continue;
+      const day = today(record.instrument);
+      if (record.levelDay !== day || record.lastTriggeredDay === day) continue;
+      const before = record.level;
+      try { arm(record, []); } catch (error) { log?.error('alert.day-failed', error, { alert: record.id }); }
+      if (record.level === before) continue;
+      persistState(record);
+      changed.push(record);
+    }
+    for (const instrument of new Set(changed.map((r) => r.instrument))) rebuild(instrument);
+    if (changed.length) emitChange({ alerts: changed.map(alertView), deleted: [] });
   };
 
   const reassignDay = (from: TradingDay, to: TradingDay, owns: (id: InstrumentId) => boolean = () => true) => {
@@ -1399,7 +1477,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     ending.sort(([, a], [, b]) => Number(b.pushed === 'notice') - Number(a.pushed === 'notice') || a.from - b.from);
     let told = false;
     for (const [t, o] of ending) told = endOutage(t, o, now, told);
-    for (const t of tracks) pumpRecheck(t);
+    for (const t of tracks) { pumpRecheck(t); t.hours?.tick(now, previous, connected, slept); }
   };
 
   /** 看一個市場（trackOutage）；回傳這一段是不是接回了。 */
@@ -1618,6 +1696,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     return prepared.result;
   };
 
+  for (const t of tracks) if (t.extended) t.hours = hoursWatch(t, t.extended);
+
   return {
     async load() {
       alerts.clear();
@@ -1629,7 +1709,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       for (const record of await storage.loadAlerts()) alerts.set(record.id, record);
       for (const instrument of new Set([...alerts.values()].map((a) => a.instrument))) rebuild(instrument);
       // 伺服器重開也算一段中斷（4c 第 2 點）：有在盯的提醒的話，第一次 tick 看今天開盤了沒有。
-      for (const t of tracks) t.restartPending = watchingIn(t);
+      for (const t of tracks) { t.restartPending = watchingIn(t); t.hours?.loaded(); }
       log?.info('alert.loaded', { alerts: alerts.size });
     },
 
@@ -1672,6 +1752,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
 
     onTrade,
     onDay,
+    onReferences,
     reassignDay,
 
     onChange(listener) {

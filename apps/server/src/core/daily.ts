@@ -7,7 +7,7 @@ import type { Bar, Micros, TradingDay } from '@istock/model';
 export const inSessions = (start: Micros, sessions: readonly { start: Micros; end: Micros }[]): boolean => sessions.some((s) => start >= s.start && start < s.end);
 
 /**
- * 這一天的 1 分 K（照時間排）合成一根日 K。只算落在 sessions（這一天的每一段）裡的：取消臨時休市之後，那個交易日記著的可能還有不屬於它的。不用 @istock/model 的 mergeBars：它照市場規則的休市日分日子，不知道使用者標的臨時休市。
+ * 這一天的 1 分 K（照時間排）合成一根日 K。只算落在 sessions（這一天算進日 K 的每一段；美股只有正規盤）裡的：取消臨時休市之後，那個交易日記著的可能還有不屬於它的。不用 @istock/model 的 mergeBars：它照市場規則的休市日分日子，不知道使用者標的臨時休市。
  * 別的交易日的不算；一根都沒有、或還有沒收完整的那幾分鐘，回 undefined。
  */
 export function dailyFromMinutes(minutes: readonly Bar[], day: TradingDay, sessions: readonly { start: Micros; end: Micros }[]): Bar | undefined {

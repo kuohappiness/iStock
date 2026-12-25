@@ -3,8 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addDays, createMarketDays, displayParts, formatPrice, isValidInstrument, kindRules, localTextToMicros, marketDays, marketOf, microsToDisplayText, microsToLocalText, minuteBarStart, normalizePrice, tickRule, tickSize, venueSchedule,
+  addDays, createMarketDays, displayParts, formatPrice, isValidInstrument, kindRules, localTextToMicros, marketDays, marketOf, microsToDisplayText, microsToLocalText, mergeBars, minuteBarOf, minuteBarStart, normalizePrice, tickRule, tickSize, venueSchedule,
 } from '@istock/model';
+import type { Bar } from '@istock/model';
 import './fake-markets.ts';
 
 const V = 'US';
@@ -146,4 +147,46 @@ test('價格存 4 位、多的四捨五入；1 美元以上跳 0.01、以下 0.0
 test('畫面寫 2 位，第 3、4 位不是 0 才寫；2 位以下的市場照舊', () => {
   assert.deepEqual([6_001_200, 6_000_000, 6_001_230, 6_001_234, 6_000_050, 5001, -5000, 0].map((v) => formatPrice(v, 4)), ['600.12', '600.00', '600.123', '600.1234', '600.005', '0.5001', '-0.50', '0.00']);
   assert.deepEqual([formatPrice(105000, 2), formatPrice(23000, 0), formatPrice(50, 1)], ['1050.00', '23000', '5.0']);
+});
+
+test('來源標的時段：晚到 15 分鐘、早到 1 分鐘以內照它；差太多、不認得、沒標的照時間', () => {
+  const cases = [
+    ['2026-12-15T16:00:03', 'regular', 'regular', '15:59'], // 收盤那一筆
+    ['2026-12-15T16:14:59', 'regular', 'regular', '15:59'],
+    ['2026-12-15T16:15:00', 'regular', 'post', '16:15'],
+    ['2026-12-15T09:29:00', 'regular', 'regular', '09:30'], // 併進第一根
+    ['2026-12-15T09:28:59', 'regular', 'pre', '09:28'],
+    ['2026-12-15T16:00:03', undefined, 'post', '16:00'],
+    ['2026-12-15T16:00:03', 'whatever', 'post', '16:00'],
+    ['2026-12-15T12:00:00', 'post', 'regular', '12:00'],
+    ['2026-12-15T09:30:01', 'pre', 'pre', '09:29'],
+    ['2026-12-15T20:05:00', 'post', 'post', '19:59'],
+    ['2026-12-15T20:05:00', undefined, undefined, undefined],
+  ] as const;
+  for (const [text, marketSession, id, bar] of cases) {
+    const trade = { ts: at(text), ...(marketSession === undefined ? {} : { marketSession }) };
+    const start = minuteBarOf(trade, days)?.start;
+    assert.deepEqual([days.place(trade)?.id, start && hm(start).slice(11)], [id, bar], `${text} ${marketSession}`);
+  }
+  assert.equal(days.place({ ts: at('2026-12-15T20:59:30'), marketSession: 'overnight' })?.tradingDay, '2026-12-16', '夜盤早到的算隔天');
+});
+
+test('算進日 K 的只有正規盤：regular 那一段、日 K 的合併；沒有盤外的市場是每一段', () => {
+  assert.deepEqual(days.regular('2026-12-15').map((s) => s.id), ['regular']);
+  assert.deepEqual(days.regular('2026-12-24').map((s) => hm(s.end)), ['2026-12-24T13:00']);
+  assert.equal(days.hasExtended, true);
+  const nite = marketDays('NITE');
+  assert.deepEqual([nite.hasExtended, nite.regular('2026-12-15').map((s) => s.id)], [false, ['night', 'day']]);
+  // 換過休市日（refresh）之後不沿用舊的
+  let closed: string[] = [];
+  const own = createMarketDays(V, (day) => !closed.includes(day));
+  const before = own.regular('2026-12-15');
+  closed = ['2026-12-14'];
+  own.refresh();
+  assert.notEqual(own.regular('2026-12-15'), before);
+  const bar = (text: string, price: number): Bar => ({ type: 'bar', v: 0, instrument: 'US:SPY', source: 'sim', ts: at(text), interval: '1m', start: at(text), tradingDay: '2026-12-15', open: price, high: price + 1, low: price - 1, close: price, volume: 1, final: true });
+  const bars = [bar('2026-12-14T22:00:00', 900), bar('2026-12-15T08:00:00', 100), bar('2026-12-15T09:30:00', 500), bar('2026-12-15T15:59:00', 510), bar('2026-12-15T16:00:00', 990)];
+  assert.deepEqual(mergeBars(bars, '1d').map((b) => [b.tradingDay, b.open, b.high, b.low, b.close, b.volume]), [['2026-12-15', 500, 511, 499, 510, 2]]);
+  assert.equal(mergeBars(bars.slice(0, 2), '1d').length, 0, '只有盤外的不出一根日 K');
+  assert.equal(mergeBars(bars, '60m').length, 5, '分鐘週期照樣有盤外的');
 });

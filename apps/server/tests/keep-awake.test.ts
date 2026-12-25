@@ -62,6 +62,18 @@ test('6-6 保持清醒：週末、休市日、使用者標記休市的那天不�
   s.keep.stop();
 });
 
+test('保持清醒：美股只看正規盤（09:00～16:15），夜盤、盤前、盤後不要', () => {
+  let now = 0;
+  const calendar = createCalendar({});
+  const keep = createKeepAwake({ venues: ['US'], calendar, now: () => now, hold: () => ({ release() {}, onExit() {} }), timers: { setTimeout: () => 0, clearTimeout() {} }, log: quiet });
+  for (const [text, held] of [['2026-12-01 21:30:00', false], ['2026-12-02 05:00:00', false], ['2026-12-02 08:59:59', false], ['2026-12-02 09:00:00', true], ['2026-12-02 16:14:59', true], ['2026-12-02 16:15:00', false], ['2026-12-02 19:00:00', false]] as const) {
+    now = localTextToMicros(text, 'US');
+    keep.check();
+    assert.equal(keep.held, held, text);
+  }
+  keep.stop();
+});
+
 test('6-6 保持清醒：要求的程序自己結束了，下一次檢查再要一次；停下時放掉', () => {
   const s = setup('2026-12-01 09:00:00');
   assert.equal(s.holds.length, 1);

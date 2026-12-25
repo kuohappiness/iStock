@@ -48,6 +48,8 @@ export interface Source {
   /** 這一檔的參考價是哪一天的（預設是它的市場現在的交易日）；undefined 是那一檔沒有參考價。 */
   dated(instrument: string): string | undefined;
   listFails: boolean;
+  /** 商品資料的參考價（預設 10,000）。 */
+  reference?(instrument: string): number | undefined;
   /** 快照：回傳 undefined 的那幾檔不回。 */
   snapshot(instrument: string): Partial<Snapshot> | undefined;
   /** 歷史 K：預設回一根不在交易時段裡的（不是空的，也補不到缺口）。 */
@@ -98,12 +100,15 @@ export async function startTwo(t: TestContext, start: string, options: Options =
           if (source.listFails) return { ok: false, error: { code: 'disconnected', message: 'test' } };
           const instruments = source.listed.map((instrument): Instrument => {
             const { venue, symbol } = parseInstrumentId(instrument);
-            const future = venue === nightVenue;
-            return { type: 'instrument', v: 0, source: 'fake', ts: now, instrument, symbol, venue, name: `虛構${symbol}`, kind: future ? 'future' : 'stock', currency: 'TWD', priceDecimals: future ? 0 : 2, lotSize: future ? 1 : 1000, tickRule: future ? marketOf(venue).rules.kinds.future!.tickRule : 'tw-stock' };
+            const { rules } = marketOf(venue);
+            const future = venue === nightVenue && rules.kinds.future;
+            const etf = venue === nightVenue && rules.kinds.etf;
+            if (etf) return { type: 'instrument', v: 0, source: 'fake', ts: now, instrument, symbol, venue, name: `虛構${symbol}`, kind: 'etf', currency: rules.currency, priceDecimals: 4, lotSize: 1, tickRule: etf.tickRule };
+            return { type: 'instrument', v: 0, source: 'fake', ts: now, instrument, symbol, venue, name: `虛構${symbol}`, kind: future ? 'future' : 'stock', currency: 'TWD', priceDecimals: future ? 0 : 2, lotSize: future ? 1 : 1000, tickRule: future ? future.tickRule : 'tw-stock' };
           });
           const days = source.listed.flatMap((instrument): InstrumentDay[] => {
             const tradingDay = source.dated(instrument);
-            return tradingDay === undefined ? [] : [{ type: 'instrumentDay', v: 0, source: 'fake', ts: now - 3600_000_000, instrument, tradingDay, referencePrice: 10_000, limitUp: 11_000, limitDown: 9_000 }];
+            return tradingDay === undefined ? [] : [{ type: 'instrumentDay', v: 0, source: 'fake', ts: now - 3600_000_000, instrument, tradingDay, referencePrice: source.reference?.(instrument) ?? 10_000, limitUp: 11_000, limitDown: 9_000 }];
           });
           return { ok: true, value: { instruments, days } };
         },

@@ -180,7 +180,9 @@ export function decodeBars(bytes: Uint8Array): Bar[] {
 }
 
 const SNAPSHOT_NUMBERS = ['ts', 'tradingDay', 'referencePrice', 'last', 'open', 'high', 'low', 'volume', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize', 'trialPrice'] as const;
-const SNAPSHOT_OPTIONAL = ['last', 'open', 'high', 'low', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize', 'trialPrice'] as const;
+/** 只有盤外時段的市場（美股）才有值的欄：整批都沒有就不放，台股的那一份一個位元組都不變。 */
+const SNAPSHOT_EXTENDED = ['regularLast'] as const;
+const SNAPSHOT_OPTIONAL = ['last', 'open', 'high', 'low', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize', 'trialPrice', ...SNAPSHOT_EXTENDED] as const;
 
 /** 全市場快照編成二進位：商品代碼是字串欄，其餘是數字欄；同一批的 source 要一樣。 */
 export function encodeSnapshots(snapshots: readonly Snapshot[]): Uint8Array {
@@ -188,7 +190,7 @@ export function encodeSnapshots(snapshots: readonly Snapshot[]): Uint8Array {
   if (snapshots.some((s) => s.source !== source)) throw new Error('同一批快照的 source 要一樣');
   const columns: Column[] = [
     { name: 'instrument', type: 'str', values: snapshots.map((s) => s.instrument) },
-    ...SNAPSHOT_NUMBERS.map((name) => ({
+    ...[...SNAPSHOT_NUMBERS, ...SNAPSHOT_EXTENDED.filter((name) => snapshots.some((s) => s[name] !== undefined))].map((name) => ({
       name, type: 'f64' as const,
       values: snapshots.map((s) => (name === 'tradingDay' ? dayToNumber(s.tradingDay) : orNaN(s[name]))),
     })),
