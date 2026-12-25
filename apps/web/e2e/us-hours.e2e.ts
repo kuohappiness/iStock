@@ -99,6 +99,8 @@ test('正規盤：只有一個價格，自選股不寫標籤；股名是代號�
   }
   assert.deepEqual([await desk.page.locator('.kl-name').first().textContent(), await desk.page.locator('.kl-code').first().textContent()], ['NVDA', 'Sample Chip']);
   assert.deepEqual([await phone.page.locator('.phone-stock .qt-name').textContent(), await phone.page.locator('.phone-stock .qt-symbol').textContent()], ['NVDA', 'Sample Chip']);
+  // 自選股：粗的是代號，英文短名寫在下面（手機）、放在滑鼠停著的說明裡（電腦）
+  assert.deepEqual([(await row(phone.page).locator('.wl-side').textContent())!.replace('試撮', ''), await row(desk.page).locator('.wl-name-text').getAttribute('title')], ['Sample Chip', 'Sample Chip']);
   await showTab(desk.page, '五檔');
   await desk.page.waitForFunction(() => /\d\.\d\d/.test(document.querySelector('[data-panel="book"]')?.textContent ?? ''));
   const shown = () => desk.page.locator('[data-panel="book"] .bk-row').evaluateAll((list) => list.filter((e) => e.getClientRects().length).length);
@@ -160,7 +162,7 @@ test('今日走勢：四段照台北時間從 10 點排到隔天 9 點，正規�
     assert.ok(t.last > t.breaks[2]!, '盤後接在最右邊那一段');
     assert.equal(t.hours[0], '10');
     assert.ok(t.hours.includes('17') && t.hours.includes('23') && t.hours.includes('05'), t.hours.join());
-    t.boxes.forEach((b, i) => { if (i) assert.ok(b[0]! > t.boxes[i - 1]![1]!, `${t.hours[i - 1]} 和 ${t.hours[i]} 疊在一起`); });
+    t.boxes.forEach((b, i) => { if (i) assert.ok(b[0]! - t.boxes[i - 1]![1]! > 6, `${t.hours[i - 1]} 和 ${t.hours[i]} 只隔 ${b[0]! - t.boxes[i - 1]![1]!}`); });
   }
   // 換成台股：沒有底色，一天照舊
   await row(desk.page, TW).locator('.wl-name').click();
@@ -276,6 +278,18 @@ test('夜盤：換了一天，大字還是剛才那個正規盤的收盤與當�
 test('盤前、正規盤開盤：標籤跟著換，開盤後大字換成今天正規盤的，盤外那一行收起來', async () => {
   await jump('20:00:00');
   await labelIs('盤前');
+  // 總量寫在右邊、柱子還沒畫到的地方；面板窄時（iPad 橫放的大小）也不壓到柱子
+  await jump('21:50:00');
+  const size = desk.page.viewportSize()!;
+  await desk.page.setViewportSize({ width: 1180, height: 820 });
+  await desk.page.waitForTimeout(1500); // 等圖照新的寬度重畫，不然看到的是拉寬時的位置
+  await desk.page.waitForFunction(() => {
+    const svg = [...document.querySelectorAll('[data-panel="intraday"] .ic-svg')].find((e) => e.getClientRects().length)!;
+    const bars = [...svg.querySelectorAll('.ic-vol')].map((e) => e.getBoundingClientRect().right), total = svg.querySelector('.ic-total')!;
+    const right = Math.max(...bars);
+    return right > svg.querySelector('.ic-break')!.getBoundingClientRect().right + 20 && total.textContent!.includes('股') && total.getBoundingClientRect().left > right;
+  }, undefined, { timeout: 10_000 });
+  await desk.page.setViewportSize(size);
   await jump('22:29:50');
   await labelIs('');
   for (const { page } of [desk, phone]) {
