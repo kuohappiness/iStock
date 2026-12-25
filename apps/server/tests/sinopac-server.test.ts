@@ -5,11 +5,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn as nodeSpawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
-import { INDEXES, SHIOAJI_VERSION, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { ACCOUNTING_SECRETS, INDEXES, SHIOAJI_VERSION, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { ShioajiPin, SinopacPlatform } from '@istock/adapter-sinopac';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
@@ -697,6 +698,20 @@ test('F-6 check-secrets 也找 FinLab 的憑證：保管處裡的每一樣都比
   const skipped = await commands['check-secrets']!({}) as { found: number; hits: { at: string; path: string; count: number }[] };
   assert.equal(skipped.found, 1);
   assert.deepEqual(skipped.hits, [{ at: '資料夾', path: join('finlab', 'home', '.finlab', 'left-over.json'), count: 1 }]);
+});
+
+test('check-secrets 也找帳務那把金鑰，規則和看盤那把一樣：金鑰的開頭 10 個字、密鑰中間的一段（24 個字）都找得到；還沒存就不比', async (t) => {
+  const { commands, vault, dir } = await setup(t);
+  const [key, secret] = [randomBytes(20).toString('hex'), randomBytes(24).toString('hex')];
+  const found = async () => (await commands['check-secrets']!({}) as { found: number }).found;
+  writeFileSync(join(dir, 'a.log'), `login ${key.slice(0, 10)}`);
+  writeFileSync(join(dir, 'b.log'), `xx${secret.slice(6, 32)}yy`);
+  assert.equal(await found(), 0);
+  await vault.set(ACCOUNTING_SECRETS.apiKey, key);
+  await vault.set(ACCOUNTING_SECRETS.secretKey, secret);
+  assert.equal(await found(), 2);
+  const got = await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it', `xx${key.slice(0, 12)}`, `${secret.slice(3, 30)}yy`] }) as { matches: number[] };
+  assert.deepEqual(got.matches, [1, 2]);
 });
 
 test('8-2 check-secrets 與 check-secrets-tokens 合起來有次數限制，用完要等；每次記一筆 log（只有個數）', async (t) => {

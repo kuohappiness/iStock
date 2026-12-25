@@ -6,6 +6,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -101,7 +102,13 @@ test('開得起來：用帳務那把金鑰、自己的埠與資料夾、下單�
   assert.equal(session.alive(), false);
   assert.ok(!alive(s.mains[0]!));
   assert.deepEqual(s.logouts, [{ cwd: s.dirs.work, key: OWN.key, home: s.dirs.home, mainAlive: false }]);
+  // 關掉之後別的程式佔住同一個埠：拿不到帶金鑰的請求。
+  let got = 0;
+  const other = createHttpServer((_req, res) => { got++; res.end('[]'); }).listen(s.port, '127.0.0.1');
+  await new Promise((resolve) => other.once('listening', resolve));
   assert.deepEqual(await session.client.post('/api/v1/portfolio/position_unit', {}), { ok: false, error: { kind: 'network' } });
+  assert.equal(got, 0);
+  other.close();
   assert.equal((JSON.parse(readFileSync(s.dirs.stateFile, 'utf8')) as { pid?: number }).pid, undefined);
   for (const secret of Object.values(BOTH)) assert.ok(!s.logs.join('\n').includes(secret), 'log 裡沒有金鑰');
   assert.ok(s.logs.every((l) => l.startsWith('["accounting.')), 'log 的名稱和看盤那支分得開');
@@ -109,9 +116,11 @@ test('開得起來：用帳務那把金鑰、自己的埠與資料夾、下單�
 
 test('沒有帳務的金鑰、和看盤那把一樣、有代理設定、埠被佔、查不到誰在聽：不啟動，也不改用看盤那把', async (t) => {
   const { [ACCOUNTING_SECRETS.secretKey]: _gone, ...noSecret } = BOTH;
+  const marketOnly = { [SINOPAC_SECRETS.apiKey]: MARKET.key, [SINOPAC_SECRETS.secretKey]: MARKET.secret };
   const platform = (list: { pid: number; address: string }[] | undefined): SinopacPlatform => ({ ...currentPlatform(), listeners: async () => list });
   const cases: [string, Parameters<typeof setup>[1]][] = [
     ['noKey', { secrets: noSecret }],
+    ['noKey', { secrets: marketOnly }],
     ['sameKey', { secrets: { ...BOTH, [ACCOUNTING_SECRETS.apiKey]: MARKET.key } }],
     ['sameKey', { secrets: { ...BOTH, [ACCOUNTING_SECRETS.secretKey]: MARKET.secret } }],
     ['proxy', { readEnv: (name) => ({ NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://proxy.example:1' })[name] }],
@@ -181,8 +190,10 @@ test('查到一半它結束了：不再送、不重啟，問得到結束的種�
   assert.equal(opened.session.alive(), false);
   assert.ok(opened.session.exit());
   assert.deepEqual(await opened.session.client.post('/api/v1/portfolio/margin', {}), { ok: false, error: { kind: 'network' } });
-  assert.equal(await opened.session.close(), 'ok');
+  // 看盤那支當掉 5 秒後會重啟；這支不會。
+  await new Promise((r) => setTimeout(r, 5_300));
   assert.equal(s.envs.length, 1);
+  assert.equal(await opened.session.close(), 'ok');
 });
 
 test('伺服器上次當掉時留下的帳務程序：啟動時清掉；編號被別的程式重用時不動它', async (t) => {
