@@ -162,7 +162,8 @@ export async function checkUs(
   const started = now();
   const today = days.current(started);
   const session = days.at(started);
-  say('現在的時段', session ? `${session.id}（交易日 ${session.tradingDay}）` : `沒有盤（交易日 ${today}）`);
+  // 休市日也算得出「照平常是哪一段」，不能印成有盤。
+  say('現在的時段', session && days.isOpen(session.tradingDay) ? `${session.id}（交易日 ${session.tradingDay}）` : `沒有盤（交易日 ${today}）`);
 
   // ---- 清單與商品資料 ----
   const list = await market.catalog();
@@ -233,6 +234,7 @@ export async function checkUs(
       for (const [name, counts] of Object.entries(by)) say(`只查上一個交易日，回來的照${name}算`, counts.text());
       say('1 分 K 的時段', labels.text());
       say('1 分 K 的時段和我們算的', agrees.text());
+      say('同一分鐘給兩根的有幾分鐘', times.length - new Set(times).size);
       const usual = median(regular.map((b) => b.volume));
       const last = regular.at(-1);
       if (last) {
