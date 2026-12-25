@@ -80,6 +80,13 @@ export type ListenerCheck =
   | { kind: 'unreadable' }
   | { kind: 'timeout' };
 
+/** 聽那個埠的（至少一個）是不是全部都是 pid、只聽 127.0.0.1。 */
+export function judgeListeners(list: readonly Listener[], pid: number): ListenerCheck {
+  const foreign = list.filter((l) => l.pid !== pid).length;
+  const notLoopback = list.filter((l) => l.address !== '127.0.0.1').length;
+  return list.length > 0 && foreign === 0 && notLoopback === 0 ? { kind: 'ok', pid } : { kind: 'other', listeners: list.length, foreign, notLoopback };
+}
+
 export interface SinopacSourceOptions {
   emit(data: MarketData): void;
   systemNow(): Micros;
@@ -151,6 +158,42 @@ export interface SinopacSource extends Adapter {
   relogin(): boolean;
 }
 
+export interface LogoutOptions {
+  binaryPath: string;
+  pin: ShioajiPin;
+  workDir: string;
+  env: ShioajiEnvOptions;
+  timeoutMs?: number | undefined;
+  spawn?: SinopacSourceOptions['spawn'];
+  log?: SinopacSourceOptions['log'];
+}
+
+/** 程序結束之後：用同一支程式、同一組環境變數登出並清掉登入暫存。輸出不接（標準錯誤會印金鑰的前 10 個字）。 */
+export async function logoutShioaji(options: LogoutOptions): Promise<LogoutResult> {
+  const why = !verifyBinary(options.binaryPath, options.pin) ? 'binaryHash' : findDotEnv(options.workDir) ? 'envFile' : undefined;
+  // 啟動過卻不登出：登入暫存會留著，記一行看得到。
+  if (why) { options.log?.warn('sinopac.logout', { result: 'skipped', reason: why }); return 'skipped'; }
+  const spawn = options.spawn ?? nodeSpawn;
+  const began = Date.now();
+  let child: ChildProcess;
+  try {
+    child = spawn(options.binaryPath, LOGOUT_ARGS, { cwd: options.workDir, env: buildEnv(options.env), stdio: 'ignore', windowsHide: true });
+  } catch {
+    options.log?.warn('sinopac.logout', { result: 'failed' });
+    return 'failed';
+  }
+  const result = await new Promise<LogoutResult>((resolve) => {
+    // 逾時就強制結束（它的環境變數帶著金鑰，不留著）。
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('timeout'); }, options.timeoutMs ?? LOGOUT_TIMEOUT_MS);
+    child.once('error', () => { clearTimeout(timer); resolve('failed'); });
+    child.once('exit', (code) => { clearTimeout(timer); resolve(code === 0 ? 'ok' : 'failed'); });
+  });
+  const fields = { result, ms: Date.now() - began };
+  if (result === 'ok') options.log?.info('sinopac.logout', fields);
+  else options.log?.warn('sinopac.logout', fields);
+  return result;
+}
+
 export function createSinopacSource(options: SinopacSourceOptions): SinopacSource {
   const platform = options.platform ?? currentPlatform();
   const pin = options.pin ?? SHIOAJI_PINS[platform.target];
@@ -208,14 +251,11 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       if (list === undefined) {
         listener = { kind: 'unreadable' };
       } else if (list.length > 0) {
-        const foreign = list.filter((l) => l.pid !== pid).length;
-        const notLoopback = list.filter((l) => l.address !== '127.0.0.1').length;
-        if (foreign === 0 && notLoopback === 0) {
-          listener = { kind: 'ok', pid };
+        listener = judgeListeners(list, pid);
+        if (listener.kind === 'ok') {
           options.log?.info('sinopac.listener-ok');
           return;
         }
-        listener = { kind: 'other', listeners: list.length, foreign, notLoopback };
       }
       if (i === LISTENER_POLL_FAST) {
         if (listener.kind === 'waiting') listener = { kind: 'timeout' };
@@ -279,33 +319,11 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     adapter.start();
   };
 
-  /** 程序結束之後：用同一支程式、同一組環境變數登出並清掉登入暫存。輸出不接（標準錯誤會印金鑰的前 10 個字）。 */
   const logout = async (): Promise<LogoutResult> => {
     const binaryPath = launched;
     launched = undefined;
     if (!binaryPath || !credentials) return 'skipped';
-    const why = !verifyBinary(binaryPath, pin) ? 'binaryHash' : findDotEnv(dirs.work) ? 'envFile' : undefined;
-    // 啟動過卻不登出：登入暫存會留著，記一行看得到。
-    if (why) { options.log?.warn('sinopac.logout', { result: 'skipped', reason: why }); return 'skipped'; }
-    const spawn = options.spawn ?? nodeSpawn;
-    const began = Date.now();
-    let child: ChildProcess;
-    try {
-      child = spawn(binaryPath, LOGOUT_ARGS, { cwd: dirs.work, env: buildEnv(envOptions()), stdio: 'ignore', windowsHide: true });
-    } catch {
-      options.log?.warn('sinopac.logout', { result: 'failed' });
-      return 'failed';
-    }
-    const result = await new Promise<LogoutResult>((resolve) => {
-      // 逾時就強制結束（它的環境變數帶著金鑰，不留著）。
-      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('timeout'); }, options.logoutTimeoutMs ?? LOGOUT_TIMEOUT_MS);
-      child.once('error', () => { clearTimeout(timer); resolve('failed'); });
-      child.once('exit', (code) => { clearTimeout(timer); resolve(code === 0 ? 'ok' : 'failed'); });
-    });
-    const fields = { result, ms: Date.now() - began };
-    if (result === 'ok') options.log?.info('sinopac.logout', fields);
-    else options.log?.warn('sinopac.logout', fields);
-    return result;
+    return logoutShioaji({ binaryPath, pin, workDir: dirs.work, env: envOptions(), timeoutMs: options.logoutTimeoutMs, spawn: options.spawn, log: options.log });
   };
 
   return {

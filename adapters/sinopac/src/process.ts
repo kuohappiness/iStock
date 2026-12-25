@@ -189,6 +189,31 @@ export interface ShioajiProcessOptions {
   log?: { info(event: string, fields?: Record<string, unknown>): void; warn(event: string, fields?: Record<string, unknown>): void };
 }
 
+const readStateFile = (path: string): StateFile => {
+  try { return JSON.parse(readFileSync(path, 'utf8')) as StateFile; } catch { return {}; }
+};
+const writeStateFile = (path: string, value: StateFile): void => {
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = `${path}.tmp`;
+  writeFileSync(temp, JSON.stringify(value));
+  renameSync(temp, path);
+};
+
+/** 清掉上一次留下來的程序：編號、啟動時間、程式的路徑三個都對得上才結束它。帳務的那一支平常不跑，伺服器啟動時單獨叫這個。 */
+export function cleanupStale(stateFile: string, platform: Pick<SinopacPlatform, 'processInfo' | 'kill'>, log?: ShioajiProcessOptions['log']): void {
+  const saved = readStateFile(stateFile);
+  if (saved.pid === undefined || saved.startedAt === undefined || saved.path === undefined) return;
+  const live: ProcessInfo | undefined = platform.processInfo(saved.pid);
+  if (live && live.startedAt === saved.startedAt && live.path === saved.path) {
+    platform.kill(saved.pid);
+    log?.info('sinopac.stale-killed');
+  } else if (live) {
+    log?.warn('sinopac.stale-mismatch');
+  }
+  const { pid: _pid, startedAt: _s, path: _p, ...rest } = saved;
+  writeStateFile(stateFile, rest);
+}
+
 export interface ShioajiProcess {
   /** 清掉上一次留下來的、核對雜湊、啟動。 */
   start(): void;
@@ -220,30 +245,8 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
 
   const setState = (next: ShioajiState) => { state = next; options.onState?.(next); };
 
-  const readState = (): StateFile => {
-    try { return JSON.parse(readFileSync(options.stateFile, 'utf8')) as StateFile; } catch { return {}; }
-  };
-  const writeState = (value: StateFile) => {
-    mkdirSync(dirname(options.stateFile), { recursive: true });
-    const temp = `${options.stateFile}.tmp`;
-    writeFileSync(temp, JSON.stringify(value));
-    renameSync(temp, options.stateFile);
-  };
-
-  /** 上一次留下來的：三個都對得上才結束它。 */
-  const cleanupStale = () => {
-    const saved = readState();
-    if (saved.pid === undefined || saved.startedAt === undefined || saved.path === undefined) return;
-    const live: ProcessInfo | undefined = options.platform.processInfo(saved.pid);
-    if (live && live.startedAt === saved.startedAt && live.path === saved.path) {
-      options.platform.kill(saved.pid);
-      options.log?.info('sinopac.stale-killed');
-    } else if (live) {
-      options.log?.warn('sinopac.stale-mismatch');
-    }
-    const { pid: _pid, startedAt: _s, path: _p, ...rest } = saved;
-    writeState(rest);
-  };
+  const readState = (): StateFile => readStateFile(options.stateFile);
+  const writeState = (value: StateFile) => writeStateFile(options.stateFile, value);
 
   const launch = () => {
     if (stopping) return;
@@ -330,7 +333,7 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       stopping = false;
       // shioaji 自己不建這幾個資料夾（暫存資料夾在 Windows 指到 homeDir\\temp）：沒有的話一啟動就可能結束（backlog ⑤）。
       for (const dir of [options.workDir, options.env.homeDir, join(options.env.homeDir, 'temp'), options.env.logDir]) mkdirSync(dir, { recursive: true });
-      cleanupStale();
+      cleanupStale(options.stateFile, options.platform, options.log);
       const saved = readState();
       const day = options.today();
       const counts = todayCounts(saved, day);

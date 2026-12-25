@@ -21,6 +21,8 @@
 // - index-probe（大盤指數第 0 段）：收不收得到加權與櫃買指數：商品檔、歷史 K 能往前多久、推播，只回個數、時間與欄位名稱（index-probe.ts）
 // - us-check（美股第 2 段）：用真行情核對轉接器的換算：時間、日期、時段、累計量、快照、哪些成交算價格，只回是否、筆數、比例與時間（us-check.ts）
 // - us-probe（美股的試讀）：收不收得到美股、標普 500 的 ETF 在不在清單：商品檔、各時段的歷史 K 能往前多久、推播的量與延遲，只回個數、時間與欄位名稱（us-probe.ts）
+// - accounting-probe（帳務第 0 段）：另外開一支帳務專用的 shioaji 跑探針、跑完關掉（../accounting/command.ts）；看盤那支不動，
+//   這裡只告訴它看盤那支的程序編號與斷線次數
 // - recording-summary（第 8 段交易日）：錄下來的檔的摘要（recording/summary.ts）。
 // - usage、snapshot-cost（8-7）：來源報的用量；全市場快照一次刷新用掉多少。
 // - watch-top、watch-status（8-4）：當天快照成交量最大的 N 檔當量測用的自選股（不用使用者的清單）；訂到幾個、收到了沒。
@@ -32,11 +34,13 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { ACCOUNTING_SECRETS, INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@istock/sdk';
 import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/model';
 import type { MarketDays } from '@istock/model';
+import { createAccountingProbe } from '../accounting/command.ts';
+import type { AccountingProbe, AccountingProbeOptions } from '../accounting/command.ts';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
@@ -112,6 +116,7 @@ export interface SinopacServerOptions {
   systemNow?: () => number;
   /** 測試換掉（adapters/sinopac 的 SinopacSourceOptions）。 */
   source?: Partial<Parameters<typeof createSinopacSource>[0]>;
+  accounting?: Pick<AccountingProbeOptions, 'session' | 'probe' | 'nowMs'>;
 }
 
 export interface SinopacServer {
@@ -192,6 +197,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   /** 來源不是「連上了」的時段（系統時鐘，微秒）：8-5 分開算這幾段缺的 K 棒。 */
   const outages: [number, number][] = [];
   let downSince: number | undefined = 0;
+  /** 連上之後斷過幾次（帳務探針跑的前後各看一次）。 */
+  let drops = 0;
+  let accounting: AccountingProbe | undefined;
   const measureDir = join(options.dataDir, 'measure');
   const history = createHistoryKeeper({ dir: measureDir, enabled: options.measure === true });
   const prepare = () => {
@@ -215,7 +223,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       const track = (data: MarketData) => {
         if (data.type === 'sourceStatus') {
           if (data.state === 'connected' && downSince !== undefined) { outages.push([downSince, systemNow()]); downSince = undefined; }
-          else if (data.state !== 'connected' && downSince === undefined) downSince = systemNow();
+          else if (data.state !== 'connected' && downSince === undefined) { downSince = systemNow(); drops++; }
         }
         emit(data);
       };
@@ -245,7 +253,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       startedAt = Date.now();
       return {
         source: inner.source,
-        start: () => inner.start(),
+        // 帳務的探針上次留下的程序與檔在這裡清：管理通道已經開好，確定沒有另一個伺服器在用同一個資料夾。
+        start: () => { void accounting?.begin(); inner.start(); },
         stop: () => { inner.stop(); monitor?.stop(); monitor = undefined; recording?.close(); recording = undefined; },
         subscribe: (instrument, kind) => inner.subscribe(instrument, kind),
         unsubscribe: (instrument, kind) => inner.unsubscribe(instrument, kind),
@@ -277,18 +286,28 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       // 排在核心之後：登出要連外網，不讓它擋住資料庫正常關，核心停之前來源也不會被當成還連著、白送查詢。
       host.onStopped(async () => { await source?.close(); });
       /**
-       * 比對器（只在伺服器裡）：永豐的兩把照 admin/secret-scan.ts 的規則；full 另外整段比保管處其他的值，
-       * sinopac 只比永豐的兩把（錄行情的資料夾用：它在 repo 底下，使用者的帳號放得進檔，只會有永豐的推播）。
+       * 比對器（只在伺服器裡）：永豐的金鑰（看盤與帳務的，各有兩個值）照 admin/secret-scan.ts 的規則；full 另外整段比保管處其他的值，
+       * sinopac 只比永豐的（錄行情的資料夾用：它在 repo 底下，使用者的帳號放得進檔，只會有永豐的推播）。
        */
       const matcher = () => {
         const vault = host.vault();
         const apiKey = vault.get(SINOPAC_SECRETS.apiKey);
         const secretKey = vault.get(SINOPAC_SECRETS.secretKey);
         if (!apiKey || !secretKey) throw new AdminError('保管處裡沒有永豐的金鑰：先用 set-secret 存');
-        const others = vault.names().filter((n) => n !== SINOPAC_SECRETS.apiKey && n !== SINOPAC_SECRETS.secretKey)
-          .map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
-        return { full: createMatcher({ prefixed: [apiKey], anywhere: [secretKey], whole: others }), sinopac: createMatcher({ prefixed: [apiKey], anywhere: [secretKey], whole: [] }) };
+        // 帳務那把和看盤那把同一套規則（shioaji 會印金鑰的開頭，整段比抓不到）；還沒存的話就只有看盤那把。
+        const own: string[] = [...Object.values(SINOPAC_SECRETS), ...Object.values(ACCOUNTING_SECRETS)];
+        const stored = (name: string) => { const v = vault.get(name); return v ? [v] : []; };
+        const prefixed = [apiKey, ...stored(ACCOUNTING_SECRETS.apiKey)];
+        const anywhere = [secretKey, ...stored(ACCOUNTING_SECRETS.secretKey)];
+        const others = vault.names().filter((n) => !own.includes(n)).map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
+        return { full: createMatcher({ prefixed, anywhere, whole: others }), sinopac: createMatcher({ prefixed, anywhere, whole: [] }) };
       };
+      const probe = accounting = createAccountingProbe({
+        dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), store: (name, value) => host.vault().set(name, value), log: host.log,
+        market: () => ({ pid: source?.state.kind === 'process' && source.state.process.kind === 'running' ? source.state.process.pid : undefined, connected: downSince === undefined, drops }),
+        ...options.accounting,
+      });
+      host.onStop(() => probe.close());
       const checks = options.secretChecks ?? SECRET_CHECKS;
       const scanCostFile = join(dir, 'check-secrets-last.json');
       // 不受改系統時間影響的時鐘。
@@ -413,6 +432,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           for (const [name, path, kind] of [
             ['伺服器的資料夾', options.dataDir, 'dir'], ['保管處', join(options.dataDir, 'vault.json'), 'file'],
             ['shioaji 的資料夾（SJ_HOME_PATH 與 log）', dir, 'dir'], ['SJ_HOME_PATH', s.dirs.home, 'dir'], ['錄行情的資料夾', recordings, 'dir'],
+            // 跑過 accounting-probe 才有。
+            ...(existsSync(join(options.dataDir, 'accounting-shioaji')) ? [['帳務的 shioaji 的資料夾', join(options.dataDir, 'accounting-shioaji'), 'dir'] as const] : []),
           ] as const) {
             if (!existsSync(path)) { checks.push({ name: `權限：${name}`, ok: name === '錄行情的資料夾', detail: '還沒有' }); continue; }
             checks.push({ name: `權限：${name}只有伺服器的帳號、SYSTEM、Administrators`, ...options.platform.checkPrivate(path, kind) });
@@ -627,6 +648,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             return got;
           } finally { probing = false; probeTap = undefined; }
         },
+
+        // 帳務第 0 段：另外開一支帳務專用的 shioaji 看券商查得到什麼。只回個數、日期、認得的欄位名稱與類別（../accounting/）。
+        'accounting-probe': probe.command,
 
         'recording-summary': async (args) => {
           if (typeof args.name !== 'string') throw new AdminError('要給錄下來的檔名');
