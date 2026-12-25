@@ -2,7 +2,7 @@
 // 用法：
 //   node tools/check.mjs            看整個 repo（git 追蹤的檔，內容讀工作樹；CI 用）
 //   node tools/check.mjs --staged   只看暫存區（這次 commit 的內容；.githooks/pre-commit 與 pre-merge-commit 用）
-// 查七件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
+// 查八件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
 //   1. 資訊外流：金鑰、個資、伺服器位址、私人字詞、不能進 repo 的檔（規則在 tools/leak-scan.mjs，D-002）。
 //      --staged 只掃這次 commit 新增或改到的檔，而且一定要有私人字詞清單；看整個 repo 時有清單才比對私人字詞（CI 沒有清單）。
 //   2. 還沒填的空格：數「待填」記號的個數。SETUP.md 還在時只報數字、不擋；SETUP.md 刪掉之後還有空格就擋。
@@ -12,6 +12,7 @@
 //      不然型別檢查與測試是用舊的套件跑的。從沒裝過套件時只提醒、不擋：這支檢查本身不用套件，沒裝的 clone 也要擋得住金鑰。
 //   6. Windows 的檔名規則（tools/ci-scope.mjs）。
 //   7. --staged 時：要經過外層腳本的雲端（Gemini），這次的 git 有沒有經過它（tools/cloud-guard/）。
+//   8. 最上層的資料夾都要寫進 docs/workflow.md〈資料夾總表〉；表裡寫了卻不在的資料夾，由第 3 項的連結擋。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
@@ -182,6 +183,30 @@ for (const issue of windowsTreeProblems(files.map((file) => file.path))) {
 // 7. 該經過外層腳本的雲端，這次沒經過
 const guard = staged ? hookGuardProblem() : undefined;
 if (guard) problems.push(guard);
+
+// 8. 最上層的資料夾沒寫進總表。沒有 docs/workflow.md 時不查：它被刪掉或改名，AGENTS.md 連到它的連結會先壞，第 3 項擋得到。
+const FOLDER_TABLE = 'docs/workflow.md';
+const FOLDER_HEADING = '## 資料夾總表';
+const workflow = files.find((file) => file.path === FOLDER_TABLE)?.text;
+if (workflow !== undefined) {
+  const lines = workflow.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trimEnd() === FOLDER_HEADING);
+  if (start < 0) {
+    add(FOLDER_TABLE, 0, `找不到「${FOLDER_HEADING}」這一節，沒辦法核對最上層的資料夾`, '把標題改回來；真的要換名稱就一起改 tools/check.mjs');
+  } else {
+    // 只認每一列第一格的 `名稱/`：說明文字裡提到某個資料夾不算寫進表。
+    const listed = new Set();
+    for (const line of lines.slice(start + 1)) {
+      if (/^##? /.test(line)) break;
+      const name = /^\|[^|`]*`([^`|]+)\/`/.exec(line)?.[1];
+      if (name) listed.add(name);
+    }
+    for (const dir of dirs) {
+      if (dir.includes('/') || listed.has(dir)) continue;
+      add(`${dir}/`, 0, `最上層的資料夾沒有寫進 ${FOLDER_TABLE}〈資料夾總表〉`, '在表裡加一列，寫用途、什麼放得進去、細節在哪裡；放得進現有資料夾的就搬過去');
+    }
+  }
+}
 
 const where = staged ? '暫存區' : '整個 repo';
 if (problems.length) {
