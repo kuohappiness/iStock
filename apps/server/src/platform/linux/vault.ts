@@ -19,7 +19,7 @@ const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 
 /** 打不開或寫不進去的原因（log 印得出來的代碼）。 */
-export type VaultFailure = 'VAULT_KEY_MISSING' | 'VAULT_KEY_INVALID' | 'VAULT_PERMISSION' | 'VAULT_TAMPERED' | 'VAULT_FORMAT_UNKNOWN' | 'VAULT_IO';
+export type VaultFailure = 'VAULT_KEY_MISSING' | 'VAULT_KEY_INVALID' | 'VAULT_PERMISSION' | 'VAULT_TAMPERED' | 'VAULT_FORMAT_UNKNOWN' | 'VAULT_CHANGED' | 'VAULT_SAME_FOLDER' | 'VAULT_IO';
 
 export class VaultFailedError extends Error {
   readonly code: VaultFailure;
@@ -33,7 +33,7 @@ export class VaultFailedError extends Error {
 export interface FileVaultOptions {
   /** 加密的檔。 */
   file: string;
-  /** 鑰匙檔：放在另一個儲存區，只拿到其中一個檔解不開。 */
+  /** 鑰匙檔：放在另一個儲存區，只拿到其中一個檔解不開。和加密的檔同一個資料夾就拒絕。 */
   keyFile: string;
   log: Pick<Logger, 'info' | 'warn'>;
 }
@@ -101,11 +101,16 @@ function readOwned(path: string, what: string): Buffer | undefined {
   });
 }
 
-/** 先寫暫存檔、fsync，再換上去、fsync 資料夾：中途斷電時，原本的檔不是舊的就是新的。replace 是 false 時不蓋掉已經在的檔。 */
-function writeOwned(path: string, what: string, data: Buffer, replace: boolean): void {
+const leftover = (name: string) => `${name}.tmp`;
+
+/**
+ * 先寫暫存檔、fsync，再換上去、fsync 資料夾：中途斷電時，原本的檔不是舊的就是新的。replace 是 false 時不蓋掉已經在的檔。
+ * placed 在換上去之後、fsync 資料夾之前呼叫：最後那一步失敗時照樣回報錯誤，但檔已經是新的。
+ */
+function writeOwned(path: string, what: string, data: Buffer, replace: boolean, placed?: () => void): void {
   inFolder(path, what, (at, name, folder) => {
     const target = at(name);
-    const tmp = at(`${name}.tmp`);
+    const tmp = at(leftover(name));
     const drop = () => {
       try { unlinkSync(tmp); } catch (error) { if (errno(error) !== 'ENOENT') throw error; }
     };
@@ -125,6 +130,7 @@ function writeOwned(path: string, what: string, data: Buffer, replace: boolean):
       try { drop(); } catch { /* 原本的錯誤比較重要 */ }
       throw error;
     }
+    placed?.();
     fsyncSync(folder);
   });
 }
@@ -176,8 +182,9 @@ function decode(raw: Buffer): Map<string, Buffer> {
 export function createFileVault({ file, keyFile, log }: FileVaultOptions): Vault {
   const VAULT = '保管處的檔';
   const KEY = '鑰匙檔';
-  /** 打開過才有；沒打開（或打不開）時不准存，不然會蓋掉原本的值。 */
-  let opened: { key: Buffer; sealed: Map<string, Buffer>; values: Map<string, string> } | undefined;
+  if (posix.resolve(posix.dirname(file)) === posix.resolve(posix.dirname(keyFile))) throw new VaultFailedError('VAULT_SAME_FOLDER', '保管處的檔和鑰匙檔要放在不同的資料夾');
+  /** 打開過才有；沒打開（或打不開）時不准存，不然會蓋掉原本的值。raw 是檔現在應該有的內容（不在是 undefined）。 */
+  let opened: { key: Buffer; raw: Buffer | undefined; sealed: ReadonlyMap<string, Buffer>; values: ReadonlyMap<string, string> } | undefined;
 
   const readKey = (): Buffer | undefined => {
     const key = readOwned(keyFile, KEY);
@@ -203,19 +210,26 @@ export function createFileVault({ file, keyFile, log }: FileVaultOptions): Vault
       const sealed = raw ? decode(raw) : new Map<string, Buffer>();
       const values = new Map<string, string>();
       for (const [name, data] of sealed) values.set(name, unseal(key, name, data));
-      opened = { key, sealed, values };
+      opened = { key, raw, sealed, values };
+      // 產生鑰匙時剛好在 link 與 unlink 之間斷電，會多留一份鑰匙。清不掉沒關係：和鑰匙檔在同一個只有自己進得去的資料夾。
+      try { inFolder(keyFile, KEY, (at, name) => unlinkSync(at(leftover(name)))); } catch { /* 平常就沒有 */ }
     },
     async set(name, value) {
-      if (!isVaultName(name) || !isVaultValue(value)) throw new VaultRefusedError('名稱或值的格式不對');
+      // 不成對的代理字元寫成 UTF-8 會變成別的字，讀回來就不一樣。
+      if (!isVaultName(name) || !isVaultValue(value) || !value.isWellFormed()) throw new VaultRefusedError('名稱或值的格式不對');
       if (!opened) throw new VaultRefusedError('保管處還沒打開，不能存');
       // 鑰匙檔在打開之後不見或被換掉時，照舊存進去的話下次啟動就解不開。
       const now = readKey();
       if (!now) throw keyMissing();
       if (!timingSafeEqual(now, opened.key)) throw new VaultFailedError('VAULT_KEY_INVALID', '鑰匙檔和打開時的不是同一把');
-      const sealed = new Map(opened.sealed).set(name, seal(opened.key, name, value));
-      writeOwned(file, VAULT, encode(sealed), true);
-      opened.sealed = sealed;
-      opened.values.set(name, value);
+      // 檔在打開之後被放回去、換掉或刪掉時，照手上的存會蓋掉別人放的值。
+      const disk = readOwned(file, VAULT);
+      if (disk ? !opened.raw?.equals(disk) : opened.raw) throw new VaultFailedError('VAULT_CHANGED', '保管處的檔在打開之後被動過，不存：重新啟動、確認值都在，再存一次');
+      const { key } = opened;
+      const sealed = new Map(opened.sealed).set(name, seal(key, name, value));
+      const values = new Map(opened.values).set(name, value);
+      const raw = encode(sealed);
+      writeOwned(file, VAULT, raw, true, () => { opened = { key, raw, sealed, values }; });
     },
     get: (name) => opened?.values.get(name),
     names: () => [...(opened?.values.keys() ?? [])].sort(),
