@@ -73,24 +73,48 @@ jobs:
       - run: node --test tests/*.test.mjs
         env:
           ISTOCK_REQUIRE_TOOLCHAIN: '1'
-      # 產品程式（docs/tasks/skeleton.md 第 1 段起）：型別檢查、模組邊界與說明書與測試資料、各套件的測試。
-      # 測試在三個時區各跑一次：結果不能受執行環境的時區影響（〈共同規則〉）。
+      # 產品程式（docs/tasks/skeleton.md 第 1 段起）：型別檢查、模組邊界與說明書與測試資料。各套件的測試在 test 與 windows-test。
       - run: pnpm typecheck
       - run: pnpm check
-      - run: |
-          for tz in UTC Asia/Taipei America/New_York; do
-            echo "TZ=$tz"
-            TZ=$tz pnpm test
-          done
+
+  # 各套件的測試，三個時區各一台同時跑：結果不能受執行環境的時區影響（docs/tasks/skeleton.md〈共同規則〉）。
+  test:
+    needs: [scope]
+    if: needs.scope.outputs.docs_only != 'true'
+    strategy:
+      # 一個時區紅了，其他的照樣跑完：一次看到全部的失敗。
+      fail-fast: false
+      matrix:
+        tz: [UTC, Asia/Taipei, America/New_York]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+        env:
+          TZ: ${{ matrix.tz }}
 
   # 網頁 App 的端對端測試（docs/tasks/skeleton.md 第 5 段的必過）：打包網頁 App，真的伺服器加固定種子的模擬行情，Playwright 的 Chromium。
+  # 測試檔分成幾份、一份一台同時跑（tools/run-tests.mjs 的 --shard）；要多分幾份，在 shard 接著往下寫，共幾份由 GitHub 算。
   # 瀏覽器照 package.json 寫死的 playwright 版本下載（下載的檔沒有雜湊比對：這個 job 沒有密鑰、權杖只讀；審查 R1-N6）；測試只連 127.0.0.1。
   web:
     needs: [scope]
     if: needs.scope.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     runs-on: ubuntu-latest
-    # 端對端測試平常約 16 分鐘；裝瀏覽器偶爾要 6 分鐘，20 分鐘會逾時（2026-12-23）。
-    timeout-minutes: 30
+    # 平常 6 分鐘以內；裝瀏覽器偶爾要 6 分鐘（2026-12-23）。
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,7 +129,7 @@ jobs:
       - run: pnpm build:web
       # 打包的輸出沒有伺服器位址、本機路徑這類（4-14 的後半）
       - run: node tools/scan-build.mjs apps/web/dist
-      - run: pnpm e2e
+      - run: pnpm e2e --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   # 整段歷史的外流檢查（D-002 第 7 點 C 批）：每個 commit 新增或改到的檔、訊息與作者，先加後刪的也掃得到。
   # CI 沒有私人字詞清單，只比對格式的規則；私人字詞由 push 前的 pre-push 擋。
@@ -138,11 +162,27 @@ jobs:
       - run: node tools/hook-fuzz/bash-diff.mjs
       - run: node tools/hook-fuzz/git-diff.mjs
 
-  # Windows 的執行機（docs/tasks/skeleton.md 第 1 段 1-9）：公開的 repo 不收費，不放任何 secret。
-  # 跑各套件的測試（模擬行情的雜湊和 Linux 算出同一個值、node:sqlite 的探針）與 pnpm check，
-  # 再做一次「乾淨的部署」：git archive 匯出這個 commit 到新的資料夾（中文加空白的路徑，沒有原本的工作樹）、只裝正式的套件，
-  # 用 node.exe 直接執行 apps/server 的 .ts 跑自我檢查，再用中文加空白的資料夾跑幾秒伺服器。最後量模擬行情的時間與記憶體（只印數字、沒有門檻；當掉就紅燈）。
+  # Windows 的執行機（docs/tasks/skeleton.md 第 1 段 1-9）：公開的 repo 不收費，不放任何 secret。分兩台同時跑：
+  # windows-test 跑各套件的測試（模擬行情的雜湊和 Linux 算出同一個值、node:sqlite 的探針）；其餘的在 windows。
 # 不用套件快取：Windows 的執行機上 pnpm 把套件放在專案那個磁碟的根目錄，不在家目錄；這裡只有幾個套件，每次下載約 1 秒。
+  windows-test:
+    needs: [scope]
+    if: needs.scope.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  # 跑 pnpm check 與只有 Windows 跑得到的工具測試，再做一次「乾淨的部署」：git archive 匯出這個 commit 到新的資料夾（中文加空白的路徑，沒有原本的工作樹）、只裝正式的套件，
+  # 用 node.exe 直接執行 apps/server 的 .ts 跑自我檢查，再用中文加空白的資料夾跑幾秒伺服器。最後量模擬行情的時間與記憶體（只印數字、沒有門檻；當掉就紅燈）。
   windows:
     needs: [scope]
     if: needs.scope.outputs.docs_only != 'true'
@@ -158,7 +198,6 @@ jobs:
       - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
       - run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
       - run: pnpm check
       # 骨架第 2 段的裝置探針：在使用者的 Windows 電腦上跑之前，先在這裡跑一次它的測試（連線重設、路徑比對容易和 Linux 不同）。
       - run: node --test tests/device-probe.test.mjs
@@ -180,16 +219,17 @@ jobs:
         run: node apps/server/src/probe.ts --snapshot
 
   gate:
-    needs: [scope, docs, check, web, history, node22, windows]
+    needs: [scope, docs, check, test, web, history, node22, windows-test, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # scope、docs、history 必到且每次都要 success；只有明列的四個 job（check、web、node22、windows）在純文件改動時允許 skipped，其餘（含日後新增的 job）一律要 success。
+      # test、web 分成好幾台時，這裡看到的是合起來的結果：全部 success 才是 success。
+      # scope、docs、history 必到且每次都要 success；只有明列的六個 job（check、test、web、node22、windows-test、windows）在純文件改動時允許 skipped，其餘（含日後新增的 job）一律要 success。
       - run: |
           echo "docs_only=$DOCS_ONLY"
           echo "$NEEDS"
-          node -e "const docsOnly=process.env.DOCS_ONLY==='true';const always=['scope','docs','history'];const skippable=new Set(['check','web','node22','windows']);const n=JSON.parse(process.env.NEEDS);const missing=always.filter((k)=>!n[k]);const bad=Object.entries(n).filter(([k,j])=>docsOnly&&skippable.has(k)?j.result!=='skipped'&&j.result!=='success':j.result!=='success');if(missing.length||bad.length){console.error('沒通過：'+[...missing.map((k)=>k+'=missing'),...bad.map(([k,j])=>k+'='+j.result)].join('、'));process.exit(1)}"
+          node -e "const docsOnly=process.env.DOCS_ONLY==='true';const always=['scope','docs','history'];const skippable=new Set(['check','test','web','node22','windows-test','windows']);const n=JSON.parse(process.env.NEEDS);const missing=always.filter((k)=>!n[k]);const bad=Object.entries(n).filter(([k,j])=>docsOnly&&skippable.has(k)?j.result!=='skipped'&&j.result!=='success':j.result!=='success');if(missing.length||bad.length){console.error('沒通過：'+[...missing.map((k)=>k+'=missing'),...bad.map(([k,j])=>k+'='+j.result)].join('、'));process.exit(1)}"
         env:
           NEEDS: ${{ toJSON(needs) }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}

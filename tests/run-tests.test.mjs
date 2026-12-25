@@ -1,4 +1,4 @@
-// tools/run-tests.mjs（pnpm test）：找不到測試就失敗，子資料夾與 modules/*/tests/ 的測試也會跑（獨立查核 C1）。
+// tools/run-tests.mjs（pnpm test、pnpm e2e）：找不到測試就失敗，子資料夾與 modules/*/tests/ 的測試也會跑（獨立查核 C1）；分成幾份時一個檔都不漏。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -20,7 +20,9 @@ function fakeRepo(files) {
   }
   return root;
 }
-const run = (root) => spawnSync(process.execPath, [TOOL, '--root', root], { encoding: 'utf8', timeout: 60_000 });
+const run = (root, ...args) => spawnSync(process.execPath, [TOOL, '--root', root, ...args], { encoding: 'utf8', timeout: 60_000 });
+/** 這次交給 node --test 的檔。 */
+const listed = (result) => /^測試檔 \d+ 個.*?：(.+)$/m.exec(result.stderr)?.[1].split('、') ?? [];
 const PASS = "import { test } from 'node:test';\ntest('ok', () => {});\n";
 const FAIL = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('fails', () => assert.fail('故意失敗'));\n";
 
@@ -56,4 +58,59 @@ test('路徑有 [ ] { } ( ) 這類樣式字元、或是符號連結：exit 1（n
     symlinkSync(join(root, 'elsewhere/real.ts'), join(root, 'packages/p/tests/link.test.ts'));
     assert.equal(run(root).status, 1);
   }
+});
+
+test('--e2e 只跑 .e2e.ts，沒寫時只跑 .test.ts；各自一個都找不到時 exit 1', () => {
+  const root = fakeRepo({ 'apps/w/tests/a.test.ts': PASS, 'apps/w/e2e/b.e2e.ts': PASS });
+  assert.deepEqual(listed(run(root)), ['apps/w/tests/a.test.ts']);
+  assert.deepEqual(listed(run(root, '--e2e')), ['apps/w/e2e/b.e2e.ts']);
+  assert.equal(run(fakeRepo({ 'apps/w/tests/a.test.ts': FAIL, 'apps/w/e2e/b.e2e.ts': PASS }), '--e2e').status, 0);
+  assert.equal(run(fakeRepo({ 'apps/w/tests/a.test.ts': PASS, 'apps/w/e2e/b.e2e.ts': FAIL }), '--e2e').status, 1);
+  const none = run(fakeRepo({ 'apps/w/tests/a.test.ts': PASS }), '--e2e');
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /找不到任何 \.e2e\.ts/);
+});
+
+test('--e2e 一次只跑一個檔', () => {
+  // 兩個檔都在開始時建同一個資料夾、結束時刪掉：同時跑的話，後面那個建不起來。
+  const alone = "import { test } from 'node:test';\nimport { mkdirSync, rmdirSync } from 'node:fs';\ntest('alone', async () => {\n  mkdirSync('busy');\n  await new Promise((r) => { setTimeout(r, 700); });\n  rmdirSync('busy');\n});\n";
+  const result = run(fakeRepo({ 'e2e/a.e2e.ts': alone, 'e2e/b.e2e.ts': alone, 'e2e/c.e2e.ts': alone }), '--e2e');
+  assert.equal(result.status, 0, result.stdout);
+});
+
+test('--shard：每個檔剛好在一份裡；失敗的檔只讓它那一份 exit 1', () => {
+  const names = ['a', 'b', 'c', 'd', 'e'].map((name) => `apps/w/e2e/${name}.e2e.ts`);
+  const root = fakeRepo({ ...Object.fromEntries(names.map((name) => [name, PASS])), [names[3]]: FAIL });
+  for (const total of [1, 2, 3, 5]) {
+    const parts = Array.from({ length: total }, (_, i) => run(root, '--e2e', '--shard', `${i + 1}/${total}`));
+    assert.deepEqual(parts.flatMap(listed).sort(), names, `共 ${total} 份`);
+    for (const part of parts) assert.equal(part.status, listed(part).includes(names[3]) ? 1 : 0, `共 ${total} 份：${listed(part)}`);
+  }
+});
+
+test('--shard 寫錯、份數比檔數多、不認得的參數：exit 1，不是跑 0 個測試', () => {
+  const root = fakeRepo({ 'packages/p/tests/a.test.ts': PASS, 'packages/p/tests/b.test.ts': PASS });
+  for (const bad of ['', '1', '0/2', '3/2', '1/0', '1/2/3', 'a/b', '-1/2', '1.5/2', '01/2', '1/100']) {
+    const result = run(root, `--shard=${bad}`);
+    assert.equal(result.status, 1, bad);
+    assert.match(result.stderr, /--shard 要寫成/, bad);
+  }
+  const empty = run(root, '--shard', '3/3');
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /第 3\/3 份沒有測試檔/);
+  for (const args of [['--shard'], ['--shards', '1/2'], ['--e2']]) {
+    const result = run(root, ...args);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.match(result.stderr, /參數不對/, args.join(' '));
+  }
+});
+
+test('寫了測試檔就只跑那幾個；有一個找不到就 exit 1', () => {
+  const root = fakeRepo({ 'packages/p/tests/a.test.ts': PASS, 'packages/p/tests/b.test.ts': FAIL });
+  const one = run(root, 'packages/p/tests/a.test.ts');
+  assert.equal(one.status, 0);
+  assert.deepEqual(listed(one), ['packages/p/tests/a.test.ts']);
+  const missing = run(root, 'packages/p/tests/a.test.ts', 'packages/p/tests/nope.test.ts');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /有的測試檔找不到/);
 });
