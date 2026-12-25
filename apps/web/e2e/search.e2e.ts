@@ -100,9 +100,20 @@ test('打中文名稱也搜得到；找不到時寫出來；最多 20 筆', asyn
   // 名稱包含「二十」的：模擬二十號～模擬二十九號、模擬一百二十號～⋯，超過 20 檔
   await page.waitForFunction(() => document.querySelectorAll('dialog.palette [role=option]').length === 20);
   assert.equal(await options().first().getAttribute('data-instrument'), 'SIM:A020');
+  // 伺服器沒有跑清單留在它那裡的市場（美股）：打完當下就說找不到，不寫「搜尋中」，一次都不問伺服器
+  const asked: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/api/search')) asked.push(r.url()); });
+  assert.equal(await dialog().evaluate((d) => {
+    const input = d.querySelector<HTMLInputElement>('.pl-input')!;
+    input.value = '不存在的名稱';
+    input.dispatchEvent(new Event('input'));
+    return d.querySelector('.pl-caption')!.textContent;
+  }), '找不到「不存在的名稱」');
   await dialog().locator('.pl-input').fill('不存在的名稱');
   await page.waitForFunction(() => document.querySelector('dialog.palette .pl-caption')?.textContent === '找不到「不存在的名稱」');
   assert.equal(await options().count(), 0);
+  await page.waitForTimeout(300);
+  assert.deepEqual(asked, []);
   await page.keyboard.press('Escape');
   await dialog().waitFor({ state: 'hidden' }); // 框裡有字時 Esc 也是關掉（不是只清掉字）
 });

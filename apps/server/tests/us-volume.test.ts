@@ -87,6 +87,7 @@ test('清單的搜尋：代號一樣 > 代號開頭 > 名稱開頭 > 名稱包�
   assert.deepEqual(catalog.search('  ', new Map()), []);
   assert.deepEqual(catalog.search('QQQ', new Map()), []);
   assert.deepEqual(catalog.search('虛構', new Map()), [], '還沒查過商品資料的沒有名稱可以找');
+  assert.deepEqual(catalog.find(['bb', 'SPYX', ' ｓｐｙ', 'SP', '', 'BB', 'brk.b']), ['US:BB', 'US:SPY', 'US:BRK.B'], '一次問幾個代號：完全一樣的才算，重複的只回一次');
   const many = await catalogOf(t, Array.from({ length: 30 }, (_, i) => `M${String.fromCharCode(65 + i % 26)}${i < 26 ? '' : 'X'}`));
   await many.catalog.refresh('2026-12-02');
   assert.equal(many.catalog.search('M', new Map()).length, CATALOG_SEARCH_LIMIT);
