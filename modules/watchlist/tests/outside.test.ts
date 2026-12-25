@@ -23,7 +23,7 @@ test('照漲跌、幅度排：盤後的和當天的收盤比，和那一列寫�
 test('台股、台指期、美股混在一組：成交、漲跌、量照畫面上寫的數字排，不管內部存幾位小數、一張幾股', () => {
   const F = 'TAIFEX:TXFR1' as InstrumentId;
   const mixed: Record<string, Partial<Quote>> = {
-    [A]: { priceDecimals: 4, referencePrice: 131_000, last: 131_500, volume: 4_000 }, // 13.15、+0.05、4,000 股
+    [A]: { priceDecimals: 4, referencePrice: 131_000, last: 131_500, volume: 6_000 }, // 13.15、+0.05、6,000 股
     [C]: { priceDecimals: 2, referencePrice: 57_000, last: 57_500, volume: 5_000_000 }, // 575.00、+5.00、5,000 張
     [F]: { priceDecimals: 0, referencePrice: 23_001, last: 23_000, volume: 4_500, future: true }, // 23000、-1、4,500 口
   };
@@ -31,7 +31,9 @@ test('台股、台指期、美股混在一組：成交、漲跌、量照畫面�
   const sorted = (key: 'last' | 'diff' | 'volume') => sortIds([A, C, F], { key, dir: 'desc' }, at);
   assert.deepEqual(sorted('last'), [F, C, A]);
   assert.deepEqual(sorted('diff'), [C, A, F]);
-  assert.deepEqual(sorted('volume'), [C, F, A]);
+  assert.deepEqual(sorted('volume'), [A, C, F]);
+  // 還沒有量的（剛加進來）不管升冪降冪都排最後
+  for (const dir of ['desc', 'asc'] as const) assert.equal(sortIds([B, A, C, F], { key: 'volume', dir }, (id) => (id === B ? quote(B) : at(id))).at(-1), B, dir);
 });
 
 test('群組摘要：盤後跌的那一檔算下跌，不算當天的漲', () => {
