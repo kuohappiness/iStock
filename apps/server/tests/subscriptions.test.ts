@@ -83,6 +83,22 @@ test('3-7 額度 20、正在看 1 檔、自選股 25 檔：正在看的 2 個，
   assert.equal(m.mode('SIM:V'), 'realtime');
 });
 
+test('美股第 2 段：台股和美股合起來最多 200 個；自選股照順序拿，美股不另外留，也不會擠掉排在前面的台股；正在看的美股先於自選股', async () => {
+  const { m, adapter } = manager(200);
+  const tw = Array.from({ length: 150 }, (_, i) => `SIM:T${i}`);
+  const us = Array.from({ length: 100 }, (_, i) => `US:Q${i}`);
+  const list = [...tw, ...us];
+  m.setWatchlistOrder(list);
+  m.setDemand('watchlist', 'watchlist', list);
+  await m.settled();
+  assert.deepEqual([...adapter.active].sort(), list.slice(0, 200).map((id) => `${id}|trade`).sort());
+  m.setDemand('d1', 'viewing', ['US:Q99']);
+  await m.settled();
+  assert.equal(adapter.active.size, 200);
+  assert.ok(adapter.active.has('US:Q99|trade') && adapter.active.has('US:Q99|book'));
+  assert.deepEqual(list.filter((id) => m.mode(id) === 'snapshot'), [...us.slice(48, 99)], '讓出來的是排在最後的那兩檔');
+});
+
 test('3-7 正在看的那檔不會被退：額度變小、或來源回報額度用完時，退的是比它低的', async () => {
   const { m, adapter } = manager(20, fakeAdapter({ quota: 10 }));
   m.setWatchlistOrder(W);

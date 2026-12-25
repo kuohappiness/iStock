@@ -24,7 +24,7 @@
 //   沒有（剛啟動、只有換日時放的參考價）時看資料庫裡前一個交易日量大於 0 的日 K（以前的事件由歷史資料的來源補，第一版）。
 //   前一天沒有成交時不記、也不往前找：交易所照前一天收盤時的買賣申報價調整了參考價，不是除權息（結果檔第 21 項）。
 import { marketOf, MICROS_PER_MINUTE } from '@istock/model';
-import type { Adapter, CatalogEntry, DetailRequest, Instrument, InstrumentId, MarketClock, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
+import type { Adapter, AdapterDetails, CatalogEntry, DetailRequest, Instrument, InstrumentId, MarketClock, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import type { BarSynthesizer } from './bars.ts';
 import { createBookGate } from './book-gate.ts';
 import { createBus } from './bus.ts';
@@ -476,12 +476,12 @@ export function createCore(options: CoreOptions): Core {
   let detailCount = 0;
   const unsupported = Promise.resolve({ ok: false, reason: 'failed', code: 'notSupported' } as const);
   /** 清單留在伺服器的市場：整個市場的代號與交易所、幾檔的商品資料。查不到、回空都不算來源出問題（不停掉別的市場的查詢）。 */
-  const queryCatalog = (dayVenue: Venue): Promise<QueryOutcome<CatalogEntry[]>> => (adapter.catalog ? scheduler!.request<CatalogEntry[]>({
-    kind: 'instrument.list', key: `instrument.catalog|${dayVenue}`, estimateBytes: 2_000_000, expectData: false,
+  const queryCatalog = (dayVenue: Venue, market?: string): Promise<QueryOutcome<CatalogEntry[]>> => (adapter.catalog ? scheduler!.request<CatalogEntry[]>({
+    market, kind: 'instrument.list', key: `instrument.catalog|${dayVenue}`, estimateBytes: 2_000_000, expectData: false,
     isEmpty: (v) => v.length === 0, run: () => adapter.catalog!(dayVenue),
   }) : unsupported);
-  const queryDetails = (list: readonly DetailRequest[]): Promise<QueryOutcome<InstrumentCache>> => (adapter.details ? scheduler!.request<InstrumentCache>({
-    kind: 'instrument.list', key: `instrument.detail|${++detailCount}`, estimateBytes: list.length * DETAIL_BYTES, expectData: false,
+  const queryDetails = (list: readonly DetailRequest[], market?: string): Promise<QueryOutcome<AdapterDetails>> => (adapter.details ? scheduler!.request<AdapterDetails>({
+    market, kind: 'instrument.list', key: `instrument.detail|${++detailCount}`, estimateBytes: list.length * DETAIL_BYTES, expectData: false,
     isEmpty: (v) => v.instruments.length === 0, run: () => adapter.details!(list),
   }) : unsupported);
 
@@ -490,6 +490,8 @@ export function createCore(options: CoreOptions): Core {
     if (scheduler) { await scheduler.newTradingDay(day); return; }
     scheduler = createScheduler({
       source: adapter.source, systemNow, timers, tradingDay: day, usage: () => adapter.usage(), log,
+      // 清單留在伺服器的市場（美股）查幾檔看使用者加了幾檔，不能用完台股的次數與流量。
+      capped: new Set([...others.keys()].map((v) => marketOf(v).rules).filter((rules) => rules.listing === 'search').map((rules) => rules.id)),
       // 收盤後（台北 14:00 起、到換日為止）的 K 線歷史不算一天的次數（docs/tasks/minute-kbars.md 3.1）。
       afterClose: () => primary.tradingDay !== undefined && clock.now() >= primary.days.sessions(primary.tradingDay).at(-1)!.lateEnd,
       ...(options.schedulerLimits ? { limits: options.schedulerLimits } : {}),
@@ -524,7 +526,7 @@ export function createCore(options: CoreOptions): Core {
       viewed,
       noteSleep: () => noteSleep(clock.now(), systemNow()),
       othersOpen: (now) => allDays.some((other) => other !== day && other.phaseAt(now) === 'open'),
-      queryInstruments, queryCatalog, queryDetails,
+      queryInstruments, queryCatalog: (v) => queryCatalog(v, cacheId), queryDetails: (list) => queryDetails(list, cacheId),
       demanded: () => subscriptions.demandedList().filter((id) => dayOf(id) === day),
       dayStarting(_day, first) {
         if (isPrimary) {

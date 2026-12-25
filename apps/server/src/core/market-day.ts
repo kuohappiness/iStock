@@ -39,6 +39,8 @@ const AFTER_CLOSE_TRIES = 2;
 const AFTER_CLOSE_DAILY = 10;
 /** 一檔一天的 1 分 K 歷史，估計的流量（位元組）。 */
 const HISTORY_BYTES = 270 * 250;
+/** 💡 有盤外時段的市場補一檔今天的，回來的是台股的幾倍：一天最多 1,380 根，而且要從前一個日曆日查起。 */
+const EXTENDED_DAY_FACTOR = 10;
 /** 💡 日 K 每批幾根（每批等寫完再排下一批）。 */
 const DAILY_BATCH = 1_000;
 /** 💡 重開時往前找幾天有沒有記在休市日上的 1 分 K（事後才補進休市日表的；adopt）。 */
@@ -1086,7 +1088,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     const snapshot = snapshots.get(instrument);
     void scheduler.request<Bar[]>({
       // 有夜盤的帶上時段改過幾次；沒有的時段不會改，和盤後收全市場的（sources/minute.ts）同名，同時要就只查一次。
-      kind: 'history.bar', key: `history.bar|${instrument}|${day}${nights ? `|${epoch}` : ''}`, estimateBytes: HISTORY_BYTES,
+      kind: 'history.bar', key: `history.bar|${instrument}|${day}${nights ? `|${epoch}` : ''}`, estimateBytes: HISTORY_BYTES * (market.hasExtended ? EXTENDED_DAY_FACTOR : 1),
       ...(afterClose ? {} : { intradayBackfill: instrument, ...(primary ? {} : { market: deps.cacheId }) }),
       // 今天有成交的才「該有資料」：一整天都沒成交的回空不算來源出問題。
       // 只看主要市場的：夜盤市場回空不能把整個來源停掉。

@@ -5,6 +5,8 @@
 //   短時間窗不夠的排隊等；一天的次數或流量不夠的不送（回 budget），由呼叫的人改到之後（例如盤後）。
 // - 同樣的請求（key 相同）還在等或在送的，合併成一個。
 // - 盤中補 K 棒：每檔每天最多 💡 10 次（intradayBackfill；斷線一次用兩次，docs/tasks/gap-backfill.md 3.1），算在 K 線歷史一天的次數裡。
+// - 查幾次由使用者加了幾檔決定的市場（美股；SchedulerOptions.capped）：一天的次數與流量各有自己的上限，用完只擋它自己的，
+//   主要市場的查詢照樣送（docs/tasks/us-stocks.md 第 2 段）。用掉的也算在上面兩個總數裡，跟著主要市場換日歸零。
 // - 收到「超過限制」，或該有資料卻回空的結果：當天停掉向這個來源的所有查詢（即時訂閱照舊），停掉的狀態存進 userdata.sqlite
 //   （D-005：清掉行情也不會不見），重開也照樣停著，隔一個交易日才恢復。
 // - 帳在送出之前先存進 userdata.sqlite（ledger）：伺服器重開、被強制結束之後照樣算，服務一直重啟也不會多查。
@@ -17,7 +19,7 @@
 //   兩份帳取大的，自己記的已經含這一次。
 // 短時間窗用系統時鐘（來源的限制是真實的時間）；交易日用行情時鐘（由呼叫的人給）。
 import type { AdapterResult, InstrumentId, Micros, SourceUsage, TradingDay } from '@istock/sdk';
-import type { LedgerRecord, MarketLedger } from '../storage/userdata-db.ts';
+import type { LedgerRecord, MarketLedger, MarketShare } from '../storage/userdata-db.ts';
 import type { Logger } from './log.ts';
 
 export type QueryKind = 'snapshot' | 'history.bar' | 'instrument.list';
@@ -35,6 +37,9 @@ export interface SchedulerLimits {
    * 來源每個交易日早上才重新計算流量，半夜以後用的也算在同一天，不會吃掉隔天盤中的那一份。
    */
   afterCloseBytesFraction: number;
+  /** 有自己上限的市場（SchedulerOptions.capped），一個市場最多用一天的 K 線歷史次數、每日流量預算的幾成。 */
+  cappedHistoryFraction: number;
+  cappedBytesFraction: number;
   /** 盤中同一檔最多補幾次 K 棒。 */
   intradayBackfillPerInstrument: number;
   /** 來源的用量讀不到時，當成這個每日上限（官方最低的一級）。 */
@@ -46,7 +51,9 @@ export interface SchedulerLimits {
 }
 
 export const DEFAULT_LIMITS: SchedulerLimits = {
-  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5, intradayBackfillPerInstrument: 10,
+  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5,
+  // 💡 美股一天最多 27 次（台北 14:00 以前的才算次數）、流量預算的四分之一（最低一級時收盤以前 25 MB、收盤後 62 MB）。
+  cappedHistoryFraction: 0.5, cappedBytesFraction: 0.25, intradayBackfillPerInstrument: 10,
   fallbackLimitBytes: 500_000_000, usageRetryMs: 60_000, queryTimeoutMs: 30_000,
 };
 
@@ -83,7 +90,7 @@ export interface QueryRequest<T> {
   estimateBytes: number;
   /** 盤中補 K 棒的那一檔（每檔每天有次數上限）。 */
   intradayBackfill?: InstrumentId;
-  /** 上面那一檔是哪個市場的（主要市場以外的；次數記在那個市場的那一格，跟著它自己換日）。 */
+  /** 哪個市場的（主要市場以外的，market() 會自己帶上）：盤中補 K 的次數記在那個市場的那一格，跟著它自己換日。 */
   market?: string | undefined;
   /**
    * 還要不要（換了日就不要了）；沒給就是要。排隊時不要了的不送、不記帳；存帳的時候不要了的也不送；
@@ -113,6 +120,8 @@ export interface SchedulerStatus {
   budgetBytes?: number | undefined;
   queued: number;
   sentToday: number;
+  /** 有自己上限的市場今天用掉的（沒有這種市場就沒有這一欄）。 */
+  shares?: Record<string, MarketShare> | undefined;
 }
 
 export interface Timers {
@@ -176,6 +185,8 @@ export interface SchedulerOptions {
   /** 帳存在哪裡；不給的話只放在記憶體（測試用）。 */
   ledger?: LedgerStore;
   log?: Logger | undefined;
+  /** 次數與流量另外有上限的市場（市場規則的 id；見 cappedHistoryFraction）。 */
+  capped?: ReadonlySet<string> | undefined;
   /**
    * 現在是不是已經收盤（台北 14:00 以後，到換日為止）：收盤後送出的 K 線歷史不算進 historyPerDay，只受短時間窗與每日流量限制
    * （docs/tasks/minute-kbars.md 3.1）。沒給的話整天都算（測試與舊的行為）。
@@ -193,6 +204,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   const afterClose = options.afterClose ?? (() => false);
   const timers = options.timers ?? realTimers;
   const ledgerStore = options.ledger ?? memoryLedger();
+  const cappedHistory = Math.floor(limits.historyPerDay * limits.cappedHistoryFraction);
   const windowMicros = limits.windowSeconds * 1_000_000;
   let tradingDay = options.tradingDay;
   let halted: HaltState | undefined;
@@ -258,6 +270,12 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     ledger.markets ??= {};
     return ledger.markets[id] ??= { tradingDay: '', backfills: {} };
   };
+  /** 有自己上限的市場今天用掉的；沒有上限的是 undefined。 */
+  const shareOf = (market: string | undefined): MarketShare | undefined => {
+    if (market === undefined || !options.capped?.has(market)) return undefined;
+    ledger.shares ??= {};
+    return ledger.shares[market] ??= { bytes: 0, history: 0 };
+  };
   const backfillsOf = (market: string | undefined) => (market === undefined ? ledger : marketBook(market)).backfills;
   /** 帳改了就存；存不進去只記一行（查詢送出之前另外再存一次，那時存不進去就不送）。 */
   const keepLedger = async () => {
@@ -270,6 +288,9 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     if (halted) return { ok: false, reason: 'halted' };
     if (request.wanted?.() === false) return { ok: false, reason: 'failed', code: 'unwanted' };
     if (request.kind === 'history.bar' && !afterClose() && ledger.history >= limits.historyPerDay) return { ok: false, reason: 'budget', code: 'historyPerDay' };
+    const share = shareOf(request.market);
+    if (share && request.kind === 'history.bar' && !afterClose() && share.history >= cappedHistory) return { ok: false, reason: 'budget', code: 'marketHistory' };
+    if (share && share.bytes + request.estimateBytes > budgetBytes() * limits.cappedBytesFraction) return { ok: false, reason: 'budget', code: 'marketBytes' };
     if (request.intradayBackfill && (backfillsOf(request.market)[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
     if (usedBytes() + request.estimateBytes > budgetBytes()) return { ok: false, reason: 'budget', code: 'dailyBytes' };
     return undefined;
@@ -325,9 +346,11 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     ledger.recent.push(stamp);
     ledger.sent++;
     ledger.bytes += request.estimateBytes;
+    const share = shareOf(request.market);
+    if (share) share.bytes += request.estimateBytes;
     if (request.kind === 'history.bar') {
       if (afterClose()) ledger.historyAfterClose = (ledger.historyAfterClose ?? 0) + 1;
-      else ledger.history++;
+      else { ledger.history++; if (share) share.history++; }
     }
     if (request.intradayBackfill) {
       const backfills = backfillsOf(request.market);
@@ -449,9 +472,10 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     status: () => ({
       halted, tradingDay, historyToday: ledger.history, historyAfterClose: ledger.historyAfterClose ?? 0, sentToday: ledger.sent, queued: queue.length,
       usedBytes: usage?.bytes, ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
+      ...(ledger.shares ? { shares: structuredClone(ledger.shares) } : {}),
     }),
     get halted() { return halted !== undefined; },
-    spareBackfill: (instrument, market) => (afterClose() || ledger.history < limits.historyPerDay / 2) && (backfillsOf(market)[instrument] ?? 0) + 1 < limits.intradayBackfillPerInstrument,
+    spareBackfill: (instrument, market) => (afterClose() || (ledger.history < limits.historyPerDay / 2 && (shareOf(market)?.history ?? 0) < cappedHistory / 2)) && (backfillsOf(market)[instrument] ?? 0) + 1 < limits.intradayBackfillPerInstrument,
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
     markSnapshotSlot(slot) { ledger.snapshotSlot = slot; return keepLedger(); },
     get closingFetched() { return ledger.closingFetched === true; },
@@ -470,7 +494,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       let view = views.get(id);
       if (!view) {
         view = {
-          request: (request) => scheduler.request(request),
+          request: (request) => scheduler.request({ ...request, market: id }),
           get lastSnapshotSlot() { return marketBook(id).snapshotSlot; },
           markSnapshotSlot(slot) { marketBook(id).snapshotSlot = slot; return keepLedger(); },
           get closingFetched() { return marketBook(id).closingFetched === true; },

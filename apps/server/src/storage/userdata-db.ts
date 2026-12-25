@@ -407,7 +407,10 @@ export interface LedgerRecord {
   closingFetched?: boolean | undefined;
   /** 主要市場以外的市場（市場規則的 id），各自照自己的交易日歸零；只跑一個市場時沒有。 */
   markets?: Record<string, MarketLedger>;
+  /** 有自己上限的市場（core/scheduler.ts 的 capped）今天用掉的，也算在上面的 bytes、history 裡；跟著主要市場換日歸零。 */
+  shares?: Record<string, MarketShare>;
 }
+export interface MarketShare { bytes: number; history: number }
 
 /** 主要市場以外的一個市場在帳裡的那一格。 */
 export type MarketLedger = Pick<LedgerRecord, 'tradingDay' | 'backfills' | 'snapshotSlot' | 'closingFetched'>;
@@ -899,6 +902,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         slots(saved, book);
         (ledger.markets ??= {})[id] = book;
       }
+      for (const [id, share] of Object.entries(value.shares ?? {})) (ledger.shares ??= {})[id] = { bytes: count(share?.bytes), history: count(share?.history) };
       return ledger;
     },
     saveLedger(ledger, now) {

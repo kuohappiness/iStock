@@ -462,6 +462,26 @@ test('參考價是來源在盤中先送的（比商品資料早到）：查到�
   assert.equal(h.pushed.length, 1);
 });
 
+test('美股把自己那一份查詢用完：台股照樣查得到；查清單與商品資料也算在它那一份裡，台指期沒有這個上限', async (t) => {
+  // 台北 10:30：台股盤中（歷史 K 算次數），美股是夜盤
+  const h = await startUs(t, '2026-12-01T21:30:00', { viewing: [TW, US], core: { schedulerLimits: { queryTimeoutMs: 24 * 3600_000, windowCount: 1_000 } } });
+  const { scheduler } = h.core;
+  const used = scheduler.status().shares!.us!;
+  assert.ok(used.bytes > 2_000_000, '清單與商品資料');
+  const ask = async (market?: string) => {
+    const request = { kind: 'history.bar' as const, key: `t${Math.random()}`, estimateBytes: 1, expectData: false, isEmpty: () => false, run: async () => ({ ok: true as const, value: [] }) };
+    const got = await (market ? scheduler.market(market) : scheduler).request(request);
+    return got.ok ? 'ok' : got.code;
+  };
+  let sent = used.history;
+  while (await ask('us') === 'ok') sent++;
+  assert.equal(sent, 27, '一天 54 次的一半');
+  assert.deepEqual([await ask(), await ask('taifex')], ['ok', 'ok']);
+  // 流量：預算是 500 MB 的兩成，美股最多四分之一；用完之後台股的快照照查
+  const bytes = async (market: string | undefined, estimateBytes: number) => { const got = await (market ? scheduler.market(market) : scheduler).request({ kind: 'snapshot', key: `b${Math.random()}`, estimateBytes, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) }); return got.ok ? 'ok' : got.code; };
+  assert.deepEqual([await bytes('us', 25_000_000), await bytes('us', 22_000_000), await bytes('us', 4_000_000), await bytes(undefined, 4_000_000)], ['marketBytes', 'ok', 'marketBytes', 'ok']);
+});
+
 test('同一個交易日重開：存著的商品資料與清單直接用，不再問來源；開機後才有人要的另外查', async (t) => {
   const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], setup(s) { s.listed = [TW, US, 'US:NEW']; } });
   await h.storage.flush();
