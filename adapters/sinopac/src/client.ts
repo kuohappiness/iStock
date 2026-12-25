@@ -1,5 +1,6 @@
 // 連本機的 `shioaji` 程式（docs/tasks/skeleton.md 6a 第 3 點、6-2）：
-// - 只呼叫允許清單（wire.ts 的 ALLOWED）裡的「方法加路徑」；清單外的在送出之前就拒絕（不送）。
+// - 只呼叫允許清單（wire.ts 的 ALLOWED）裡的「方法加路徑」；清單外的在送出之前就拒絕（不送）。帳務的那一支用自己的清單
+//   （accounting.ts 的 ACCOUNTING_ALLOWED，用 allowed 給）；沒給 allowed 的照行情的清單，帳務的路徑一條都不能叫。
 // - 認證是每個請求的標頭放「金鑰:密鑰」（〈平台事實〉）：請求的標頭一律不寫進 log，錯誤也不帶請求的內容與回應的內文
 //   （只帶狀態碼與路徑；5xx 另帶遮過的錯誤訊息）。
 // - 只連 127.0.0.1。不用認證的 /api/v1/health、/api/v1/info 不帶金鑰（程式還沒起來時，佔住那個埠的別的程式拿不到）；
@@ -45,6 +46,8 @@ export interface ShioajiClientOptions {
   timeoutMs?: number;
   /** 帶金鑰的請求送不送（第 8 段接 `shioaji` 程序的狀態與「聽那個埠的是自己啟動的那一個」）；預設一律送。 */
   canSend?: () => boolean;
+  /** 能呼叫哪些「方法加路徑」；預設是行情的清單（wire.ts 的 isAllowed）。 */
+  allowed?: (method: string, path: string) => boolean;
   /** 測試換掉；預設是全域的 fetch。 */
   fetch?: typeof fetch;
   /** 推播讀完一段之後停幾毫秒再讀；不給就是不停。 */
@@ -102,6 +105,7 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 30_000;
   const canSend = options.canSend ?? (() => true);
+  const allowed = options.allowed ?? isAllowed;
   const headers = (json: boolean, path: string): Record<string, string> => ({
     ...(PUBLIC.has(path) ? {} : { Authorization: `Bearer ${options.auth()}` }),
     Accept: json ? 'application/json' : 'text/event-stream',
@@ -109,7 +113,7 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
   });
 
   const call = async <T>(method: 'GET' | 'POST', path: string, url: string, body?: unknown): Promise<ClientResult<T>> => {
-    if (!isAllowed(method, path)) return { ok: false, error: { kind: 'refused' } };
+    if (!allowed(method, path)) return { ok: false, error: { kind: 'refused' } };
     if (!PUBLIC.has(path) && !canSend()) return { ok: false, error: { kind: 'network' } };
     let response: Response;
     try {
@@ -151,7 +155,7 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
     },
     stream(path, onEvent, onClose, onOpen, onChunk) {
       const controller = new AbortController();
-      if (!isAllowed('GET', path)) { queueMicrotask(() => onClose({ kind: 'refused' })); return () => {}; }
+      if (!allowed('GET', path)) { queueMicrotask(() => onClose({ kind: 'refused' })); return () => {}; }
       if (!canSend()) { queueMicrotask(() => onClose({ kind: 'network' })); return () => {}; }
       let closed = false;
       const finish = (error?: ClientError) => { if (!closed) { closed = true; onClose(error); } };
