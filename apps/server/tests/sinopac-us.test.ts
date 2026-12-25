@@ -307,15 +307,21 @@ test('好幾檔美股一起訂不到：全部試完才說一次斷過，台股�
   for (const [id, kind] of wanted) await s.adapter.subscribe(id, kind);
   const said = (from: number) => s.statuses().slice(from).map((x) => `${x.venue} ${x.state}`);
   s.us.subscribeStatus = 503;
+  // 每訂不到一檔過 10 秒：每一檔開始收不到的時間不一樣
+  const since = s.fake.clock.now();
+  const answer = s.fake.us!;
+  s.fake.us = (path, request) => { if (s.us.subscribeStatus && path.endsWith('/subscribe')) s.fake.clock.set(s.fake.clock.now() + 10_000_000); return answer(path, request); };
   s.fake.restart();
   s.us.subscribed.length = 0;
   await connected(s, 2);
+  s.fake.us = answer;
   let from = s.statuses().length;
   s.us.subscribeStatus = undefined;
   await until(() => said(from).includes('US connected'), '說連上了');
   assert.equal(s.us.subscribed.length, wanted.length, '說的時候全部都訂到了');
   await new Promise((r) => setTimeout(r, 100));
   assert.deepEqual(said(from), ['US reconnecting', 'TWSE reconnecting', 'TPEX reconnecting', 'TWSE connected', 'TPEX connected', 'US connected']);
+  assert.ok(s.statuses()[from]!.ts < since + 15_000_000, '從最早的那一檔起');
   // 試到第一檔、最後一檔時斷線
   for (const at of [1, wanted.length]) {
     s.us.subscribeStatus = 503;
@@ -333,6 +339,22 @@ test('好幾檔美股一起訂不到：全部試完才說一次斷過，台股�
     assert.deepEqual([list[0]!.venue, list[0]!.state, list[0]!.ts <= broken + 1_000_000], ['US', 'reconnecting', true], '還是從第一次斷線那時起');
     assert.equal(s.us.subscribed.length, at + wanted.length, '說連上的時候已經全部重訂過，不是斷著的時候說的');
   }
+  // 試到第二檔時斷線，馬上又連上、新的連線上又都訂不到：前面訂到的是舊的連線的，不能當成好了
+  s.us.subscribeStatus = 503;
+  from = s.statuses().length;
+  s.fake.restart();
+  await until(() => said(from).includes('US connected'), '台股連上');
+  s.us.subscribed.length = 0;
+  from = s.statuses().length;
+  s.us.onSubscribe = () => {
+    if (s.us.subscribed.length < 2) return undefined;
+    Object.assign(s.us, { onSubscribe: undefined, subscribeStatus: 503 });
+    s.us.subscribed.length = 0;
+    s.fake.restart();
+    return until(() => said(from).includes('US connected'), '又連上').then(() => { s.us.subscribeStatus = undefined; });
+  };
+  s.us.subscribeStatus = undefined;
+  await until(() => new Set(s.us.subscribed).size === wanted.length, '四個在新的連線上都訂回來');
   // 只有買賣價訂不到的：訂到了不用說斷過
   for (const [id, kind] of wanted) if (kind === 'trade') await s.adapter.unsubscribe(id, kind);
   s.us.subscribeStatus = 503;
