@@ -124,7 +124,7 @@ async function compareCloses(market: ReturnType<typeof createUsMarket>, symbols:
   const asked = now();
   const details = await market.details(ids.map((instrument) => ({ instrument })));
   const took = now() - asked;
-  if (!details.ok) { say('沒有比正規盤的收盤和參考價', '商品資料查不到'); return; }
+  if (!details.ok || !ids.length) { say('沒有比正規盤的收盤和參考價', ids.length ? '商品資料查不到' : '清單查不到'); return; }
   say('一次查幾檔商品資料、共幾毫秒', `${ids.length}、${Math.round(took / 1000)}`);
   const facts = { same: 0, cent: 0, more: 0, next: 0, missing: 0, failed: 0 };
   for (const { instrument, referencePrice, tradingDay } of details.value.days) {
