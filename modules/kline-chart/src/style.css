@@ -204,3 +204,9 @@
 .kl-today-lines > i[hidden] { display: none; }
 .kl-today-rule { border-top: 1px solid var(--chart-border); }
 .kl-today-cross { border-top: 1px dashed transparent; }
+/* 盤外的那一組（美股）：前面淡淡的「盤前」「盤後」「夜盤」，字比正規盤的小一號 */
+.kl-outside { display: inline-flex; align-items: baseline; gap: 10px; flex: none; font-family: var(--font-ui); font-size: var(--fs-md); white-space: nowrap; }
+.kl-outside[hidden] { display: none; }
+.kl-outside-label { color: var(--muted); font-size: var(--fs-sm); }
+.kl-outside > .num { font-family: var(--font-ui); }
+.kl-outside > :empty, .kl-outside > [hidden] { display: none; }
