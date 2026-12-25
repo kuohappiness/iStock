@@ -60,6 +60,18 @@ for (const batchMs of [undefined, 20]) {
     assert.ok(got.events.every(([event, d], i) => event === 'message' && d === `${i}${'x'.repeat(1000)}`));
   });
 
+  test(`${name}：一秒 12 MB 的量也跟得上，不會越來越晚`, async (t) => {
+    let out!: ServerResponse;
+    let late = 0;
+    const { got, until } = await open(t, batchMs, (res) => { stream(res); out = res; }, (d) => { late = Math.max(late, Date.now() - Number(d.slice(0, 13))); });
+    await until(() => got.opened === 1, '連上');
+    // 每輪把時間到了該送的補齊：送的人被耽擱時也是這個速度
+    const [start, blocks, pad] = [Date.now(), 1000, 'x'.repeat(12_000)];
+    for (let sent = 0; sent < blocks; await wait(5)) for (const due = Math.min(blocks, Date.now() - start); sent < due; sent++) out.write(`data: ${Date.now()}${pad}\n\n`);
+    await until(() => got.events.length === blocks, '12 MB');
+    assert.ok(late < 1_000, `最晚 ${late} 毫秒`);
+  });
+
   test(`${name}：對方關掉、連不上、回錯誤、自己關掉，各說一次原因；轉址不跟；處理時出錯當成斷線`, async (t) => {
     let out!: ServerResponse;
     const ended = await open(t, batchMs, (res) => { stream(res); out = res; });

@@ -55,7 +55,7 @@ export interface ShioajiClientOptions {
 
 /**
  * 連本機的 TCP 連線，每讀完一段停 batchMs 再讀：停著的時候資料留在系統的緩衝區，不會每來一筆就把程式叫醒一次。
- * 安靜時來的那一筆馬上讀到，不會晚；連著來的最多晚 batchMs。
+ * 安靜時來的那一筆馬上讀到，不會晚；連著來的最多晚 batchMs。一次讀滿緩衝區表示後面還有：不停，接著讀到沒有為止，量再大也不會越積越多。
  */
 function batchedConnection(port: number, batchMs: number): Duplex {
   let timer: NodeJS.Timeout | undefined;
@@ -66,6 +66,7 @@ function batchedConnection(port: number, batchMs: number): Duplex {
       callback(length, buffer) {
         // 緩衝區下一次讀會蓋掉：抄一份。
         duplex.push(Buffer.from(buffer.subarray(0, length)));
+        if (length === buffer.length) return true;
         timer = setTimeout(() => socket.resume(), batchMs);
         return false; // 停下來
       },
