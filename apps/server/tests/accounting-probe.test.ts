@@ -195,7 +195,7 @@ test('某一種的明細一律失敗：試 3 次就不再看那一種，別種�
   const s = await setup(t);
   const cash = s.fake.closed[0]!;
   const at0 = (back: number) => monthRange('2026-12-28', back).begin;
-  s.fake.closed = Array.from({ length: 10 }, (_, back) => [[{ ...cash[0], date: at0(back) }, cash[1]], ...(back === 3 ? Array.from({ length: 5 }, () => [{ ...cash[0], date: at0(back), cond: 'ShortSelling' }, cash[1]]) : [])] as typeof s.fake.closed).flat();
+  s.fake.closed = Array.from({ length: 10 }, (_, back) => [[{ ...cash[0], date: at0(back) }, cash[1]], ...(back >= 3 ? Array.from({ length: 7 }, () => [{ ...cash[0], date: at0(back), cond: 'ShortSelling' }, cash[1]]) : [])] as typeof s.fake.closed).flat();
   s.fake.failDetails.add('ShortSelling');
   const stock = (await s.run('test')).report!.detail[0]!;
   assert.deepEqual([stock.realizedLots!.checked, stock.kinds.realizedDetail!.calls], [10, 13]);
@@ -207,14 +207,14 @@ test('已實現明細的抽樣：筆數少、日期舊的種類也看得到；�
   const short = s.fake.closed.at(-1)!;
   const month = (back: number) => monthRange('2026-12-28', back).begin;
   s.fake.closed = [
-    ...Array.from({ length: 60 }, (_, back) => Array.from({ length: 12 }, () => [{ ...cash[0], code: '9104', date: month(back) }, cash[1]] as typeof cash)).flat(),
+    ...Array.from({ length: 60 }, (_, back) => Array.from({ length: 12 }, () => [{ ...cash[0], code: '8804', date: month(back) }, cash[1]] as typeof cash)).flat(),
     ...Array.from({ length: 3 }, () => [{ ...short[0], date: month(50) }, short[1]] as typeof cash),
     [{ ...cash[0], date: month(55), cond: 'MarginTrading' }, cash[1]],
   ];
   const d = (await s.run('test')).report!.detail[0]!.realizedLots!;
   // 現股：前 3 個月 6＋6＋3 筆就夠 15 筆，之後每個月 1 筆；有別種的那兩個月看別種。
   assert.deepEqual(Object.fromEntries(Object.entries(d.byKind).map(([k, v]) => [k, v.checked])), { Cash: 15 + 57 - 2, ShortSelling: 3, MarginTrading: 1 });
-  // 還有庫存的那幾檔（9101）最近兩個月多看 20 筆：第 1 個月 20＋6、第 2 個月 20、第 3 個月 1；總數不超過 160。
+  // 還有庫存的那幾檔（8801）最近兩個月多看 20 筆：第 1 個月 20＋6、第 2 個月 20、第 3 個月 1；總數不超過 160。
   s.fake.closed = Array.from({ length: 3 }, (_, back) => Array.from({ length: 30 }, () => [{ ...cash[0], date: month(back) }, cash[1]] as typeof cash)).flat();
   assert.equal((await s.run('test')).report!.detail[0]!.realizedLots!.checked, 47);
   s.fake.closed = Array.from({ length: 180 }, (_, back) => Array.from({ length: 30 }, () => [{ ...cash[0], date: month(back) }, cash[1]] as typeof cash)).flat();
@@ -639,7 +639,7 @@ test('接上永豐的來源：accounting-probe 是它的指令；沒有帳務的
 test('損益扣了哪幾項：明細沒有給的賣出稅與平倉手續費用估的；一筆可能不只一種，猜不出來就不猜', () => {
   // 1,000 股、100 買、110 賣：毛利 10,000，買進手續費 142（整數）、賣出 156.75，稅 330。
   const lots = (over: object = {}) => [{ quantity: 1000, price: 100, fee: 142, tax: 0, cost: 100_000, trade_type: 'Common', ...over }];
-  const sold = (pnl: number, over: object = {}, parent: object = {}) => realizedParts({ code: '9101', quantity: 1000, price: 110, pnl, cond: 'Cash', ...parent }, lots(over));
+  const sold = (pnl: number, over: object = {}, parent: object = {}) => realizedParts({ code: '8801', quantity: 1000, price: 110, pnl, cond: 'Cash', ...parent }, lots(over));
   assert.deepEqual([10_000, 9858, 9670, 10_000 - 142 - 330, 10_000 - 142 - 330 - 157, 5000].map((pnl) => sold(pnl)), [
     ['沒扣'], ['扣手續費欄'], ['扣估的賣出稅'], ['扣手續費欄＋估的賣出稅'], ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）'], ['對不上'],
   ]);
@@ -658,33 +658,34 @@ test('損益扣了哪幾項：明細沒有給的賣出稅與平倉手續費用�
   assert.deepEqual(sold(5000, { trade_type: 'DayTrade' }), ['對不上']);
   // 資券當沖（種類是融資或融券）的稅不減半。
   assert.deepEqual(sold(10_000 - 142 - 330, { trade_type: 'DayTrade' }, { cond: 'MarginTrading' }), ['扣手續費欄＋估的賣出稅']);
-  // 上市、上櫃的權證 0.1%；債券 ETF 沒有稅。
-  for (const code of ['030001', '700001', '020001']) assert.deepEqual(sold(10_000 - 142 - 110, {}, { code }), ['扣手續費欄＋估的賣出稅'], code);
+  // 上市、上櫃的權證、ETN、存託憑證 0.1%；債券 ETF 沒有稅。
+  for (const code of ['030001', '700001', '020001', '9199', '919999']) assert.deepEqual(sold(10_000 - 142 - 110, {}, { code }), ['扣手續費欄＋估的賣出稅'], code);
   assert.deepEqual(sold(10_000 - 142 - 157, {}, { code: '00999B' }), ['扣手續費欄＋估的平倉手續費（沒打折）']);
   assert.deepEqual(sold(10_000 - 142 - 110, {}, { code: '00999B' }), ['對不上']);
   // 5 批零股每批 8,000 元、手續費各 20 元：不會當成已經含了賣出的。
   const small = Array.from({ length: 5 }, () => ({ quantity: 100, price: 80, fee: 20, tax: 0 }));
-  assert.deepEqual(realizedParts({ code: '9101', quantity: 500, price: 100, pnl: 10_000 - 100 - 150 - 71, cond: 'Cash' }, small.map((l) => ({ ...l }))), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);
+  assert.deepEqual(realizedParts({ code: '8801', quantity: 500, price: 100, pnl: 10_000 - 100 - 150 - 71, cond: 'Cash' }, small.map((l) => ({ ...l }))), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);
   // 融券的上一層如果是賣出價、明細是買回價：110 賣、100 買回。
   assert.deepEqual(sold(10_000 - 142 - 80, { shortselling_fee: 80 }, { cond: 'ShortSelling' }), ['上一層是賣出價：扣手續費欄＋借券費欄']);
+  assert.deepEqual(sold(10_000 - 142 - 80 + 40, { interest: 40, shortselling_fee: 80 }, { cond: 'ShortSelling' }), ['上一層是賣出價：扣手續費欄＋利息欄＋借券費欄'], '利息照樣是收進來的');
   // 融資扣利息；融券是賣的時候先賣，利息是收進來的，另有借券費。
   assert.deepEqual(sold(10_000 - 142 - 777, { interest: 777 }, { cond: 'MarginTrading' }), ['扣手續費欄＋利息欄']);
   assert.deepEqual(sold(-10_000 - 142 - 80 + 25, { interest: 25, shortselling_fee: 80 }, { cond: 'ShortSelling' }), ['扣手續費欄＋利息欄＋借券費欄']);
   // 金額太小分不出來；好幾種都對得上就都寫，超過 3 種就不寫。
-  assert.deepEqual(realizedParts({ code: '9101', quantity: 1, price: 11, pnl: 1, cond: 'Cash' }, [{ quantity: 1, price: 10, fee: 1, tax: 0 }]), ['分不出來']);
+  assert.deepEqual(realizedParts({ code: '8801', quantity: 1, price: 11, pnl: 1, cond: 'Cash' }, [{ quantity: 1, price: 10, fee: 1, tax: 0 }]), ['分不出來']);
   assert.deepEqual(sold(10_000 - 142 - 330, { interest: 4 }), ['分不出來'], '4 元的利息有沒有扣看不出來');
   assert.deepEqual(sold(10_000 - 142, { interest: 142 }), ['扣手續費欄', '扣利息欄']);
   assert.deepEqual(sold(10_000 - 142, { interest: 142, shortselling_fee: 142, tax: 142 }), ['分不出來']);
-  assert.deepEqual(realizedParts({ code: '9101', quantity: 1000, cond: 'Cash' }, lots()), ['缺欄位']);
+  assert.deepEqual(realizedParts({ code: '8801', quantity: 1000, cond: 'Cash' }, lots()), ['缺欄位']);
   // 庫存：照現價算，融券反過來。
-  const held = (pnl: number, over: object = {}) => unrealizedParts({ code: '9101', quantity: 1000, price: 100, last_price: 110, pnl, cond: 'Cash', direction: 'Buy', ...over }, lots());
+  const held = (pnl: number, over: object = {}) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 110, pnl, cond: 'Cash', direction: 'Buy', ...over }, lots());
   assert.deepEqual([10_000, 9670, 10_000 - 142 - 330 - 157].map((pnl) => held(pnl)), [['沒扣'], ['扣估的賣出稅'], ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']]);
   assert.deepEqual(held(-10_000 - 300, { cond: 'ShortSelling', direction: 'Sell' }), ['扣估的賣出稅', '扣手續費欄＋估的平倉手續費（沒打折）'], '賣出稅照賣出的金額；兩種剛好差不多就都寫');
   assert.deepEqual(held(1, { quantity: 0 }), ['缺欄位']);
-  const lent = (pnl: number) => unrealizedParts({ code: '9101', quantity: 1000, price: 100, last_price: 90, pnl, cond: 'ShortSelling', direction: 'Sell' }, lots({ interest: 40 }));
+  const lent = (pnl: number) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 90, pnl, cond: 'ShortSelling', direction: 'Sell' }, lots({ interest: 40 }));
   assert.deepEqual(lent(10_000 - 142 + 40), ['扣手續費欄＋利息欄'], '融券的利息是收進來的');
   // 賣出 6,000 元：手續費不到 20 元算 20 元。
-  assert.deepEqual(realizedParts({ code: '9101', quantity: 100, price: 60, pnl: 1000 - 20 - 18 - 20, cond: 'Cash' }, [{ quantity: 100, price: 50, fee: 20, tax: 0 }]), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);
+  assert.deepEqual(realizedParts({ code: '8801', quantity: 100, price: 60, pnl: 1000 - 20 - 18 - 20, cond: 'Cash' }, [{ quantity: 100, price: 50, fee: 20, tax: 0 }]), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);
   assert.deepEqual([{}, { cost: 100_142 }, { cost: 40_000 }, { cost: 0 }].map((o) => costClass(lots(o))), ['價格乘股數', '價格乘股數加手續費', '別的', '0']);
 });
 
@@ -699,7 +700,7 @@ test('零件：月份的範圍、日期的寫法、數字、重複、欄位、�
   assert.equal(duplicateGroups([{ a: 1, b: 1 }, { a: 1, b: 2 }, { a: 1, b: 1 }, { a: 2 }], ['a', 'b']), 1);
   assert.deepEqual(classCounts([{ cond: 'Cash' }, { cond: 'A7654321' }, {}, { cond: '' }], 'cond'), { Cash: 1, 其他: 1, 沒有: 1, 空的: 1 }, '不認得的值不印');
   assert.deepEqual(fieldsReport([{ a: 1, x7654321: 1 }, { a: '1' }], ['a', 'b']), { missing: ['b'], extra: 1, types: { a: 'number|string' } });
-  const rows = [{ id: 0, code: '9101', price: 1 }, { id: 1, code: '9102', price: 2 }];
+  const rows = [{ id: 0, code: '8801', price: 1 }, { id: 1, code: '8802', price: 2 }];
   const base = columnHashes(rows, ['id', 'code', 'price'], 's');
   assert.deepEqual(columnHashes([{ ...rows[1], id: 0 }, { ...rows[0], id: 1 }], ['id', 'code', 'price'], 's'), base, '順序與暫時的編號不影響');
   const moved = columnHashes([rows[0]!, { ...rows[1], price: 3 }], ['id', 'code', 'price'], 's');

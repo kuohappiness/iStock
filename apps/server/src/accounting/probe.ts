@@ -211,11 +211,11 @@ export function costParts(gross: number, pnl: number, parts: readonly Part[], to
   return found.length === 0 ? ['對不上'] : found.length > 3 ? ['分不出來'] : found;
 }
 
-/** 證交稅：股票 0.3%，現股當沖減半（資券當沖不減）；ETF、ETN、權證 0.1%，債券 ETF 停徵。存託憑證（0.1%）從代號認不出來，照股票估。 */
+/** 證交稅：股票 0.3%，現股當沖減半（資券當沖不減）；ETF、ETN、權證、存託憑證（91 開頭）0.1%，債券 ETF 停徵。 */
 const taxRate = (code: unknown, halved: boolean): number => {
   const c = typeof code === 'string' ? code : '';
   if (/^00.*B$/.test(c)) return 0;
-  if (c.startsWith('00') || /^(0[2-8]|7[0-3]).{4}$/.test(c)) return 0.001;
+  if (c.startsWith('00') || c.startsWith('91') || /^(0[2-8]|7[0-3]).{4}$/.test(c)) return 0.001;
   return halved ? 0.0015 : 0.003;
 };
 const FEE_RATE = 0.001425;
@@ -261,7 +261,7 @@ export function realizedParts(parent: Row, lots: readonly Row[]): string[] {
   const [openFee, tax, interest] = [sum(lots, 'fee'), sum(lots, 'tax'), sum(lots, 'interest')];
   const dayTrade = lots.length > 0 && lots.every((l) => l.trade_type === 'DayTrade');
   const parts = (shortSide: boolean) => costParts(shortSide ? openAmount - closeAmount : closeAmount - openAmount, pnl, [
-    ['手續費欄', openFee], ['稅欄', tax], ['利息欄', shortSide ? -interest : interest], ['借券費欄', sum(lots, 'shortselling_fee')],
+    ['手續費欄', openFee], ['稅欄', tax], ['利息欄', short(parent) ? -interest : interest], ['借券費欄', sum(lots, 'shortselling_fee')],
     ...estimated(lots, { code: parent.code, closeAmount, tax, shortSide, halved: dayTrade && parent.cond === 'Cash', tolerance }),
   ], tolerance);
   const found = parts(short(parent));

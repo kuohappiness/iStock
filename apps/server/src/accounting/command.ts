@@ -245,6 +245,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     const pause = options.probe?.sleep ?? wait;
     let timer: ReturnType<typeof setInterval> | undefined;
     let linksBefore: number | undefined;
+    let closedAt = began;
     /** 問不到、丟錯、要停了都當成不知道：不等卡住的那一次。 */
     const links = () => new Promise<number | undefined>((resolve) => {
       if (signal.aborted) { resolve(undefined); return; }
@@ -303,6 +304,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
           progress('關掉帳務的 shioaji、登出');
           clearInterval(timer);
           result.logout = await session.close();
+          closedAt = performance.now();
         }
         const exit = session.exit();
         if (exit) result.failure = { reason: 'exited', exit };
@@ -322,10 +324,9 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     // 它的檔刪掉之後才等：裡面有帳號與身分證字號，不多留。
     if (result.opened) {
       progress('看永豐那邊的連線退回去了沒');
-      const from = performance.now();
       for (let i = 0; !signal.aborted; i++) {
         const now = await links();
-        const waited = Math.max(i * CONNECTIONS_WAIT_MS, performance.now() - from) / 1000;
+        const waited = Math.max(i * CONNECTIONS_WAIT_MS, performance.now() - closedAt) / 1000;
         result.connections = { ...(linksBefore === undefined ? {} : { before: linksBefore }), ...(now === undefined ? {} : { after: now }), waited: Math.round(waited) };
         if (linksBefore === undefined || (now !== undefined && now <= linksBefore) || waited >= CONNECTIONS_MAX_S) break;
         await pause(CONNECTIONS_WAIT_MS, signal);

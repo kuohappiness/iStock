@@ -1,4 +1,4 @@
-// 假的帳務 `shioaji`（docs/tasks/accounting.md 第 0 段）：只回帳務那支的允許清單，資料是寫死的虛構帳務（91xx 代號、假帳號）。
+// 假的帳務 `shioaji`（docs/tasks/accounting.md 第 0 段）：只回帳務那支的允許清單，資料是寫死的虛構帳務（88xx 代號、假帳號）。
 // 每個回應裡的文字與數字都記在 sent：測試拿它確認輸出、log、留下的檔裡一個都沒有（AC-0-1）。
 // 明細照官方的規則：編號指的是「上一次清單」裡的那一筆，中間查過別的清單就對不到。
 import { createServer } from 'node:http';
@@ -17,26 +17,26 @@ const closed = (over: Body): Body => ({ pr_ratio: 0.12345, pnl_pct: 12.345, cond
 
 /** 證券帳戶的庫存：57 張（未實現扣了稅）、321 股零股（沒扣）、同一檔另有融資、一檔融券。 */
 const POSITIONS: Body[] = [
-  stock(0, { code: '9101', quantity: 57_000, price: 50, last_price: 60, pnl: 570_000 - 10_260, yd_quantity: 57_000 }),
-  stock(1, { code: '9102', quantity: 321, price: 123.5, last_price: 111.5, pnl: -3852 }),
-  stock(2, { code: '9102', quantity: 43_000, price: 118.5, last_price: 111.5, pnl: -301_234, cond: 'MarginTrading', margin_purchase_amount: 3_057_000, collateral: 0, interest: 4567 }),
-  stock(3, { code: '9103', quantity: 38_000, price: 77.7, last_price: 71.1, pnl: 249_876, cond: 'ShortSelling', direction: 'Sell', short_sale_margin: 2_657_340, collateral: 2_952_600 }),
+  stock(0, { code: '8801', quantity: 57_000, price: 50, last_price: 60, pnl: 570_000 - 10_260, yd_quantity: 57_000 }),
+  stock(1, { code: '8802', quantity: 321, price: 123.5, last_price: 111.5, pnl: -3852 }),
+  stock(2, { code: '8802', quantity: 43_000, price: 118.5, last_price: 111.5, pnl: -301_234, cond: 'MarginTrading', margin_purchase_amount: 3_057_000, collateral: 0, interest: 4567 }),
+  stock(3, { code: '8803', quantity: 38_000, price: 77.7, last_price: 71.1, pnl: 249_876, cond: 'ShortSelling', direction: 'Sell', short_sale_margin: 2_657_340, collateral: 2_952_600 }),
 ];
 const LOTS: Body[][] = [
   // 第二批原本 88 張、賣掉 57 張剩 31 張，手續費還是 88 張的。
-  [lot({ date: '2026-11-02', code: '9101', quantity: 26_000, price: 50, dseq: 'A7001', fee: 1852, pnl: 255_320 }), lot({ date: '2026-11-03', code: '9101', quantity: 31_000, price: 50, dseq: 'A7002', fee: 6270, pnl: 304_420 })],
-  [lot({ date: '2026-11-03', code: '9102', quantity: 300, price: 123.5, dseq: 'A7002', fee: 52, pnl: -3600 }), lot({ date: '2026-12-01', code: '9102', quantity: 21, price: 0, dseq: '', fee: 0, pnl: -252 })],
-  [lot({ date: '2026-11-04', code: '9102', quantity: 43_000, price: 118.5, dseq: 'A7003', fee: 7261, pnl: -301_234, interest: 234, cond: 'MarginTrading' })],
+  [lot({ date: '2026-11-02', code: '8801', quantity: 26_000, price: 50, dseq: 'A7001', fee: 1852, pnl: 255_320 }), lot({ date: '2026-11-03', code: '8801', quantity: 31_000, price: 50, dseq: 'A7002', fee: 6270, pnl: 304_420 })],
+  [lot({ date: '2026-11-03', code: '8802', quantity: 300, price: 123.5, dseq: 'A7002', fee: 52, pnl: -3600 }), lot({ date: '2026-12-01', code: '8802', quantity: 21, price: 0, dseq: '', fee: 0, pnl: -252 })],
+  [lot({ date: '2026-11-04', code: '8802', quantity: 43_000, price: 118.5, dseq: 'A7003', fee: 7261, pnl: -301_234, interest: 234, cond: 'MarginTrading' })],
   [],
 ];
 /** 已實現：[列, 明細]。2024-12 那一筆隔了 21 個月沒有資料，還在 24 個月以內。 */
 type Closed = [Body, Body[]];
 const CLOSED: Closed[] = [
   // 賣 57 張：賣出 3,420,000 減成本 2,850,000 減手續費 8,934 減稅 10,260。當沖：毛利 13,800 減 2,047 減 1,087。
-  [closed({ date: '2026-12-28', code: '9101', quantity: 57_000, price: 60, dseq: 'B8001', pnl: 550_806 }), [sold({ date: '2026-11-03', code: '9101', quantity: 57_000, dseq: 'A7002', price: 50, cost: 2_850_000, fee: 8934, tax: 10_260 })]],
-  [closed({ date: '2026-10-15', code: '9104', quantity: 23_000, price: 31.5, dseq: 'B8002', pnl: 10_666 }), [sold({ date: '2026-10-15', code: '9104', quantity: 23_000, dseq: 'A7004', price: 30.9, cost: 710_700, fee: 2047, tax: 1087, trade_type: 'DayTrade' })]],
-  [closed({ date: '2026-10-15', code: '9104', quantity: 23_000, price: 31.5, dseq: 'B8002', pnl: 10_666 }), [sold({ date: '2026-10-15', code: '9104', quantity: 23_000, dseq: 'A7004', price: 30.9, cost: 710_700, fee: 2047, tax: 1087, trade_type: 'DayTrade' })]],
-  [closed({ date: '2024-12-31', code: '9109', quantity: 789, price: 15.55, dseq: 'B8001', pnl: 4321, cond: 'ShortSelling' }), [sold({ date: '2024-12-02', code: '9109', quantity: 789, dseq: 'A7005', price: 21.21, cost: 16_734, fee: 45, tax: 50, shortselling_fee: 50, cond: 'ShortSelling' })]],
+  [closed({ date: '2026-12-28', code: '8801', quantity: 57_000, price: 60, dseq: 'B8001', pnl: 550_806 }), [sold({ date: '2026-11-03', code: '8801', quantity: 57_000, dseq: 'A7002', price: 50, cost: 2_850_000, fee: 8934, tax: 10_260 })]],
+  [closed({ date: '2026-10-15', code: '8804', quantity: 23_000, price: 31.5, dseq: 'B8002', pnl: 10_666 }), [sold({ date: '2026-10-15', code: '8804', quantity: 23_000, dseq: 'A7004', price: 30.9, cost: 710_700, fee: 2047, tax: 1087, trade_type: 'DayTrade' })]],
+  [closed({ date: '2026-10-15', code: '8804', quantity: 23_000, price: 31.5, dseq: 'B8002', pnl: 10_666 }), [sold({ date: '2026-10-15', code: '8804', quantity: 23_000, dseq: 'A7004', price: 30.9, cost: 710_700, fee: 2047, tax: 1087, trade_type: 'DayTrade' })]],
+  [closed({ date: '2024-12-31', code: '8809', quantity: 789, price: 15.55, dseq: 'B8001', pnl: 4321, cond: 'ShortSelling' }), [sold({ date: '2024-12-02', code: '8809', quantity: 789, dseq: 'A7005', price: 21.21, cost: 16_734, fee: 45, tax: 50, shortselling_fee: 50, cond: 'ShortSelling' })]],
 ];
 const FUTURE = { id: 0, code: 'ZZF7', direction: 'Buy', quantity: 1, price: 23_456, last_price: 23_567, pnl: 22_222 };
 const MARGIN_FIELDS = `yesterday_balance today_balance deposit_withdrawal fee tax initial_margin maintenance_margin margin_call risk_indicator royalty_revenue_expenditure equity equity_amount
@@ -100,7 +100,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
     switch (path) {
       case '/api/v1/auth/accounts': return fake.accounts;
       case '/api/v1/auth/usage': return { connections: 2, bytes: 1, limit_bytes: 2, remaining_bytes: 1 };
-      case '/api/v1/data/contracts': return { contracts: query.get('page') === '1' ? [{ code: '9101', exchange: 'TSE' }, { code: '9102', exchange: 'OTC' }, { code: '9104', exchange: 'OES' }, { code: '9199', exchange: 'TSE' }] : [], total: 4, max_page: 1 };
+      case '/api/v1/data/contracts': return { contracts: query.get('page') === '1' ? [{ code: '8801', exchange: 'TSE' }, { code: '8802', exchange: 'OTC' }, { code: '8804', exchange: 'OES' }, { code: '8899', exchange: 'TSE' }] : [], total: 4, max_page: 1 };
       case '/api/v1/portfolio/account_balance': return b.account_type === 'H' ? { account_type: 'H', currency: 'USD', balance: '8765.43', buying_power: '8111.22' } : { acc_balance: fake.changed ? 1_234_999 : 1_234_567, date: '2026-12-28', errmsg: '', [`note_${FAKE_PERSON.person_id}`]: '7654321' };
       case '/api/v1/portfolio/margin': return Object.fromEntries(MARGIN_FIELDS.map((f, i) => [f, 456_700 + i]));
       case '/api/v1/portfolio/settlements': return b.account_type === 'S' ? [{ date: '2026-12-28', amount: fake.changed ? -98_111 : -98_765, T: 0 }, { date: '2026-12-29', amount: 0, T: 1 }, { date: '2026-12-30', amount: 3_400_806, T: 2 }] : [];
