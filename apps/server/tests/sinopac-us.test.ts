@@ -416,6 +416,17 @@ test('歷史 1 分 K：四個時段都要、時間當 UTC、標在開始的時�
   s.us.asked.kbars.length = 0;
   await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-10-27', end: '2026-12-02' });
   assert.deepEqual(s.us.asked.kbars.map((q) => [q.start, q.end]), [['2026-10-27', '2026-11-25'], ['2026-11-26', '2026-12-02']], '還沒到的那一天不問');
+  // 正規盤第一分鐘來源多給一根標盤前的：留正規盤的那一根，誰先誰後都一樣；時段看不懂的不動
+  const twins = async (session: unknown[]) => {
+    s.us.kbars = { datetime: ['2026-12-01 14:30:00', '2026-12-01 14:31:00', '2026-12-01 14:31:00'], Open: [1, 2, 3], High: [1, 2, 3], Low: [1, 2, 3], Close: [1, 2, 3], Volume: [1, 2, 3], Amount: [1, 2, 3], Session: session };
+    const bars = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-01', end: '2026-12-01' });
+    assert.ok(bars.ok);
+    return bars.value.map((b) => [b.open / 10_000, b.close / 10_000, b.volume]);
+  };
+  assert.deepEqual(await twins([1, 2, 1]), [[1, 1, 1], [2, 2, 2]]);
+  assert.deepEqual(await twins([1, 1, 2]), [[1, 1, 1], [3, 3, 3]]);
+  assert.deepEqual(await twins(['PreMarket', 'PreMarket', 'Regular']), [[1, 1, 1], [3, 3, 3]]);
+  assert.equal((await twins([1, 0, 0])).length, 3);
   // 休市日（2026-11-26 感恩節）來源照樣給的不放
   s.us.kbars = { datetime: ['2026-11-25 15:01:00', '2026-11-26 15:01:00'], Open: [1, 1], High: [1, 1], Low: [1, 1], Close: [1, 1], Volume: [1, 1], Amount: [1, 1], Session: [0, 0] };
   const holiday = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-11-25', end: '2026-11-26' });
