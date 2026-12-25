@@ -43,7 +43,7 @@ export class ServerListed implements ServerList {
     for (const list of await Promise.all(batches)) this.#keep(list);
   }
 
-  /** 拿去問的代號：完整的代碼去掉市場；別的市場的、太長的、含逗號的不問。 */
+  /** 拿去問的代號：完整的代碼去掉市場；別的市場的、太長的不問。 */
   #bare(text: string): string[] {
     let code = normalize(text);
     const at = code.indexOf(':');
@@ -51,7 +51,7 @@ export class ServerListed implements ServerList {
       if (!this.#markets.some((m) => m.rules.venues.includes(code.slice(0, at)))) return [];
       code = code.slice(at + 1);
     }
-    return code && code.length <= QUERY_MAX && !code.includes(',') ? [code] : [];
+    return code && code.length <= QUERY_MAX ? [code] : [];
   }
 
   #keep(list: InstrumentInfo[]): InstrumentInfo[] {

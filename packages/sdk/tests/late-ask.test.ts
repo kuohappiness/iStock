@@ -55,6 +55,7 @@ test('settle：馬上問、只問一次，done 叫過之後才好；沒有在等
   let done = false;
   const wait = h.ask.settle().then(() => { done = true; assert.equal(h.got.length, 1); });
   void h.ask.settle();
+  assert.deepEqual(h.asked, ['SPY'], '不等那一下');
   h.pass(LATE_ASK_MS * 2);
   assert.deepEqual(h.asked, ['SPY']);
   await h.settled();

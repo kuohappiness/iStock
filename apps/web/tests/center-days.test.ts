@@ -821,6 +821,9 @@ test('加進自選股：手上不認得的先問伺服器有沒有這一檔美�
   assert.deepEqual([h.center.resolve('SPY'), h.center.resolve('us:spy')], ['US:SPY', 'US:SPY']);
   // 名稱還沒查到：先有一份暫時的，價格的小數位數是對的；查到之後換掉
   assert.deepEqual([h.center.info('US:SPY')!.name, h.center.info('US:SPY')!.priceDecimals], ['SPY', 4]);
+  t.after(h.center.watch(['US:SPY'], () => {}));
+  h.push({ type: 'trade', instrument: 'US:SPY', price: 600.25, ts: at('2026-12-23T10:30:00') } as never);
+  assert.equal(h.center.quote('US:SPY')!.priceDecimals, 4);
   h.receive({ type: 'instrument', instrument: { ...info('US:SPY', 'etf'), name: '虛構基金', priceDecimals: 4 } });
   assert.equal(h.center.info('US:SPY')!.name, '虛構基金');
   assert.deepEqual(await h.center.watchlist.add('g1', 'NOPE'), { ok: false, reason: '找不到這個代號' });
@@ -833,8 +836,12 @@ test('美股的代號和別的市場撞到時，打代號還是別的市場的�
   const h = await open(t, '2026-12-23T10:30:00', '2026-12-23', [us('2026-12-23')]);
   h.receive({ type: 'instrument', instrument: { ...info('US:A001', 'stock'), priceDecimals: 4 } });
   assert.equal(h.center.resolve('A001'), TW);
-  h.extra.listed = [{ ...info('US:B1', 'stock') }, { ...info('SIM:B1', 'stock') }, { ...info('US:B1', 'stock') }];
+  h.extra.listed = [{ ...info('US:B1', 'stock') }, { ...info('SIM:B1', 'stock') }, { ...info('US:B1', 'stock') },
+    info('SIM:IX9', 'index'), { ...info('SIM:B9', 'stock'), symbol: 'IX9' }];
   h.receive({ type: 'tradingDay', tradingDay: '2026-12-23', others: [us('2026-12-23')] });
   while (!h.center.info('SIM:B1')) await new Promise((r) => setTimeout(r, 1));
   assert.deepEqual([h.center.resolve('B1'), h.center.resolve('US:B1')], ['SIM:B1', 'US:B1']);
+  assert.equal(h.center.resolve('IX9'), 'SIM:B9', '台股自己撞到的照舊：畫面上的代號優先');
+  h.receive({ type: 'tradingDay', tradingDay: '2026-12-23' });
+  assert.deepEqual(h.center.serverList.markets(), [], '伺服器改成沒有跑：不再問');
 });

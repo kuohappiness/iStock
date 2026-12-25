@@ -105,6 +105,7 @@ export function createPalette(deps: PaletteDeps): Palette {
   const late = createLateAsk();
   let more: readonly InstrumentBasics[] = [];
   let askFailed = false;
+  const missedText = () => `連不上伺服器，沒有找${deps.serverList.markets().join('、')}`;
   const codesOf = (query: string) => new Set(splitCodes(query).map((c) => deps.watchlist.resolve(c)).filter((id) => id !== undefined));
   const askServer = () => {
     more = [];
@@ -123,7 +124,7 @@ export function createPalette(deps: PaletteDeps): Palette {
       if (!answer) {
         askFailed = true;
         note.dataset.tone = 'warn';
-        note.textContent = `連不上伺服器，沒有找${deps.serverList.markets().join('、')}`;
+        note.textContent = missedText();
       }
       render(true);
     });
@@ -277,7 +278,7 @@ export function createPalette(deps: PaletteDeps): Palette {
       // 照伺服器回的算：另一台同時加了同一檔、變動還沒推到時，不會多算那一檔（第 3 段的建議 ②）
       const added = r.items?.length ?? ids.length;
       const already = ids.length - added;
-      say('ok', `已把 ${added} 檔加進「${groupName}」${already ? `（${already} 檔已經在了）` : ''}`);
+      say('ok', `已把 ${added} 檔加進「${groupName}」${already ? `（${already} 檔已經在了）` : ''}${askFailed ? `；${missedText()}` : ''}`);
       // 打的字留著、整段選起來（接著打就換掉）：馬上再按 Enter 不會變成切到最近選過的那一檔
       if (mine === adding && same()) input.select();
     } finally {

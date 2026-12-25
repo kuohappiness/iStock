@@ -34,11 +34,11 @@ export function createLateAsk(delayMs = LATE_ASK_MS): LateAsk {
         start: () => {
           if (started) return;
           started = true;
-          clearTimeout(timer);
           void run().then((answer) => ({ answer }), () => ({ answer: undefined })).then(({ answer }) => {
             if (current !== mine) return;
             current = undefined;
-            try { done(answer); } finally { finish(); }
+            finish(); // 等著的人下一輪才醒，那時 done 已經叫過了
+            done(answer);
           });
         },
       };

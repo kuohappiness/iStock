@@ -109,6 +109,13 @@ test('打完馬上按 Enter：等伺服器回來才切過去，不會說找不�
   again();
   await page.waitForTimeout(400);
   assert.equal(await palette().evaluate((d) => (d as HTMLDialogElement).open), true);
+  // 裝置上找得到的不等：伺服器還卡著就切過去
+  const slow = holdSearch();
+  await page.locator('.pl-input').fill('A004');
+  await page.keyboard.press('Enter');
+  await palette().waitFor({ state: 'hidden', timeout: 2_000 });
+  slow();
+  await page.keyboard.press('Control+k');
 });
 
 test('從代號搜尋加進自選股：先加進去，名稱與價格自己補上', async () => {
@@ -137,6 +144,26 @@ test('自選股的輸入框：候選接在後面、標「美股」，Enter 加�
   await input.fill('ZZZZ');
   await input.press('Enter');
   await note('[data-panel="watchlist"] .wl-note', '找不到這個代號');
+  // 補進來時前面的不重畫；收起候選、清空之後才回來的不算
+  const once = () => page.route('**/api/search?*', async (route) => { await hold; await route.fulfill({ json: { instruments: [{ instrument: 'US:AAPL', symbol: 'AAPL', name: 'AAPL', kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' }] } }); }, { times: 1 });
+  const late = wl().locator('.wl-suggest [data-id="US:AAPL"]');
+  await once();
+  await input.fill('A0');
+  const first = await wl().locator('.wl-suggest li').first().elementHandle();
+  await late.waitFor();
+  assert.equal(await first!.evaluate((li) => li.isConnected), true);
+  for (const leave of [() => input.press('Escape'), () => input.fill('')]) {
+    const release = holdSearch();
+    await once();
+    const sent = page.waitForRequest('**/api/search?*');
+    await input.fill('A00');
+    await sent;
+    await leave();
+    release();
+    await page.waitForTimeout(200);
+    assert.equal(await wl().locator('.wl-suggest').isHidden(), true);
+    await input.fill('');
+  }
 });
 
 test('貼一串代號：台股、美股混著也認得；還在找時寫「正在找」，馬上按 Enter 等找完才加', async () => {
@@ -150,13 +177,43 @@ test('貼一串代號：台股、美股混著也認得；還在找時寫「正�
   for (const id of ['SIM:A004', 'US:SAA', 'US:F']) await row(id).waitFor();
   await page.waitForFunction(() => (document.querySelector('[data-panel="watchlist"] .wl-add input') as HTMLInputElement).value === 'nope');
   assert.equal(asked.at(-1), 'codes=SAA%2CNOPE%2CF');
+  await input.fill('SPY SBH nah');
+  await page.waitForFunction(() => document.querySelector('[data-panel="watchlist"] .wl-paste')?.textContent === '認得 1 檔・不認得 nah・已經在群組裡 1 檔');
+  // 等的時候改了字、換了群組：前一次的 Enter 不算，按鈕照樣能按
+  const again = holdSearch();
+  await input.fill('SEC SPY');
+  await input.press('Enter');
+  await input.fill('SFJ SPY');
+  again();
+  await page.waitForFunction(() => document.querySelector('[data-panel="watchlist"] .wl-paste')?.textContent === '認得 1 檔・已經在群組裡 1 檔');
+  assert.equal(await row('US:SEC').count(), 0);
+  assert.equal(await wl().locator('.wl-note').textContent(), '', '前一次的 Enter 什麼都沒寫');
+  await input.press('Enter');
+  await row('US:SFJ').waitFor();
+  await wl().locator('.wl-new-group input').fill('另一組');
+  await wl().locator('.wl-new-group input').press('Enter');
+  await wl().locator('.wl-tabs [aria-selected=true]', { hasText: '另一組' }).waitFor();
+  const third = holdSearch();
+  await input.fill('SGQ SPY');
+  await input.press('Enter');
+  await wl().locator('.wl-tabs [role=tab]', { hasText: '自選股' }).click();
+  third();
+  await note('[data-panel="watchlist"] .wl-note', '換了群組，還沒有加');
+  assert.equal(await row('US:SGQ').count(), 0);
   await input.fill('');
   // 代號搜尋也能貼一串
   await page.keyboard.press('Control+k');
-  await page.locator('.pl-input').fill('A005 AAPL');
+  await page.locator('.pl-input').fill('A005 SNN');
   await caption('認得 2 檔・按 Enter 一次加進下面的群組');
+  assert.equal(asked.at(-1), 'codes=SNN', '一串代號不另外當成名稱找');
   await page.keyboard.press('Enter');
-  await row('US:AAPL').waitFor();
+  await row('US:SNN').waitFor();
+  const last = holdSearch();
+  await page.locator('.pl-input').fill('A009 SPY SHX');
+  await caption('認得 1 檔・正在找 SHX・已經在群組裡 1 檔・按 Enter 一次加進下面的群組');
+  await page.keyboard.press('Enter');
+  last();
+  await row('US:SHX').waitFor();
 });
 
 test('連不上伺服器：台股照樣找得到，寫出美股沒有找', async () => {
@@ -164,14 +221,38 @@ test('連不上伺服器：台股照樣找得到，寫出美股沒有找', async
   await page.locator('.pl-input').fill('A006');
   await note('.pl-note', '連不上伺服器，沒有找美股');
   assert.deepEqual(await found(), ['SIM:A006']);
+  await page.locator('.pl-input').fill('A006 A007 SDV');
+  await caption('認得 2 檔・不認得 SDV・按 Enter 一次加進下面的群組');
+  await page.keyboard.press('Enter');
+  await note('.pl-note', '已把 2 檔加進「自選股」；連不上伺服器，沒有找美股');
   await page.keyboard.press('Escape');
   const input = wl().locator('.wl-add input');
   await input.fill('SDV');
   await note('[data-panel="watchlist"] .wl-note', '連不上伺服器，沒有找美股');
   await input.press('Enter');
   await note('[data-panel="watchlist"] .wl-note', '連不上伺服器，沒有找美股');
+  await input.fill('A008 SDV SDW');
+  await input.press('Enter');
+  await note('[data-panel="watchlist"] .wl-note', '已新增 1 檔；連不上伺服器，沒有找美股');
+  await input.press('Enter');
+  await note('[data-panel="watchlist"] .wl-note', '連不上伺服器，沒有找美股');
   down = false;
-  await input.fill('');
+  await input.fill('SIE SJL');
+  await input.press('Enter');
+  await note('[data-panel="watchlist"] .wl-note', '已新增 2 檔');
+  // 代號搜尋：接得上之後再打字，上次的那一句就收掉；關掉之後才失敗的不寫
+  down = true;
+  await page.keyboard.press('Control+k');
+  await page.locator('.pl-input').fill('A006');
+  await note('.pl-note', '連不上伺服器，沒有找美股');
+  await page.locator('.pl-input').fill('A00');
+  await note('.pl-note', '');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+k');
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.pl-note').textContent(), '');
+  await page.keyboard.press('Escape');
+  down = false;
   assert.deepEqual(errors, []);
 });
 

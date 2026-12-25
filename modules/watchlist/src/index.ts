@@ -776,12 +776,15 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   };
   /** 一串代號裡手上不認得的，停一下問伺服器（清單留在伺服器的市場，美股）。 */
   const codesAsk = createLateAsk();
+  /** 沒問到（連不上）時要寫的那一句；加完也留著，不說成「不認得」。 */
+  let codesMissed = '';
   const askCodes = () => {
+    codesMissed = '';
     const r = pasted();
     const { serverList } = context.data;
     if (!r?.unknown.length || !serverList?.markets().length) { codesAsk.cancel(); return; }
     codesAsk.ask(async () => { await serverList.lookup(r.unknown); return true; }, (ok) => {
-      if (!ok) note.textContent = `連不上伺服器，沒有找${serverList.markets().join('、')}`;
+      if (!ok) codesMissed = note.textContent = `連不上伺服器，沒有找${serverList.markets().join('、')}`;
       renderPreview();
     });
   };
@@ -839,7 +842,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (many) {
       // 一串代號：只送認得、還不在群組裡的；不認得的留在輸入框裡
       const target = groupId;
-      if (!many.fresh.length) { note.textContent = many.unknown.length ? '沒有認得的代號' : '都已經在這個群組裡'; return; }
+      if (!many.fresh.length) { note.textContent = many.unknown.length ? codesMissed || '沒有認得的代號' : '都已經在這個群組裡'; return; }
       addButton.disabled = true;
       void (async () => {
         // 按下去時看的那個群組被藏起來（切了群組又刪掉）：不會跑到別的群組（core.add 對不在的群組回 unknownGroup）
@@ -851,7 +854,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         input.value = [...left, ...many.unknown].join(' ');
         renderPreview();
         const already = r.already.length ? `（${r.already.length} 檔已經在了）` : '';
-        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : `已新增 ${r.added.length} 檔${already}`;
+        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : [`已新增 ${r.added.length} 檔${already}`, codesMissed].filter(Boolean).join('；');
         if (addRowShown()) input.focus();
       })();
       return;
