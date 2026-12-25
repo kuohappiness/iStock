@@ -142,8 +142,8 @@
 
 **和美股同時做時怎麼不衝突**（使用者 2026-12-25 選「同時寫，但切換錯開」）：
 
-- 1a 只加新的檔，隨時可以做。1b 起會改到 `apps/server/src/run.ts`、`sources/sinopac.ts`、`admin-cli.ts`、`adapters/sinopac/` 這些和[美股](us-stocks.md)重疊的檔，**等美股第 2 段（含 2b 打開）合併後才開工**。美股第 3～5 段可以同時做，開工前照例跑 `node tools/in-flight.mjs`。
-- 第 5 段切換到試用結束，美股不合併會改到伺服器的 PR，一次只變一件事。
+- 1a 只加新的檔，隨時可以做。1b 起會改到 `apps/server/src/run.ts`、`sources/sinopac.ts`、`admin-cli.ts`、`adapters/sinopac/` 這些和[美股](us-stocks.md)重疊的檔，**等美股第 2 段（含真行情核對後的修正 2b）與第 3 段的搜尋（3a，會改到 `net/http.ts`）都合併後才開工**。美股其餘的可以同時做：在正式的伺服器打開美股只會在 `run.ts` 改一處。開工前照例跑 `node tools/in-flight.mjs`。
+- 第 5 段切換到試用結束，美股不合併會改到伺服器的 PR、也不在這時候打開，一次只變一件事。
 - 每個 PR 都跑 Windows 的 CI；Windows 那一份原有的測試不改預期值。
 
 ### 第 1 段：Linux 上的保管處與連線
@@ -153,7 +153,7 @@
 兩個 PR：
 
 - **1a 保管處**：照 3.2，放 `platform/linux/vault.ts`，和 Windows 用同一組共用測試；`measure.ts` 改讀 `statm`（2.2）。這一包還沒有接線，Linux 照舊拒存。
-- **1b 連線**（等美股第 2 段合併）：`--deployment container` 的接線；對裝置的 HTTP 與 WebSocket 開在 Unix socket 上（3.1）；Funnel 的檢查讀狀態檔、允許的目標是那兩個 Unix socket；`doctor` 的「只聽 127.0.0.1」改成照部署方式查。
+- **1b 連線**（等美股的 2b 與 3a 合併）：`--deployment container` 的接線；對裝置的 HTTP 與 WebSocket 開在 Unix socket 上（3.1）；Funnel 的檢查讀狀態檔、允許的目標是那兩個 Unix socket；`doctor` 的「只聽 127.0.0.1」改成照部署方式查。
 
 驗收：
 
