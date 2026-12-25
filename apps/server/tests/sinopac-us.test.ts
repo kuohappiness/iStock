@@ -24,8 +24,8 @@ function usSource(now: () => number) {
     /** 每一種查詢收到的內文（或網址參數）。 */
     asked: { list: [] as Record<string, unknown>[], info: [] as [string, Record<string, unknown>][], snapshots: [] as Record<string, unknown>[], kbars: [] as Record<string, unknown>[], subscribe: [] as Record<string, unknown>[] },
     subscribed, subscribeStatus: undefined as number | undefined,
-    /** 商品資料同時有幾個在查：最多的時候；要等才回的時候設 slow。 */
-    slow: false, largest: 0, running: 0,
+    /** 商品資料同時有幾個在查：最多的時候。設 hold 就先不回，等到 8 個都在等、再過 50 毫秒（超過 8 個的話多的也會到）才一起放行，電腦忙的時候也一樣。 */
+    hold: undefined as (() => void)[] | undefined, largest: 0, running: 0,
   };
   const one = (code: string): unknown => {
     if (code in us.info) return us.info[code];
@@ -39,8 +39,10 @@ function usSource(now: () => number) {
     if (info) {
       const code = decodeURIComponent(info[1]!);
       us.asked.info.push([code, request]);
-      if (us.slow) { us.largest = Math.max(us.largest, ++us.running); return new Promise((r) => setTimeout(r, 5)).then(() => { us.running--; return one(code); }); }
-      return one(code);
+      us.largest = Math.max(us.largest, ++us.running);
+      const { hold } = us;
+      if (hold?.length === 7) setTimeout(() => { us.hold = undefined; for (const go of hold) go(); }, 50);
+      return new Promise<void>((go) => { if (hold) hold.push(go); else go(); }).then(() => { us.running--; return one(code); });
     }
     if (kind === 'contracts') {
       us.asked.list.push(request);
@@ -189,12 +191,11 @@ test('商品資料：一檔查不到不讓整批失敗；暫時的錯再試一�
 test('商品資料：一部分連不上時，查到的照樣回；同時最多查 8 檔；換了交易所之後照新的訂', async (t) => {
   const s = await setup(t);
   s.us.codes = Array.from({ length: 30 }, (_, i) => `Q${i}`);
-  s.us.slow = true;
+  s.us.hold = [];
   // 兩邊同時在問：合起來也是 8 檔，同一檔只查一次
   const [all, half] = await Promise.all([30, 15].map((n) => s.adapter.details(s.us.codes.slice(-n).map((c) => ({ instrument: `US:${c}` })))));
   assert.ok(all!.ok && half!.ok);
   assert.deepEqual([all!.value.instruments.length, half!.value.instruments.length, s.us.largest], [30, 15, 8]);
-  s.us.slow = false;
   s.us.info.Q1 = new UsStatus(503);
   const some = await s.adapter.details([{ instrument: 'US:Q1' }, { instrument: 'US:Q2' }]);
   assert.ok(some.ok);

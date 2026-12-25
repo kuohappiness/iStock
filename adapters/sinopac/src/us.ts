@@ -24,7 +24,7 @@ export const US_VENUE = 'US';
 export interface UsEntry { us: true; instrument: InstrumentId; securityType: 'STK'; exchange: string; code: string }
 
 /**
- * 💡 有開美股時，推播讀完一段停多久再讀（client.ts 的 batchMs）：熱門的十檔一秒約 500 筆成交加一檔 130 筆買賣價，一筆叫醒一次要用一個核心的約 14%，
+ * 💡 有開美股時，推播讀完一段停多久再讀（client.ts 的 batchMs）：熱門的十檔一秒約 500 筆成交加一檔 130 筆買賣價，一筆叫醒一次要用一個核心的約 13%，
  * 停 50 毫秒約 4%（結果檔〈第 2 段〉）。價格最多晚這麼久。
  */
 export const US_BATCH_MS = 50;
