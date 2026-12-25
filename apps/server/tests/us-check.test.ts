@@ -9,18 +9,21 @@ import { checkUs } from '../src/sources/us-check.ts';
 const et = (text: string) => Date.parse(`${text}-05:00`) * 1000;
 const utc = (micros: number) => new Date(micros / 1000).toISOString().slice(0, 19).replace('T', ' ');
 const NOW = et('2026-12-02T10:30:00');
-type Kbar = [end: string, session: number, price: number, volume: number];
+/** open 沒寫就和 price 一樣。 */
+type Kbar = [end: string, session: number, price: number, volume: number, open?: number];
 const reply = (bars: readonly Kbar[]) => ({
   datetime: bars.map(([end]) => utc(et(end))), Session: bars.map(([, s]) => s), Volume: bars.map((b) => b[3]), Amount: bars.map(() => 1),
-  Open: bars.map((b) => b[2]), High: bars.map((b) => b[2]), Low: bars.map((b) => b[2]), Close: bars.map((b) => b[2]),
+  Open: bars.map((b) => b[4] ?? b[2]), High: bars.map((b) => b[2]), Low: bars.map((b) => b[2]), Close: bars.map((b) => b[2]),
 });
 /** 上一個交易日：夜盤、盤前、正規盤頭尾（收盤那一根量很大）、盤後。 */
 const YESTERDAY: Kbar[] = [['2026-11-30T21:01:00', 4, 777.1, 10], ['2026-12-01T05:00:00', 1, 777.1, 10], ['2026-12-01T09:31:00', 2, 777.1, 100], ['2026-12-01T12:00:00', 2, 777.1, 100], ['2026-12-01T16:00:00', 2, 777.1, 900], ['2026-12-01T16:01:00', 3, 777.1, 50]];
 const TODAY: Kbar[] = [['2026-12-02T09:00:00', 1, 777.1, 100], ['2026-12-02T10:31:00', 2, 777.4, 400], ['2026-12-02T10:32:00', 2, 777.5, 500]];
 
-function source(options: { now: () => number; down?: boolean; today?: Kbar[] }) {
+/** 比收盤與參考價的那幾檔：參考價（沒寫就是查不到商品資料）、快照推出來的前收、參考價的日期、上一個交易日的 1 分 K。 */
+type Close = { reference?: number; date?: string; previous?: number; bars?: Kbar[] };
+function source(options: { now: () => number; down?: boolean; today?: Kbar[]; closes?: Record<string, Close>; noInfo?: boolean }) {
   const row = (code: string) => ({
-    region: 'US', security_type: 'STK', code, ts: options.now() * 1000, trade_date: '2026-12-02', session: 'Regular', open: 776, high: 779, low: 775, close: 777.5, last_price: 777.5, ext_close: 771, change_price: 1.5,
+    region: 'US', security_type: 'STK', code, ts: options.now() * 1000, trade_date: '2026-12-02', session: 'Regular', open: 776, high: 779, low: 775, close: 777.5, last_price: 777.5, ext_close: 771, change_price: 777.5 - (options.closes?.[code]?.previous ?? 776),
     total_volume: 900, total_amount: 1, buy_price: 777.4, buy_volume: 1, sell_price: 777.6, sell_volume: 1,
   });
   const ok = (value: unknown) => ({ ok: true, value });
@@ -28,8 +31,11 @@ function source(options: { now: () => number; down?: boolean; today?: Kbar[] }) 
   const answer = async (path: string, body: Record<string, unknown> = {}) => {
     calls.push(path.split('/').at(-1)!);
     if (options.down) return { ok: false, error: { kind: 'http', status: 503 } };
-    if (path.endsWith('/info')) { const code = path.split('/').at(-2)!; return ok({ code, exchange: 'NYSE', reference: 776, reference_date: '2026-12-01' }); }
-    if (path.endsWith('/contracts')) return ok({ contracts: [{ code: 'SPY', exchange: 'NYSE' }, { code: 'BRK.A', exchange: 'NYSE' }, { code: 'ABR-D', exchange: 'NYSE' }], total: 3 });
+    const asked = (body.contract as { code?: string } | undefined)?.code ?? '';
+    if (path.endsWith('/kbars') && options.closes?.[asked] && body.end === '2026-12-02' && body.start === '2026-12-01') { const { bars } = options.closes[asked]; return bars ? ok(reply(bars)) : { ok: false, error: { kind: 'http', status: 500 } }; }
+    if (path.endsWith('/info') && options.noInfo) return { ok: false, error: { kind: 'http', status: 500 } };
+    if (path.endsWith('/info')) { const code = path.split('/').at(-2)!; const c = options.closes?.[code]; if (c && c.reference === undefined) return { ok: false, error: { kind: 'http', status: 404 } }; if (c) return ok({ code, exchange: 'NYSE', reference: c.reference, reference_date: c.date ?? '2026-12-01' }); return ok({ code, exchange: 'NYSE', reference: 776, reference_date: '2026-12-01' }); }
+    if (path.endsWith('/contracts')) return ok({ contracts: [{ code: 'SPY', exchange: 'NYSE' }, { code: 'BRK.A', exchange: 'NYSE' }, { code: 'ABR-D', exchange: 'NYSE' }, ...Object.keys(options.closes ?? {}).map((code) => ({ code, exchange: 'NYSE' }))], total: 3 + Object.keys(options.closes ?? {}).length });
     if (path.endsWith('/snapshots')) return ok((body.contracts as { code: string }[]).map((c) => row(c.code)));
     if (path.endsWith('/kbars')) return ok(reply(body.start === '2026-12-01' && body.end === '2026-12-01' ? YESTERDAY : options.today ?? TODAY));
     return ok({ success: true });
@@ -65,6 +71,8 @@ test('每一項的答案：日期、時段、累計量、快照是哪個價、�
     累計量和上一筆比: '剛好加這一筆 2、多加了（中間有沒送來的） 1、變小 1、沒有累計量 1', '算價格的成交一次跳超過 0.5% 的': '2', '買價高於賣價的、兩邊都空的': '1、1',
     '快照的 close、last_price、ext_close 和最後一筆成交一樣': '是、是、否', 快照的時間離最後一筆成交幾秒: '30', 推播的累計量是快照的幾倍: '1.78', '今天的 1 分 K 幾根': '3', '快照的累計量是今天正規盤 1 分 K 合計的幾倍': '1', '快照的累計量是今天全部時段 1 分 K 合計的幾倍': '0.9',
     '整分鐘都收著、來源也有 1 分 K 的幾分鐘；來源還沒有的': '2；0', '其中最高、最低、收盤一樣的各幾分鐘': '1、2、2', '算價格的成交量合計是 1 分 K 的幾倍（零股不推，會少一點）': '0.78',
+    '同時最多 8 檔，查幾檔商品資料（最後加一次快照）共幾毫秒': '1、0', '正規盤最後一根的收盤和參考價剛好一樣、差一分錢以內、差更多的各幾檔': '0、0、0', '不一樣的裡面，盤後第一根的開盤剛好是參考價的幾檔': '0',
+    '沒有比的裡面，參考價還沒換、沒有參考價或商品資料、最後一分鐘沒有成交、歷史 K 查不到或是空的各幾檔': '0、0、0、1',
   });
   assert.equal(got.conditions['Regular｜條件 52｜盤外 0｜整股｜不更新｜不算'], 1);
   assert.deepEqual([got.warnings['us.not-price'], got.warnings['us.time-invalid']], [1, 1]);
@@ -76,9 +84,36 @@ test('每一項的答案：日期、時段、累計量、快照是哪個價、�
 test('來源整個查不到、或轉接器說不要訂：照樣走完，寫查不到與原因', async () => {
   const down = source({ now: () => NOW, down: true });
   let got = await checkUs(down.client, () => {}, marketDays('US'), () => NOW, 1, async () => {});
-  assert.ok(got.lines.includes('清單查得到：否') && got.lines.includes('BRK.A 在清單裡：沒有資料') && got.lines.includes('沒有訂推播：商品資料查不到'), got.lines.join('\n'));
+  assert.ok(got.lines.includes('清單查得到：否') && got.lines.includes('BRK.A 在清單裡：沒有資料') && got.lines.includes('沒有訂推播：商品資料查不到') && got.lines.at(-1) === '沒有比正規盤的收盤和參考價：清單查不到', got.lines.join('\n'));
   assert.ok(!down.calls.includes('subscribe'));
   const s = source({ now: () => NOW });
   got = await checkUs(s.client, () => {}, marketDays('US'), () => NOW, 1, async () => {}, () => '測試');
   assert.deepEqual([got.stream.skipped, s.calls.includes('subscribe')], ['測試', false]);
+});
+
+test('正規盤最後一根的收盤和換日後的參考價：一樣、差一分錢、差更多、不能比的各幾檔；台股盤中不查', async () => {
+  const bars = (last: number, next: number): Kbar[] => [['2026-12-01T15:59:00', 2, 555, 10], ['2026-12-01T16:00:00', 2, last, 10], ['2026-12-01T16:01:00', 3, 555, 10, next], ['2026-12-02T10:30:00', 2, 555, 10]];
+  const closes: Record<string, Close> = {
+    QQQ: { reference: 600.1, bars: bars(600.1, 600.2) }, VTI: { reference: 599.6, previous: 600.1, bars: bars(600.1, 600.1) },
+    NVDA: { reference: 600.1, bars: bars(600.11, 600.1) }, AAPL: { reference: 600.1, bars: bars(600.1101, 600.1) }, MSFT: { reference: 600.1, bars: bars(600.08, 600.09) },
+    TSLA: { reference: 600.1, bars: [['2026-12-01T15:59:00', 2, 600.1, 10]] }, AMZN: { reference: 600.1 }, META: { reference: 600.1, date: '2026-11-30', bars: bars(600.1, 600.1) }, KO: { reference: 600.1, bars: bars(600.1001, 600.2) }, JPM: {},
+  };
+  // 每查一次商品資料過 5 毫秒。
+  const run = async (at: number, noInfo = false) => { const s = source({ now: () => at, closes, noInfo }); return checkUs(s.client, () => {}, marketDays('US'), () => at + s.calls.filter((c) => c === 'info').length * 5_000, 1, async () => {}, () => '測試'); };
+  const got = await run(NOW);
+  // SPY 沒有給上一個交易日的 1 分 K，是空的；JPM 查不到商品資料。查的 11 檔每一檔都算進某一類。
+  assert.deepEqual(got.lines.slice(-4), [
+    '同時最多 8 檔，查幾檔商品資料（最後加一次快照）共幾毫秒：11、55',
+    '正規盤最後一根的收盤和參考價剛好一樣、差一分錢以內、差更多的各幾檔：2、2、2',
+    '不一樣的裡面，盤後第一根的開盤剛好是參考價的幾檔：2',
+    '沒有比的裡面，參考價還沒換、沒有參考價或商品資料、最後一分鐘沒有成交、歷史 K 查不到或是空的各幾檔：1、1、1、2',
+  ]);
+  assert.ok(!/600|555/.test(got.lines.join('\n')), '不回價格');
+  assert.equal((await run(NOW, true)).lines.at(-1), '沒有比正規盤的收盤和參考價：商品資料查不到');
+  // 台北 08:00（台股換日）～14:00，美東 19:00～01:00。
+  const at = async (text: string) => (await run(et(text))).lines.at(-1);
+  // 前面查四次商品資料過了 20 毫秒，走到這裡剛好是 08:00、14:00。
+  const skipped = '沒有比正規盤的收盤和參考價：台股盤中歷史 K 的次數有限';
+  assert.deepEqual([await at('2026-12-01T18:59:59.980'), await at('2026-12-02T00:59:00')], [skipped, skipped]);
+  assert.ok(![await at('2026-12-01T18:59:00'), await at('2026-12-02T00:59:59.980')].includes(skipped));
 });
