@@ -305,7 +305,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       const probe = accounting = createAccountingProbe({
         dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), store: (name, value) => host.vault().set(name, value), log: host.log,
         market: () => ({ pid: source?.state.kind === 'process' && source.state.process.kind === 'running' ? source.state.process.pid : undefined, connected: downSince === undefined, drops }),
-        connections: async () => { const got = await source?.usage().catch(() => undefined); return got?.ok ? got.value.connections : undefined; },
+        connections: async () => { const got = await source?.usage(); return got?.ok ? got.value.connections : undefined; },
         ...options.accounting,
       });
       host.onStop(() => probe.close());

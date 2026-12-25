@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { ACCOUNTING_SECRETS, accountingDirs, SINOPAC_SECRETS, sinopacPlatform } from '@istock/adapter-sinopac';
 import type { ShioajiPin } from '@istock/adapter-sinopac';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
-import { compareRuns, createAccountingProbe } from '../src/accounting/command.ts';
+import { compareRuns, createAccountingProbe, wait } from '../src/accounting/command.ts';
 import type { AccountingProbe, ProbeResult, ProbeStatus } from '../src/accounting/command.ts';
 import { costClass, errorLabel, monthRange, PACE_MS, PROBE_MAX_MS, realizedParts, runProbe, unrealizedParts } from '../src/accounting/probe.ts';
 import { probeExit, probeLines, verdict } from '../src/accounting/report.ts';
@@ -160,6 +160,45 @@ test('永豐那邊的連線：開始前、查詢時、登出後各幾條；沒�
   s.links.count = () => undefined;
   assert.deepEqual((await s.run('test')).connections, { waited: 0 });
   assert.equal(s.links.asked, 2);
+});
+
+test('等永豐那邊的連線退回去時：它的檔已經刪掉；伺服器停下、問連線的卡住不回，都馬上結束', async (t) => {
+  const s = await setup(t);
+  for (const stuck of [false, true]) {
+    let waiting = () => {};
+    const reached = new Promise<void>((resolve) => { waiting = resolve; });
+    let asked = 0;
+    const probe = createAccountingProbe({
+      // 查詢之間不等，只有等連線的那一段用真的等法。
+      ...s.options, probe: { sleep: (ms: number, signal?: AbortSignal) => (ms === 5000 ? wait(ms, signal!) : Promise.resolve()) },
+      connections: async () => {
+        if (++asked === 1) return 0;
+        waiting();
+        return stuck ? new Promise<never>(() => {}) : 1;
+      },
+    });
+    s.fake.closed = [];
+    s.fake.soldOut = true;
+    s.fake.accounts = s.fake.accounts.slice(0, 1);
+    probe.command({ action: 'start', run: 'test' });
+    await reached;
+    assert.ok(![s.dirs.logs, s.dirs.work, s.dirs.home].some((p) => existsSync(p)), '等之前就刪掉了');
+    if (!stuck) await new Promise((r) => setTimeout(r, 50));
+    const began = performance.now();
+    await probe.close();
+    assert.ok(performance.now() - began < 2000, `${stuck ? '卡住' : '等 5 秒'}時停下`);
+    assert.equal((probe.command({ action: 'status' }) as ProbeStatus).running, false);
+  }
+});
+
+test('某一種的明細一律失敗：試 3 次就不再看那一種，別種照樣抽', async (t) => {
+  const s = await setup(t);
+  const cash = s.fake.closed[0]!;
+  const at0 = (back: number) => monthRange('2026-12-28', back).begin;
+  s.fake.closed = Array.from({ length: 10 }, (_, back) => [[{ ...cash[0], date: at0(back) }, cash[1]], ...(back === 3 ? Array.from({ length: 5 }, () => [{ ...cash[0], date: at0(back), cond: 'ShortSelling' }, cash[1]]) : [])] as typeof s.fake.closed).flat();
+  s.fake.failDetails.add('ShortSelling');
+  const stock = (await s.run('test')).report!.detail[0]!;
+  assert.deepEqual([stock.realizedLots!.checked, stock.kinds.realizedDetail!.calls], [10, 13]);
 });
 
 test('已實現明細的抽樣：筆數少、日期舊的種類也看得到；筆數多的夠了就每個月一筆，總數有上限', async (t) => {
@@ -581,9 +620,17 @@ test('接上永豐的來源：accounting-probe 是它的指令；沒有帳務的
   assert.equal(s.children.length, 0);
   // 比對用的隨機值真的存進伺服器的保管處。
   for (const name of Object.values(ACCOUNTING_SECRETS)) await vault.set(name, s.secrets[name]!);
+  // 連線數是看盤那支問到的；丟錯就當成不知道，照樣跑完。
+  const usage = { bytes: 0, limitBytes: 1, remainingBytes: 1 };
+  server.source!.usage = async () => ({ ok: true, value: { ...usage, connections: 3 } });
   await commands['accounting-probe']!({ action: 'start', run: '1' });
   do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as ProbeStatus; } while (status.running);
   assert.equal(status.result!.saved, 'kept');
+  assert.deepEqual(status.result!.connections, { before: 3, after: 3, waited: 0 });
+  server.source!.usage = async () => { throw new Error('x'); };
+  await commands['accounting-probe']!({ action: 'start', run: 'test' });
+  do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as ProbeStatus; } while (status.running);
+  assert.deepEqual([status.result!.opened, status.result!.connections], [true, { waited: 0 }]);
   assert.match(vault.get('sinopac-accounting.probe-salt')!, /^[0-9a-f]{64}$/);
   for (const stop of stops) await stop();
   assert.throws(() => commands['accounting-probe']!({ action: 'start', run: 'test' }), /正在停/);
@@ -609,6 +656,17 @@ test('損益扣了哪幾項：明細沒有給的賣出稅與平倉手續費用�
   assert.deepEqual(sold(10_000 - 142 - 165, { trade_type: 'DayTrade' }), ['扣手續費欄＋估的賣出稅']);
   assert.deepEqual(sold(-10_000 - 142 - 150, { trade_type: 'DayTrade' }), ['先賣後買：扣手續費欄＋估的賣出稅']);
   assert.deepEqual(sold(5000, { trade_type: 'DayTrade' }), ['對不上']);
+  // 資券當沖（種類是融資或融券）的稅不減半。
+  assert.deepEqual(sold(10_000 - 142 - 330, { trade_type: 'DayTrade' }, { cond: 'MarginTrading' }), ['扣手續費欄＋估的賣出稅']);
+  // 上市、上櫃的權證 0.1%；債券 ETF 沒有稅。
+  for (const code of ['030001', '700001', '020001']) assert.deepEqual(sold(10_000 - 142 - 110, {}, { code }), ['扣手續費欄＋估的賣出稅'], code);
+  assert.deepEqual(sold(10_000 - 142 - 157, {}, { code: '00999B' }), ['扣手續費欄＋估的平倉手續費（沒打折）']);
+  assert.deepEqual(sold(10_000 - 142 - 110, {}, { code: '00999B' }), ['對不上']);
+  // 5 批零股每批 8,000 元、手續費各 20 元：不會當成已經含了賣出的。
+  const small = Array.from({ length: 5 }, () => ({ quantity: 100, price: 80, fee: 20, tax: 0 }));
+  assert.deepEqual(realizedParts({ code: '9101', quantity: 500, price: 100, pnl: 10_000 - 100 - 150 - 71, cond: 'Cash' }, small.map((l) => ({ ...l }))), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);
+  // 融券的上一層如果是賣出價、明細是買回價：110 賣、100 買回。
+  assert.deepEqual(sold(10_000 - 142 - 80, { shortselling_fee: 80 }, { cond: 'ShortSelling' }), ['上一層是賣出價：扣手續費欄＋借券費欄']);
   // 融資扣利息；融券是賣的時候先賣，利息是收進來的，另有借券費。
   assert.deepEqual(sold(10_000 - 142 - 777, { interest: 777 }, { cond: 'MarginTrading' }), ['扣手續費欄＋利息欄']);
   assert.deepEqual(sold(-10_000 - 142 - 80 + 25, { interest: 25, shortselling_fee: 80 }, { cond: 'ShortSelling' }), ['扣手續費欄＋利息欄＋借券費欄']);

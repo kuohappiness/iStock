@@ -30,9 +30,9 @@ const RUN_1_FROM = '15:00';
 const RUN_2_FROM = '20:30';
 const RUN_3_BEFORE = '08:30';
 const SAMPLE_MS = 5_000;
-/** 登出後看永豐那邊的連線退回去了沒：隔多久看一次、最多看幾次。 */
+/** 登出後看永豐那邊的連線退回去了沒：隔多久看一次、過了幾秒就不再看。 */
 const CONNECTIONS_WAIT_MS = 5_000;
-const CONNECTIONS_TRIES = 12;
+const CONNECTIONS_MAX_S = 60;
 /** 伺服器停下時最多等它關多久（Windows 服務整個停止的時限是 30 秒，後面還有看盤那支要登出）。 */
 const CLOSE_MS = 12_000;
 /** 掃它留下的檔時，一次讀多少（分段讀，不卡住行情）。 */
@@ -106,7 +106,8 @@ export interface AccountingProbe {
 }
 
 /** 等一下；要停了就不等。 */
-const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+export const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal.aborted) { resolve(); return; }
   const timer = setTimeout(done, ms);
   function done() { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); }
   signal.addEventListener('abort', done, { once: true });
@@ -243,8 +244,16 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     const sampler = options.platform.measure.sampler();
     const pause = options.probe?.sleep ?? wait;
     let timer: ReturnType<typeof setInterval> | undefined;
+    let linksBefore: number | undefined;
+    /** 問不到、丟錯、要停了都當成不知道：不等卡住的那一次。 */
+    const links = () => new Promise<number | undefined>((resolve) => {
+      if (signal.aborted) { resolve(undefined); return; }
+      const stop = () => resolve(undefined);
+      signal.addEventListener('abort', stop, { once: true });
+      options.connections().then(resolve, stop).finally(() => signal.removeEventListener('abort', stop));
+    });
     try {
-      const connections = await options.connections();
+      linksBefore = await links();
       progress('啟動帳務的 shioaji、登入');
       const opened = await openAccountingSession({ secret: options.secret, dir, today: () => taipei(nowMs()).slice(0, 10), log: options.log, signal, ...options.session });
       result.startSeconds = seconds();
@@ -297,13 +306,6 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
         }
         const exit = session.exit();
         if (exit) result.failure = { reason: 'exited', exit };
-        progress('看永豐那邊的連線退回去了沒');
-        for (let i = 0; !signal.aborted; i++) {
-          const after = await options.connections();
-          result.connections = { ...(connections === undefined ? {} : { before: connections }), ...(after === undefined ? {} : { after }), waited: (i * CONNECTIONS_WAIT_MS) / 1000 };
-          if (connections === undefined || (after !== undefined && after <= connections) || i >= CONNECTIONS_TRIES) break;
-          await pause(CONNECTIONS_WAIT_MS, signal);
-        }
       }
     } catch (error) {
       // 只記錯誤的種類：訊息可能帶路徑或內容。
@@ -316,9 +318,21 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     const keys = [options.secret(ACCOUNTING_SECRETS.apiKey), options.secret(ACCOUNTING_SECRETS.secretKey)].filter((k): k is string => !!k).map((k) => k.slice(0, 10)); // leak-ok: 保管處裡的名稱，不是金鑰
     result.left = await scanAndRemove(dir, { ...identifiers, key: keys });
     if (result.saved === 'none' && readState()?.runs.length) result.saved = 'earlier';
+    result.totalSeconds = seconds();
+    // 它的檔刪掉之後才等：裡面有帳號與身分證字號，不多留。
+    if (result.opened) {
+      progress('看永豐那邊的連線退回去了沒');
+      const from = performance.now();
+      for (let i = 0; !signal.aborted; i++) {
+        const now = await links();
+        const waited = Math.max(i * CONNECTIONS_WAIT_MS, performance.now() - from) / 1000;
+        result.connections = { ...(linksBefore === undefined ? {} : { before: linksBefore }), ...(now === undefined ? {} : { after: now }), waited: Math.round(waited) };
+        if (linksBefore === undefined || (now !== undefined && now <= linksBefore) || waited >= CONNECTIONS_MAX_S) break;
+        await pause(CONNECTIONS_WAIT_MS, signal);
+      }
+    }
     const after = options.market();
     result.market = { samePid: before.pid === after.pid, connected: after.connected, drops: after.drops - before.drops };
-    result.totalSeconds = seconds();
     // 最後一關：結果裡看得到帳號、身分證字號、姓名或金鑰的開頭，整份不給。
     const text = JSON.stringify(result);
     if ([...identifiers.account, ...identifiers.person, ...identifiers.name, ...identifiers.branch, ...keys].some((w) => w.length >= 2 && text.includes(w))) {

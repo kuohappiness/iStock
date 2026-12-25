@@ -53,6 +53,8 @@ export interface FakeAccounting {
   sent: Set<string>;
   /** 這個帳務路徑之後都回這個狀態碼，內文帶著帳號與金額（確認不會印出來）。 */
   fail: Map<string, { status: number; code?: string; times?: number }>;
+  /** 這幾種（現股、融券……）的已實現明細一律查不到。 */
+  failDetails: Set<unknown>;
   /** 這幾個帳戶每一種都查不到。 */
   failAccounts: Set<string>;
   /** 這個路徑收到之後一直不回（要等 drop 才斷）。 */
@@ -85,11 +87,11 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
     else if (value !== null && value !== undefined && !PLAIN.test(String(value))) sent.add(String(value));
   };
   /** 每個帳戶上一次的清單：明細的編號指的是它。 */
-  let cache: { path: string; account: unknown; details: Body[][] } | undefined;
-  const list = (path: string, id: unknown, rows: Body[], details: Body[][]) => { cache = { path, account: id, details }; return rows; };
+  let cache: { path: string; account: unknown; rows: Body[]; details: Body[][] } | undefined;
+  const list = (path: string, id: unknown, rows: Body[], details: Body[][]) => { cache = { path, account: id, rows, details }; return rows; };
   const detail = (path: string, body: Body) => (cache?.path === path && cache.account === body.account_id ? cache.details[body.detail_id as number] ?? [] : []);
   const fake: FakeAccounting = {
-    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), failAccounts: new Set(), soldOut: false, drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false, closed: CLOSED,
+    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), failAccounts: new Set(), failDetails: new Set(), soldOut: false, drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false, closed: CLOSED,
     accounts: [account('S', '7654321'), account('F', '7650987'), account('H', '7651234')],
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
@@ -134,6 +136,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
       if (req.headers.authorization !== `Bearer ${key}:${secret}`) { fake.violations.push(`沒帶對的認證 ${path}`); send(401, {}); return; }
       if (fake.hang.has(path)) return;
       if (fake.failAccounts.has(body.account_id as string)) { send(406, { code: 'NOT_ALLOWED' }); return; }
+      if (path === '/api/v1/portfolio/profit_loss_detail' && cache?.path === 'closed' && fake.failDetails.has(cache.rows[body.detail_id as number]?.cond)) { send(500, {}); return; }
       const wrong = fake.fail.get(path);
       if (wrong && (wrong.times === undefined || wrong.times-- > 0)) {
         const message = `account 7654321 ${FAKE_PERSON.username} balance 1234567 ${wrong.code ?? ''}`;
