@@ -24,6 +24,8 @@ function usSource(now: () => number) {
     /** 每一種查詢收到的內文（或網址參數）。 */
     asked: { list: [] as Record<string, unknown>[], info: [] as [string, Record<string, unknown>][], snapshots: [] as Record<string, unknown>[], kbars: [] as Record<string, unknown>[], subscribe: [] as Record<string, unknown>[] },
     subscribed, subscribeStatus: undefined as number | undefined,
+    /** 訂到一檔、還沒回之前；給了 Promise 就等它好了才回。 */
+    onSubscribe: undefined as (() => Promise<void> | undefined) | undefined,
     /** 商品資料同時有幾個在查：最多的時候。設 hold 就先不回，等到 8 個都在等、再過 50 毫秒（超過 8 個的話多的也會到）才一起放行，電腦忙的時候也一樣。 */
     hold: undefined as (() => void)[] | undefined, largest: 0, running: 0,
   };
@@ -63,7 +65,8 @@ function usSource(now: () => number) {
       if (us.subscribeStatus && kind === 'subscribe') return new UsStatus(us.subscribeStatus);
       const key = `${String(request.code)}|${String(request.quote_type)}`;
       if (kind === 'subscribe') subscribed.push(key); else subscribed.splice(subscribed.indexOf(key), 1);
-      return { success: true };
+      const wait = kind === 'subscribe' && us.onSubscribe?.();
+      return wait ? wait.then(() => ({ success: true })) : { success: true };
     }
     return undefined;
   };
@@ -266,6 +269,54 @@ test('斷線再接回：台股先重送、美股排最後；美股訂不到不�
   const tried = s.us.asked.subscribe.length;
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(s.us.asked.subscribe.length, tried);
+});
+
+test('好幾檔美股一起訂不到：全部試完才說一次斷過，台股不跟著說好幾次；試到一半又斷線，等重連時一起說', async (t) => {
+  const s = await setup(t);
+  s.adapter.start();
+  await connected(s);
+  const wanted = [[SPY, 'trade'], [SPY, 'book'], [BRK, 'trade'], ['US:FAKE', 'trade']] as const;
+  for (const [id, kind] of wanted) await s.adapter.subscribe(id, kind);
+  const said = (from: number) => s.statuses().slice(from).map((x) => `${x.venue} ${x.state}`);
+  s.us.subscribeStatus = 503;
+  s.fake.restart();
+  s.us.subscribed.length = 0;
+  await connected(s, 2);
+  let from = s.statuses().length;
+  s.us.subscribeStatus = undefined;
+  await until(() => said(from).includes('US connected'), '說連上了');
+  assert.equal(s.us.subscribed.length, wanted.length, '說的時候全部都訂到了');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(said(from), ['US reconnecting', 'TWSE reconnecting', 'TPEX reconnecting', 'TWSE connected', 'TPEX connected', 'US connected']);
+  // 試到第一檔、最後一檔時斷線
+  for (const at of [1, wanted.length]) {
+    s.us.subscribeStatus = 503;
+    from = s.statuses().length;
+    s.fake.restart();
+    await until(() => said(from).includes('US connected'), '台股連上');
+    const broken = s.statuses().slice(from).find((x) => x.venue === 'US')!.ts;
+    s.fake.clock.set(s.fake.clock.now() + 60_000_000);
+    s.us.subscribed.length = 0;
+    from = s.statuses().length;
+    s.us.onSubscribe = () => { if (s.us.subscribed.length === at) { s.us.onSubscribe = undefined; s.fake.restart(); return until(() => said(from).length > 0, '知道斷線了'); } return undefined; };
+    s.us.subscribeStatus = undefined;
+    await until(() => said(from).includes('US connected'), '重連');
+    const list = s.statuses().slice(from);
+    assert.deepEqual([list[0]!.venue, list[0]!.state, list[0]!.ts <= broken + 1_000_000], ['US', 'reconnecting', true], '還是從第一次斷線那時起');
+    assert.equal(s.us.subscribed.length, at + wanted.length, '說連上的時候已經全部重訂過，不是斷著的時候說的');
+  }
+  // 只有買賣價訂不到的：訂到了不用說斷過
+  for (const [id, kind] of wanted) if (kind === 'trade') await s.adapter.unsubscribe(id, kind);
+  s.us.subscribeStatus = 503;
+  from = s.statuses().length;
+  s.fake.restart();
+  await until(() => said(from).includes('US connected'), '台股連上');
+  s.us.subscribed.length = 0;
+  from = s.statuses().length;
+  s.us.subscribeStatus = undefined;
+  await until(() => s.us.subscribed.length === 1, '訂到了');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(said(from), []);
 });
 
 test('快照：美股自己一批；和台股混在一起問時，美股出錯不拖累台股', async (t) => {

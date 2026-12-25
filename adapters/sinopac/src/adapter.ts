@@ -715,8 +715,13 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     healthTimer = timers.setTimeout(() => { void checkHealth(); }, healthMs);
   };
 
-  /** 重連時訂不到的期貨（或美股）再試一次；訂到了就說它從那時起斷過，核心照斷線補。股票還在重訂時不試：這時說連上了會說早了。 */
+  /**
+   * 重連時訂不到的期貨（或美股）再試一次；訂到了就說它從那時起斷過，核心照斷線補。股票還在重訂時不試：這時說連上了會說早了。
+   * 美股可能有很多檔：全部試完才說一次（從最早的那時起），不然每一檔都讓台股也跟著說一次重連、美股各補一次 K。
+   */
   const retryRefused = async (venue: 'TAIFEX' | typeof US_VENUE) => {
+    const back: string[] = [];
+    const first = closeStream;
     for (const [key, since] of [...refused]) {
       if (isUs(key) !== (venue === US_VENUE)) continue;
       const entry = subs.get(key);
@@ -725,10 +730,19 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!running || !stream || !settled) return;
       if (entry.k.us) await slot();
       const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(entry.k, entry.kind));
-      if (!result.ok || closeStream !== stream || !refused.delete(key) || entry.kind !== 'trade') continue;
+      if (!result.ok || closeStream !== stream || !refused.has(key)) continue;
+      if (entry.k.us) { back.push(key); continue; }
+      refused.delete(key);
+      if (entry.kind !== 'trade') continue;
       status('reconnecting', { [venue]: since });
       status('connected');
     }
+    // 中途又斷了：留在 refused 裡，重連時一起說。試的途中退訂的已經不在裡面。
+    if (!back.length || !running || !settled || closeStream !== first) return;
+    const trades = back.flatMap((key) => { const since = refused.get(key); return refused.delete(key) && since !== undefined && key.endsWith('|trade') ? [since] : []; });
+    if (!trades.length) return;
+    status('reconnecting', { [US_VENUE]: Math.min(...trades) });
+    status('connected');
   };
   const scheduleUs = () => {
     usTimer ??= timers.setTimeout(() => {
