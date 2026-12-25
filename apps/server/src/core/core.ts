@@ -173,6 +173,8 @@ export interface Core {
   instrumentList(): Instrument[];
   /** 照打的字找清單留在伺服器的市場的商品（GET /api/search）。 */
   search(text: string): Instrument[];
+  /** 同上，一次問好幾個代號：只回代號完全一樣的。 */
+  findCodes(codes: readonly string[]): Instrument[];
   status(): CoreStatus;
   /** 正常關機：停掉轉接器與計時器，排著的 K 棒都寫完再關儲存。 */
   stop(): Promise<void>;
@@ -839,6 +841,7 @@ export function createCore(options: CoreOptions): Core {
     historyChanged: (market) => allDays.slice(1).find((day) => marketOf(day.venue).rules.id === market)?.historyChanged(),
     instrumentList: () => allDays.flatMap((day) => [...day.instruments.values()]),
     search: (text) => allDays.flatMap((day) => day.search(text)),
+    findCodes: (codes) => allDays.flatMap((day) => day.find(codes)),
 
     status: () => ({
       bootId: bus.bootId, source: sourceState, scheduler: scheduler?.status(), storage: storage.stats(), ...primary.status(),

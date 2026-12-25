@@ -17,7 +17,7 @@
 // 橫式是同一份表格由樣式轉成每檔一欄，換排列時請版面搬到那一種的位置（PanelContext.place），這裡不碰版面。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
-import { parseCodes, pasteSummary, shownSymbol, splitCodes } from '@istock/sdk';
+import { createLateAsk, missedText, parseCodes, pasteSummary, shownName, shownSymbol, splitCodes } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { createAutoBar, isAuto, shownGroups } from './auto.ts';
 import { DESK_SPARK_W, deskHead, deskRow, updateDeskRow } from './desk.ts';
@@ -154,6 +154,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   // 候選清單（只打一檔時）、預覽與結果都在輸入那一排下面，各自一整行；沒有字時不佔位置（使用者 2026-12-17）
   const suggest = createSuggest(input, {
     search: (q, limit) => context.data.search(q, limit),
+    serverList: context.data.serverList,
+    resolve: (code) => context.watchlist.resolve(code),
+    say: (text) => { note.textContent = text; },
     has: (id) => inGroup(id),
     pick: (id) => { void addPicked(id); },
   });
@@ -766,21 +769,35 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   });
 
   /** 輸入框裡有兩個以上的代號：先列出認得幾檔、不認得哪些、幾檔已經在群組裡，按「新增 N 檔」才送（第 1 段第 5 點）。 */
-  const pasted = () => {
+  const pasted = (target = groupId) => {
     const codes = splitCodes(input.value);
     if (codes.length < 2) return undefined;
-    const group = context.watchlist.groups().find((g) => g.id === groupId);
+    const group = context.watchlist.groups().find((g) => g.id === target);
     return parseCodes(input.value, (c) => context.watchlist.resolve(c), new Set(group?.items ?? []));
+  };
+  /** 一串代號裡手上不認得的，停一下問伺服器（清單留在伺服器的市場，美股）。 */
+  const codesAsk = createLateAsk();
+  /** 沒問到（連不上）時要寫的那一句；加完也留著，不說成「不認得」。 */
+  let codesMissed = '';
+  const askCodes = () => {
+    codesMissed = '';
+    const r = pasted();
+    const { serverList } = context.data;
+    if (!r?.unknown.length || !serverList?.markets().length) { codesAsk.cancel(); return; }
+    codesAsk.ask(async () => { await serverList.lookup(r.unknown); return true; }, (ok) => {
+      if (!ok) codesMissed = note.textContent = missedText(serverList);
+      renderPreview();
+    });
   };
   const renderPreview = () => {
     const r = pasted();
     preview.hidden = !r;
     if (!r) { addButton.textContent = '新增個股'; return; }
     const room = MAX_ITEMS - (context.watchlist.groups().find((g) => g.id === groupId)?.items.length ?? 0);
-    preview.textContent = pasteSummary(r) + (r.fresh.length > room ? `・一個群組最多 ${MAX_ITEMS} 檔，還能加 ${Math.max(0, room)} 檔` : '');
+    preview.textContent = pasteSummary(r, codesAsk.pending) + (r.fresh.length > room ? `・一個群組最多 ${MAX_ITEMS} 檔，還能加 ${Math.max(0, room)} 檔` : '');
     addButton.textContent = r.fresh.length ? `新增 ${r.fresh.length} 檔` : '新增個股';
   };
-  input.addEventListener('input', () => { note.textContent = ''; renderPreview(); suggest.update(); });
+  input.addEventListener('input', () => { note.textContent = ''; askCodes(); renderPreview(); suggest.update(); });
   input.addEventListener('focus', () => suggest.update());
   input.addEventListener('keydown', (e) => {
     if (suggest.key(e)) { e.preventDefault(); return; }
@@ -794,7 +811,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   /** 從候選清單選了一檔：加進看著的群組，框清空、游標留著，可以接著加下一檔。 */
   async function addPicked(id: InstrumentId): Promise<void> {
     if (rowsAuto || addButton.disabled) return;
-    const shown = `${shownSymbol(id, context.data.info(id))} ${context.data.info(id)?.name ?? ''}`.trim();
+    const shown = `${shownSymbol(id, context.data.info(id))} ${shownName(context.data.info(id))}`.trim();
     if (inGroup(id)) { note.textContent = `${shown} 已經在這個群組裡`; return; }
     const target = groupId;
     const typed = input.value;
@@ -811,11 +828,23 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     e.preventDefault();
     // 自動群組不能加（輸入框也藏起來了）
     if (rowsAuto) return;
-    const many = pasted();
+    if (!codesAsk.pending) { submit(groupId); return; }
+    // 一串代號裡有還在問伺服器的：問完再加，不漏掉；中間改了字就不算
+    const [typed, target] = [input.value, groupId];
+    addButton.disabled = true;
+    void codesAsk.settle().then(() => {
+      addButton.disabled = false;
+      if (!disposed && input.value === typed) submit(target);
+    });
+  });
+  /** 等的時候換了群組：寫出加到哪一組（加的是按下去時看的那一組）。還沒有群組時主程式會建一個，不算換。 */
+  const into = (target: string | undefined) => (target === undefined || target === groupId ? '' : ` 到「${context.watchlist.groups().find((g) => g.id === target)?.name ?? '原本的群組'}」`);
+  function submit(target: string | undefined): void {
+    const many = pasted(target);
     if (many) {
       // 一串代號：只送認得、還不在群組裡的；不認得的留在輸入框裡
-      const target = groupId;
-      if (!many.fresh.length) { note.textContent = many.unknown.length ? '沒有認得的代號' : '都已經在這個群組裡'; return; }
+      const typed = input.value;
+      if (!many.fresh.length) { note.textContent = many.unknown.length ? codesMissed || '沒有認得的代號' : '都已經在這個群組裡'; return; }
       addButton.disabled = true;
       void (async () => {
         // 按下去時看的那個群組被藏起來（切了群組又刪掉）：不會跑到別的群組（core.add 對不在的群組回 unknownGroup）
@@ -824,10 +853,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         addButton.disabled = false;
         if (disposed) return;
         const left = r.failed ? many.fresh.map((id) => shownSymbol(id, context.data.info(id))) : [];
-        input.value = [...left, ...many.unknown].join(' ');
-        renderPreview();
+        if (input.value === typed) { input.value = [...left, ...many.unknown].join(' '); renderPreview(); }
         const already = r.already.length ? `（${r.already.length} 檔已經在了）` : '';
-        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : `已新增 ${r.added.length} 檔${already}`;
+        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : [`已新增 ${r.added.length} 檔${into(target)}${already}`, codesMissed].filter(Boolean).join('；');
         if (addRowShown()) input.focus();
       })();
       return;
@@ -835,10 +863,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 一個代號：直接加
     const codes = splitCodes(input.value);
     if (!codes.length) return;
+    const typed = input.value;
     addButton.disabled = true;
     note.textContent = '';
     // 加進按下去時看的那個群組：加到一半切了群組、那個群組被藏起來，剩下的不會跑到別的群組（審查 m6）
-    const target = groupId;
     void (async () => {
       const failed: string[] = [];
       let reason: string | undefined;
@@ -851,14 +879,13 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       }
       addButton.disabled = false;
       if (disposed) return;
-      input.value = failed.join(' ');
-      renderPreview();
-      suggest.clear();
+      // 等回來的時候又打了別的字：留著
+      if (input.value === typed) { input.value = failed.join(' '); renderPreview(); suggest.clear(); }
       if (reason) note.textContent = failed.length > 1 ? `${reason}（${failed.length} 檔沒加進去）` : reason;
-      else note.textContent = `已新增 ${codes.length === 1 ? codes[0] : `${codes.length} 檔`}`;
+      else note.textContent = `已新增 ${codes.length === 1 ? codes[0] : `${codes.length} 檔`}${into(target)}`;
       if (addRowShown()) input.focus();
     })();
-  });
+  }
 
   // 拖曳排序：把手（編輯時）馬上開始拖；滑鼠在列上移動超過門檻才開始（沒超過的是點一下切換個股）。
   const drag = rowDrag({
@@ -978,6 +1005,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     input.value = '';
     note.textContent = '';
     suggest.clear();
+    codesAsk.cancel();
     renderPreview();
   }
   editButton.addEventListener('click', () => setEditing(!editing));
@@ -1156,6 +1184,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     dispose() {
       disposed = true;
       setQuick(false);
+      suggest.clear();
+      codesAsk.cancel();
       clearInterval(resortTimer);
       clearInterval(liveTimer);
       shown?.disconnect();

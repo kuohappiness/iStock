@@ -94,6 +94,7 @@
     palette = createPalette({
       instruments: () => center.instruments(),
       info: (id) => center.info(id),
+      serverList: center.serverList,
       watchlist: center.watchlist,
       activeLink: linkNow,
       select: (id, input) => {

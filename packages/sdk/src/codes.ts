@@ -33,10 +33,10 @@ export function parseCodes(text: string, resolve: (code: string) => InstrumentId
   return out;
 }
 
-/** 解析的結果寫給人看：「認得 2 檔・不認得 9999・已經在群組裡 1 檔」。 */
-export function pasteSummary(r: PasteResult): string {
+/** 解析的結果寫給人看：「認得 2 檔・不認得 9999・已經在群組裡 1 檔」。asking 是不認得的那幾個還在問伺服器。 */
+export function pasteSummary(r: PasteResult, asking = false): string {
   const parts = [`認得 ${r.fresh.length} 檔`];
-  if (r.unknown.length) parts.push(`不認得 ${r.unknown.slice(0, 5).join('、')}${r.unknown.length > 5 ? ` 等 ${r.unknown.length} 個` : ''}`);
+  if (r.unknown.length) parts.push(`${asking ? '正在找' : '不認得'} ${r.unknown.slice(0, 5).join('、')}${r.unknown.length > 5 ? ` 等 ${r.unknown.length} 個` : ''}`);
   if (r.already.length) parts.push(`已經在群組裡 ${r.already.length} 檔`);
   return parts.join('・');
 }

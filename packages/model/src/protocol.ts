@@ -239,7 +239,10 @@ export interface InstrumentsResponse {
   instruments: InstrumentInfo[];
 }
 
-/** GET /api/search?q=：清單留在伺服器的市場（美股）照打的字找，最好的在前。還沒查過商品資料的 name 就是代號。 */
+/**
+ * GET /api/search：只找清單留在伺服器的市場（美股）。?q= 照打的字找，最好的在前；?codes=SPY,QQQ 是一次問好幾個代號，
+ * 只回完全一樣的（貼一串代號用）。還沒查過商品資料的 name 就是代號。
+ */
 export interface SearchResponse { instruments: InstrumentInfo[] }
 
 /**

@@ -158,6 +158,13 @@ test('美股第 1 段第 6 點：搜尋清單留在伺服器的市場，商品�
   assert.ok(list.instruments.length > 0 && list.instruments.every((i) => !i.instrument.startsWith('US:')));
   for (const bad of ['/api/search', '/api/search?q=', `/api/search?q=${'A'.repeat(41)}`]) assert.equal((await json(s, cookie, bad)).status, 400, bad);
   assert.equal((await json(s, cookie, `/api/search?q=${'A'.repeat(40)}`)).status, 200);
+  // 一次問幾個代號：只回完全一樣的；超過 100 個、有一個太長是 400
+  const codes = async (list: string[]) => (JSON.parse((await json(s, cookie, `/api/search?codes=${encodeURIComponent(list.join())}`)).body.toString()) as { instruments: { instrument: string }[] }).instruments.map((i) => i.instrument);
+  assert.deepEqual(await codes(['QA', 'NOPE', 'spy', 'A001']), ['US:QA', 'US:SPY']);
+  assert.deepEqual(await codes(['']), []);
+  assert.deepEqual(await codes(Array.from({ length: 100 }, () => 'SPY')), ['US:SPY']);
+  assert.deepEqual((JSON.parse((await json(s, cookie, '/api/search?q=A&codes=SPY')).body.toString()) as { instruments: { instrument: string }[] }).instruments.map((i) => i.instrument), ['US:SPY'], '兩個都給：照 codes');
+  for (const bad of [Array.from({ length: 101 }, () => 'A'), ['SPY', 'A'.repeat(41)]]) assert.equal((await json(s, cookie, `/api/search?codes=${bad.join()}`)).status, 400);
   // 有人要的那一檔查到了，推給連著的裝置
   const ws = await wsConnect(s.port, { headers: { Cookie: cookie } });
   await ws.waitFor((m) => m.type === 'hello');

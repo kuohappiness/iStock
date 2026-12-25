@@ -222,6 +222,12 @@ export function marketOf(venue: Venue): Market {
   throw new Error(`不認得的市場代碼：${venue}`);
 }
 
+/** 清單留在伺服器的市場（說明書的 listing 是 search）；別的市場、不認得的代碼是 undefined。 */
+export function serverListed(venue: string): Market | undefined {
+  const market = byVenue.get(venue);
+  return market?.rules.listing === 'search' ? market : undefined;
+}
+
 /** 這個市場的這一種商品的規則；說明書沒寫的種類是 undefined。 */
 export const kindRules = (venue: Venue, kind: Instrument['kind']): KindRules | undefined => marketOf(venue).rules.kinds[kind];
 

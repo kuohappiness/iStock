@@ -16,6 +16,7 @@ export * from './display.ts';
 export * from './frame.ts';
 export * from './indicator.ts';
 export * from './indices.ts';
+export * from './late-ask.ts';
 export * from './neighbours.ts';
 export * from './surface.ts';
 export * from './today.ts';
@@ -300,17 +301,35 @@ export interface DrawingChannel {
   listen(events: DrawingChannelEvents): () => void;
 }
 
+/**
+ * 清單留在伺服器的市場（說明書的 listing 是 search；美股）：裝置手上沒有整份清單，打字時另外問伺服器。
+ * 問不到（連不上、太久沒回）都丟錯。打字時用 createLateAsk 停一下再問。
+ */
+export interface ServerList {
+  /** 伺服器現在有跑的這種市場的名稱（說明書的 title，例如「美股」）；空的就不用問。 */
+  markets(): readonly string[];
+  /** 照打的字找，最好的在前（代號一樣的第一個）；還沒查過商品資料的，名稱就是代號。 */
+  search(query: string): Promise<InstrumentBasics[]>;
+  /** 一次問好幾個代號（貼一串）：問完之後 WatchlistAccess.resolve 認得查到的那幾檔。手上本來就認得的不問。 */
+  lookup(codes: readonly string[]): Promise<void>;
+}
+
 export interface DeviceData {
   /** 行情時鐘（用伺服器的 hello、pong 推算）。 */
   now(): Micros;
   quote(instrument: InstrumentId): Quote | undefined;
-  /** 商品清單裡的這一檔（種類、代碼、名稱）；清單還沒拿到或沒有這一檔是 undefined。 */
+  /**
+   * 商品清單裡的這一檔（種類、代碼、名稱）；清單還沒拿到或沒有這一檔是 undefined。
+   * 清單留在伺服器的市場（伺服器現在有跑的）還沒查過的，先給一份暫時的（名稱就是代號），查到之後換掉。
+   */
   info(instrument: InstrumentId): InstrumentBasics | undefined;
   /**
    * 打的字比對商品清單（代號開頭、名稱開頭、名稱包含；和外殼的代號搜尋同一套），最多 limit 筆（預設 20）。
    * 在裝置上算，不問伺服器；清單還沒拿到時回空的。
    */
   search(query: string, limit?: number): InstrumentBasics[];
+  /** 選用：清單留在伺服器的市場另外問。沒有這個的主程式當成沒有這種市場。 */
+  readonly serverList?: ServerList;
   book(instrument: InstrumentId): Book | undefined;
   tape(instrument: InstrumentId): TradeTape;
   /** 這幾檔的報價、五檔、逐筆有變動時（每個畫面最多一次）叫 listener，帶變動的那幾檔。回傳取消登記的函式。 */
@@ -438,7 +457,7 @@ export interface WatchlistAccess {
   shownOrder(): readonly InstrumentId[];
   /** 自選股面板把畫面上的順序告訴主程式（只改換檔的順序，不改群組存的順序、不叫 onChange）。 */
   setShownOrder(groupId: string, ids: readonly InstrumentId[]): void;
-  /** 加一檔到群組；沒有群組時先建一個。回傳伺服器的結果（ok 或原因；已經在那個群組裡是 duplicate，不送出）。 */
+  /** 加一檔到群組；沒有群組時先建一個。裝置不認得的代號，會先問伺服器有沒有（DeviceData.serverList）。回傳伺服器的結果（ok 或原因；已經在那個群組裡是 duplicate，不送出）。 */
   add(groupId: string | undefined, symbolOrId: string): Promise<WatchlistResult>;
   remove(groupId: string, instrument: InstrumentId): Promise<WatchlistResult>;
   /**

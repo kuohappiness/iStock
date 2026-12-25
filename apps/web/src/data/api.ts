@@ -1,7 +1,7 @@
 // 對伺服器的 HTTP（docs/tasks/skeleton.md 4a 的表）。裝置的鑰匙在 HttpOnly 的 cookie 裡，程式碰不到，也不需要碰。
 // 任何一個要鑰匙的請求回 401：這台裝置的配對已經撤銷（或鑰匙失效），交給 onUnauthorized（清掉快取、回配對頁，5-10）。
 import { decodeBars, decodeSnapshots } from '@istock/sdk';
-import type { ActionsResponse, AlertsResponse, DeletedDrawingsResponse, DrawingsResponse, Bar, InstrumentId, InstrumentsResponse, Micros, Snapshot, UserSettings, Watchlist } from '@istock/sdk';
+import type { ActionsResponse, AlertsResponse, DeletedDrawingsResponse, DrawingsResponse, Bar, InstrumentId, InstrumentInfo, InstrumentsResponse, Micros, SearchResponse, Snapshot, UserSettings, Watchlist } from '@istock/sdk';
 
 export class Unauthorized extends Error {
   constructor() { super('這台裝置的配對已經失效'); }
@@ -52,6 +52,9 @@ export async function pair(code: string, standalone: boolean): Promise<{ ok: boo
 }
 
 export const instruments = () => json<InstrumentsResponse>('/api/instruments');
+/** 清單留在伺服器的市場（美股）：照打的字找，或一次問幾個代號（只回完全一樣的）。💡 5 秒沒回就當成沒問到。 */
+export const searchInstruments = async (ask: { q: string } | { codes: readonly string[] }): Promise<InstrumentInfo[]> =>
+  (await json<SearchResponse>(`/api/search?${new URLSearchParams('q' in ask ? { q: ask.q } : { codes: ask.codes.join() })}`, { signal: AbortSignal.timeout(5_000) })).instruments;
 /** 💡 10 秒拿不到就當成連不上（被擋之後重拿清單時，網路卡住也不會一直等；審查 m10）。 */
 export const watchlist = () => json<Watchlist>('/api/watchlist', { signal: AbortSignal.timeout(10_000) });
 export const alerts = () => json<AlertsResponse>('/api/alerts', { signal: AbortSignal.timeout(10_000) });
