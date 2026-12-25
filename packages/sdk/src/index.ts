@@ -18,6 +18,7 @@ export * from './indicator.ts';
 export * from './indices.ts';
 export * from './late-ask.ts';
 export * from './neighbours.ts';
+export * from './outside-hours.ts';
 export * from './surface.ts';
 export * from './today.ts';
 
@@ -183,13 +184,27 @@ export interface InstrumentBasics {
   priceDecimals: number;
 }
 
+/** 有盤外時段的市場（說明書的 extended；美股）的報價多出來的。 */
+export interface OutsideHours {
+  /** 現在是哪一段盤外（說明書的 title：夜盤、盤前、盤後），都沒開是「休市」；正規盤中、還不知道（剛打開、還沒連上）是空字串。 */
+  now: string;
+  /** 今天正規盤的最新價：盤中等於 last，盤後停在收盤價；正規盤還沒開是 undefined。 */
+  regularLast: number | undefined;
+  /** last 是正規盤收盤之後才成交的：那一段的名稱（盤後）。漲跌改和 regularLast 比；不是的話是 undefined，和 referencePrice 比。 */
+  after: string | undefined;
+}
+
 /** 一檔現在的報價：快照與即時成交合起來的（資料中心算的）。價格是實際價格 × 10^priceDecimals 的整數。 */
 export interface Quote {
   instrument: InstrumentId;
+  /** 畫面上的主要名稱：商品清單的名稱；清單留在伺服器的市場（美股）是代號（display.ts 的 mainName）。 */
   name: string;
   priceDecimals: number;
   referencePrice: number | undefined;
+  /** 最新價；有盤外時段的市場，盤外的成交也算。 */
   last: number | undefined;
+  /** 有盤外時段的市場才有。漲跌用 display.ts 的 quoteChange，不直接拿 last 和 referencePrice 比。 */
+  outside?: OutsideHours;
   open: number | undefined;
   high: number | undefined;
   low: number | undefined;

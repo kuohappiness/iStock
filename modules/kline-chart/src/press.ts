@@ -2,7 +2,7 @@
 // 手指長按出現十字線（圖表庫的追蹤模式），左上角浮出一塊寫那一根的「時、開、高、低、收、量」（一行兩個），價格照和昨收比的漲跌上色，右下「關閉」。
 // 那一塊的「時」只寫時刻（09:40），日 K 以上寫日期；時間軸上十字線的標籤寫日期加時刻（12/14 09:40），日 K 以上只寫日期。
 // 前半是純計算（Node 也載得了），createPressBox 才碰 DOM。
-import { chartTime, formatLots, formatPrice, formatYi, minutesOf } from '@istock/sdk';
+import { chartTime, formatLots, formatPrice, formatYi, marketDays, minutesOf, parseInstrumentId } from '@istock/sdk';
 import type { Bar, Quote, ChartInterval, InstrumentId } from '@istock/sdk';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -24,16 +24,19 @@ export function pressTime(seconds: number, interval: ChartInterval): string {
   return `${pad(t.getUTCMonth() + 1)}/${pad(t.getUTCDate())}`;
 }
 
+/** 盤外的那一根（美股的夜盤、盤前、盤後）。 */
+export const outsideBar = (bar: Bar): boolean => marketDays(parseInstrumentId(bar.instrument).venue).at(bar.start)?.extended === true;
+
 /**
- * 那一根的「昨收」（上色用）：分 K 是前一個交易日最後一根的收盤（同一天的每一根都和同一個昨收比），
+ * 那一根的「昨收」（上色用）：分 K 是前一個交易日（skip 的不算：有盤外時段的市場只看正規盤）最後一根的收盤（同一天的每一根都和同一個昨收比），
  * 日 K 以上是前一根的收盤（第一根用 before：範圍以前、給均線暖機的最後一根）。期貨今天的那幾根和參考價比，由呼叫的人先換掉。前面沒有資料時 undefined（不上色）。
  */
-export function referenceClose(bars: readonly Bar[], at: number, interval: ChartInterval, before?: Bar): number | undefined {
+export function referenceClose(bars: readonly Bar[], at: number, interval: ChartInterval, before?: Bar, skip: (bar: Bar) => boolean = () => false): number | undefined {
   const bar = bars[at];
   if (!bar) return undefined;
   if (minutesOf(interval) === undefined) return at > 0 ? bars[at - 1]!.close : before?.close;
   // 比交易日、不比日期：期貨的夜盤過了午夜還是同一天
-  for (let i = at - 1; i >= 0; i--) if (bars[i]!.tradingDay !== bar.tradingDay) return bars[i]!.close;
+  for (let i = at - 1; i >= 0; i--) if (bars[i]!.tradingDay !== bar.tradingDay && !skip(bars[i]!)) return bars[i]!.close;
   return undefined;
 }
 

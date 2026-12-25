@@ -1,15 +1,79 @@
 // 畫面模組共用的顯示格式（docs/tasks/skeleton.md 5a 第 3 點）：漲跌、漲跌幅、量、時間。純計算，伺服器也載得了。
-import { displayOffsetMinutes, displayParts, formatPrice, kindRules, minutesOf, parseInstrumentId, serverListed, utcOffsetMinutes } from '@istock/model';
+import { displayOffsetMinutes, displayParts, formatPrice, kindRules, marketOf, minutesOf, parseInstrumentId, serverListed, tickRule, tickSize, utcOffsetMinutes } from '@istock/model';
 import type { Instrument, InstrumentId, Micros } from '@istock/model';
+import type { Quote } from './index.ts';
 
 export type Direction = 'up' | 'down' | 'flat';
+export interface Change { diff: number; pct: number; direction: Direction }
 
 /** 和參考價比的漲跌（整數價格）、方向與漲跌幅（%）。沒有成交價或參考價時是 undefined。 */
-export function change(last: number | undefined, reference: number | undefined): { diff: number; pct: number; direction: Direction } | undefined {
+export function change(last: number | undefined, reference: number | undefined): Change | undefined {
   if (last === undefined || reference === undefined || reference <= 0) return undefined;
   const diff = last - reference;
   return { diff, pct: (diff / reference) * 100, direction: diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat' };
 }
+
+/**
+ * 不是真的成交、只是畫面上一個位置的價格（價格軸、十字線、手畫的線、均線的值）寫到小數第幾位：存的位數比畫面多的市場（美股存 4 位）
+ * 照那個價位的升降單位，1 美元以上 2 位、以下 4 位；其他市場就是 decimals。真的成交價照 formatPrice，有幾位寫幾位。
+ */
+export function shownDecimals(instrument: InstrumentId, decimals: number, price: number | undefined): number {
+  if (decimals <= 2 || price === undefined) return decimals;
+  const rule = marketOf(parseInstrumentId(instrument).venue).rules.kinds.stock?.tickRule;
+  if (rule === undefined) return decimals;
+  let d = decimals;
+  for (let tick = tickSize(tickRule(rule), Math.abs(price) * 10 ** decimals); d > 2 && tick % 10 === 0; tick /= 10) d--;
+  return d;
+}
+
+/** 畫面上一個位置的價格寫成字（shownDecimals）。value 是實際價格；at 是照哪個價位看幾位（寫價差時給那個價位）。 */
+export function formatPointed(instrument: InstrumentId, value: number, decimals: number, at = value): string {
+  const d = shownDecimals(instrument, decimals, at);
+  return formatPrice(Math.round(value * 10 ** d), d);
+}
+
+type Priced = Pick<Quote, 'last' | 'referencePrice' | 'outside'>;
+/** 最新價的漲跌和誰比：參考價；盤外時段的，正規盤收盤之後的成交和當天正規盤的收盤比（美股第 1 段第 3 點）。 */
+export const changeBase = (q: Priced | undefined): number | undefined => (q?.outside?.after === undefined ? q?.referencePrice : q.outside.regularLast);
+/** 最新價的漲跌。 */
+export const quoteChange = (q: Priced | undefined): Change | undefined => change(q?.last, changeBase(q));
+
+/** 一個價格和它的漲跌；都可能還沒有。 */
+export interface PriceLine { price: number | undefined; change: Change | undefined }
+export interface StockPrices {
+  /** 主要的那一個：有盤外時段的市場是正規盤的（還沒開盤時是上一個正規盤的收盤），其他市場是最新價。 */
+  main: PriceLine;
+  /** 盤外的那一行：label 是哪一段；今天正規盤中、收盤後沒有再成交、沒有盤外的市場是 undefined。 */
+  outside: (PriceLine & { label: string }) | undefined;
+  /** 盤外那一行後面寫的「休市」；四段有開著的、已經當成 label 寫了的是空的。 */
+  closed: string;
+}
+
+/**
+ * 個股頁要寫的價格（D-020 第 4 點：正規盤與盤外兩種都寫）。beforeLast：上一個正規盤的再前一個收盤（最近兩根日 K，outside-hours.ts），
+ * 夜盤、盤前時算「上一個正規盤那天的漲跌」用；不知道就不寫漲跌。
+ */
+export function stockPrices(q: Priced | undefined, beforeLast?: number): StockPrices {
+  const lines = priceLines(q, beforeLast);
+  return { ...lines, closed: q?.outside?.now === CLOSED && lines.outside?.label !== CLOSED ? CLOSED : '' };
+}
+
+function priceLines(q: Priced | undefined, beforeLast: number | undefined): Omit<StockPrices, 'closed'> {
+  const outside = q?.outside;
+  const latest = { price: q?.last, change: quoteChange(q) };
+  if (!q || !outside) return { main: latest, outside: undefined };
+  if (outside.regularLast === undefined) {
+    const main = { price: q.referencePrice, change: change(q.referencePrice, beforeLast) };
+    // 正規盤剛開、第一筆還沒到：最新價是盤前的
+    return { main, outside: q.last === undefined && (!outside.now || outside.now === CLOSED) ? undefined : { label: outside.now || '盤外', ...latest } };
+  }
+  const main = { price: outside.regularLast, change: change(outside.regularLast, q.referencePrice) };
+  if (outside.after !== undefined) return { main, outside: { label: outside.after, ...latest } };
+  return { main, outside: outside.now && outside.now !== CLOSED ? { label: outside.now, price: undefined, change: undefined } : undefined };
+}
+
+/** 有盤外時段的市場，四段都沒開時價格旁寫的。 */
+export const CLOSED = '休市';
 
 export const formatChange = (diff: number, decimals: number): string => `${diff > 0 ? '+' : ''}${formatPrice(diff, decimals)}`;
 export const formatPct = (pct: number): string => `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`;
@@ -78,3 +142,17 @@ export const shownName = (info: { instrument: InstrumentId; symbol: string; name
 
 /** 搜尋結果旁標的市場名稱（說明書的 title，例如「美股」）：只有清單留在伺服器的市場才標，和主要市場的混在一起才分得出來；其他是空的。 */
 export const marketTag = (instrument: InstrumentId): string => serverListed(instrument.slice(0, instrument.indexOf(':')))?.rules.title ?? '';
+
+/** 畫面上的主要名稱（D-020 第 6 點）：清單留在伺服器的市場（美股，來源沒有中文名）是代號，其他是商品清單的名稱。 */
+export const mainName = (info: { instrument: InstrumentId; symbol: string; name: string }): string => (marketTag(info.instrument) ? info.symbol : info.name);
+
+/** 列、標題上的主要名稱：主要名稱是代號的市場不用等報價，剛加進來、來源還沒回時也認得出是哪一檔；其他的等報價帶名稱來，沒有就空著。 */
+export const titleName = (instrument: InstrumentId, q: { name: string } | undefined, info: { symbol: string } | undefined): string =>
+  (marketTag(instrument) ? shownSymbol(instrument, info) : q?.name ?? '');
+
+/** 主要名稱旁邊、下面寫的那一個：主要名稱是代號的寫名稱（英文短名，還沒查到是空的），其他寫代號。 */
+export const sideName = (instrument: InstrumentId, info: { symbol: string; name: string } | undefined): string =>
+  (marketTag(instrument) ? shownName(info && { ...info, instrument }) : shownSymbol(instrument, info));
+
+/** 一句話裡寫是哪一檔：「名稱 代號」；名稱就是代號的只寫一次。 */
+export const nameAndCode = (name: string | undefined, code: string): string => (name && name !== code ? `${name} ${code}` : code);

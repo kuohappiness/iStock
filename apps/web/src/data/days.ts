@@ -2,8 +2,8 @@
 // 主要市場的跟著 hello、tradingDay 與商品清單。有夜盤的市場前一晚就換日，不能跟著它：伺服器在 hello 與 tradingDay 的 others 裡另外說
 // （臨時休市標在伺服器上，裝置自己算不準）。只有兩個地方不等伺服器說：連上之前照市場規則的行事曆算；換日途中新的一天的快照、
 // K 棒先推來時往後換。
-import { localToMicros, marketDays, marketOf, parseInstrumentId } from '@istock/sdk';
-import type { InstrumentId, MarketDayInfo, Micros, TradingDay } from '@istock/sdk';
+import { CLOSED, localToMicros, marketDays, marketOf, parseInstrumentId } from '@istock/sdk';
+import type { InstrumentId, MarketDayInfo, Micros, SessionTimes, TradingDay } from '@istock/sdk';
 
 /** 有夜盤的市場規則的 id；其他的跟著主要市場，是 undefined。 */
 export function ownDayMarket(instrument: InstrumentId): string | undefined {
@@ -84,10 +84,10 @@ export class TradingDays {
   }
 
   /**
-   * 有夜盤的市場現在是不是在盤中，是的話回那一段的名稱（夜盤、日盤）。日曆上開著的，還要對得上伺服器說的交易日：
+   * 有夜盤的市場現在是不是在盤中，是的話回那一段（夜盤、日盤）。日曆上開著的，還要對得上伺服器說的交易日：
    * 第一段從伺服器說的那一刻開始、後面幾段的交易日就是那一天，不然是臨時休市。
    */
-  openSession(instrument: InstrumentId, now: Micros): string | undefined {
+  #session(instrument: InstrumentId, now: Micros): SessionTimes | undefined {
     const own = this.#own.get(ownDayMarket(instrument) ?? '');
     if (!own?.told) return undefined;
     const { venue } = parseInstrumentId(instrument);
@@ -95,7 +95,17 @@ export class TradingDays {
     if (!session || now >= session.end) return undefined;
     const rules = marketOf(venue).sessions;
     if (session.id === rules[0]!.id ? session.start !== own.from : session.tradingDay !== own.day) return undefined;
-    return rules.find((s) => s.id === session.id)?.title;
+    return rules.find((s) => s.id === session.id);
+  }
+
+  openSession(instrument: InstrumentId, now: Micros): string | undefined { return this.#session(instrument, now)?.title; }
+
+  /** 有盤外時段的市場現在是哪一段盤外（OutsideHours.now）；伺服器還沒說今天是哪一天時不猜，是空字串。沒有盤外的市場是 undefined。 */
+  outsideNow(instrument: InstrumentId, now: Micros): string | undefined {
+    if (!marketDays(parseInstrumentId(instrument).venue).hasExtended) return undefined;
+    if (this.known(instrument) === undefined) return '';
+    const session = this.#session(instrument, now);
+    return !session ? CLOSED : session.extended ? session.title ?? '' : '';
   }
 
   /** 一筆成交算哪一天的；有夜盤的市場在伺服器說的那幾段裡的照它的，不是照行事曆。 */

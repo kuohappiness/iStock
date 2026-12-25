@@ -2,7 +2,7 @@
 // 左半是上一檔（‹ 股名 幅度），右半是下一檔（股名 幅度 ›）；‹ › 做成有細框的按鈕樣子，不寫第幾檔（使用者 2026-12-14）。
 // 順序照自選股頁畫面上的（排序中就是排過的），頭尾接起來（第一檔的上一檔是最後一檔）。草稿 P10 起預設不顯示（設定頁可打開），改成在個股頁最上面那一塊左右滑換檔（switchTarget）。
 // 目前這一檔不在自選股裡、或自選股不到兩檔時整列藏起來。
-import { change, formatPct, neighbours, shownSymbol } from '@istock/sdk';
+import { formatPct, neighbours, quoteChange, shownSymbol } from '@istock/sdk';
 import type { InstrumentId } from '@istock/sdk';
 import type { HostDeps } from './host.ts';
 import type { SwitchTarget } from './swipe-back.ts';
@@ -18,7 +18,7 @@ export function switchTarget(deps: HostDeps): SwitchTarget {
     fillPeek: (peek, id) => {
       const q = center.quote(id as InstrumentId);
       const name = q?.name && q.name !== id ? q.name : shownSymbol(id as InstrumentId, center.info(id as InstrumentId));
-      const c = change(q?.last, q?.referencePrice);
+      const c = quoteChange(q);
       const n = document.createElement('span');
       n.className = 'ps-peek-name';
       n.textContent = name;
@@ -64,7 +64,7 @@ export function createSwitchBar(deps: HostDeps): { element: HTMLElement; dispose
     const q = center.quote(id);
     const name = q?.name && q.name !== id ? q.name : shownSymbol(id as InstrumentId, center.info(id as InstrumentId));
     if (s.name.textContent !== name) s.name.textContent = name;
-    const c = change(q?.last, q?.referencePrice);
+    const c = quoteChange(q);
     const text = c ? formatPct(c.pct).replace('-', '−') : '';
     if (s.pct.textContent !== text) s.pct.textContent = text;
     s.pct.classList.toggle('up', c?.direction === 'up');

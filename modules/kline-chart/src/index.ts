@@ -26,13 +26,13 @@
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LineWidth, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
-import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf, STROKES, volumeUnit } from '@istock/sdk';
+import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf, shownDecimals, STROKES, volumeUnit } from '@istock/sdk';
 import type { Bar, ChartInterval, ContinuousRoll, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
 import { createStepper } from './stepper.ts';
 import { chartDate, infoText, tickLabel, volumeValue } from './info.ts';
-import { axisTime, blend, createPressBox, pressInfo, futureReference, referenceClose } from './press.ts';
+import { axisTime, blend, createPressBox, pressInfo, futureReference, outsideBar, referenceClose } from './press.ts';
 import { colorIndex, LINE_COLORS, lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor, widthOf } from './lines.ts';
 import type { Line } from './lines.ts';
 import { createStockPicker } from './pick.ts';
@@ -945,6 +945,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   /** 圖上現在畫的是哪一檔、哪個週期（換檔或換週期、新的資料還沒到時，跳動的 K 棒不能改到舊的圖）。 */
   let shown = '';
   let decimals = 2;
+  /** 價格軸、十字線與均線的值寫到第幾位（美股存 4 位、寫 2 位；其他市場和 decimals 一樣）。 */
+  let shownPlaces = 2;
   let offBar = () => {};
   let offAction = () => {};
   let linesFrame = 0;
@@ -1109,7 +1111,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       item.className = 'kl-legend-item';
       item.style.color = lineColor(colors, n, lines[n]);
       const v = at >= 0 ? values[at] : Number.NaN;
-      item.textContent = `${name} ${v !== undefined && Number.isFinite(v) ? v.toFixed(decimals) : '—'}`;
+      item.textContent = `${name} ${v !== undefined && Number.isFinite(v) ? v.toFixed(shownPlaces) : '—'}`;
       return item;
     }));
     if (info) renderInfo(at);
@@ -1124,7 +1126,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const at = pointed;
     const bar = at !== undefined ? bars[at] : undefined;
     if (!press || !held || !id || at === undefined || !bar) { press?.hide(); return; }
-    press.show(pressInfo(bar, settledOf(id, bar) ?? referenceClose(bars, at, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind), rollOf(bar));
+    press.show(pressInfo(bar, settledOf(id, bar) ?? referenceClose(bars, at, chosen.interval, warm.at(-1), outsideBar), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind), rollOf(bar));
     press.element.dataset.start = String(bar.start);
   }
   /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
@@ -1381,7 +1383,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   /** 價格軸的字照這一檔的小數位數寫（接著今日走勢時由 today.ts 給）。 */
   function applyPriceFormat() {
-    candles.applyOptions({ priceFormat: today?.priceFormat(decimals) ?? { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
+    shownPlaces = current ? shownDecimals(current, decimals, bars.length ? bars.at(-1)!.close / 10 ** decimals : undefined) : decimals;
+    candles.applyOptions({ priceFormat: today?.priceFormat(shownPlaces) ?? { type: 'price', precision: shownPlaces, minMove: 1 / 10 ** shownPlaces } });
   }
   /** keepView：資料重拿（連上之後、換日、新的除權息）時不捲回最新，使用者拉回去看的位置留著（第二輪審查 R2-N1）。 */
   async function load(painted?: Promise<void>, keepView = false): Promise<void> {

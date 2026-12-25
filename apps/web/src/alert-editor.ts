@@ -10,7 +10,7 @@
 //   用同一個 alertId：回應掉了再按一次，伺服器認得是同一條，不會設出兩條（審查 M3）。
 // - 刪除按兩次（第一次變成「確定刪除」）；面板的列草稿 P10 起改成刪了底部可以復原，這個視窗裡還是按兩次。
 // 用 <dialog> 的 showModal()：焦點留在裡面、Esc 關閉、蓋在所有面板上面都由瀏覽器做（和代號搜尋一樣）。
-import { addTicks, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, describeCondition, formatPrice, isChangeCondition, isDayExtremeCondition, isUpCondition, noteText, parsePrice, rejectText, tickRule } from '@istock/sdk';
+import { addTicks, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, describeCondition, formatPrice, isChangeCondition, isDayExtremeCondition, isUpCondition, noteText, parsePrice, rejectText, shownName, tickRule } from '@istock/sdk';
 import type { AlertAccess, AlertCommandResult, AlertCondition, InstrumentId, InstrumentInfo, Quote } from '@istock/sdk';
 
 export interface AlertEditorDeps {
@@ -390,7 +390,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
       rule = tickRule(info?.tickRule ?? 'tw-stock');
       const existing = alertId ? deps.alerts.list().find((a) => a.id === alertId) : undefined;
       const symbol = info?.symbol ?? id.split(':')[1] ?? id;
-      title.textContent = `${existing ? '改提醒' : '設提醒'}：${symbol} ${info?.name ?? ''}`.trim();
+      title.textContent = `${existing ? '改提醒' : '設提醒'}：${symbol} ${shownName(info)}`.trim();
       dialog.setAttribute('aria-label', title.textContent);
       const q = deps.quote(id);
       const last = q?.last ?? q?.referencePrice;

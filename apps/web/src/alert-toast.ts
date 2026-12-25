@@ -1,7 +1,7 @@
 // 手機的到價提示（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁的「提示訊息」）：App 開著時有新的觸發，
 // 從底部快捷列上方浮出一個細框的提示：股票、條件、觸發時間與現價，右邊「查看」換到那一檔的個股頁；左右滑掉就關閉。
 // 💡 30 秒沒動也自己收起來（數字照樣留在快捷列的提醒那一格）。開 App 之前就有的觸發不跳（看快捷列的數字）。
-import { describeCondition, formatClock, formatPrice } from '@istock/sdk';
+import { describeCondition, formatClock, formatPrice, mainName } from '@istock/sdk';
 import type { AlertAccess, AlertEvent, InstrumentId, InstrumentInfo } from '@istock/sdk';
 import { newTrigger } from './alert-pick.ts';
 
@@ -49,7 +49,7 @@ export function createAlertToast(deps: ToastDeps): { element: HTMLElement; dispo
     const id = e.instrument!;
     const info = deps.info(id);
     const decimals = info?.priceDecimals ?? 2;
-    name.textContent = info?.name ?? id.split(':')[1] ?? id;
+    name.textContent = info ? mainName(info) : id.split(':')[1] ?? id;
     cond.textContent = e.condition && e.value !== undefined ? describeCondition({ condition: e.condition, value: e.value }, decimals, e.level) : '到價';
     sub.replaceChildren();
     const when = formatClock(e.tradeTs ?? e.recvTs, id, true);

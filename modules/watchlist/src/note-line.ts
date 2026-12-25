@@ -6,7 +6,7 @@
 //   標題列的備註圖示（note-toggle.ts）收起來時右邊留空。
 // - 點了打開和自選股列上同一個編輯框（手機從底部彈出，看得到完整的內容）；清空再按完成就是刪掉。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { shownSymbol } from '@istock/sdk';
+import { nameAndCode, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, Widget, WidgetContext, WidgetFactory } from '@istock/sdk';
 import { loadPrefs, onPrefs } from './desk-prefs.ts';
 import type { PrefsStore } from './desk-prefs.ts';
@@ -35,7 +35,7 @@ export const createNoteLine: WidgetFactory<HTMLElement> = (context: WidgetContex
   const label = (id: InstrumentId) => {
     const code = shownSymbol(id, context.data.info(id));
     const name = context.data.quote(id)?.name;
-    return name ? `${name} ${code}` : code;
+    return nameAndCode(name, code);
   };
   const render = () => {
     const id = current;

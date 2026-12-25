@@ -6,7 +6,7 @@
 // 鍵盤的焦點不會被洗掉（審查 M7）。
 // 刪除（草稿 P10，使用者 2026-12-15）：按「刪除」、往左滑一條或「編輯」多選，都不再問「確定刪除」：先藏起來，底部 10 秒內可以復原（remove.ts）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM。
-import { describeCondition, formatClock, formatPrice, noteText, rejectText, shownSymbol } from '@istock/sdk';
+import { describeCondition, formatClock, formatPrice, noteText, rejectText, shownName, shownSymbol } from '@istock/sdk';
 import type { Alert, AlertEvent, InstrumentId, Panel, PanelContext, PanelFactory, TradingDay } from '@istock/sdk';
 import { createStockAlerts } from './stock.ts';
 import { attachSwipeDelete, createMultiSelect, createUndoBar, hiddenAlert, onRemoveChange, removeAlerts } from './remove.ts';
@@ -114,7 +114,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   const nameOf = (id: InstrumentId) => {
     // 都看商品清單，不看報價：期貨 15:00 換日後可能還沒有報價
     const info = context.data.info(id);
-    return { symbol: shownSymbol(id, info), name: info?.name ?? '', decimals: info?.priceDecimals ?? 2 };
+    return { symbol: shownSymbol(id, info), name: shownName(info), decimals: info?.priceDecimals ?? 2 };
   };
 
   const symbolButton = (id: InstrumentId, parent: HTMLElement) => {

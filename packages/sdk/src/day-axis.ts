@@ -10,6 +10,8 @@ export interface AxisSession {
   readonly id: string;
   /** 畫面上的名稱（夜盤、日盤）；一天只有一段的市場沒有。 */
   readonly title: string | undefined;
+  /** 盤外的那一段（美股的夜盤、盤前、盤後）；其他的沒有這一欄。 */
+  readonly extended?: true;
   /** 從軸上第幾分鐘開始、多長。 */
   readonly offset: number;
   readonly length: number;
@@ -37,7 +39,7 @@ const DAY = 1440;
 function build(rules: readonly SessionTimes[], shifts: readonly number[], offsetAt: (ts: Micros) => number): DayAxis {
   let total = 0;
   const parts = rules.map((s) => {
-    const part = { id: s.id, title: s.title, offset: total, length: s.close - s.open, open: s.open, late: s.lateUntil - s.open };
+    const part = { id: s.id, title: s.title, ...(s.extended ? { extended: true as const } : {}), offset: total, length: s.close - s.open, open: s.open, late: s.lateUntil - s.open };
     total += part.length;
     return part;
   });
@@ -51,7 +53,7 @@ function build(rules: readonly SessionTimes[], shifts: readonly number[], offset
   const only = parts.length === 1 ? parts[0]! : undefined;
   return {
     total,
-    sessions: parts.map(({ id, title, offset, length }) => ({ id, title, offset, length })),
+    sessions: parts.map(({ open: _open, late: _late, ...session }) => session),
     hours,
     minuteOf: only ? (ts) => clock(ts) - only.open : (ts) => {
       const at = clock(ts);
@@ -111,6 +113,9 @@ export function hourLabels(axis: DayAxis, xOf: (minute: number) => number, gap: 
   });
   return shown;
 }
+
+/** 這個市場的一天有沒有盤外的時段。 */
+export const hasOutside = (axis: DayAxis): boolean => axis.sessions.some((s) => s.extended);
 
 /** 夜盤與日盤中間的分界（軸上第幾分鐘）；一天只有一段的沒有。 */
 export const sessionBreaks = (axis: DayAxis): readonly number[] => axis.sessions.slice(1).map((s) => s.offset);
