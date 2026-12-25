@@ -176,7 +176,9 @@ test('它自己結束了：說原因的種類（不含原文），不重啟；�
 
   const stop = new AbortController();
   const waiting = await setup(t, { script: 'setInterval(() => {}, 1000)', signal: stop.signal });
-  setTimeout(() => stop.abort(), 100);
+  // 程序起來之後才要它停：Windows 上啟動之前的準備可能就超過 0.1 秒，用固定的時間會停在還沒啟動的時候。
+  const started = setInterval(() => { if (waiting.mains[0]) { clearInterval(started); stop.abort(); } }, 5);
+  t.after(() => clearInterval(started));
   assert.deepEqual(await openAccountingSession(waiting.options), { ok: false, reason: 'cancelled' });
   assert.ok(!alive(waiting.mains[0]!));
 });
