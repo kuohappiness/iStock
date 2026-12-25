@@ -9,6 +9,7 @@ import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createFileVault } from '../src/platform/linux/vault.ts';
+import type { Vault } from '../src/vault/vault.ts';
 import { tempDir } from './harness.ts';
 
 const onLinux = currentPlatform().name === 'linux';
@@ -36,6 +37,7 @@ async function filled(t: TestContext) {
   await vault.load();
   await vault.set('a.key', ONE);
   await vault.set('b.key', TWO);
+  assert.deepEqual(s.events, [['vault.key-created']], '存的時候不寫 log');
   return { ...s, vault };
 }
 
@@ -64,12 +66,31 @@ async function refuses(s: Pick<ReturnType<typeof setup>, 'dir' | 'open'>, code: 
   assert.deepEqual(snapshot(s.dir), before);
 }
 
+const NEW = 'new-value-5Hn2';
+
+/** 不准存：代碼或文字對、文字裡沒有新的值、舊的值與路徑、log 沒有多一行；手上的值照舊，檔都沒動。 */
+async function refusesSave(s: Pick<ReturnType<typeof setup>, 'dir' | 'events'>, vault: Vault, expected: string | RegExp, name = 'a.key', value = NEW) {
+  const before = snapshot(s.dir);
+  const held = [vault.names(), vault.values()];
+  const lines = s.events.length;
+  await assert.rejects(vault.set(name, value), (error: Error & { code?: string; cause?: unknown }) => {
+    if (typeof expected === 'string') assert.equal(error.code, expected, error.message);
+    else assert.match(error.message, expected);
+    for (const secret of [value, ONE, TWO, s.dir, '/']) assert.ok(!error.message.includes(secret), error.message);
+    assert.equal(error.cause, undefined);
+    return true;
+  });
+  assert.deepEqual([vault.names(), vault.values()], held);
+  assert.equal(s.events.length, lines);
+  assert.deepEqual(snapshot(s.dir), before);
+}
+
 const entriesOf = (file: string) => (JSON.parse(fs.readFileSync(file, 'utf8')) as { entries: Record<string, string> }).entries;
 const writeEntries = (file: string, entries: Record<string, string>, format: unknown = 1) => fs.writeFileSync(file, JSON.stringify({ format, entries }));
 
 test('第一次啟動產生 32 個位元組的鑰匙；沒打開之前不准存', only, async (t) => {
   const s = setup(t);
-  await assert.rejects(s.open().set('a.key', ONE), /還沒打開/);
+  await refusesSave(s, s.open(), /還沒打開/);
   assert.deepEqual(fs.readdirSync(s.keys), []);
   const vault = s.open();
   await vault.load();
@@ -115,6 +136,7 @@ test('同一個值存兩次，密文整段不同（每次都是新的 nonce）�
   // 12 個位元組每一個都是隨機的：20 次都一樣的機率趨近於零。
   for (let i = 0; i < 12; i++) assert.ok(new Set([...nonces].map((n) => n.slice(i * 2, i * 2 + 2))).size > 1, `第 ${i} 個位元組`);
   assert.equal(entriesOf(s.file)['b.key'], other);
+  assert.equal(s.events.length, 1, '存的時候不寫 log');
 });
 
 test('用另外寫的解密照格式解得開：AES-256-GCM，格式版本與名稱在驗證裡', only, async (t) => {
@@ -333,13 +355,13 @@ test('檢查完資料夾之後，資料夾被換掉：用的還是檢查過的�
     if (stat.isDirectory() && ++checks === 3) fs.renameSync(w.data, `${w.data}.checked`);
     return stat;
   });
-  try { await w.vault.set('a.key', 'new-value-5Hn2'); } finally { restoreWrite(); }
+  try { await w.vault.set('a.key', NEW); } finally { restoreWrite(); }
   assert.equal(checks, 3);
   assert.equal(fs.existsSync(w.data), false);
   fs.renameSync(`${w.data}.checked`, w.data);
   const reopened = w.open();
   await reopened.load();
-  assert.equal(reopened.get('a.key'), 'new-value-5Hn2');
+  assert.equal(reopened.get('a.key'), NEW);
 });
 
 test('寫到一半失敗（每一步各試一次）：原檔不變、記憶體裡還是舊的值、錯誤不帶路徑，之後再存就好', only, async (t) => {
@@ -352,12 +374,7 @@ test('寫到一半失敗（每一步各試一次）：原檔不變、記憶體�
       throw Object.assign(new Error(`ENOSPC: no space left on device, '${s.file}'`), { code: 'ENOSPC' });
     });
     try {
-      await assert.rejects(s.vault.set('a.key', 'new-value-5Hn2'), (error: Error & { code: string }) => {
-        assert.equal(error.code, 'VAULT_IO');
-        assert.match(error.message, /讀寫失敗（ENOSPC）/);
-        assert.ok(!error.message.includes('/'), error.message);
-        return true;
-      });
+      await refusesSave(s, s.vault, /^保管處的檔讀寫失敗（ENOSPC）$/);
     } finally { restore(); }
     assert.equal(calls, 1, name);
     assert.equal(s.vault.get('a.key'), ONE);
@@ -366,7 +383,7 @@ test('寫到一半失敗（每一步各試一次）：原檔不變、記憶體�
     // 回報失敗的值不能跟著下一次存別的名稱寫進去。
     const next = await filled(t);
     const restoreNext = swap(name, () => () => { throw Object.assign(new Error('x'), { code: 'ENOSPC' }); });
-    try { await assert.rejects(next.vault.set('a.key', 'new-value-5Hn2'), { code: 'VAULT_IO' }); } finally { restoreNext(); }
+    try { await assert.rejects(next.vault.set('a.key', NEW), { code: 'VAULT_IO' }); } finally { restoreNext(); }
     await next.vault.set('c.key', 'three');
     const reopened = next.open();
     await reopened.load();
@@ -378,7 +395,7 @@ test('寫到一半失敗（每一步各試一次）：原檔不變、記憶體�
   fs.symlinkSync(outside, `${s.file}.tmp`);
   const vault = s.open();
   await vault.load();
-  await vault.set('a.key', 'new-value-5Hn2');
+  await vault.set('a.key', NEW);
   assert.equal(fs.readFileSync(outside, 'utf8'), 'untouched');
   assert.deepEqual(fs.readdirSync(s.data), ['vault.json']);
   // 刪掉暫存檔之後、開新的之前，又冒出一個捷徑：不寫過去。
@@ -388,7 +405,7 @@ test('寫到一半失敗（每一步各試一次）：原檔不變、記憶體�
   fs.rmSync(`${s.file}.tmp`);
   const again = s.open();
   await again.load();
-  assert.deepEqual([again.get('a.key'), again.get('b.key')], ['new-value-5Hn2', TWO]);
+  assert.deepEqual([again.get('a.key'), again.get('b.key')], [NEW, TWO]);
 });
 
 test('換上去之後才失敗（fsync 資料夾）：照樣回報錯誤，手上的和檔裡的都是新的值', only, async (t) => {
@@ -397,12 +414,12 @@ test('換上去之後才失敗（fsync 資料夾）：照樣回報錯誤，手�
     if (fs.fstatSync(args[0] as number).isDirectory()) throw Object.assign(new Error('x'), { code: 'EIO' });
     return real(...args);
   });
-  try { await assert.rejects(s.vault.set('a.key', 'new-value-5Hn2'), { code: 'VAULT_IO' }); } finally { restore(); }
-  assert.equal(s.vault.get('a.key'), 'new-value-5Hn2');
+  try { await assert.rejects(s.vault.set('a.key', NEW), { code: 'VAULT_IO' }); } finally { restore(); }
+  assert.equal(s.vault.get('a.key'), NEW);
   await s.vault.set('c.key', 'three');
   const again = s.open();
   await again.load();
-  assert.deepEqual([again.get('a.key'), again.get('b.key'), again.get('c.key')], ['new-value-5Hn2', TWO, 'three']);
+  assert.deepEqual([again.get('a.key'), again.get('b.key'), again.get('c.key')], [NEW, TWO, 'three']);
 });
 
 test('打開之後檔被放回去、換掉、刪掉、權限變寬：不存，不蓋掉別人放的值；重新打開就好', only, async (t) => {
@@ -413,32 +430,43 @@ test('打開之後檔被放回去、換掉、刪掉、權限變寬：不存，�
   const empty = s.open();
   await empty.load();
   fs.renameSync(`${s.file}.away`, s.file);
-  await assert.rejects(empty.set('c.key', 'three'), (error: Error & { code: string }) => error.code === 'VAULT_CHANGED' && !error.message.includes('/'));
-  assert.deepEqual(empty.names(), []);
+  await refusesSave(s, empty, 'VAULT_CHANGED', 'c.key');
   assert.deepEqual(fs.readFileSync(s.file), full);
   await empty.load();
   await empty.set('c.key', 'three');
   assert.deepEqual(empty.names(), ['a.key', 'b.key', 'c.key']);
-  // 另一個實例手上的是舊的。
-  await assert.rejects(s.vault.set('a.key', 'new-value-5Hn2'), { code: 'VAULT_CHANGED' });
+  // 另一個實例手上的是舊的：拒存之後，手上的值還在（來源還要用，log 還要遮蔽）。
+  await refusesSave(s, s.vault, 'VAULT_CHANGED');
+  assert.equal(s.vault.get('a.key'), ONE);
   fs.chmodSync(s.file, 0o644);
-  await assert.rejects(empty.set('a.key', 'new-value-5Hn2'), { code: 'VAULT_PERMISSION' });
+  await refusesSave(s, empty, 'VAULT_PERMISSION');
   fs.rmSync(s.file);
-  await assert.rejects(empty.set('a.key', 'new-value-5Hn2'), { code: 'VAULT_CHANGED' });
+  await refusesSave(s, empty, 'VAULT_CHANGED');
   assert.deepEqual(fs.readdirSync(s.data), []);
 });
 
-test('兩個檔設在同一個資料夾：拒絕（鑰匙會被蓋掉，也失去分開放的意思）', only, (t) => {
-  const s = setup(t);
+test('打開之後同一個名稱被換成一樣長的另一個值：不存（換金鑰時長度通常一樣）', only, async (t) => {
+  const s = await filled(t);
+  const other = s.open();
+  await other.load();
+  await other.set('a.key', ONE.replace('one', 'two'));
+  await refusesSave(s, s.vault, 'VAULT_CHANGED');
+});
+
+test('兩個檔設在同一個資料夾，從捷徑或繞路進來也一樣：拒絕（鑰匙會被蓋掉或刪掉，也失去分開放的意思）', only, async (t) => {
+  const s = await filled(t);
+  fs.symlinkSync(s.dir, `${s.dir}.alias`);
+  t.after(() => fs.rmSync(`${s.dir}.alias`));
   const log = { info() {}, warn() {} };
-  for (const keyFile of [s.file, `${s.file}.tmp`, join(s.data, 'vault.key'), `${s.keys}/../data/vault.key`]) {
-    assert.throws(() => createFileVault({ file: s.file, keyFile, log }), { code: 'VAULT_SAME_FOLDER' });
+  for (const keyFile of [s.file, `${s.file}.tmp`, join(s.data, 'vault.key'), `${s.keys}/../data/vault.key`, `${s.dir}.alias/data/vault.key`]) {
+    await refuses({ dir: s.dir, open: () => createFileVault({ file: s.file, keyFile, log }) }, 'VAULT_SAME_FOLDER');
   }
 });
 
 test('不成對的代理字元不收：讀回來會不一樣', only, async (t) => {
   const s = await filled(t);
-  await assert.rejects(s.vault.set('a.key', 'x\ud800'), /格式不對/);
+  await refusesSave(s, s.vault, /^名稱或值的格式不對$/, 'a.key', 'x\ud800');
+  await refusesSave(s, s.vault, /^名稱或值的格式不對$/, 'a.key', 'line\nbreak');
   await s.vault.set('a.key', '😀');
   assert.equal(s.vault.get('a.key'), '😀');
 });
@@ -446,8 +474,18 @@ test('不成對的代理字元不收：讀回來會不一樣', only, async (t) =
 test('產生鑰匙時斷電多留的那一份鑰匙：打開成功之後清掉', only, async (t) => {
   const s = await filled(t);
   fs.linkSync(s.keyFile, `${s.keyFile}.tmp`);
+  // 拒絕的時候不動任何檔，也不清。
+  const good = fs.readFileSync(s.file);
+  fs.writeFileSync(s.file, good.subarray(1));
+  await refuses(s, 'VAULT_TAMPERED');
+  fs.writeFileSync(s.file, good);
   await s.open().load();
   assert.deepEqual(fs.readdirSync(s.keys), ['vault.key']);
+  // 清不掉（例如是資料夾）不影響打開。
+  fs.mkdirSync(`${s.keyFile}.tmp`);
+  const again = s.open();
+  await again.load();
+  assert.equal(again.get('a.key'), ONE);
 });
 
 test('不管成功還是拒絕，開過的檔都關掉', only, async (t) => {
@@ -489,12 +527,7 @@ test('寫檔的順序：暫存檔先 fsync 才換上去，最後 fsync 資料夾
 test('打開之後鑰匙檔不見、被換掉、權限變寬：不存（存了下次也解不開），加密的檔不動', only, async (t) => {
   const s = await filled(t);
   const key = fs.readFileSync(s.keyFile);
-  const before = fs.readFileSync(s.file);
-  const refusesSet = async (code: string) => {
-    await assert.rejects(s.vault.set('a.key', 'new-value-5Hn2'), { code });
-    assert.equal(s.vault.get('a.key'), ONE);
-    assert.deepEqual(fs.readFileSync(s.file), before);
-  };
+  const refusesSet = (code: string) => refusesSave(s, s.vault, code);
   fs.chmodSync(s.keyFile, 0o644);
   await refusesSet('VAULT_PERMISSION');
   fs.rmSync(s.keyFile);
@@ -506,7 +539,7 @@ test('打開之後鑰匙檔不見、被換掉、權限變寬：不存（存了�
     await refusesSet('VAULT_KEY_INVALID');
   }
   fs.writeFileSync(s.keyFile, key);
-  await s.vault.set('a.key', 'new-value-5Hn2');
+  await s.vault.set('a.key', NEW);
 });
 
 test('umask 比較嚴或比較寬時，寫出來的檔都是 0600，剛開好的那一刻別人也讀不到', only, async (t) => {

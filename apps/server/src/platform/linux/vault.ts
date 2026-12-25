@@ -52,18 +52,19 @@ function failure(error: unknown, what: string): VaultFailedError {
   return new VaultFailedError('VAULT_IO', `${what}讀寫失敗（${code}）`);
 }
 
-/** 開好的檔或資料夾是自己的、權限剛好是 want。 */
-function checkOwned(fd: number, what: string, kind: 'file' | 'dir'): void {
+/** 開好的檔或資料夾是自己的、權限剛好對；回它在硬碟上的編號（同一個東西從哪個路徑開都一樣）。 */
+function checkOwned(fd: number, what: string, kind: 'file' | 'dir'): string {
   const stat = fstatSync(fd);
   if (kind === 'file' && !stat.isFile()) throw new VaultFailedError('VAULT_PERMISSION', `${what}不是一般的檔案`);
   if (stat.uid !== process.geteuid!()) throw new VaultFailedError('VAULT_PERMISSION', `${what}的擁有者不是伺服器的帳號`);
   const want = kind === 'dir' ? 0o700 : 0o600;
   const got = stat.mode & 0o777;
   if (got !== want) throw new VaultFailedError('VAULT_PERMISSION', `${what}的權限是 ${got.toString(8).padStart(4, '0')}，要 ${want.toString(8).padStart(4, '0')}`);
+  return `${stat.dev}:${stat.ino}`;
 }
 
 /** 開好檔所在的資料夾、檢查過，再把「這個資料夾裡的檔」交給 use。 */
-function inFolder<T>(path: string, what: string, use: (at: (name: string) => string, name: string, folder: number) => T): T {
+function inFolder<T>(path: string, what: string, use: (at: (name: string) => string, name: string, folder: number, id: string) => T): T {
   let fd: number;
   try {
     fd = openSync(posix.dirname(path), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -72,8 +73,8 @@ function inFolder<T>(path: string, what: string, use: (at: (name: string) => str
     throw failure(error, `${what}所在的資料夾`);
   }
   try {
-    checkOwned(fd, `${what}所在的資料夾`, 'dir');
-    return use((name) => `/proc/self/fd/${fd}/${name}`, posix.basename(path), fd);
+    const id = checkOwned(fd, `${what}所在的資料夾`, 'dir');
+    return use((name) => `/proc/self/fd/${fd}/${name}`, posix.basename(path), fd, id);
   } catch (error) {
     throw failure(error, what);
   } finally {
@@ -81,20 +82,20 @@ function inFolder<T>(path: string, what: string, use: (at: (name: string) => str
   }
 }
 
-/** 讀一個只有自己讀寫得到的檔；不在就回 undefined。 */
-function readOwned(path: string, what: string): Buffer | undefined {
-  return inFolder(path, what, (at, name) => {
+/** 讀一個只有自己讀寫得到的檔；不在時 data 是 undefined。folder 是資料夾在硬碟上的編號。 */
+function readOwned(path: string, what: string): { data: Buffer | undefined; folder: string } {
+  return inFolder(path, what, (at, name, _fd, folder) => {
     let fd: number;
     try {
       // O_NONBLOCK：是具名管道時不要卡在打開。
       fd = openSync(at(name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch (error) {
-      if (errno(error) === 'ENOENT') return undefined;
+      if (errno(error) === 'ENOENT') return { data: undefined, folder };
       throw error;
     }
     try {
       checkOwned(fd, what, 'file');
-      return readFileSync(fd);
+      return { data: readFileSync(fd), folder };
     } finally {
       closeSync(fd);
     }
@@ -182,12 +183,10 @@ function decode(raw: Buffer): Map<string, Buffer> {
 export function createFileVault({ file, keyFile, log }: FileVaultOptions): Vault {
   const VAULT = '保管處的檔';
   const KEY = '鑰匙檔';
-  if (posix.resolve(posix.dirname(file)) === posix.resolve(posix.dirname(keyFile))) throw new VaultFailedError('VAULT_SAME_FOLDER', '保管處的檔和鑰匙檔要放在不同的資料夾');
   /** 打開過才有；沒打開（或打不開）時不准存，不然會蓋掉原本的值。raw 是檔現在應該有的內容（不在是 undefined）。 */
   let opened: { key: Buffer; raw: Buffer | undefined; sealed: ReadonlyMap<string, Buffer>; values: ReadonlyMap<string, string> } | undefined;
 
-  const readKey = (): Buffer | undefined => {
-    const key = readOwned(keyFile, KEY);
+  const checkedKey = (key: Buffer | undefined): Buffer | undefined => {
     if (key && key.length !== KEY_BYTES) throw new VaultFailedError('VAULT_KEY_INVALID', '鑰匙檔的長度不對');
     return key;
   };
@@ -197,8 +196,11 @@ export function createFileVault({ file, keyFile, log }: FileVaultOptions): Vault
     kind: 'protected',
     async load() {
       opened = undefined;
-      const raw = readOwned(file, VAULT);
-      let key = readKey();
+      const { data: raw, folder } = readOwned(file, VAULT);
+      const found = readOwned(keyFile, KEY);
+      // 比硬碟上的編號，不比路徑：同一個資料夾可以從捷徑或另一個掛載點進來。
+      if (found.folder === folder) throw new VaultFailedError('VAULT_SAME_FOLDER', '保管處的檔和鑰匙檔要放在不同的資料夾');
+      let key = checkedKey(found.data);
       if (!key) {
         if (raw) throw keyMissing();
         key = randomBytes(KEY_BYTES);
@@ -219,11 +221,11 @@ export function createFileVault({ file, keyFile, log }: FileVaultOptions): Vault
       if (!isVaultName(name) || !isVaultValue(value) || !value.isWellFormed()) throw new VaultRefusedError('名稱或值的格式不對');
       if (!opened) throw new VaultRefusedError('保管處還沒打開，不能存');
       // 鑰匙檔在打開之後不見或被換掉時，照舊存進去的話下次啟動就解不開。
-      const now = readKey();
+      const now = checkedKey(readOwned(keyFile, KEY).data);
       if (!now) throw keyMissing();
       if (!timingSafeEqual(now, opened.key)) throw new VaultFailedError('VAULT_KEY_INVALID', '鑰匙檔和打開時的不是同一把');
       // 檔在打開之後被放回去、換掉或刪掉時，照手上的存會蓋掉別人放的值。
-      const disk = readOwned(file, VAULT);
+      const disk = readOwned(file, VAULT).data;
       if (disk ? !opened.raw?.equals(disk) : opened.raw) throw new VaultFailedError('VAULT_CHANGED', '保管處的檔在打開之後被動過，不存：重新啟動、確認值都在，再存一次');
       const { key } = opened;
       const sealed = new Map(opened.sealed).set(name, seal(key, name, value));
