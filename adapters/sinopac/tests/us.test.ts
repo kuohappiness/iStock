@@ -143,6 +143,25 @@ test('休市前一晚的快照不送：不能當成前一個交易日的；兩�
   assert.deepEqual(convert(snap('2026-12-02T10:00:00', 'Regular', { ts: 1 })), ['us.time-invalid']);
 });
 
+test('來源 20:00 已經換日、或那一天還沒有成交的快照：開高低是 0、時間停在前一天，照寫的交易日算，剛收的盤不能當成今天的前收', () => {
+  const read = (s: WireUsSnapshot) => readUsRow(s, days(), []);
+  const info = { code: 'SPY', exchange: 'NYSE', reference: 600, reference_date: '2026-12-01' };
+  const says = (s: WireUsSnapshot, today: TradingDay, more = {}) => { const x = usReference({ ...info, ...more }, read(s), days(), today); return x && [x.price / 10_000, x.final]; };
+  for (const at of ['2026-12-02T19:59:50', '2026-12-02T20:30:00']) {
+    const rolled = snap(at, 'AfterHours', { ...early, trade_date: '2026-12-03', close: 602 });
+    assert.deepEqual([read(rolled)?.tradingDay, read(rolled)?.previousClose], ['2026-12-03', 6_020_000]);
+    assert.deepEqual(says(rolled, '2026-12-02'), [600, true], '今天的參考價還是昨天的收盤');
+    assert.deepEqual(convert(rolled), ['us.snapshot-idle']);
+    // 21:00 換日之後，同一份就是新的一天的前收
+    assert.deepEqual(says(rolled, '2026-12-03'), [602, false]);
+  }
+  // 開高低還在的是剛收的那一天的，交易日寫得早也一樣
+  assert.deepEqual(convert(snap('2026-12-02T19:59:50', 'AfterHours', { trade_date: '2026-12-03', ext_close: 605 })), ['2026-12-02', 600, 605, 602, 598, 603, 597]);
+  assert.deepEqual(convert(snap('2026-12-02T10:00:00', 'Regular', { ...early, trade_date: '2026-12-02' }))[0], '2026-12-02', '同一天、還沒開的照舊');
+  // 寫的那一天休市：不屬於我們的任何一天
+  assert.deepEqual(convert(snap('2026-12-24T16:30:00', 'AfterHours', { ...early, trade_date: '2026-12-25' })), ['us.snapshot-off-session']);
+});
+
 test('參考價：配息日還是前一個交易日的收盤，分割用來源的；商品檔還沒換時先給前收，不算來源給的', () => {
   const today = '2026-12-02';
   const row = (s: WireUsSnapshot) => readUsRow(s, days(), [])!;

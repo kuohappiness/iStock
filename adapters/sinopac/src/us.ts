@@ -138,10 +138,12 @@ export function toUsBook(b: WireUsBidAsk, id: InstrumentId, now: Micros, warning
   return { type: 'book', v: 0, source: SOURCE, ts, instrument: id, bids: side(b.bid_price, b.bid_volume), asks: side(b.ask_price, b.ask_volume) };
 }
 
-/** 一份快照看得出來的：哪個交易日的、在正規盤之前還是之後、前一個交易日的收盤、正規盤的最新價（還沒開盤是 undefined）。 */
-interface UsRow { ts: Micros; tradingDay: TradingDay; before: boolean; post: boolean; previousClose: number | undefined; regularLast: number | undefined }
+/** 一份快照看得出來的：哪個交易日的、那一天還沒有成交（idle）、在正規盤之前還是之後、前一個交易日的收盤、正規盤的最新價（還沒開盤是 undefined）。 */
+interface UsRow { ts: Micros; tradingDay: TradingDay; idle: boolean; before: boolean; post: boolean; previousClose: number | undefined; regularLast: number | undefined }
 /**
  * 盤前與夜盤：開高低是 0、close 是前一天的收盤（MARKET_DATA.md〈US Snapshots〉）。正規盤開了之後 close 是今天的，前收是 close 減漲跌。
+ * 開高低是 0、寫的交易日又比資料時間的晚：來源已經換日（美東 20:00，我們 21:00），或那一天還沒有成交，時間才停在前一天的；
+ * 照它寫的那一天算，close 是前收。照時間算的話，剛收的盤會被當成今天的前收。
  * 隔天休市的那一晚（來源可能照樣有夜盤）不屬於我們的任何一天：不用，不能當成前一個交易日的（會蓋掉那一天的收盤）。
  */
 export function readUsRow(s: WireUsSnapshot, days: MarketDays, warnings: Warning[]): UsRow | undefined {
@@ -150,20 +152,25 @@ export function readUsRow(s: WireUsSnapshot, days: MarketDays, warnings: Warning
   if (ts === undefined) return drop('us.time-invalid');
   const label = SESSIONS[s.session ?? ''];
   const at = days.place({ ts, ...(label ? { marketSession: label } : {}) });
-  // 兩段中間（盤後收了、夜盤還沒開）：照它寫的交易日。
-  const tradingDay = at ? at.tradingDay : label !== 'overnight' && typeof s.trade_date === 'string' && DAY.test(s.trade_date) ? s.trade_date : undefined;
+  const written = typeof s.trade_date === 'string' && DAY.test(s.trade_date) ? s.trade_date : undefined;
+  const opened = s.open > 0;
+  const ahead = at !== undefined && written !== undefined && written > at.tradingDay && !opened;
+  // 兩段中間（盤後收了、夜盤還沒開）也照它寫的交易日。
+  const tradingDay = at && !ahead ? at.tradingDay : ahead || label !== 'overnight' ? written : undefined;
   if (tradingDay === undefined || !days.isOpen(tradingDay)) return drop('us.snapshot-off-session');
   const close = wirePrice(s.close, RULE, warnings);
   const id = at?.id ?? label;
-  const before = id === 'pre' || id === 'overnight' || !(s.open > 0);
+  const before = id === 'pre' || id === 'overnight' || !opened;
   const previousClose = before ? close : Number.isFinite(s.change_price) ? wirePrice(Math.round((s.close - s.change_price) * 10_000) / 10_000, RULE, warnings) : undefined;
-  return { ts, tradingDay, before, post: id === 'post', previousClose, regularLast: before ? undefined : close };
+  return { ts, tradingDay, idle: ts < days.startsAt(tradingDay), before, post: id === 'post', previousClose, regularLast: before ? undefined : close };
 }
 
 /** 換成快照。reference 是已經知道的那一天的參考價（商品資料給的，分割那天和 close 減漲跌不一樣）。 */
 export function toUsSnapshot(s: WireUsSnapshot, id: InstrumentId, days: MarketDays, reference: { tradingDay: TradingDay; price: number } | undefined, warnings: Warning[]): Snapshot | undefined {
   const row = readUsRow(s, days, warnings);
   if (!row) return undefined;
+  // 那一天還沒有成交：量、盤外的價都是前一天的，不送（參考價由商品資料給）。
+  if (row.idle) { warnings.push({ code: 'us.snapshot-idle', message: '' }); return undefined; }
   const referencePrice = reference?.tradingDay === row.tradingDay ? reference.price : row.previousClose;
   if (referencePrice === undefined) { warnings.push({ code: 'us.snapshot-no-reference', message: '' }); return undefined; }
   const price = (v: number | null | undefined) => wirePrice(v ?? undefined, RULE, warnings);
