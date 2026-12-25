@@ -171,7 +171,12 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
         const typed = input.value;
         if (!late.pending || moved || !exactMayCome(typed, hooks.resolve(typed), items)) { hooks.pick(info.instrument); return true; }
         // 代號一樣的可能在伺服器：等它回來再加，不加錯檔
-        if (!e.repeat) void late.settle().then(() => { const now = items[active]; if (now && !failed && input.value === typed) hooks.pick(now.instrument); });
+        if (!e.repeat) void late.settle().then(() => {
+          if (failed || input.value !== typed) return;
+          const now = items[active];
+          // 等的時候點了別處（換群組）：清單收起來了，不加
+          if (now) hooks.pick(now.instrument); else if (typed) hooks.say('還沒有加，再按一次 Enter');
+        });
         return true;
       }
       return false;

@@ -214,12 +214,21 @@ test('打的代號一樣的那一檔晚到：Enter 選它，不選名稱或代�
   assert.deepEqual([await found(), await selected(), await page.locator('.pl-list').evaluate((el) => el.scrollTop)], [[...before, 'US:A'], 'US:A', 0]);
   await page.locator('.pl-input').fill('A00');
   assert.equal(await page.locator('.pl-note').textContent(), '');
+  // 加進自選股之後再打字：「已把 A 加進…」留著
+  await once();
+  await page.locator('.pl-input').fill('A');
+  await note('.pl-note', text);
+  await page.keyboard.press('Shift+Enter');
+  await note('.pl-note', '已把 A 加進「自選股」');
+  await page.locator('.pl-input').fill('A00');
+  await page.waitForTimeout(50);
+  assert.equal(await page.locator('.pl-note').textContent(), '已把 A 加進「自選股」');
   // 自己換過反白：晚到的不動它
   await once();
   await page.locator('.pl-input').fill('A');
   await page.keyboard.press('ArrowDown');
   await waitFound('US:A');
-  assert.deepEqual([await selected(), await page.locator('.pl-note').textContent()], [before[1], '']);
+  assert.deepEqual([await selected(), await page.locator('.pl-note').textContent()], [before[1], '已把 A 加進「自選股」'], '也不寫「代號一樣的是…」');
   // 自己換過反白再按 Enter：不等伺服器（指令列、候選清單都是）
   const never = holdSearch();
   await page.locator('.pl-input').fill('A');
@@ -256,6 +265,24 @@ test('打的代號一樣的那一檔晚到：Enter 選它，不選名稱或代�
   await input.press('ArrowDown');
   await wl().locator('.wl-suggest [data-id="US:A"]').waitFor();
   assert.notEqual(await wl().locator('.wl-suggest [aria-selected=true]').getAttribute('data-id'), 'US:A');
+  // 滑鼠指著別檔也是自己選的；本來就排第一的不另外寫
+  await once();
+  await input.fill('A');
+  await wl().locator('.wl-suggest li').nth(1).hover();
+  await wl().locator('.wl-suggest [data-id="US:A"]').waitFor();
+  assert.notEqual(await wl().locator('.wl-suggest [aria-selected=true]').getAttribute('data-id'), 'US:A');
+  const first = page.waitForResponse('**/api/search?*');
+  await input.fill('A001');
+  await first;
+  await page.waitForTimeout(50);
+  assert.equal(await wl().locator('.wl-note').textContent(), '');
+  // 等的時候點了群組：不加，寫出來
+  const held = holdSearch();
+  await input.fill('A');
+  await input.press('Enter');
+  await wl().locator('.wl-tabs [aria-selected=true]').click();
+  await note('[data-panel="watchlist"] .wl-note', '還沒有加，再按一次 Enter');
+  held();
   await input.fill('');
 });
 
