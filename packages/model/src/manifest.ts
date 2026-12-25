@@ -99,7 +99,7 @@ const market = z.strictObject({
     })).optional(),
   }).optional(),
   kinds: z.partialRecord(z.enum(INSTRUMENT_KINDS), z.strictObject({
-    lotSize: z.int().positive(), tickRule: z.string().min(1), multiplier: z.number().positive().optional(), corporateActions: z.boolean().optional(),
+    lotSize: z.int().positive(), tickRule: z.string().min(1), multiplier: z.number().positive().optional(), corporateActions: z.boolean().optional(), priceLimit: z.boolean().optional(),
     settlement: z.strictObject({ week: z.int().min(1).max(4), weekday: z.int().min(1).max(5), close: clock }).optional(),
   })),
   tickRules: z.array(z.strictObject({
@@ -108,6 +108,7 @@ const market = z.strictObject({
   })).optional(),
   listing: z.enum(['search']).optional(),
   booksPerSecond: z.int().positive().max(50).optional(),
+  bookLevels: z.int().positive().max(5).optional(),
 });
 
 const quota = z.strictObject({ max: z.int().positive().optional(), scope: z.enum(['connection', 'login']).optional(), reported: z.boolean().optional() });
