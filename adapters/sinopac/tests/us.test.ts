@@ -48,6 +48,7 @@ test('成交：價格 4 位小數、量是股、累計量與金額；標上時�
   assert.deepEqual(got(tick('2026-12-02T05:00:00', 'Unknown'))[0], undefined, '來源不知道的照時間');
   const regular = tick('2026-12-02T10:00:00', 'Unknown', { updates_last: false });
   assert.deepEqual(trade(regular), ['us.not-price'], '時段不知道、時間在正規盤：照正規盤的規則');
+  for (const at of ['16:10:00', '16:20:00', '19:00:00']) assert.deepEqual(trade(tick(`2026-12-02T${at}`, 'Regular', { updates_last: false })), ['us.not-price'], `${at} 才補報的正規盤成交，不當成盤後的價`);
 });
 
 test('成交的時間：比現在晚超過 10 分鐘的、看不懂的、不在任何一段裡的、隔天休市那一晚的不送；沒有價格的不送', () => {
@@ -72,8 +73,8 @@ test('算不算價格：正規盤只看 updates_last；盤外每一筆都標不�
   assert.equal(says(false, { odd_lot: true }), false);
   assert.equal(says(false, { updates_last: true, trade_cond: 12 }), true, '16:01:30 以前的晚報來源說會更新');
   // 盤外
-  for (const cond of [0, 1, 2, 4, 5, 6, 11, 12, 15, 19, 20, 21, 24, 25, 49, 53, 54]) assert.equal(says(true, { trade_cond: cond }), true, `條件 ${cond}`);
-  for (const cond of [3, 7, 8, 9, 10, 13, 14, 16, 17, 18, 22, 23, 26, 27, 28, 52, 55, 56, 57, 99]) assert.equal(says(true, { trade_cond: cond }), false, `條件 ${cond}`);
+  for (const cond of [0, 1, 2, 4, 5, 6, 11, 15, 19, 20, 21, 24, 25, 49, 53, 54]) assert.equal(says(true, { trade_cond: cond }), true, `條件 ${cond}`);
+  for (const cond of [3, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 22, 23, 26, 27, 28, 52, 55, 56, 57, 99]) assert.equal(says(true, { trade_cond: cond }), false, `條件 ${cond}`);
   assert.equal(says(true, { odd_lot: true }), false);
   // 文件的例子：62027 是盤外的零股、2016 是收盤後補報的；第 4 層與第 2 層
   for (const layers of [62027, 2027, 2016, 2009, 2008, 2013, 2017, 2022, 2023, 522000, 552000]) assert.equal(says(true, { ext_trade_cond: layers }), false, `四層 ${layers}`);

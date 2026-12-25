@@ -86,17 +86,17 @@ const dollars = (v: unknown): number | undefined => {
 };
 
 /**
- * 成交條件 trade_cond（STREAMING.md〈Condition codes〉）裡會更新最新價的那幾個，加上盤外的 20（盤外成交）、21（盤外的晚報）；12 是晚報（收盤後 90 秒內算）。
- * 其餘的：只更新高低的 7、16、26、52，零股的 9、27、28，都不算的 3、8、18、22、23、55，與文件說「不認得、不更新」的，都不算價格。
+ * 成交條件 trade_cond（STREAMING.md〈Condition codes〉）裡會更新最新價的那幾個，加上盤外的 20（盤外成交）、21（盤外的晚報）。
+ * 其餘的：只更新高低的 7、16、26、52，零股的 9、27、28，正規盤的晚報 12（收盤後 90 秒內才算，那幾筆來源會標更新），都不算的 3、8、18、22、23、55，與文件說「不認得、不更新」的，都不算價格。
  */
-const PRICE_CONDITIONS: ReadonlySet<number> = new Set([0, 1, 2, 4, 5, 6, 11, 12, 15, 19, 20, 21, 24, 25, 49, 53, 54]);
+const PRICE_CONDITIONS: ReadonlySet<number> = new Set([0, 1, 2, 4, 5, 6, 11, 15, 19, 20, 21, 24, 25, 49, 53, 54]);
 /** ext_trade_cond 是四層、每層兩位數（同一節〈ext_trade_cond〉）：第 4 層的這幾個是零股（9、27）或不是當下的市價，第 2 層的 52、55 也不是。 */
 const NOT_CURRENT_LAYER4: ReadonlySet<number> = new Set([8, 9, 13, 16, 17, 22, 23, 27]);
 const NOT_CURRENT_LAYER2: ReadonlySet<number> = new Set([52, 55]);
 
 /**
  * 這一筆成交算不算價格。正規盤：來源說會更新最新價的（updates_last）才算；前一個交易日的晚報一律標不更新，也擋在這裡。
- * 盤外：每一筆都標「不更新」（那個欄位說的是正規盤的價），改看零股與成交條件。
+ * 盤外：每一筆都標「不更新」（那個欄位說的是正規盤的價），改看零股與成交條件。來源標 Regular 的一律照正規盤：收盤很久才補報的，時間落在盤後也不算。
  */
 export function countsAsPrice(t: WireUsTick, extended: boolean): boolean {
   if (t.odd_lot === true) return false;
@@ -114,7 +114,7 @@ export function toUsTrade(t: WireUsTick, id: InstrumentId, days: MarketDays, now
   const marketSession = SESSIONS[t.session ?? ''];
   const session = days.place({ ts, ...(marketSession ? { marketSession } : {}) });
   if (!session || !days.isOpen(session.tradingDay)) return drop('us.off-session');
-  if (!countsAsPrice(t, session.extended === true)) return drop('us.not-price');
+  if (!countsAsPrice(t, session.extended === true && marketSession !== 'regular')) return drop('us.not-price');
   const price = wirePrice(t.price ?? undefined, RULE, warnings);
   if (price === undefined) return drop('us.no-price');
   const trade: Trade = { type: 'trade', v: 0, source: SOURCE, ts, instrument: id, price, size: count(t.volume) ?? 0, side: t.tick_type === 1 ? 'buy' : t.tick_type === 2 ? 'sell' : 'unknown' };
