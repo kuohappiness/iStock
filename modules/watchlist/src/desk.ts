@@ -6,7 +6,7 @@
 // - 橫式（每檔一欄、左右捲動）用的是同一份表格，由樣式把每一列轉成一欄（style.css 的 .wl-h），不另外建一份。
 // 欄的順序固定（名稱、走勢、成交、漲跌、幅度、量），編輯時的把手與 × 由 index.ts 接在後面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { change, formatChange, formatPct, formatPrice, formatQuoteVolume } from '@istock/sdk';
+import { formatChange, formatPct, formatPrice, formatQuoteVolume, quoteChange } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 import { snapText } from './live.ts';
 import { isReference, lastText } from './price-cell.ts';
@@ -28,6 +28,10 @@ export interface DeskRow {
   note: HTMLElement;
   /** 「試撮」小標籤（最後一筆是試撮時才出現）。 */
   trial: HTMLElement;
+  /** 主要名稱是代號的（美股）後面淡淡的英文短名；其他市場的列沒有。 */
+  side?: HTMLElement;
+  /** 有盤外時段的市場：成交價左邊的「夜盤」「盤前」「盤後」「休市」；其他市場的列沒有。 */
+  hours?: HTMLElement;
   lastCell: HTMLTableCellElement;
   /** 成交價的字（跳價的細線畫在它底下）。 */
   last: HTMLElement;
@@ -135,16 +139,24 @@ export function deskRow(id: InstrumentId, intraday: (id: InstrumentId) => Promis
   return { id, tr, name, bell, note, trial, lastCell, last, diff, pct, volume, mini };
 }
 
+const extra = (at: HTMLElement, where: 'after', cls: string): HTMLElement => { const e = document.createElement('span'); e.className = cls; at[where](e); return e; };
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
 const setData = (el: HTMLElement, key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
 
 /** 把報價寫進一列（roomy：比較寬的一塊，漲跌用三角形標方向、後面只寫數字，草稿 P08；字、漲跌色、漲跌停的底色、快照的小字）；圖交給 mini（最多一秒畫一次）。 */
-export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: boolean, symbol: string, roomy = false): void {
+export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: boolean, symbol: string, roomy = false, side = ''): void {
   const decimals = q?.priceDecimals ?? 2;
-  const c = change(q?.last, q?.referencePrice);
+  const c = quoteChange(q);
   // 名稱：商品清單比自選股晚到時，列先建好、名稱之後才有
   // 報價還沒到（沒有名稱）時先寫代號：電腦版不放代號欄，不寫就認不出是哪一檔（第 3 段第 1 輪查核 S8）
   setText(row.name, q?.name || symbol);
+  // 只有寫得出來的才加這兩格：台股、台指期的列和以前一樣
+  if (side || row.side) {
+    setText(row.side ??= extra(row.name, 'after', 'wl-side'), side);
+    if (row.name.title !== side) row.name.title = side;
+  }
+  const hours = q?.outside?.now ?? '';
+  if (hours || row.hours) setText(row.hours ??= extra(row.bell, 'after', 'wl-hours'), hours);
   setText(row.last, lastText(q));
   row.lastCell.classList.toggle('ref', isReference(q));
   // 數值也寫在格子上：測試與其他讀格子的程式照舊讀 td 的 data-value

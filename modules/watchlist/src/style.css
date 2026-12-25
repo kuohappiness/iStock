@@ -510,3 +510,12 @@
 .wl-grow-add svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .wl-grow-add span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wl-grow-done { min-height: 36px; color: var(--accent); font-weight: var(--weight-strong); border: none; background: none; }
+/* 美股的列：代號旁邊淡淡的英文短名，太長就省略（電腦版窄的一塊寫不下幾個字，不寫，滑鼠停在代號上看得到）；電腦版成交價左邊的「夜盤」「盤前」「盤後」「休市」（手機寫在成交價底下，和「快照」同一個位置） */
+.wl-code.wl-side { display: block; max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-code.wl-side .wl-bell { float: right; }
+.wl-desk-table .wl-side { flex: 0 1 auto; min-width: 0; margin-left: 5px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--fs-sm); }
+.wl-desk-table .wl-name-text:has(+ .wl-side) { flex: none; }
+.wl-desk-table .wl-name-line:has(> .wl-hours) { display: inline-flex; width: calc(100% - 13px); }
+.wl-desk-table .wl-hours { flex: none; margin-left: auto; padding-left: 4px; color: var(--muted); font-size: calc(var(--fs-sm) * 0.85); }
+.wl-desk-table .wl-hours:empty { display: none; }
+.wl:not(.wl-roomy) .wl-desk-table .wl-side, .wl-h .wl-desk-table .wl-side { display: none; }

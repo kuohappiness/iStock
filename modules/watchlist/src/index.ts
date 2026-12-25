@@ -17,7 +17,7 @@
 // 橫式是同一份表格由樣式轉成每檔一欄，換排列時請版面搬到那一種的位置（PanelContext.place），這裡不碰版面。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
-import { createLateAsk, missedText, parseCodes, pasteSummary, shownName, shownSymbol, splitCodes } from '@istock/sdk';
+import { createLateAsk, marketTag, missedText, nameAndCode, parseCodes, pasteSummary, shownName, shownSymbol, sideName, splitCodes } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { createAutoBar, isAuto, shownGroups } from './auto.ts';
 import { DESK_SPARK_W, deskHead, deskRow, updateDeskRow } from './desk.ts';
@@ -417,9 +417,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const update = (row: Row, flash: boolean) => {
     const q = context.data.quote(row.id);
     // 代號照商品清單（清單比自選股晚到時，到了才是 TAIEX；第 3 輪 M1）
-    const symbol = shownSymbol(row.id, context.data.info(row.id));
-    if (row.phone) updatePhoneRow(row.phone, q, alerted.has(row.id), symbol);
-    else updateDeskRow(row.desk!, q, alerted.has(row.id), symbol, roomy);
+    const info = context.data.info(row.id);
+    const symbol = shownSymbol(row.id, info);
+    // 主要名稱是代號的市場（美股）：名稱的旁邊、下面寫英文短名
+    const side = marketTag(row.id) ? sideName(row.id, info) : undefined;
+    if (row.phone) updatePhoneRow(row.phone, q, alerted.has(row.id), side ?? symbol, side !== undefined);
+    else updateDeskRow(row.desk!, q, alerted.has(row.id), symbol, roomy, side);
     // 跳價（手機與電腦一樣，第一批第 5 段、電腦版第 3 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、
     // 重新連上時重拿的整份，不是試撮）、成交價變了時；成交價底下一條細線、走勢簡圖的圓點加光環，過一下拿掉。
     // 自選股大多沒訂逐筆（fromSnapshot），價格靠伺服器由成交算出、即時推來的快照，照樣要閃（審查 S1）。
@@ -469,7 +472,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       let tr: HTMLTableRowElement;
       const cell = (cls = '') => { const td = document.createElement('td'); td.className = cls; tr.append(td); return td; };
       if (phone) {
-        const p = phoneRow(id, shownSymbol(id, context.data.info(id)), (x) => context.data.intraday(x));
+        const p = phoneRow(id, sideName(id, context.data.info(id)), (x) => context.data.intraday(x));
         tr = p.tr;
         p.mini.resize(sparkW);
         row = { id, tr, last: p.last, phone: p, mini: p.mini, note: p.note, lastValue: undefined, flashUntil: 0 };
@@ -675,7 +678,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (!id) return;
     const name = context.data.quote(id)?.name;
     const code = shownSymbol(id, context.data.info(id));
-    void noteEditor.open(id, name ? `${name} ${code}` : code).then(() => { if (!phone) scroller.focus({ preventScroll: true }); });
+    void noteEditor.open(id, nameAndCode(name, code)).then(() => { if (!phone) scroller.focus({ preventScroll: true }); });
   });
   menuRemove?.addEventListener('click', () => { closeMenu(); core.remove(); scroller.focus({ preventScroll: true }); });
   menuMove?.addEventListener('click', () => { closeMenu(); void transfer('move'); });
