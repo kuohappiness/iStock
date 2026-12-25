@@ -45,3 +45,6 @@
 .bk-bline::before { left: -2.4px; }
 .bk-aline::after { right: -2.4px; }
 .bk-ladder.trial .bk-row span { font-style: italic; }
+/* 只有一檔買賣價的市場（美股）：不留其他四檔的空位；總量就是那一檔的量，不另外寫 */
+.bk-one :is(.bk-totals, .bk-row:not(.best)) { display: none; }
+.bk-one .bk-rows { margin-top: var(--space-md); }
