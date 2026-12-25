@@ -6,7 +6,8 @@
 // - .test.ts 先裝上市場規則（apps/server/src/markets.ts，和伺服器的進入點一樣）：@istock/model 沒裝規則就用會丟出錯誤。
 // - .e2e.ts 一次只跑一個檔：每個檔開自己的伺服器與瀏覽器，同一台機器一次跑 3 個檔就有測試沒過（2026-12-26 試過）。
 //   要快就用 --shard 分給好幾台：檔名排好輪流分，每個檔剛好在一份裡。
-// 用法：node tools/run-tests.mjs [--e2e] [--shard <第幾份>/<共幾份>] [--root <資料夾>] [測試檔…]
+// 用法：node tools/run-tests.mjs [--e2e] [--shard <第幾份>/<共幾份>] [--list] [--root <資料夾>] [測試檔…]
+//   --list 只列出這一份會跑哪些檔、不跑（tests/run-tests.test.mjs 拿它和 git 裡的測試檔比對）。
 //   --root 給測試用，預設是這個 repo；寫了測試檔就只跑那幾個，用相對的路徑。
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
@@ -38,7 +39,7 @@ function fail(message) {
 
 function readArgs() {
   try {
-    return parseArgs({ allowPositionals: true, options: { root: { type: 'string' }, e2e: { type: 'boolean' }, shard: { type: 'string', default: '1/1' } } });
+    return parseArgs({ allowPositionals: true, options: { root: { type: 'string' }, e2e: { type: 'boolean' }, shard: { type: 'string', default: '1/1' }, list: { type: 'boolean' } } });
   } catch (error) {
     return fail(`參數不對：${error.message}`);
   }
@@ -62,6 +63,10 @@ const files = chosen.filter((_, i) => i % total === index - 1);
 if (files.length === 0) fail(`第 ${index}/${total} 份沒有測試檔：全部只有 ${chosen.length} 個，份數太多`);
 
 console.error(`測試檔 ${files.length} 個${total > 1 ? `（第 ${index}/${total} 份，全部 ${chosen.length} 個）` : ''}：${files.map(rel).join('、')}`);
+if (values.list) {
+  console.error('只列出，沒有跑');
+  process.exit(0);
+}
 // 從別的 node --test 裡叫起來時（tests/run-tests.test.mjs），NODE_TEST_CONTEXT 會讓這一層把結果交給外層、自己 exit 0：拿掉它。
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;

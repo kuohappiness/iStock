@@ -1,13 +1,14 @@
 // tools/run-tests.mjs（pnpm test、pnpm e2e）：找不到測試就失敗，子資料夾與 modules/*/tests/ 的測試也會跑（獨立查核 C1）；分成幾份時一個檔都不漏。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const TOOL = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'run-tests.mjs');
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const TOOL = join(REPO, 'tools', 'run-tests.mjs');
 const temps = [];
 after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
 
@@ -86,6 +87,24 @@ test('--shard：每個檔剛好在一份裡；失敗的檔只讓它那一份 exi
     assert.deepEqual(parts.flatMap(listed).sort(), names, `共 ${total} 份`);
     for (const part of parts) assert.equal(part.status, listed(part).includes(names[3]) ? 1 : 0, `共 ${total} 份：${listed(part)}`);
   }
+});
+
+test('這個 repo 裡每個測試檔都有被挑到：五份合起來和 git 列的一樣', () => {
+  for (const [suffix, ...kind] of [['.test.ts'], ['.e2e.ts', '--e2e']]) {
+    // 還沒 git add 的新檔也算；刪了還沒提交的不算。
+    const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', `*${suffix}`], { cwd: REPO, encoding: 'utf8' });
+    assert.equal(git.status, 0, git.stderr);
+    const expected = git.stdout.split('\0').filter((f) => f && existsSync(join(REPO, f))).sort();
+    assert.ok(expected.length > 20, `git 只列出 ${expected.length} 個 ${suffix}`);
+    const parts = [1, 2, 3, 4, 5].map((n) => run(REPO, ...kind, '--shard', `${n}/5`, '--list'));
+    for (const part of parts) assert.equal(part.status, 0, part.stderr);
+    assert.deepEqual(parts.flatMap(listed).sort(), expected, suffix);
+  }
+});
+
+test('跑測試的 node 被系統砍掉：exit 1', () => {
+  const kill = "import { test } from 'node:test';\ntest('kill', () => { process.kill(process.ppid, 'SIGKILL'); });\n";
+  assert.equal(run(fakeRepo({ 'e2e/a.e2e.ts': kill }), '--e2e').status, 1);
 });
 
 test('--shard 寫錯、份數比檔數多、不認得的參數：exit 1，不是跑 0 個測試', () => {
