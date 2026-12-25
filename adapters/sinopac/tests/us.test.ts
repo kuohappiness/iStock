@@ -152,7 +152,7 @@ test('來源 20:00 已經換日、或那一天還沒有成交的快照：開高�
     const rolled = snap(at, 'AfterHours', { ...early, trade_date: '2026-12-03', close: 602 });
     assert.deepEqual([read(rolled)?.tradingDay, read(rolled)?.previousClose], ['2026-12-03', 6_020_000]);
     assert.deepEqual(says(rolled, '2026-12-02'), [600, true], '今天的參考價還是昨天的收盤');
-    assert.deepEqual(convert(rolled), ['us.snapshot-idle']);
+    assert.deepEqual(toUsSnapshot(rolled, ID, days(), undefined, []), { type: 'snapshot', v: 0, source: 'sinopac', ts: et(at), instrument: ID, tradingDay: '2026-12-03', referencePrice: 6_020_000, volume: 0 }, '前一天的量、盤外價、買賣價不帶');
     // 21:00 換日之後，同一份就是新的一天的前收
     assert.deepEqual(says(rolled, '2026-12-03'), [602, false]);
   }

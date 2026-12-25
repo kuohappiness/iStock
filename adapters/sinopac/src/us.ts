@@ -169,12 +169,12 @@ export function readUsRow(s: WireUsSnapshot, days: MarketDays, warnings: Warning
 export function toUsSnapshot(s: WireUsSnapshot, id: InstrumentId, days: MarketDays, reference: { tradingDay: TradingDay; price: number } | undefined, warnings: Warning[]): Snapshot | undefined {
   const row = readUsRow(s, days, warnings);
   if (!row) return undefined;
-  // 那一天還沒有成交：量、盤外的價都是前一天的，不送（參考價由商品資料給）。
-  if (row.idle) { warnings.push({ code: 'us.snapshot-idle', message: '' }); return undefined; }
   const referencePrice = reference?.tradingDay === row.tradingDay ? reference.price : row.previousClose;
   if (referencePrice === undefined) { warnings.push({ code: 'us.snapshot-no-reference', message: '' }); return undefined; }
   const price = (v: number | null | undefined) => wirePrice(v ?? undefined, RULE, warnings);
-  const snap: Snapshot = { type: 'snapshot', v: 0, source: SOURCE, ts: row.ts, instrument: id, tradingDay: row.tradingDay, referencePrice, volume: count(s.total_volume) ?? 0 };
+  const snap: Snapshot = { type: 'snapshot', v: 0, source: SOURCE, ts: row.ts, instrument: id, tradingDay: row.tradingDay, referencePrice, volume: row.idle ? 0 : count(s.total_volume) ?? 0 };
+  // 那一天還沒有成交：量、盤外的價、買賣價都是前一天的，只送參考價（不能整份不送：核心會當成來源沒回）。
+  if (row.idle) return snap;
   const set = (field: 'last' | 'open' | 'high' | 'low' | 'bidPrice' | 'askPrice' | 'regularLast', value: number | undefined) => { if (value !== undefined) snap[field] = value; };
   set('last', (row.before || row.post ? price(s.ext_close) : undefined) ?? row.regularLast);
   if (!row.before) { set('open', price(s.open)); set('high', price(s.high)); set('low', price(s.low)); }
