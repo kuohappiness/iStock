@@ -13,7 +13,7 @@ const OPEN_FAILURES: Readonly<Record<AccountingOpenFailure | 'error', string>> =
   simulation: 'shioaji 說自己是模擬模式', unlocked: '下單鎖沒有開', cancelled: '伺服器要停了', error: '出錯了',
 };
 const STOPS: Readonly<Record<StopReason, string>> = {
-  cancelled: '伺服器要停了', tooLong: '超過 15 分鐘', limited: '券商說查太快了（HTTP 429）', ended: 'shioaji 自己結束了', failing: '連續 8 次查詢都失敗',
+  cancelled: '伺服器要停了', tooLong: '超過 15 分鐘', limited: '券商說查太快了（HTTP 429）', ended: 'shioaji 自己結束了', failing: '每個帳戶的每一種都查不到',
 };
 const FORMS: Readonly<Record<string, string>> = { day: '只有日期（YYYY-MM-DD）', compact: '只有日期（YYYYMMDD）', withTime: '有時刻', empty: '空的', other: '看不懂' };
 
@@ -115,8 +115,11 @@ export function probeLines(result: ProbeResult): string[] {
     `看盤那支：${m.samePid ? '還是同一個程序' : '換過程序'}，這段時間斷了 ${m.drops} 次，現在${m.connected ? '連著' : '沒連上'}`,
   );
   const l = result.left;
-  if (l) out.push(`它留下的 ${l.files} 個檔裡，有帳號的 ${l.account} 個、身分證字號的 ${l.person} 個、姓名的 ${l.name} 個、金鑰開頭的 ${l.key} 個${l.unread ? `，${l.unread} 個讀不到` : ''}；${l.removed ? '已經全部刪掉' : '有的刪不掉，下次重開伺服器再刪'}`);
-  out.push({ kept: '留下比對用的雜湊（沒有原本的內容），給後面的次數比', deleted: '三次都跑完了，比對用的雜湊已經刪掉', none: '沒有留下任何東西' }[result.saved]);
+  const personal = l?.compared ? `有帳號的 ${l.account} 個、身分證字號的 ${l.person} 個、姓名的 ${l.name} 個` : '有沒有帳號、身分證字號與姓名沒辦法比（沒查到帳戶清單，不知道是什麼）';
+  if (l) out.push(`它留下的 ${l.files} 個檔裡，${personal}、金鑰開頭的 ${l.key} 個${l.unread ? `，${l.unread} 個讀不到` : ''}；${l.removed ? '已經全部刪掉' : '有的刪不掉，下次重開伺服器再刪'}`);
+  if (result.notes?.includes('noSecond')) out.push('第 2 次（同一天 20:30 以後）沒跑，只能和第 1 次比');
+  if (result.notes?.includes('late')) out.push('這一次在 08:30 以後才跑，看不出清晨還沒開盤時的樣子');
+  out.push({ kept: result.run === '3' ? '這次有的沒查到，比對用的雜湊先留著：今天可以再跑一次 3；過了今天會自己刪掉' : '留下比對用的雜湊（算它用的隨機值另外放在保管處），給後面的次數比；過了隔天會自己刪掉', deleted: '三次都跑完了，比對用的雜湊已經刪掉', none: '沒有留下任何東西' }[result.saved]);
   return out;
 }
 

@@ -14,10 +14,11 @@ import type { ShioajiPin } from '@istock/adapter-sinopac';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
 import { compareRuns, createAccountingProbe } from '../src/accounting/command.ts';
 import type { AccountingProbe, ProbeResult, ProbeStatus } from '../src/accounting/command.ts';
-import { errorLabel, monthRange, unrealizedClass } from '../src/accounting/probe.ts';
+import { errorLabel, monthRange, PACE_MS, PROBE_MAX_MS, runProbe, unrealizedClass } from '../src/accounting/probe.ts';
 import { probeExit, probeLines, verdict } from '../src/accounting/report.ts';
 import { classCounts, columnHashes, duplicateGroups, fieldsReport, num, readDate } from '../src/accounting/shape.ts';
 import { createAdminChannel } from '../src/admin/channel.ts';
+import type { AccountReport } from '../src/accounting/probe.ts';
 import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createSinopacServer } from '../src/sources/sinopac.ts';
@@ -28,8 +29,8 @@ const alive = (c: ChildProcess) => c.exitCode === null && c.signalCode === null;
 /** 台北時間換成系統時鐘。 */
 const at = (text: string) => Date.parse(`${text}:00+08:00`);
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }) {
-  const fake = await startFakeAccounting();
+async function setup(t: { after(fn: () => void | Promise<void>): void }, keyStart?: string) {
+  const fake = await startFakeAccounting(keyStart);
   const dataDir = mkdtempSync(join(tmpdir(), 'istock-acct-'));
   currentPlatform().preparePrivateDir(dataDir);
   const dirs = accountingDirs(join(dataDir, 'accounting-shioaji'));
@@ -47,7 +48,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   /** 帳務的 shioaji 跑的程式：和真的一樣，自己的 log 裡寫了帳號與身分證字號。 */
   const script = `require('fs').writeFileSync(process.env.SJ_LOG_DIR + '/shioaji.log', 'login ${FAKE_PERSON.person_id} 7654321 ok'); setInterval(() => {}, 1000)`;
   const options = {
-    dataDir, platform: currentPlatform(), secret: (name: string) => secrets[name], log, market: () => ({ pid: 4321, connected: true, drops: 0 }), nowMs: () => clock.now,
+    dataDir, platform: currentPlatform(), secret: (name: string) => secrets[name], store: async (name: string, value: string) => { secrets[name] = value; }, log, market: () => ({ pid: 4321, connected: true, drops: 0 }), nowMs: () => clock.now,
     session: {
       pin, port: fake.port, pollMs: 20, portFreeMs: 200, readEnv: () => undefined, execArgv: [],
       platform: { ...sinopacPlatform(), listeners: async () => children.filter(alive).map((c) => ({ pid: c.pid!, address: '127.0.0.1' })) },
@@ -55,6 +56,8 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
         if (args[0] === 'utils') { logouts++; return nodeSpawn(process.execPath, ['-e', ''], o); }
         const child = nodeSpawn(process.execPath, ['-e', script], o);
         children.push(child);
+        // 真的程序結束，它的連線也跟著斷。
+        child.once('exit', () => fake.drop());
         return child;
       },
     },
@@ -88,7 +91,7 @@ test('試跑：10 個問題都有答案，數字和手算的一樣；結束後�
   assert.equal(r.failure, undefined);
   assert.deepEqual([r.opened, r.logout, r.saved, r.blocked, r.day, r.time], [true, 'ok', 'none', undefined, '2026-12-28', '15:00']);
   assert.deepEqual(r.market, { samePid: true, connected: true, drops: 0 });
-  assert.deepEqual(r.left, { files: 1, unread: 0, account: 1, person: 1, name: 0, key: 0, removed: true });
+  assert.deepEqual(r.left, { compared: true, files: 1, unread: 0, account: 1, person: 1, name: 0, key: 0, removed: true });
   assert.ok(![s.dirs.logs, s.dirs.work, s.dirs.home, s.stateFile].some((p) => existsSync(p)));
   assert.ok(!s.children.some(alive));
   assert.equal(s.logouts(), 1);
@@ -170,6 +173,13 @@ test('AC-0-1：萬一結果裡看得到帳號（例如欄位名稱、錯誤碼�
   assert.equal(r.report, undefined);
   assert.equal(probeExit(r), 1);
   assert.equal(probeLines(r).length, 2);
+  // 帳號、身分證字號、金鑰的開頭各試一次。
+  for (const over of [{ account_id: 'emptyMonths' }, { person_id: 'emptyMonths' }]) {
+    s.fake.accounts = [{ ...s.fake.accounts[0], username: '虛構丙丁', account_id: '7654321', person_id: FAKE_PERSON.person_id, ...over }];
+    assert.equal((await s.run('test')).blocked, true, JSON.stringify(over));
+  }
+  const keyed = await setup(t, 'emptyMonths');
+  assert.equal((await keyed.run('test')).blocked, true, '金鑰的開頭');
 });
 
 test('AC-0-2：不是正式模式、下單鎖沒開，一種帳務都不查；查的時候庫存、已實現與兩種明細都帶 unit=Share', async (t) => {
@@ -207,12 +217,12 @@ test('AC-0-3：某一種失敗，其他照查；寫出哪一種、錯誤的種�
   assert.equal(probeExit(r), 1);
 });
 
-test('都查不到：連續 8 次就停；行情連線斷了但帳務查得到，兩項分開說；被限流馬上停', async (t) => {
+test('每個帳戶的每一種都查不到就停；行情連線斷了但帳務查得到，兩項分開說；被限流馬上停', async (t) => {
   const s = await setup(t);
   for (const path of ['account_balance', 'settlements', 'position_unit', 'profit_loss', 'margin']) s.fake.fail.set(`/api/v1/portfolio/${path}`, { status: 500, code: 'SessionNotEstablished' });
   s.fake.healthy = false;
   const dead = await s.run('test');
-  assert.deepEqual([dead.report!.stopped, dead.report!.requests, verdict(dead)], ['failing', 9, { login: true, market: false, accounting: 'none' }]);
+  assert.deepEqual([dead.report!.stopped, dead.report!.requests, verdict(dead)], ['failing', 13, { login: true, market: false, accounting: 'none' }]);
   s.fake.fail.clear();
   const alone = await s.run('test');
   assert.deepEqual([verdict(alone), alone.report!.health.end, probeExit(alone)], [{ login: true, market: false, accounting: 'all' }, '在恢復（HTTP 503）', 0]);
@@ -220,6 +230,7 @@ test('都查不到：連續 8 次就停；行情連線斷了但帳務查得到�
   s.fake.requests.length = 0;
   const limited = await s.run('test');
   assert.equal(limited.report!.stopped, 'limited');
+  assert.deepEqual(limited.report!.detail[0]!.kinds.settlements!.errors, { 'HTTP 429 other': 1 }, '讓它停下來的那一次也寫出來');
   assert.equal(s.fake.requests.at(-1)!.path, '/api/v1/portfolio/settlements');
   assert.ok(!s.children.some(alive));
 });
@@ -255,11 +266,14 @@ test('三次的順序與日子不對就不跑，說原因；同時只跑一個�
   assert.throws(() => s.probe.command({}), /看不懂的指令/);
   s.clock.now = at('2026-12-27T15:00');
   assert.throws(() => s.probe.command({ action: 'start', run: '1' }), /週末/);
+  s.clock.now = at('2026-12-28T14:59');
+  assert.throws(() => s.probe.command({ action: 'start', run: '1' }), /15:00 以後/);
   s.clock.now = at('2026-12-28T15:00');
   s.probe.command({ action: 'start', run: '1' });
   assert.throws(() => s.probe.command({ action: 'start', run: 'test' }), /還在跑/);
   await s.finish();
   assert.throws(() => s.probe.command({ action: 'start', run: '3' }), /隔天早上/);
+  assert.throws(() => s.probe.command({ action: 'start', run: '2' }), /20:30 以後/);
   s.clock.now = at('2026-12-29T08:00');
   assert.throws(() => s.probe.command({ action: 'start', run: '2' }), /同一天/);
   s.clock.now = at('2027-01-04T08:00');
@@ -296,11 +310,150 @@ test('上次當掉時留下的檔與過期的雜湊：伺服器啟動時刪掉�
   const s = await setup(t);
   await s.run('1');
   for (const dir of [s.dirs.logs, s.dirs.home]) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'x.log'), '7654321'); }
-  createAccountingProbe(s.options);
+  // 上次留下的程序（環境變數帶著金鑰）：編號、啟動時間、路徑都對得上才結束它。
+  const left = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  s.children.push(left);
+  const info = await new Promise<{ startedAt: string; path: string }>((resolve) => { const look = () => { const i = sinopacPlatform().processInfo(left.pid!); if (i) resolve(i); else setTimeout(look, 10); }; look(); });
+  writeFileSync(s.dirs.stateFile, JSON.stringify({ pid: left.pid, startedAt: info.startedAt, path: info.path }));
+  const ended = new Promise((r) => left.once('exit', r));
+  const next = createAccountingProbe(s.options);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(existsSync(s.dirs.logs) && alive(left), '只是建立時不清：可能有另一個伺服器正在用');
+  await next.begin();
+  await ended;
   assert.ok(!existsSync(s.dirs.logs) && !existsSync(s.dirs.home) && existsSync(s.stateFile));
+  await next.close();
   s.clock.now = at('2027-01-05T08:00');
-  createAccountingProbe(s.options);
+  const later = createAccountingProbe(s.options);
+  await later.begin();
   assert.ok(!existsSync(s.stateFile));
+  await later.close();
+});
+
+test('伺服器一直開著：雜湊過了隔天，每小時看的那一次就刪掉；叫任何一個指令也會先刪', async (t) => {
+  const s = await setup(t);
+  const probe = createAccountingProbe({ ...s.options, expireEveryMs: 20 });
+  t.after(() => probe.close());
+  probe.command({ action: 'start', run: '1' });
+  assert.equal((await s.finish(probe)).saved, 'kept');
+  s.clock.now = at('2026-12-29T23:59');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(existsSync(s.stateFile), '隔天還要用');
+  s.clock.now = at('2026-12-30T00:00');
+  for (let i = 0; existsSync(s.stateFile) && i < 200; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(!existsSync(s.stateFile));
+  s.clock.now = at('2026-12-30T15:00');
+  assert.equal((await s.run('1')).saved, 'kept');
+  s.clock.now = at('2027-01-01T09:00');
+  s.probe.command({ action: 'status' });
+  assert.ok(!existsSync(s.stateFile));
+});
+
+test('雜湊和算它用的隨機值分開放：留下的檔裡沒有隨機值；重新跑第 1 次就換一個', async (t) => {
+  const s = await setup(t);
+  await s.run('test');
+  assert.equal(s.secrets['sinopac-accounting.probe-salt'], undefined, '試跑不留東西');
+  await s.run('1');
+  const salt = s.secrets['sinopac-accounting.probe-salt']!;
+  assert.match(salt, /^[0-9a-f]{64}$/);
+  assert.ok(!s.files().includes(salt));
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(s.stateFile, 'utf8')) as object).sort(), ['runs', 'v']);
+  await s.run('1');
+  assert.notEqual(s.secrets['sinopac-accounting.probe-salt'], salt);
+  s.clock.now = at('2026-12-28T20:30');
+  assert.ok((await s.run('2')).compare!.every((c) => c.changed[0]!.fields!.length === 0), '第 2 次用同一個');
+  delete s.secrets['sinopac-accounting.probe-salt'];
+  assert.throws(() => s.probe.command({ action: 'start', run: '2' }), /找不到第 1 次/);
+});
+
+test('第 3 次：庫存賣光了沒有明細，照樣算跑完；沒跑第 2 次、超過 08:30 會說', async (t) => {
+  const s = await setup(t);
+  await s.run('1');
+  s.clock.now = at('2026-12-29T08:30');
+  s.fake.soldOut = true;
+  const third = await s.run('3');
+  assert.deepEqual([third.saved, third.notes], ['deleted', ['noSecond', 'late']]);
+  assert.match(probeLines(third).join('\n'), /第 2 次（同一天 20:30 以後）沒跑[\s\S]*08:30 以後才跑/);
+});
+
+test('一個帳戶都查不到，不拖累別的帳戶：證券照樣往回查；沒有一種查得到的帳戶不往回查', async (t) => {
+  const s = await setup(t);
+  // 期貨、複委託排在前面，每一種都查不到。
+  s.fake.accounts = [s.fake.accounts[1]!, s.fake.accounts[2]!, s.fake.accounts[0]!];
+  s.fake.failAccounts = new Set(['7650987', '7651234']);
+  const r = await s.run('test');
+  assert.equal(r.report!.stopped, undefined);
+  const [futures, us, stock] = r.report!.detail as [AccountReport, AccountReport, AccountReport];
+  assert.deepEqual([futures.realized, us.realized, stock.realized!.rows, stock.realized!.end], [undefined, undefined, 4, 'emptyMonths']);
+  assert.ok(Object.values(futures.kinds).every((k) => k.ok === 0 && Object.keys(k.errors).length === 1));
+});
+
+test('查詢之間至少隔半秒、最多跑 15 分鐘（用假的時鐘量）', async () => {
+  let now = 0;
+  const sentAt: number[] = [];
+  const client = {
+    get: async (path: string) => { if (path === '/api/v1/auth/accounts') sentAt.push(now); return { ok: true, value: path === '/api/v1/auth/accounts' ? [{ account_type: 'S', broker_id: '9X9Z', account_id: '7654321', signed: true }] : {} }; },
+    post: async () => { sentAt.push(now); now += took; return { ok: true, value: [] }; },
+  } as unknown as Parameters<typeof runProbe>[0]['client'];
+  let took = 0;
+  const run = () => runProbe({ client, mode: 'full', today: '2026-12-28', firstDay: '2026-12-28', salt: 's', alive: () => true, nowMs: () => now, sleep: async (ms) => { now += ms; } });
+  const fast = await run();
+  assert.equal(fast.report.stopped, undefined);
+  assert.equal(PACE_MS, 500);
+  assert.ok(sentAt.length > 25 && sentAt.slice(1).every((at, i) => at - sentAt[i]! >= 500));
+  took = 60_000;
+  const began = now;
+  assert.equal((await run()).report.stopped, 'tooLong');
+  assert.equal(PROBE_MAX_MS, 900_000);
+  assert.ok(now - began <= 900_000 + 61_000, '最多再等正在查的那一次');
+});
+
+test('伺服器停下時有一個查詢卡著不回：幾秒內關掉帳務的程序，不等它逾時', async (t) => {
+  const s = await setup(t);
+  s.fake.hang.add('/api/v1/portfolio/settlements');
+  s.probe.command({ action: 'start', run: 'test' });
+  while (!s.fake.requests.some((q) => q.path === '/api/v1/portfolio/settlements')) await new Promise((r) => setTimeout(r, 5));
+  const began = performance.now();
+  await s.probe.close();
+  assert.ok(performance.now() - began < 6_000, '比 12 秒的保底早');
+  assert.ok(!s.children.some(alive));
+  assert.equal((s.probe.command({ action: 'status' }) as ProbeStatus).running, false);
+});
+
+test('資料夾第一次建立時就設成只有伺服器的帳號讀得到', async (t) => {
+  const s = await setup(t);
+  const dir = join(s.dataDir, 'accounting-shioaji');
+  rmSync(dir, { recursive: true });
+  s.options.session.pin.url = 'x';
+  const prepared: string[] = [];
+  const probe = createAccountingProbe({ ...s.options, platform: { ...currentPlatform(), preparePrivateDir: (d: string) => { prepared.push(d); currentPlatform().preparePrivateDir(d); } }, session: { ...s.options.session, download: async () => new Uint8Array() } });
+  probe.command({ action: 'start', run: 'test' });
+  assert.equal((await s.finish(probe)).failure?.reason, 'binary');
+  assert.deepEqual(prepared, [dir]);
+  assert.equal(currentPlatform().checkPrivate(dir, 'dir').ok, true);
+});
+
+test('AC-0-1：登入前就結束、還不知道帳號時，輸出裡長得像錯誤碼的帳號不進結果與 log；沒得比的 0 個不當成沒有', async (t) => {
+  const s = await setup(t);
+  const spawn = s.options.session.spawn;
+  s.options.session.spawn = (file, args, o) => (args[0] === 'utils' ? spawn(file, args, o)
+    : nodeSpawn(process.execPath, ['-e', `require('fs').writeFileSync(process.env.SJ_LOG_DIR + '/shioaji.log', 'account 7654321'); console.error('error S_9X9Z_7654321 SESSION_CLOSED'); process.exit(3)`], o));
+  const r = await s.run('test');
+  assert.deepEqual([r.failure?.reason, r.failure?.exit?.code, r.failure?.exit?.codes], ['exited', 3, ['SESSION_CLOSED']]);
+  assert.equal(r.left!.compared, false);
+  const lines = probeLines(r).join('\n');
+  assert.match(lines, /沒辦法比（沒查到帳戶清單/);
+  assert.ok(![lines, JSON.stringify(r), ...s.logs].some((text) => text.includes('7654321')));
+  assert.ok(s.logs.some((l) => l.includes('accounting.exited') && l.includes('SESSION_CLOSED')));
+});
+
+test('掃它留下的檔：字剛好切在兩段中間也找得到，UTF-16 的也算；金鑰只比開頭', async (t) => {
+  const s = await setup(t);
+  const script = `const fs = require('fs'); const d = process.env.SJ_LOG_DIR; const pad = 'x'.repeat(1048576 - 3);
+    fs.writeFileSync(d + '/a.log', pad + '7654321'); fs.writeFileSync(d + '/b.log', Buffer.from('${FAKE_PERSON.username}', 'utf16le')); fs.writeFileSync(d + '/c.log', '${s.fake.key.slice(0, 10)}'); setInterval(() => {}, 1000)`;
+  const spawn = s.options.session.spawn;
+  s.options.session.spawn = (file, args, o) => { if (args[0] === 'utils') return spawn(file, args, o); const c = nodeSpawn(process.execPath, ['-e', script], o); s.children.push(c); return c; };
+  assert.deepEqual((await s.run('test')).left, { compared: true, files: 3, unread: 0, account: 1, person: 0, name: 1, key: 1, removed: true });
 });
 
 test('接上永豐的來源：accounting-probe 是它的指令；沒有帳務的金鑰就說怎麼存，不啟動', async (t) => {
@@ -309,6 +462,14 @@ test('接上永豐的來源：accounting-probe 是它的指令；沒有帳務的
   const server = createSinopacServer({ dataDir: s.dataDir, platform: currentPlatform(), production: true, accounting: { session: s.options.session, nowMs: s.options.nowMs } });
   const stops: (() => Promise<void> | void)[] = [];
   const commands = server.commands({ core: {} as never, vault: () => vault, log: s.options.log, connections: () => 0, storage: {} as never, dataDir: s.dataDir, onStop: (fn) => { stops.push(fn); }, onStopped() {} });
+  // 上次留下的檔：建立來源時不碰，來源真的啟動（管理通道已經開好）才清。
+  mkdirSync(s.dirs.logs, { recursive: true });
+  const adapter = server.createAdapter(() => {}, { secret: () => undefined, log: s.options.log });
+  t.after(async () => { adapter.stop(); await server.source?.close(); });
+  assert.ok(existsSync(s.dirs.logs));
+  adapter.start();
+  for (let i = 0; existsSync(s.dirs.logs) && i < 300; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(!existsSync(s.dirs.logs));
   await commands['accounting-probe']!({ action: 'start', run: 'test' });
   let status: ProbeStatus;
   do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as ProbeStatus; } while (status.running);
@@ -333,6 +494,9 @@ test('零件：月份的範圍、日期的寫法、數字、重複、未實現�
   const row = (pnl: number, code = '9101') => unrealizedClass({ code, quantity: 1000, price: 100, last_price: 110, pnl });
   assert.deepEqual([10_000, 9670, 9513, 9371, 9580, 5000].map((pnl) => row(pnl)), ['沒扣', '扣稅', '扣稅與賣出手續費', '扣稅與買賣手續費', '扣稅與打折的手續費', '對不上']);
   assert.equal(row(9890, '0099'), '扣稅');
+  // 100 股、買 100、現價 110：手續費不到 20 元算 20 元；1 股的稅不到 1 元，分不出來。
+  assert.equal(unrealizedClass({ code: '9101', quantity: 100, price: 100, last_price: 110, pnl: 1000 - 33 - 20 - 20 }), '扣稅與買賣手續費');
+  assert.equal(unrealizedClass({ code: '9101', quantity: 1, price: 100, last_price: 110, pnl: 10 }), '金額太小分不出來');
   assert.deepEqual(fieldsReport([{ a: 1, x7654321: 1 }, { a: '1' }], ['a', 'b']), { missing: ['b'], extra: 1, types: { a: 'number|string' } });
   const rows = [{ id: 0, code: '9101', price: 1 }, { id: 1, code: '9102', price: 2 }];
   const base = columnHashes(rows, ['id', 'code', 'price'], 's');

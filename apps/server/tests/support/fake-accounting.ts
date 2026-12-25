@@ -52,20 +52,28 @@ export interface FakeAccounting {
   sent: Set<string>;
   /** 這個帳務路徑之後都回這個狀態碼，內文帶著帳號與金額（確認不會印出來）。 */
   fail: Map<string, { status: number; code?: string; times?: number }>;
+  /** 這幾個帳戶每一種都查不到。 */
+  failAccounts: Set<string>;
+  /** 這個路徑收到之後一直不回（要等 drop 才斷）。 */
+  hang: Set<string>;
   simulation: boolean;
   locked: boolean;
   healthy: boolean;
   /** 券商那邊變了：餘額與交割款改掉（第 3 次比得出來）。 */
   changed: boolean;
   accounts: Body[];
+  /** 賣光了：證券帳戶沒有庫存。 */
+  soldOut: boolean;
+  /** 真的程序結束時連線會斷：假的由測試叫。 */
+  drop(): void;
   close(): Promise<void>;
 }
 
 /** 不算「券商的內容」：列舉、幣別、日期、旗標、很短的數字。 */
 const PLAIN = /^(Buy|Sell|Cash|Netting|MarginTrading|ShortSelling|Common|DayTrade|Trade|NonTrade|TWD|USD|S|F|H|TSE|OTC|OES|\d{4}-\d{2}-\d{2}|true|false|-?\d{1,2}|)$/;
 
-export async function startFakeAccounting(): Promise<FakeAccounting> {
-  const key = `acc${randomBytes(12).toString('hex')}`;
+export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccounting> {
+  const key = `${keyStart}${randomBytes(12).toString('hex')}`;
   const secret = `sec${randomBytes(12).toString('hex')}`;
   const sent = new Set<string>();
   const note = (value: unknown): void => {
@@ -78,7 +86,7 @@ export async function startFakeAccounting(): Promise<FakeAccounting> {
   const list = (path: string, id: unknown, rows: Body[], details: Body[][]) => { cache = { path, account: id, details }; return rows; };
   const detail = (path: string, body: Body) => (cache?.path === path && cache.account === body.account_id ? cache.details[body.detail_id as number] ?? [] : []);
   const fake: FakeAccounting = {
-    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), simulation: false, locked: true, healthy: true, changed: false,
+    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), failAccounts: new Set(), soldOut: false, drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false,
     accounts: [account('S', '7654321'), account('F', '7650987'), account('H', '7651234')],
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
@@ -92,7 +100,7 @@ export async function startFakeAccounting(): Promise<FakeAccounting> {
       case '/api/v1/portfolio/margin': return Object.fromEntries(MARGIN_FIELDS.map((f, i) => [f, 456_700 + i]));
       case '/api/v1/portfolio/settlements': return b.account_type === 'S' ? [{ date: '2026-12-28', amount: fake.changed ? -98_111 : -98_765, T: 0 }, { date: '2026-12-29', amount: 0, T: 1 }, { date: '2026-12-30', amount: 3_400_806, T: 2 }] : [];
       case '/api/v1/portfolio/position_unit':
-        if (b.account_type === 'S') return list('position', id, POSITIONS, LOTS);
+        if (b.account_type === 'S') return fake.soldOut ? list('position', id, [], []) : list('position', id, POSITIONS, LOTS);
         if (b.account_type === 'F') return list('position', id, [FUTURE], [[{ date: '2026-12-24', code: 'ZZF7', quantity: 1, price: 23_456, last_price: 23_567, dseq: 'F6001', direction: 'Buy', pnl: 22_222, currency: 'TWD', fee: 234, entry_quantity: 1 }]]);
         return list('position', id, [{ id: 0, account_type: 'H', code: 'ZZUS', direction: 'Buy', quantity: '12.345', price: '101.01', cost_basis: '1246.96', market_price: '111.11', market_value: '1371.65', pnl: '124.69', pnl_pct: '9.99', currency: 'USD', base_currency: 'TWD' }],
           [[['Trade', '12.300'], ['NonTrade', '0.045']].map(([kind, q]) => ({ account_type: 'H', code: 'ZZUS', quantity: q, original_quantity: '13.987', acquired_date: '2026-09-09', acquisition_type: kind, price: '101.01', cost: '1242.42', market_price: '111.11', pnl: '62.345', settlement_currency: 'USD', currency: 'USD', base_currency: 'TWD' }))]);
@@ -121,6 +129,8 @@ export async function startFakeAccounting(): Promise<FakeAccounting> {
       fake.requests.push({ path, body });
       if (!isAccountingAllowed(req.method ?? '', path)) { fake.violations.push(path); send(404, {}); return; }
       if (req.headers.authorization !== `Bearer ${key}:${secret}`) { fake.violations.push(`沒帶對的認證 ${path}`); send(401, {}); return; }
+      if (fake.hang.has(path)) return;
+      if (fake.failAccounts.has(body.account_id as string)) { send(406, { code: 'NOT_ALLOWED' }); return; }
       const wrong = fake.fail.get(path);
       if (wrong && (wrong.times === undefined || wrong.times-- > 0)) {
         const message = `account 7654321 ${FAKE_PERSON.username} balance 1234567 ${wrong.code ?? ''}`;

@@ -1,8 +1,8 @@
 // 帳務探針的查詢與判斷（docs/tasks/accounting.md 第 0 段的 10 個問題）。用戶端由呼叫的人給（command.ts：帳務專用的 shioaji，確認過才給）。
 // - 回的結果只有：我們自己定的字、個數、日期、認得的欄位名稱與類別（shape.ts）。金額、股數、代號、帳號、姓名、委託書號不回、不進 log、不存；
 //   查到的內容只在這一次的記憶體裡，算完就丟。
-// - 某一種查詢失敗，其他的照查（AC-0-3）；同一種連續 3 次失敗就不再查那一種，全部連續 8 次失敗、被限流（429）、它結束了、超過時間就整個停，
-//   已經查到的照樣回。
+// - 某一種查詢失敗，其他的照查（AC-0-3）；同一種連續 3 次失敗就不再查那一種；一個帳戶都查不到不拖累別的帳戶。
+//   每個帳戶的每一種都查不到、被限流（429）、它結束了、超過時間就整個停，已經查到的照樣回。
 // - 庫存、已實現與兩種明細一律指定 unit=Share（AC-0-2）；明細的編號只在剛查完清單時有用，查完一份清單馬上查它的明細。
 // - 查詢之間至少隔 PACE_MS：官方是每 5 秒 25 次，這裡只用到一半以下。
 import type { ClientError, ShioajiClient } from '@istock/adapter-sinopac';
@@ -10,7 +10,7 @@ import { errorOf, pageContracts } from '../sources/probe-kit.ts';
 import { acrossDays, bump, classCounts, columnHashes, duplicateGroups, expectedFields, fieldsReport, num, readDate } from './shape.ts';
 import type { AccountType, Counts, DateForm, Fields, Kind, Row } from './shape.ts';
 
-const PACE_MS = 500;
+export const PACE_MS = 500;
 /** 整個探針最多跑多久。 */
 export const PROBE_MAX_MS = 15 * 60_000;
 /** 往回查：連續這麼多個月是空的就停；最多查幾個月（15 年）。 */
@@ -24,7 +24,6 @@ const DETAILS_PER_MONTH = 6;
 const HEALTH_TRIES = 10;
 const HEALTH_WAIT_MS = 2_000;
 const KIND_FAILS = 3;
-const ALL_FAILS = 8;
 /** 三次比的「最近的已實現」從第 1 次那天往前幾天查起。 */
 const RECENT_DAYS = 7;
 
@@ -179,17 +178,18 @@ const isEtf = (code: unknown) => typeof code === 'string' && code.startsWith('00
 const feeOver = (row: Row) => (num(row.fee) ?? 0) > Math.max(20, (num(row.price) ?? 0) * Math.abs(num(row.quantity) ?? 0) * 0.001425) + 1;
 const short = (row: Row) => row.cond === 'ShortSelling' || row.cond === 'SBLShort' || row.cond === 'SBLShortPriceExempt' || row.direction === 'Sell';
 
-/** 問題 9：現股的未實現照哪一種算法對得上（第一個對得上的算；都對不上但落在扣稅與扣全部之間的，多半是手續費打折）。 */
+/**
+ * 問題 9：現股的未實現照哪一種算法對得上（手續費 0.1425%，最低 20 元）。金額太小、不只一種對得上的另外算；
+ * 都對不上但落在扣稅與扣全部之間的，多半是手續費打折或零股的最低手續費比較低。
+ */
 export function unrealizedClass(row: Row): string {
   const [q, price, last, pnl] = [num(row.quantity), num(row.price), num(row.last_price), num(row.pnl)];
   if (q === undefined || price === undefined || last === undefined || pnl === undefined || q === 0) return '缺欄位';
   const gross = (last - price) * q;
   const tax = last * q * (isEtf(row.code) ? 0.001 : 0.003);
-  const [sell, buy] = [last * q * 0.001425, price * q * 0.001425];
-  if (near(pnl, gross)) return '沒扣';
-  if (near(pnl, gross - tax)) return '扣稅';
-  if (near(pnl, gross - tax - sell)) return '扣稅與賣出手續費';
-  if (near(pnl, gross - tax - sell - buy)) return '扣稅與買賣手續費';
+  const [sell, buy] = [last, price].map((p) => Math.max(20, p * q * 0.001425)) as [number, number];
+  const found = ([['沒扣', gross], ['扣稅', gross - tax], ['扣稅與賣出手續費', gross - tax - sell], ['扣稅與買賣手續費', gross - tax - sell - buy]] as const).filter(([, value]) => near(pnl, value));
+  if (found.length) return found.length > 1 ? '金額太小分不出來' : found[0]![0];
   return pnl < gross - tax && pnl > gross - tax - sell - buy ? '扣稅與打折的手續費' : '對不上';
 }
 
@@ -230,7 +230,6 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
   const fingerprint: Fingerprint = {};
   const report: ProbeReport = { accounts: { S: 0, F: 0, H: 0, other: 0 }, health: { start: '沒查', end: '沒查' }, detail: [], requests: 0, seconds: 0 };
   let lastAt = -Infinity;
-  let failsInRow = 0;
 
   const pace = async () => {
     const wait = lastAt + PACE_MS - nowMs();
@@ -241,11 +240,13 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
     lastAt = nowMs();
     report.requests++;
   };
-  const failed = (error: ClientError): string => {
+  /** 記下錯誤（停下來的那一次也記）；該整個停的就停。 */
+  const failed = (error: ClientError, tally?: KindReport): string => {
+    const label = errorLabel(error);
+    if (tally) bump(tally.errors, label);
     if (error.kind === 'http' && error.status === 429) throw new Stop('limited');
     if (!options.alive()) throw new Stop('ended');
-    if (++failsInRow >= ALL_FAILS) throw new Stop('failing');
-    return errorLabel(error);
+    return label;
   };
   const health = async (): Promise<string> => {
     const got = await client.get('/api/v1/health');
@@ -260,8 +261,7 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
     await pace();
     tally.calls++;
     const got = await client.post<unknown>(`/api/v1/portfolio/${path}`, body);
-    if (!got.ok) { const error = failed(got.error); bump(tally.errors, error); return { ok: false, error }; }
-    failsInRow = 0;
+    if (!got.ok) return { ok: false, error: failed(got.error, tally) };
     const rows = one ? (isRow(got.value) ? [got.value] : undefined) : Array.isArray(got.value) ? got.value.filter(isRow) : undefined;
     if (!rows) { bump(tally.errors, '看不懂回應'); return { ok: false, error: '看不懂回應' }; }
     tally.ok++;
@@ -475,8 +475,10 @@ export async function runProbe(options: ProbeOptions): Promise<ProbeOutcome> {
     const usage = await client.get<{ connections?: unknown }>('/api/v1/auth/usage');
     if (usage.ok && typeof usage.value?.connections === 'number') report.connections = usage.value.connections;
     for (const account of report.detail) { progress(`${account.label}：庫存、餘額、交割款`); await snapshot(account, selectors.get(account)!); }
+    const answered = report.detail.filter((a) => Object.values(a.kinds).some((k) => k.ok > 0));
+    if (report.detail.length && !answered.length) throw new Stop('failing');
     if (options.mode === 'full') {
-      for (const account of report.detail) await history(account, selectors.get(account)!);
+      for (const account of answered) await history(account, selectors.get(account)!);
       if (codes.size) {
         progress('查代號在哪個市場');
         const market = new Map<string, string>();

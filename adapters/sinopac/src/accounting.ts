@@ -103,10 +103,13 @@ export const accountingDirs = (dir: string): AccountingDirs => ({
   bin: join(dir, 'bin', SHIOAJI_VERSION), work: join(dir, 'work'), home: join(dir, 'home'), logs: join(dir, 'logs'), stateFile: join(dir, 'shioaji-state.json'),
 });
 
-/** log 的事件名稱換成 accounting. 開頭，和看盤那支分得開。 */
+/** 從輸出抽出來的錯誤碼裡，有連續三個以上數字的不要：帳號也可能長成大寫字母、數字加底線，這時還不知道帳號是什麼，沒東西可比。 */
+const safeCodes = (codes: readonly string[]): string[] => codes.filter((c) => !/\d{3}/.test(c));
+const safeFields = (fields: Record<string, unknown> | undefined) => (Array.isArray(fields?.codes) ? { ...fields, codes: safeCodes(fields.codes.map(String)) } : fields);
+/** log 的事件名稱換成 accounting. 開頭，和看盤那支分得開；錯誤碼先過濾。 */
 const accountingLog = (log: Log | undefined): Log | undefined => log && {
-  info: (event, fields) => log.info(event.replace(/^sinopac\./, 'accounting.'), fields),
-  warn: (event, fields) => log.warn(event.replace(/^sinopac\./, 'accounting.'), fields),
+  info: (event, fields) => log.info(event.replace(/^sinopac\./, 'accounting.'), safeFields(fields)),
+  warn: (event, fields) => log.warn(event.replace(/^sinopac\./, 'accounting.'), safeFields(fields)),
 };
 
 /** 伺服器上次當掉時留下來的帳務程序：啟動時清掉（它的環境變數帶著金鑰，不留著）。 */
@@ -158,7 +161,7 @@ export async function openAccountingSession(options: AccountingSessionOptions): 
       if (next.kind !== 'restarting' && next.kind !== 'failed') return;
       ended = true;
       if (next.kind === 'failed') failure = next.reason;
-      exit ??= next.lastExit;
+      exit ??= next.lastExit && { ...next.lastExit, codes: safeCodes(next.lastExit.codes) };
       // 不自動重啟（也不等到隔天再啟動）。
       void proc.stop().catch(() => {});
     },

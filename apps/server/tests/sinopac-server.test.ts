@@ -34,7 +34,7 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean } = {}) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean; accounting?: Parameters<typeof createSinopacServer>[0]['accounting'] } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = extra.repoRoot ?? mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
@@ -57,6 +57,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   const server = createSinopacServer({
     dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
     ...(extra.secretChecks ? { secretChecks: extra.secretChecks } : {}),
+    ...(extra.accounting ? { accounting: extra.accounting } : {}),
     ...(extra.futures ? { futures: { days: marketDays('TAIFEX') } } : {}),
     ...(extra.us ? { us: { days: marketDays('US') } } : {}),
     ...(extra.serviceLogDir ? { serviceLogDir: extra.serviceLogDir } : {}),
@@ -712,6 +713,27 @@ test('check-secrets 也找帳務那把金鑰，規則和看盤那把一樣：金
   assert.equal(await found(), 2);
   const got = await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it', `xx${key.slice(0, 12)}`, `${secret.slice(3, 30)}yy`] }) as { matches: number[] };
   assert.deepEqual(got.matches, [1, 2]);
+});
+
+test('帳務探針跑的時候看盤那支斷過幾次：算得到', async (t) => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let looking = false;
+  // 帳務那支停在看埠的那一步，等這裡把看盤的串流切斷；之後查不到埠就結束。
+  const { fake, vault, commands, emitted, stopHooks } = await setup(t, { accounting: { session: { readEnv: () => undefined, execArgv: [], platform: { ...sinopacPlatform(), listeners: async () => { looking = true; await held; return undefined; } } } } });
+  const states = () => emitted.flatMap((d) => (d.type === 'sourceStatus' ? [d.state] : []));
+  await until(() => states().at(-1) === 'connected');
+  await vault.set(ACCOUNTING_SECRETS.apiKey, 'fake-accounting-key');
+  await vault.set(ACCOUNTING_SECRETS.secretKey, 'fake-accounting-secret');
+  await commands['accounting-probe']!({ action: 'start', run: 'test' });
+  await until(() => looking);
+  fake.dropStreams();
+  await until(() => states().at(-1) !== 'connected');
+  release();
+  let status: { running: boolean; result?: { failure?: { reason: string }; market: { samePid: boolean; drops: number } } };
+  do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as typeof status; } while (status.running);
+  assert.deepEqual([status.result!.failure!.reason, status.result!.market.samePid, status.result!.market.drops], ['unreadable', true, 1]);
+  for (const stop of stopHooks) await stop();
 });
 
 test('8-2 check-secrets 與 check-secrets-tokens 合起來有次數限制，用完要等；每次記一筆 log（只有個數）', async (t) => {

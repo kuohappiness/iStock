@@ -40,7 +40,7 @@ import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@ist
 import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/model';
 import type { MarketDays } from '@istock/model';
 import { createAccountingProbe } from '../accounting/command.ts';
-import type { AccountingProbeOptions } from '../accounting/command.ts';
+import type { AccountingProbe, AccountingProbeOptions } from '../accounting/command.ts';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
@@ -199,6 +199,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   let downSince: number | undefined = 0;
   /** 連上之後斷過幾次（帳務探針跑的前後各看一次）。 */
   let drops = 0;
+  let accounting: AccountingProbe | undefined;
   const measureDir = join(options.dataDir, 'measure');
   const history = createHistoryKeeper({ dir: measureDir, enabled: options.measure === true });
   const prepare = () => {
@@ -252,7 +253,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       startedAt = Date.now();
       return {
         source: inner.source,
-        start: () => inner.start(),
+        // 帳務的探針上次留下的程序與檔在這裡清：管理通道已經開好，確定沒有另一個伺服器在用同一個資料夾。
+        start: () => { void accounting?.begin(); inner.start(); },
         stop: () => { inner.stop(); monitor?.stop(); monitor = undefined; recording?.close(); recording = undefined; },
         subscribe: (instrument, kind) => inner.subscribe(instrument, kind),
         unsubscribe: (instrument, kind) => inner.unsubscribe(instrument, kind),
@@ -300,12 +302,12 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         const others = vault.names().filter((n) => !own.includes(n)).map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
         return { full: createMatcher({ prefixed, anywhere, whole: others }), sinopac: createMatcher({ prefixed, anywhere, whole: [] }) };
       };
-      const accounting = createAccountingProbe({
-        dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), log: host.log,
+      const probe = accounting = createAccountingProbe({
+        dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), store: (name, value) => host.vault().set(name, value), log: host.log,
         market: () => ({ pid: source?.state.kind === 'process' && source.state.process.kind === 'running' ? source.state.process.pid : undefined, connected: downSince === undefined, drops }),
         ...options.accounting,
       });
-      host.onStop(() => accounting.close());
+      host.onStop(() => probe.close());
       const checks = options.secretChecks ?? SECRET_CHECKS;
       const scanCostFile = join(dir, 'check-secrets-last.json');
       // 不受改系統時間影響的時鐘。
@@ -648,7 +650,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         },
 
         // 帳務第 0 段：另外開一支帳務專用的 shioaji 看券商查得到什麼。只回個數、日期、認得的欄位名稱與類別（../accounting/）。
-        'accounting-probe': accounting.command,
+        'accounting-probe': probe.command,
 
         'recording-summary': async (args) => {
           if (typeof args.name !== 'string') throw new AdminError('要給錄下來的檔名');

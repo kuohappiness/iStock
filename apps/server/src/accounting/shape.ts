@@ -122,7 +122,7 @@ export function acrossDays(rows: readonly Row[], field: string, dateField: strin
   return [...days.values()].filter((d) => d.size > 1).length;
 }
 
-/** 每個認得的欄位一個雜湊（加了隨機的鹽，看不回原本的值）：三次之間比得出是哪個欄位變了。列的順序不影響，暫時的編號不比。 */
+/** 每個認得的欄位一個雜湊（加了隨機的鹽；鹽不能和雜湊放在一起：餘額、股數的範圍小，有鹽就能一個個試出原本的值）：三次之間比得出是哪個欄位變了。列的順序不影響，暫時的編號不比。 */
 export function columnHashes(rows: readonly Row[], expected: readonly string[], salt: string): Record<string, string> {
   const fields = expected.filter((f) => f !== 'id' && f !== 'detail_id');
   const text = (row: Row, f: string) => JSON.stringify(row[f] ?? null);
