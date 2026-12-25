@@ -10,7 +10,7 @@
   "provides": {
     "adapter": {
       "source": "sinopac",
-      "venues": ["TWSE", "TPEX", "TAIFEX"],
+      "venues": ["TWSE", "TPEX", "TAIFEX", "US"],
       "quotas": {
         "subscriptions": { "max": 200, "scope": "login" },
         "connections": { "max": 5, "scope": "login" },

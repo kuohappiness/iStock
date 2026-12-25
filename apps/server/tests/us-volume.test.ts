@@ -462,6 +462,71 @@ test('參考價是來源在盤中先送的（比商品資料早到）：查到�
   assert.equal(h.pushed.length, 1);
 });
 
+test('來源的商品資料還沒換成今天的、先給了前收：夜盤剛加的那一檔馬上有參考價，提醒換算得出價位；不算來源給的，照樣再問，換好了用它的', async (t) => {
+  const h = await startUs(t, '2026-12-01T21:30:00', { viewing: [TW], setup(s) { s.listed = [TW, US, 'US:NEW']; const { dated } = s; s.dated = (id) => (id === 'US:NEW' ? '2026-12-01' : dated(id)); s.snapshot = (id) => (id === TW ? {} : undefined); s.early = (id) => (id === 'US:NEW' ? usd(100) : undefined); } });
+  assert.ok((await h.alert({ op: 'create', alertId: 'up', instrument: 'US:NEW', condition: 'change.gte', value: 300, daily: true })).ok);
+  await h.go('2026-12-01T21:30:05');
+  await h.until(() => h.core.instrument('US:NEW')?.name === '虛構NEW');
+  await h.done();
+  const now = () => [h.core.snapshots.get('US:NEW')?.referencePrice, h.core.alerts.list()[0]!.level, h.pushed.length];
+  assert.deepEqual(now(), [usd(100), usd(103), 0]);
+  h.set(ny('2026-12-01T21:30:10'));
+  h.send(deal('2026-12-01T21:30:10', 101, { instrument: 'US:NEW' }));
+  assert.equal(h.core.snapshots.get('US:NEW')?.last, usd(101), '成交進得了快照');
+  // 30 分鐘後再問：來源換好了（那天配股，和前收不一樣）
+  const before = h.asked.details.length;
+  h.source.dated = () => '2026-12-02';
+  h.source.reference = () => usd(98);
+  await h.go('2026-12-01T22:01:00');
+  await h.until(() => h.asked.details.length > before);
+  await h.settle();
+  await h.done();
+  assert.deepEqual([detailsOf(h).slice(before), now()], [['US:NEW'], [usd(98), usd(100.94), 0]], '換算之前就已經超過新的價位：要先離開再回來才響');
+  await h.go('2026-12-01T22:40:00');
+  assert.equal(h.asked.details.length, before + 1, '有來源給的了就不再問');
+});
+
+test('換日時來源還沒換、先給了前收：用它給的，不用自己帶過來的收盤；它沒給的才用自己的，前一天給過的不留到今天', async (t) => {
+  for (const [given, wanted] of [[611, 611], [undefined, 610]] as const) {
+    let early: number | undefined = 599;
+    const h = await startUs(t, '2026-12-02T15:00:00', { viewing: [TW], setup(s) { s.dated = () => '2026-12-01'; s.early = (id) => (id === US && early !== undefined ? usd(early) : undefined); } });
+    assert.equal(h.snap()?.ref, usd(599));
+    await h.deal('2026-12-02T15:30:00', 610);
+    early = given;
+    await h.go('2026-12-02T21:00:01');
+    await h.core.rolled();
+    await h.settle();
+    assert.equal(h.core.status().markets!.us!.tradingDay, '2026-12-03');
+    assert.equal(h.snap()?.ref, usd(wanted));
+  }
+});
+
+test('美股把自己那一份查詢用完：台股照樣查得到；查清單與商品資料也算在它那一份裡，台指期沒有這個上限', async (t) => {
+  // 台北 10:30：台股盤中（歷史 K 算次數），美股是夜盤
+  const h = await startUs(t, '2026-12-01T21:30:00', { viewing: [TW, US], core: { schedulerLimits: { queryTimeoutMs: 24 * 3600_000, windowCount: 1_000 } } });
+  const { scheduler } = h.core;
+  const used = scheduler.status().shares!.us!;
+  assert.ok(used.bytes >= 2_000_000 + 2_000, `清單與商品資料：${used.bytes}`);
+  // 補今天的 1 分 K：從前一個日曆日查起、一天四段，照一檔 675 KB 算（台股的十倍）
+  const before = used.bytes;
+  await h.deal('2026-12-01T21:32:00', 601);
+  for (const when of ['21:32:30', '21:33:30', '21:34:30', '21:36:00']) { await h.go(`2026-12-01T${when}`); await h.settle(); }
+  const filled = scheduler.status().shares!.us!;
+  assert.ok(filled.history > 0 && filled.bytes - before >= filled.history * 675_000, JSON.stringify(filled));
+  const ask = async (market?: string) => {
+    const request = { kind: 'history.bar' as const, key: `t${Math.random()}`, estimateBytes: 1, expectData: false, isEmpty: () => false, run: async () => ({ ok: true as const, value: [] }) };
+    const got = await (market ? scheduler.market(market) : scheduler).request(request);
+    return got.ok ? 'ok' : got.code;
+  };
+  let sent = filled.history;
+  while (await ask('us') === 'ok') sent++;
+  assert.equal(sent, 27, '一天 54 次的一半');
+  assert.deepEqual([await ask(), await ask('taifex')], ['ok', 'ok']);
+  // 流量：預算是 500 MB 的兩成，美股最多四分之一；用完之後台股的快照照查
+  const bytes = async (market: string | undefined, estimateBytes: number) => { const got = await (market ? scheduler.market(market) : scheduler).request({ kind: 'snapshot', key: `b${Math.random()}`, estimateBytes, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) }); return got.ok ? 'ok' : got.code; };
+  assert.deepEqual([await bytes('us', 25_000_000), await bytes('us', 20_000_000), await bytes('us', 4_000_000), await bytes(undefined, 4_000_000)], ['marketBytes', 'ok', 'marketBytes', 'ok']);
+});
+
 test('同一個交易日重開：存著的商品資料與清單直接用，不再問來源；開機後才有人要的另外查', async (t) => {
   const h = await startUs(t, '2026-12-02T10:00:00', { viewing: [TW], setup(s) { s.listed = [TW, US, 'US:NEW']; } });
   await h.storage.flush();

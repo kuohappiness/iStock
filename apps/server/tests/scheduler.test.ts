@@ -16,6 +16,7 @@ interface Extra {
   usage?: (adapterUsage: () => Promise<AdapterResult<SourceUsage>>) => Promise<AdapterResult<SourceUsage>>;
   start?: string;
   afterClose?: () => boolean;
+  capped?: ReadonlySet<string>;
   log?: Logger;
 }
 
@@ -29,6 +30,7 @@ function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>,
     source: 'sim', limits, systemNow: () => clock.now(), timers, tradingDay: DAY, usage, halts,
     ...(extra.ledger ? { ledger: extra.ledger } : {}),
     ...(extra.afterClose ? { afterClose: extra.afterClose } : {}),
+    ...(extra.capped ? { capped: extra.capped } : {}),
     ...(extra.log ? { log: extra.log } : {}),
   });
   const results: string[] = [];
@@ -219,6 +221,46 @@ test('盤中先補的次數夠不夠：別的市場看自己那一格補過幾�
   afterClose = true;
   assert.deepEqual([s.scheduler.spareBackfill(a, 'night'), s.scheduler.spareBackfill(b, 'night'), s.scheduler.spareBackfill(a)], [false, true, true], '夜盤那一檔補過兩次，只剩一次');
   s.scheduler.stop();
+});
+
+test('有自己上限的市場：一天的 K 線歷史用到一半、流量用到四分之一就只擋它自己的，台股與沒有上限的市場照樣送；重開接著算，台股換日歸零', async (t) => {
+  const dir = tempDir(t);
+  const ledgerOf = (st: Storage): LedgerStore => ({ load: () => st.loadLedger('sim'), save: (l) => st.saveLedger(l) });
+  let storage = await openTestStorage({ dir });
+  const open = () => setup({}, { historyPerDay: 6, dailyBytesFraction: 1, afterCloseBytesFraction: 1, fallbackLimitBytes: 40_000 }, memoryHalts(), {
+    ledger: ledgerOf(storage), capped: new Set(['us']), afterClose: () => afterClose, usage: async () => ({ ok: false, error: { code: 'disconnected', message: 'test' } }),
+  });
+  let afterClose = false;
+  let s = open();
+  await s.scheduler.start();
+  let n = 0;
+  /** 一次歷史 K（market 不給就是台股的），估計 1,000 位元組。 */
+  const ask = async (market?: string, estimateBytes = 1_000) => {
+    const request = { kind: 'history.bar' as const, key: `n${n++}`, estimateBytes, expectData: false, isEmpty: () => false, run: async () => ({ ok: true as const, value: [] }) };
+    const sent = market ? s.scheduler.market(market).request(request) : s.scheduler.request(request);
+    await s.run(120);
+    const got = await sent;
+    return got.ok ? 'ok' : got.code;
+  };
+  assert.deepEqual([await ask('us'), await ask('us'), s.scheduler.spareBackfill('X', 'us'), await ask('us'), await ask('us')], ['ok', 'ok', false, 'ok', 'marketHistory'], '一天 6 次，它最多 3 次');
+  s.scheduler.stop();
+  await storage.close();
+  storage = await openTestStorage({ dir });
+  s = open();
+  await s.scheduler.start();
+  assert.deepEqual([await ask('us'), await ask('taifex'), await ask(), await ask(), await ask()], ['marketHistory', 'ok', 'ok', 'ok', 'historyPerDay'], '重開接著算；總數照舊最多 6 次');
+  assert.deepEqual(s.scheduler.status().shares, { us: { bytes: 3_000, history: 3 } });
+  // 收盤後不算次數，只看流量：40,000 的四分之一
+  afterClose = true;
+  assert.deepEqual([await ask('us', 7_000), await ask('us', 1), await ask('taifex', 20_000), await ask()], ['ok', 'marketBytes', 'ok', 'ok']);
+  assert.equal(s.scheduler.status().shares?.us?.history, 3);
+  afterClose = false;
+  await s.scheduler.market('us').newTradingDay('2026-12-02');
+  assert.equal(s.scheduler.status().shares?.us?.history, 3, '它自己換日不歸零：來源的額度跟著台股的交易日');
+  await s.scheduler.newTradingDay('2026-12-02');
+  assert.deepEqual([s.scheduler.status().shares, await ask('us')], [undefined, 'ok']);
+  s.scheduler.stop();
+  await storage.close();
 });
 
 test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流量接著算，不會多查', async (t) => {

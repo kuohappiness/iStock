@@ -21,7 +21,7 @@ export const ALLOWED: readonly (readonly [method: 'GET' | 'POST', path: string])
   ['GET', '/api/v1/info'],
   ['GET', '/api/v1/auth/usage'],
   ['GET', '/api/v1/data/contracts'],
-  // 商品清單沒有名稱與參考價：一檔一檔查這一條（{code} 只能是英數字）。
+  // 商品清單沒有名稱與參考價：一檔一檔查這一條（{code} 只能是代號的樣子，見 CODE）。
   ['GET', '/api/v1/data/contracts/{code}/info'],
   ['POST', '/api/v1/data/snapshots'],
   ['POST', '/api/v1/data/kbars'],
@@ -37,7 +37,11 @@ export const ALLOWED: readonly (readonly [method: 'GET' | 'POST', path: string])
   // check-source 看它自己的 K 線暫存是不是關著（docs/tasks/kbar-cache.md；只讀狀態）。
   ['GET', '/api/v1/datastore/status'],
 ];
-const pattern = (template: string) => new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\?\{[a-z_]+\\?\}/g, '[A-Za-z0-9]+')}$`);
+/** 代號：英數字，中間可以有一個點或減號（美股的 BRK.A、ABR-D）；兩個點連在一起、開頭結尾的都不行，路徑才走不到別的地方。 */
+const CODE = '[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*';
+/** 美股的代號（也要合商品代碼的規則：最多 20 個字）。 */
+export const US_CODE = new RegExp(`^(?=.{1,20}$)${CODE}$`);
+const pattern = (template: string) => new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\?\{[a-z_]+\\?\}/g, CODE)}$`);
 const PATTERNS = ALLOWED.map(([m, p]) => [m, pattern(p)] as const);
 export const isAllowed = (method: string, path: string): boolean => PATTERNS.some(([m, p]) => m === method && p.test(path));
 

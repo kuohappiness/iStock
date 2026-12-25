@@ -75,6 +75,11 @@ export interface SourceUsage {
 export interface CatalogEntry { symbol: string; exchange: string }
 /** 要查商品資料的一檔；exchange 是 catalog 給的那個，清單還沒問到時沒有。 */
 export interface DetailRequest { instrument: InstrumentId; exchange?: string | undefined }
+/**
+ * details 的回應。days 是來源已經換成今天的；來源的商品資料還沒換、但看得出今天的參考價（前一個交易日的收盤）時放 early：
+ * 核心先用，照樣再問，days 有了就換掉。
+ */
+export interface AdapterDetails { instruments: Instrument[]; days: InstrumentDay[]; early?: InstrumentDay[] }
 
 export interface Adapter {
   readonly source: string;
@@ -105,7 +110,7 @@ export interface Adapter {
    * catalog 是整個市場只有代號與交易所的清單（一個交易日問一次；問不到隔 5～30 分鐘再問），details 是指定的那幾檔的商品資料與當日資料，查不到的那一檔不放。
    */
   catalog?(venue: Venue): Promise<AdapterResult<CatalogEntry[]>>;
-  details?(instruments: readonly DetailRequest[]): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>>;
+  details?(instruments: readonly DetailRequest[]): Promise<AdapterResult<AdapterDetails>>;
   /** 快照：不給代號就是全市場（snapshot.market）。 */
   snapshots(instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>>;
   historyBars(request: HistoryBarRequest): Promise<AdapterResult<Bar[]>>;

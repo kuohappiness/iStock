@@ -5,7 +5,7 @@
 // 提醒的邊都不清掉，只改日期；已經寫進資料庫的 1 分 K 與缺口一起改。取消標記（標錯了）照同一條路改回來。
 import { addDays, kindRules, localParts, localToMicros, marketOf, MICROS_PER_MINUTE, parseInstrumentId, tickRule } from '@istock/model';
 import type { MarketDayInfo } from '@istock/model';
-import type { Adapter, Bar, CatalogEntry, CorporateAction, DetailRequest, Instrument, InstrumentDay, InstrumentId, MarketData, Micros, SessionTime, Snapshot, SourceStatus, Trade, TradingDay, Venue } from '@istock/sdk';
+import type { Adapter, AdapterDetails, Bar, CatalogEntry, CorporateAction, DetailRequest, Instrument, InstrumentDay, InstrumentId, MarketData, Micros, SessionTime, Snapshot, SourceStatus, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { AlertService } from './alerts.ts';
 import { createBarSynthesizer } from './bars.ts';
 import type { Backfill, BarSynthesizer, GapRange } from './bars.ts';
@@ -39,6 +39,8 @@ const AFTER_CLOSE_TRIES = 2;
 const AFTER_CLOSE_DAILY = 10;
 /** 一檔一天的 1 分 K 歷史，估計的流量（位元組）。 */
 const HISTORY_BYTES = 270 * 250;
+/** 💡 有盤外時段的市場補一檔今天的，回來的是台股的幾倍：一天最多 1,380 根，而且要從前一個日曆日查起。 */
+const EXTENDED_DAY_FACTOR = 10;
 /** 💡 日 K 每批幾根（每批等寫完再排下一批）。 */
 const DAILY_BATCH = 1_000;
 /** 💡 重開時往前找幾天有沒有記在休市日上的 1 分 K（事後才補進休市日表的；adopt）。 */
@@ -68,7 +70,7 @@ const REFERENCES_COMPLETE = 0.9;
 /** 換日前記憶體裡的快照（前一天的）：看參考價有沒有變用。 */
 type PreviousSnapshots = ReadonlyMap<InstrumentId, { tradingDay: TradingDay; volume: number; last?: number | undefined }>;
 
-/** 核心自己帶到新的一天的參考價（有盤外時段的市場，見 carry）寫的來源：不算來源給的，還是要問。 */
+/** 核心自己帶到新的一天的參考價（有盤外時段的市場，見 carry 與 earlyDays）寫的來源：不算來源給的，還是要問。 */
 const CARRIED = 'core';
 
 export type MarketState = 'normal' | 'closed' | 'unknown' | 'sourceDown';
@@ -125,7 +127,7 @@ export interface MarketDayDeps {
   queryInstruments(retry: boolean, expectData: boolean): Promise<QueryOutcome<InstrumentCache>>;
   /** 清單留在伺服器的市場（說明書的 listing 是 search）：整個市場只有代號與交易所的清單、指定那幾檔的商品資料。 */
   queryCatalog(venue: Venue): Promise<QueryOutcome<CatalogEntry[]>>;
-  queryDetails(instruments: readonly DetailRequest[]): Promise<QueryOutcome<InstrumentCache>>;
+  queryDetails(instruments: readonly DetailRequest[]): Promise<QueryOutcome<AdapterDetails>>;
   /** 有人要的那幾檔（自選股、到價提醒、正在看與最近看過的）裡這個市場的。 */
   demanded(): InstrumentId[];
   /** 換日的一開始（還沒清掉前一天的）：first 是啟動後的第一次。 */
@@ -419,7 +421,7 @@ export function createMarketDay(deps: MarketDayDeps) {
       for (const id of ids ?? []) lookedUp.set(id, systemNow() + INSTRUMENTS_RETRY_MS * 1000);
       // 還沒有人要（開機時自選股還沒讀進來）：不查，之後有人要的由 lookUp 查。
       if (ids && !ids.length) { instrumentsFailure = undefined; referencesPartial = false; return true; }
-      const outcome = await (ids ? deps.queryDetails(ids.map(request)) : deps.queryInstruments(retry, primary));
+      const outcome: QueryOutcome<AdapterDetails> = await (ids ? deps.queryDetails(ids.map(request)) : deps.queryInstruments(retry, primary));
       // 查的期間換了日：這一份是前一天的，不用，也不記成今天查不到（換日自己會再查）。
       if (gone(day)) return false;
       if (!outcome.ok) {
@@ -429,6 +431,7 @@ export function createMarketDay(deps: MarketDayDeps) {
         return false;
       }
       instrumentsFailure = undefined;
+      noteEarly(day, outcome.value.early);
       const listed = outcome.value.instruments.filter((i) => deps.owns(i.instrument));
       const dated = outcome.value.days.filter((d) => deps.owns(d.instrument));
       if (!listed.length) {
@@ -477,6 +480,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     if (gone(day)) return;
     if (!outcome.ok) { log?.warn('core.lookup-failed', { instruments: ids.length, reason: outcome.reason, code: outcome.code }); return; }
     lookupRetryMs = INSTRUMENTS_RETRY_MS;
+    noteEarly(day, outcome.value.early);
     const found = outcome.value.instruments;
     const today = outcome.value.days.filter((d) => d.tradingDay === day);
     for (const id of ids) lookedUp.set(id, systemNow() + REFERENCES_SLOW_RETRY_MS * 1000);
@@ -519,6 +523,14 @@ export function createMarketDay(deps: MarketDayDeps) {
   const carriedDays = (day: TradingDay): InstrumentDay[] => (!market.hasExtended || closes.day !== market.previous(day) ? []
     : [...closes.prices].map(([instrument, referencePrice]) => ({ type: 'instrumentDay', v: 0, instrument, source: CARRIED, ts: market.startsAt(day), tradingDay: day, referencePrice })));
   /**
+   * 來源的商品資料還沒換成今天的、但看得出今天的參考價（AdapterDetails 的 early）：先用。美股台北 10:00 開盤、來源 17:30 才換，
+   * 這段時間才加進來的那一檔手上沒有昨天的收盤。和自己帶過來的一樣不算來源給的：照原本的節奏再問，來源換好了就用它的。
+   */
+  const earlyDays = new Map<InstrumentId, InstrumentDay>();
+  const noteEarly = (day: TradingDay, list: readonly InstrumentDay[] = []) => {
+    for (const d of list) if (d.tradingDay === day && deps.owns(d.instrument) && d.referencePrice > 0) earlyDays.set(d.instrument, { ...d, source: CARRIED });
+  };
+  /**
    * 上一個在用的交易日（只有 voidNights 的市場）：夜盤開始後才標隔天休市，換回去時手上的參考價與快照原樣放回來（資料庫只留最新一天的，
    * 來源這時也只有新的一天的）；標錯了又取消，那一晚已經收到的也是。重開過就沒有，照平常的路問來源。
    */
@@ -537,7 +549,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   /** 換上今天的參考價；來源在盤中給過的那幾檔用它給的。 */
   const setDays = (day: TradingDay, list: readonly InstrumentDay[]) => {
     const before = dayOf;
-    dayOf = new Map([...carriedDays(day), ...returned].map((d) => [d.instrument, d]));
+    dayOf = new Map([...carriedDays(day), ...earlyDays.values(), ...returned].map((d) => [d.instrument, d]));
     for (const d of list) dayOf.set(d.instrument, d);
     for (const d of offered.values()) if (d.tradingDay === day && instruments.has(d.instrument) && dayOf.get(d.instrument)?.referencePrice !== d.referencePrice) dayOf.set(d.instrument, d);
     days = [...dayOf.values()];
@@ -735,6 +747,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     const back = left?.day === day ? left : undefined;
     if (voidNights && tradingDay !== undefined) left = { day: tradingDay, days, snapshots: snapshots.all() };
     returned = back?.days ?? [];
+    earlyDays.clear();
     tradingDay = day;
     entered = market.sessions(day);
     dayPrevious = previous;
@@ -1086,7 +1099,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     const snapshot = snapshots.get(instrument);
     void scheduler.request<Bar[]>({
       // 有夜盤的帶上時段改過幾次；沒有的時段不會改，和盤後收全市場的（sources/minute.ts）同名，同時要就只查一次。
-      kind: 'history.bar', key: `history.bar|${instrument}|${day}${nights ? `|${epoch}` : ''}`, estimateBytes: HISTORY_BYTES,
+      kind: 'history.bar', key: `history.bar|${instrument}|${day}${nights ? `|${epoch}` : ''}`, estimateBytes: HISTORY_BYTES * (market.hasExtended ? EXTENDED_DAY_FACTOR : 1),
       ...(afterClose ? {} : { intradayBackfill: instrument, ...(primary ? {} : { market: deps.cacheId }) }),
       // 今天有成交的才「該有資料」：一整天都沒成交的回空不算來源出問題。
       // 只看主要市場的：夜盤市場回空不能把整個來源停掉。

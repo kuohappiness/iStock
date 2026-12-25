@@ -4,6 +4,10 @@
 //   （只帶狀態碼與路徑；5xx 另帶遮過的錯誤訊息）。
 // - 只連 127.0.0.1。不用認證的 /api/v1/health、/api/v1/info 不帶金鑰（程式還沒起來時，佔住那個埠的別的程式拿不到）；
 //   帶金鑰的請求在 canSend() 是 false 時不送（第 8 段接上程序的狀態：不是 running 就不送）。不跟著轉址走。
+// - 推播（SSE）平常來一段讀一段；batchMs 有給的（伺服器有開美股時，一秒幾百筆）讀完一段先停幾毫秒，累積的一次讀（batchedConnection）。
+import { get as httpGet } from 'node:http';
+import { connect } from 'node:net';
+import { Duplex } from 'node:stream';
 import { isAllowed } from './wire.ts';
 
 /**
@@ -43,6 +47,41 @@ export interface ShioajiClientOptions {
   canSend?: () => boolean;
   /** 測試換掉；預設是全域的 fetch。 */
   fetch?: typeof fetch;
+  /** 推播讀完一段之後停幾毫秒再讀；不給就是不停。 */
+  batchMs?: number | undefined;
+  /** 停著一起讀的那一種，等不到回應的標頭多久算連不上；預設和 fetch 的一樣是 5 分鐘。 */
+  headersTimeoutMs?: number;
+}
+
+/**
+ * 連本機的 TCP 連線，每讀完一段停 batchMs 再讀：停著的時候資料留在系統的緩衝區，不會每來一筆就把程式叫醒一次。
+ * 安靜時來的那一筆馬上讀到，不會晚；連著來的最多晚 batchMs。一次讀滿緩衝區表示後面還有：不停，接著讀到沒有為止，量再大也不會越積越多。
+ */
+function batchedConnection(port: number, batchMs: number): Duplex {
+  let timer: NodeJS.Timeout | undefined;
+  const socket = connect({
+    host: '127.0.0.1', port,
+    onread: {
+      buffer: Buffer.allocUnsafe(64 * 1024),
+      callback(length, buffer) {
+        // 緩衝區下一次讀會蓋掉：抄一份。
+        duplex.push(Buffer.from(buffer.subarray(0, length)));
+        if (length === buffer.length) return true;
+        timer = setTimeout(() => socket.resume(), batchMs);
+        return false; // 停下來
+      },
+    },
+  });
+  const duplex = new Duplex({
+    read() {},
+    write(chunk, encoding, done) { socket.write(chunk, encoding, done); },
+    final(done) { socket.end(done); },
+    destroy(error, done) { clearTimeout(timer); socket.destroy(); done(error); },
+  });
+  // 對方關掉、斷了、連不上，最後都是 close；request 看到連線沒了會自己說斷線。
+  socket.on('error', () => {});
+  socket.on('close', () => duplex.destroy());
+  return duplex;
 }
 
 /** 不用認證的路徑：不帶金鑰。 */
@@ -116,6 +155,49 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
       if (!canSend()) { queueMicrotask(() => onClose({ kind: 'network' })); return () => {}; }
       let closed = false;
       const finish = (error?: ClientError) => { if (!closed) { closed = true; onClose(error); } };
+      const lost = () => finish(controller.signal.aborted ? undefined : { kind: 'network' });
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let event = 'message';
+      let data: string[] = [];
+      const feed = (chunk: Uint8Array) => {
+        buffer += decoder.decode(chunk, { stream: true });
+        let nl: number;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, nl).replace(/\r$/, '');
+          buffer = buffer.slice(nl + 1);
+          if (line === '') {
+            if (data.length) onEvent({ event, data: data.join('\n') });
+            event = 'message';
+            data = [];
+          } else if (line.startsWith(':')) {
+            // 註解（保持連線用）。
+          } else {
+            const colon = line.indexOf(':');
+            const field = colon < 0 ? line : line.slice(0, colon);
+            const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
+            if (field === 'event') event = value;
+            else if (field === 'data') data.push(value);
+          }
+        }
+        if (!closed) onChunk?.();
+      };
+      if (options.batchMs) {
+        // 一次讀到的好幾段照樣一段一段給（data 事件一段一次）：onChunk 分得出只有心跳的那一段。不跟著轉址走：不是 200 就當成錯誤。
+        const { batchMs } = options;
+        const request = httpGet({ host: '127.0.0.1', port: options.port, path, headers: headers(false, path), signal: controller.signal, createConnection: () => batchedConnection(options.port, batchMs) }, (response) => {
+          clearTimeout(waiting);
+          if (response.statusCode !== 200) { response.destroy(); finish({ kind: 'http', status: response.statusCode ?? 0 }); return; }
+          if (!closed) onOpen?.();
+          response.on('data', (chunk: Buffer) => { try { feed(chunk); } catch { response.destroy(); } });
+          response.on('error', lost);
+          response.on('close', lost);
+        });
+        const waiting = setTimeout(() => request.destroy(), options.headersTimeoutMs ?? 300_000);
+        waiting.unref();
+        request.on('error', () => { clearTimeout(waiting); lost(); });
+        return () => { controller.abort(); finish(); };
+      }
       void (async () => {
         let response: Response;
         try {
@@ -126,37 +208,10 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
         }
         if (!response.ok || !response.body) { finish({ kind: 'http', status: response.status }); return; }
         if (!closed) onOpen?.();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let event = 'message';
-        let data: string[] = [];
         try {
-          for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-            buffer += decoder.decode(chunk, { stream: true });
-            let nl: number;
-            while ((nl = buffer.indexOf('\n')) >= 0) {
-              const line = buffer.slice(0, nl).replace(/\r$/, '');
-              buffer = buffer.slice(nl + 1);
-              if (line === '') {
-                if (data.length) onEvent({ event, data: data.join('\n') });
-                event = 'message';
-                data = [];
-              } else if (line.startsWith(':')) {
-                // 註解（保持連線用）。
-              } else {
-                const colon = line.indexOf(':');
-                const field = colon < 0 ? line : line.slice(0, colon);
-                const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
-                if (field === 'event') event = value;
-                else if (field === 'data') data.push(value);
-              }
-            }
-            if (!closed) onChunk?.();
-          }
-          finish(controller.signal.aborted ? undefined : { kind: 'network' });
-        } catch {
-          finish(controller.signal.aborted ? undefined : { kind: 'network' });
-        }
+          for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) feed(chunk);
+        } catch { /* 斷了，和讀完一樣 */ }
+        lost();
       })();
       return () => { controller.abort(); finish(); };
     },

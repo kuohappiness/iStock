@@ -42,6 +42,7 @@ D-004 定的寫法（細節見第 6 節）：前後端都用 TypeScript，伺服
 | `TWSE` | 臺灣證券交易所（上市） | Asia/Taipei | TWD |
 | `TPEX` | 證券櫃檯買賣中心（上櫃） | Asia/Taipei | TWD |
 | `TAIFEX` | 臺灣期貨交易所（目前只有台指期近月 `TXFR1`） | Asia/Taipei | TWD |
+| `US` | 美股與美國 ETF，不分交易所（[D-020](../decisions/D-020.md)） | America/New_York | USD |
 | `SIM` | 模擬行情，第 4 步的骨架用；規則照上市股票 | Asia/Taipei | TWD |
 
 - 代號照交易所的原樣保留，當成文字，不假設是 4 位數字：ETF、權證有 5、6 碼，也有帶英文字母的。
@@ -441,6 +442,22 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 - 存在 `market.sqlite`：可以從歷史資料的來源重抓（D-005）。
 - 能力名稱 `history.corporateAction`（第 3 節）。
 
+### 2.11 永豐的美股
+
+上面各表「永豐」那一欄寫的是台股；美股的欄位另一套（`adapters/sinopac/src/us.ts`，[美股第 2 段](../tasks/us-stocks.md#第-2-段永豐轉接器接美股)）。時間都是 UTC，數量是股，價格換成 4 位小數。
+
+| 標準格式 | 永豐的美股 |
+|---|---|
+| 商品 `symbol`、`venue` | `code` 原樣（`BRK.A`、`ABR-D`）；`venue` 一律 `US`，交易所（`exchange`）只在轉接器裡用 |
+| 商品 `kind`、`name` | `instrument_type` 是 `ETF` 的是 `etf`，其餘 `stock`；`short_name`，沒有就 `name` |
+| 當日資料 `referencePrice` | 前一個交易日的正規盤收盤：快照的 `close`（還沒開盤）或 `close` − `change_price`；和商品資料的 `reference` 差超過 15% 當成分割，用 `reference` |
+| 成交 `price`、`size`、`side` | `price`（文字）、`volume`、`tick_type`（1 外盤、2 內盤）；哪些成交算價格見[結果檔](../tasks/results/us-stocks.md#2a-轉接器) |
+| 成交 `marketSession` | `session`：`Overnight`、`PreMarket`、`Regular`、`AfterHours` 換成市場規則的 `id` |
+| 成交 `cumVolume`、`cumTurnover` | `total_volume`、`total_amount` |
+| 買賣價 | `bid_price`、`bid_volume`、`ask_price`、`ask_volume`，只有最佳一檔 |
+| K 棒 | `datetime`（UTC，標在結束）、`Open`…`Volume`、`Amount`；查的時候 `sessions` 四段都要寫，不寫只回正規盤 |
+| 快照 `last`、`regularLast` | 盤外用 `ext_close`，正規盤用 `close`；`regularLast` 是正規盤開了之後的 `close`。盤前、夜盤的 `close` 是前一天的收盤，不當成 `last`，還沒有盤外價就不放 |
+
 ## 3. 轉接器的能力宣告
 
 藍圖第 5 節：每家來源宣告自己能做什麼、額度多少，核心依能力和剩餘的額度分派工作，一家斷線時切到另一家。轉接器也是模組，能力寫在說明書的 `provides.adapter`：
@@ -485,7 +502,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
   "provides": {
     "adapter": {
       "source": "sinopac",
-      "venues": ["TWSE", "TPEX"],
+      "venues": ["TWSE", "TPEX", "TAIFEX", "US"],
       "quotas": {
         "subscriptions": { "max": 200, "scope": "login" },
         "connections": { "max": 5, "scope": "login" },
