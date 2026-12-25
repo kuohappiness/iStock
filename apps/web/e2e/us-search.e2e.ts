@@ -211,6 +211,26 @@ test('打的代號一樣的那一檔晚到：Enter 選它，不選名稱或代�
   await page.keyboard.press('ArrowDown');
   await waitFound('US:A');
   assert.deepEqual([await selected(), await page.locator('.pl-note').textContent()], [before[1], '']);
+  // 自己換過反白再按 Enter：不等伺服器（指令列、候選清單都是）
+  const never = holdSearch();
+  await page.locator('.pl-input').fill('A');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await palette().waitFor({ state: 'hidden', timeout: 2_000 });
+  await input.fill('A');
+  await input.press('ArrowDown');
+  const picked = await wl().locator('.wl-suggest [aria-selected=true] .wl-suggest-code').textContent();
+  await input.press('Enter');
+  await page.waitForFunction((code) => document.querySelector('[data-panel="watchlist"] .wl-note')?.textContent?.includes(code!), picked, { timeout: 2_000 });
+  // 等的時候改了字：前一次的 Enter 不算，不會加到新列出來的第一筆
+  await input.fill('A');
+  await input.press('Enter');
+  await input.fill('A02');
+  await page.waitForTimeout(300);
+  assert.equal(await wl().locator('.wl-note').textContent(), '');
+  never();
+  await input.fill('');
+  await page.keyboard.press('Control+k');
   // 清單還沒補完就按 Enter
   await once();
   await page.locator('.pl-input').fill('a');
@@ -309,6 +329,12 @@ test('連不上伺服器：台股照樣找得到，寫出美股沒有找', async
   await page.locator('.pl-input').fill('A006');
   await note('.pl-note', '連不上伺服器，沒有找美股');
   assert.deepEqual(await found(), ['SIM:A006']);
+  await page.locator('.pl-input').fill('Sam');
+  assert.ok((await found()).length > 0);
+  await page.keyboard.press('Enter');
+  await note('.pl-note', '連不上伺服器，沒有找美股');
+  await page.waitForTimeout(100);
+  assert.equal(await palette().evaluate((d) => (d as HTMLDialogElement).open), true, '沒問到：不拿手上的第一筆代替');
   await page.locator('.pl-input').fill('A006 A007 SDV');
   await caption('認得 2 檔・不認得 SDV・按 Enter 一次加進下面的群組');
   await page.keyboard.press('Enter');
