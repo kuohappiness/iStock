@@ -79,7 +79,7 @@ test('接在後面：已經列出來的不動、不重複', () => {
 test('美股還沒查過名稱的：先給一份暫時的（4 位小數、名稱是代號），畫面上不重複寫代號、標出市場；別的市場沒有', () => {
   const info = provisionalInfo('US:BRK.B')!;
   assert.deepEqual(info, { instrument: 'US:BRK.B', symbol: 'BRK.B', name: 'BRK.B', kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' });
-  assert.deepEqual([shownName(info), shownName({ ...info, name: 'Sample' }), shownName(undefined)], ['', 'Sample', '']);
+  assert.deepEqual([shownName(info), shownName({ ...info, name: 'Sample' }), shownName({ instrument: 'SIM:A001', symbol: 'A001', name: 'A001' }), shownName(undefined)], ['', 'Sample', 'A001', ''], '別的市場照原樣寫');
   assert.deepEqual([marketTag('US:SPY'), marketTag('SIM:A001'), marketTag('TAIFEX:TXFR1'), marketTag('看不懂')], ['美股', '', '', '']);
   for (const id of ['SIM:A001', 'TAIFEX:TXFR1', 'XX:1', '看不懂']) assert.equal(provisionalInfo(id), undefined, id);
 });

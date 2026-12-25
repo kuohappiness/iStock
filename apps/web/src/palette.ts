@@ -6,7 +6,7 @@
 //   Enter（或 Shift+Enter）一次加進下面選的群組；解析和自選股面板的代號框是同一份（@istock/sdk 的 parseCodes）。
 // - 清單留在伺服器的市場（美股）打字停一下另外問，結果接在裝置上找到的後面、標出市場：已經列出來的不動（docs/tasks/us-stocks.md 第 3 段）。
 // 用 <dialog> 的 showModal()：焦點留在裡面、Esc 關閉、蓋在所有面板上面都由瀏覽器做。
-import { appendFound, createLateAsk, marketTag, parseCodes, pasteSummary, shownName, splitCodes } from '@istock/sdk';
+import { appendFound, createLateAsk, marketTag, missedText, parseCodes, pasteSummary, shownName, splitCodes } from '@istock/sdk';
 import type { InstrumentBasics, InstrumentId, InstrumentInfo, PasteResult, ServerList, SwitchInput, WatchlistAccess } from '@istock/sdk';
 import { buildIndex, RecentPicks, search } from './search.ts';
 import type { SearchIndex } from './search.ts';
@@ -105,7 +105,6 @@ export function createPalette(deps: PaletteDeps): Palette {
   const late = createLateAsk();
   let more: readonly InstrumentBasics[] = [];
   let askFailed = false;
-  const missedText = () => `連不上伺服器，沒有找${deps.serverList.markets().join('、')}`;
   const codesOf = (query: string) => new Set(splitCodes(query).map((c) => deps.watchlist.resolve(c)).filter((id) => id !== undefined));
   const askServer = () => {
     more = [];
@@ -124,7 +123,7 @@ export function createPalette(deps: PaletteDeps): Palette {
       if (!answer) {
         askFailed = true;
         note.dataset.tone = 'warn';
-        note.textContent = missedText();
+        note.textContent = missedText(deps.serverList);
       }
       render(true);
     });
@@ -278,7 +277,7 @@ export function createPalette(deps: PaletteDeps): Palette {
       // 照伺服器回的算：另一台同時加了同一檔、變動還沒推到時，不會多算那一檔（第 3 段的建議 ②）
       const added = r.items?.length ?? ids.length;
       const already = ids.length - added;
-      say('ok', `已把 ${added} 檔加進「${groupName}」${already ? `（${already} 檔已經在了）` : ''}${askFailed ? `；${missedText()}` : ''}`);
+      say('ok', `已把 ${added} 檔加進「${groupName}」${already ? `（${already} 檔已經在了）` : ''}${askFailed ? `；${missedText(deps.serverList)}` : ''}`);
       // 打的字留著、整段選起來（接著打就換掉）：馬上再按 Enter 不會變成切到最近選過的那一檔
       if (mine === adding && same()) input.select();
     } finally {

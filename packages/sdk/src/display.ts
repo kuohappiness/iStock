@@ -72,8 +72,9 @@ export function shownSymbol(instrument: InstrumentId, info: { symbol: string } |
   return info?.symbol || instrument.slice(instrument.indexOf(':') + 1) || instrument;
 }
 
-/** 名稱：還沒查到名稱、先拿代號頂著的（清單留在伺服器的市場）不寫，畫面上才不會同一個字寫兩次。 */
-export const shownName = (info: { symbol: string; name: string } | undefined): string => (info && info.name !== info.symbol ? info.name : '');
+/** 清單留在伺服器的市場的那一檔，還沒查到名稱、先拿代號頂著的不寫名稱，畫面上才不會同一個字寫兩次；別的市場照原樣寫。 */
+export const shownName = (info: { instrument: InstrumentId; symbol: string; name: string } | undefined): string =>
+  (info && !(info.name === info.symbol && marketTag(info.instrument)) ? info.name : '');
 
 /** 搜尋結果旁標的市場名稱（說明書的 title，例如「美股」）：只有清單留在伺服器的市場才標，和主要市場的混在一起才分得出來；其他是空的。 */
 export const marketTag = (instrument: InstrumentId): string => serverListed(instrument.slice(0, instrument.indexOf(':')))?.rules.title ?? '';

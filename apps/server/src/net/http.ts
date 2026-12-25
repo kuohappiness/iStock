@@ -23,9 +23,9 @@ import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { gzip as gzipCallback } from 'node:zlib';
-import { encodeSnapshots } from '@istock/model';
+import { encodeSnapshots, SEARCH_CODES_MAX, SEARCH_TEXT_MAX } from '@istock/model';
 import type { ActionsResponse, AlertsResponse, ContinuousRoll, InstrumentId, Micros, SearchResponse } from '@istock/model';
-import { CATALOG_CODES_MAX, CATALOG_QUERY_MAX, instrumentInfo } from '../core/catalog.ts';
+import { instrumentInfo } from '../core/catalog.ts';
 import type { Core } from '../core/core.ts';
 import type { Logger } from '../core/log.ts';
 import type { Timers } from '../core/scheduler.ts';
@@ -409,8 +409,8 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         // 清單留在伺服器的市場（美股）：打的字太長、沒有都是 400；codes 是一次問好幾個代號，太多、有一個太長也是 400。
         const text = url.searchParams.get('q');
         const codes = url.searchParams.get('codes')?.split(',');
-        const tooLong = (s: string) => s.length > CATALOG_QUERY_MAX;
-        if (codes ? codes.length > CATALOG_CODES_MAX || codes.some(tooLong) : !text || tooLong(text)) { plain(res, 400, extra); return; }
+        const tooLong = (s: string) => s.length > SEARCH_TEXT_MAX;
+        if (codes ? codes.length > SEARCH_CODES_MAX || codes.some(tooLong) : !text || tooLong(text)) { plain(res, 400, extra); return; }
         const body: SearchResponse = { instruments: (codes ? core.findCodes(codes) : core.search(text!)).map(instrumentInfo) };
         json(res, 200, body, extra);
         return;

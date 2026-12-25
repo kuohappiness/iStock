@@ -12,11 +12,8 @@ import type { QueryOutcome } from './scheduler.ts';
 /** 問不到或回空：隔 5 分鐘再問，每次加倍、最多 30 分鐘。每一次都算一整份清單的流量，不能吃掉台股一天的。 */
 const RETRY_MICROS = 5 * 60_000_000;
 const RETRY_MAX_MICROS = 30 * 60_000_000;
-/** 💡 一次搜尋最多回幾檔（和裝置上的搜尋一樣）、打的字最長幾個字。 */
+/** 💡 一次搜尋最多回幾檔（和裝置上的搜尋一樣）。 */
 export const CATALOG_SEARCH_LIMIT = 20;
-export const CATALOG_QUERY_MAX = 40;
-/** 💡 一次最多問幾個代號（裝置貼一串代號時分批問）。 */
-export const CATALOG_CODES_MAX = 100;
 
 /** 送給裝置的一檔商品資料。 */
 export const instrumentInfo = (i: Instrument): InstrumentInfo => ({ instrument: i.instrument, symbol: i.symbol, name: i.name, kind: i.kind, priceDecimals: i.priceDecimals, tickRule: i.tickRule });

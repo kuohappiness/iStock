@@ -5,7 +5,7 @@
 // - 重連（從背景切回來、網路恢復）時送 resume，帶每條逐筆最後收到的流水號，並重新拿自選股與快照。
 // - K 線：日 K 先看記憶體、再看 IndexedDB、最後才問伺服器；分 K 只放記憶體。每次記下這次的資料從哪裡來（效能紀錄用）。
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
-import { addDays, currentRolls, encodeBars, kindRules, localParts, levelBar, localToMicros, MICROS_PER_MINUTE, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, provisionalInfo, rollTable, serverListed, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
+import { addDays, currentRolls, encodeBars, kindRules, localParts, levelBar, localToMicros, MICROS_PER_MINUTE, missedText, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, provisionalInfo, rollTable, serverListed, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
   Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, ContinuousRoll, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, MarketDayInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleListener, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
@@ -1324,7 +1324,7 @@ export class DataCenter implements DeviceData {
       if (isAutoGroupId(groupId)) return { ok: false, reason: 'autoGroup' };
       let id = this.resolve(text);
       if (!id && this.serverList.markets().length) {
-        try { id = await this.#resolveOrAsk(text); } catch { return { ok: false, reason: `連不上伺服器，沒有找${this.serverList.markets().join('、')}` }; }
+        try { id = await this.#resolveOrAsk(text); } catch { return { ok: false, reason: missedText(this.serverList) }; }
       }
       if (!id) return { ok: false, reason: '找不到這個代號' };
       let group = groupId ?? this.watchlist.groups()[0]?.id;

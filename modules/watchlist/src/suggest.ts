@@ -1,7 +1,7 @@
 // 新增個股那一排的候選清單：只打一檔時，照打的字列出可能的股票（代號開頭、名稱；比對在主程式 DeviceData.search，
 // 和外殼的代號搜尋同一套），上下鍵換、Enter 或點一下就加；打了兩檔以上（有空白、逗號）不列，改看貼上的預覽。
 // 手機與電腦共用。在裝置上比對；清單留在伺服器的市場（美股）打字停一下另外問，結果接在後面、標出市場，已經列出來的不動。
-import { appendFound, createLateAsk, marketTag, shownName, shownSymbol } from '@istock/sdk';
+import { appendFound, createLateAsk, marketTag, missedText, shownName, shownSymbol } from '@istock/sdk';
 import type { InstrumentBasics, InstrumentId, ServerList } from '@istock/sdk';
 
 /** 💡 最多列幾筆（清單自己捲，一次看得到約 6 筆）。 */
@@ -23,8 +23,8 @@ export interface SuggestHooks {
   search(query: string, limit: number): InstrumentBasics[];
   /** 清單留在伺服器的市場；沒有就不問。 */
   serverList?: ServerList | undefined;
-  /** 沒問到伺服器（連不上）。 */
-  askFailed(markets: string): void;
+  /** 寫在那一排下面的一句話（沒問到伺服器）。 */
+  say(text: string): void;
   /** 這一檔已經在目前的群組裡（列出來但標「已在群組」）。 */
   has(id: InstrumentId): boolean;
   pick(id: InstrumentId): void;
@@ -136,7 +136,7 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
       const { serverList } = hooks;
       if (!q || !serverList?.markets().length) { late.cancel(); return; }
       late.ask(() => serverList.search(q), (more) => {
-        if (!more) { hooks.askFailed(serverList.markets().join('、')); return; }
+        if (!more) { hooks.say(missedText(serverList)); return; }
         const from = items.length;
         items = appendFound(items, more);
         if (items.length > from) render(from);

@@ -1,5 +1,6 @@
 // 打字時要問伺服器的（清單留在伺服器的市場，DeviceData.serverList）：停一下才問、又打了字舊的就不算。
 // 代號搜尋（外殼）與自選股的輸入框共用。純計算，不碰 DOM。
+import type { ServerList } from './index.ts';
 
 /** 💡 打字停多久才問（毫秒）。 */
 export const LATE_ASK_MS = 150;
@@ -54,6 +55,9 @@ export function createLateAsk(delayMs = LATE_ASK_MS): LateAsk {
     },
   };
 }
+
+/** 沒問到時寫的那一句（代號搜尋、自選股、加進自選股共用）。 */
+export const missedText = (list: ServerList): string => `連不上伺服器，沒有找${list.markets().join('、')}`;
 
 /** 伺服器的結果接在裝置上找到的後面：已經列出來的不動、不重複。 */
 export function appendFound<T extends { instrument: string }>(shown: readonly T[], more: readonly T[]): T[] {
