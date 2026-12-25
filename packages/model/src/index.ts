@@ -4,6 +4,7 @@
 export type * from './types.ts';
 export type * from './protocol.ts';
 export * from './market.ts';
+export * from './listing.ts';
 export * from './price.ts';
 export * from './time.ts';
 export * from './market-days.ts';

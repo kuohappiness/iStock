@@ -1309,6 +1309,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     instrument: known,
     /** 照打的字找（清單留在伺服器的市場）；別的市場裝置自己有整份清單，回空的。 */
     search: (text: string): Instrument[] => (catalog?.search(text, instruments) ?? []).map((id) => known(id)!),
+    find: (codes: readonly string[]): Instrument[] => (catalog?.find(codes) ?? []).map((id) => known(id)!),
     /** 換日換好、這一天的商品清單也有了：到價提醒的補查查得到東西。 */
     get ready() { return !rolling && preparedDay !== undefined; },
     /** 裝置要知道的這個市場現在的交易日（主要市場的不走這裡）；還沒換日過是 undefined。 */

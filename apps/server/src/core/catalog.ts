@@ -2,7 +2,7 @@
 // 那一份。裝置搜尋時才問（GET /api/search），名稱、昨收等有人要那一檔時才查（market-day.ts 的 lookUp）。
 // - 存在 market.sqlite 的 meta（重開馬上能搜），每個交易日向來源問一次；問不到就用手上的，💡 5 分鐘後再問，每次加倍到 30 分鐘。
 // - 還沒查過商品資料的先給一份暫時的：名稱就是代號，種類當成股票（有這種清單的市場，各種類的規則要一樣）。
-import { isValidInstrument, marketOf, tickRule } from '@istock/model';
+import { isValidInstrument, marketOf, provisionalInfo } from '@istock/model';
 import type { Instrument, InstrumentId, InstrumentInfo, Micros, TradingDay, Venue } from '@istock/model';
 import type { CatalogEntry } from '@istock/sdk';
 import type { Storage } from '../storage/storage.ts';
@@ -15,6 +15,8 @@ const RETRY_MAX_MICROS = 30 * 60_000_000;
 /** 💡 一次搜尋最多回幾檔（和裝置上的搜尋一樣）、打的字最長幾個字。 */
 export const CATALOG_SEARCH_LIMIT = 20;
 export const CATALOG_QUERY_MAX = 40;
+/** 💡 一次最多問幾個代號（裝置貼一串代號時分批問）。 */
+export const CATALOG_CODES_MAX = 100;
 
 /** 送給裝置的一檔商品資料。 */
 export const instrumentInfo = (i: Instrument): InstrumentInfo => ({ instrument: i.instrument, symbol: i.symbol, name: i.name, kind: i.kind, priceDecimals: i.priceDecimals, tickRule: i.tickRule });
@@ -83,10 +85,12 @@ export function createCatalog({ venue, storage, query, systemNow, log }: Catalog
     exchange: (id: InstrumentId) => entries.get(symbolOf(id)),
     /** 清單裡有這一檔：暫時的商品資料。 */
     provisional(id: InstrumentId): Instrument | undefined {
-      const symbol = symbolOf(id);
-      const kind = rules.kinds.stock;
-      if (!kind || !entries.has(symbol)) return undefined;
-      return { type: 'instrument', v: 0, source: 'core', ts: 0, instrument: id, symbol, venue, name: symbol, kind: 'stock', currency: rules.currency, priceDecimals: tickRule(kind.tickRule).decimals, lotSize: kind.lotSize, tickRule: kind.tickRule };
+      const info = entries.has(symbolOf(id)) ? provisionalInfo(id) : undefined;
+      return info && { type: 'instrument', v: 0, source: 'core', ts: 0, ...info, kind: 'stock', venue, currency: rules.currency, lotSize: rules.kinds.stock!.lotSize };
+    },
+    /** 這幾個代號在清單裡的那幾檔（完全一樣的才算；全形、大小寫不分，重複的只回一次），照問的順序。 */
+    find(codes: readonly string[]): InstrumentId[] {
+      return [...new Set(codes.map((code) => code.normalize('NFKC').toUpperCase().trim()))].filter((code) => entries.has(code)).map((code): InstrumentId => `${venue}:${code}`);
     },
     /**
      * 照打的字找：代號開頭 > 名稱開頭 > 名稱包含（名稱只有查過商品資料的 known 有）；同一級短的在前（代號一樣的就是第一個），再照字母。
