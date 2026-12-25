@@ -91,6 +91,17 @@ test('8-1 canSend：聽埠的確認是自己啟動的那一個、只在 127.0.0.
   assert.ok(!JSON.stringify(names).includes(KEY) && !JSON.stringify(names).includes(SECRET));
 });
 
+test('推播：有開美股的停著一起讀（不走 fetch），沒有開的照舊來一段讀一段', async (t) => {
+  for (const us of [undefined, { days: marketDays('US') }]) {
+    const fetched: string[] = [];
+    const { source, readRequests } = await setup(t, { us, fetch: (url, init) => { fetched.push(new URL(String(url)).pathname); return fetch(url, init); } });
+    source.start();
+    await until(() => readRequests().some((r) => r.path === '/api/v1/stream/data'), 60_000);
+    assert.equal(fetched.includes('/api/v1/stream/data'), us === undefined);
+    await source.close();
+  }
+});
+
 test('8-1 canSend：埠有別的程序在聽（或聽在 127.0.0.1 以外）時，帶金鑰的請求一個都不送', async (t) => {
   const platform: SinopacPlatform = { ...currentPlatform(), listeners: async () => [{ pid: 1, address: '127.0.0.1' }, { pid: 2, address: '0.0.0.0' }] };
   const { source, readRequests } = await setup(t, { platform });

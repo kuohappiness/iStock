@@ -26,5 +26,5 @@ export { buildEnv, createShioajiProcess, findDotEnv, SHIOAJI_ARGS } from './proc
 export type { ShioajiProcess, ShioajiProcessOptions, ShioajiState } from './process.ts';
 export { ALLOWED, FUTURES, futuresReference, INDEXES, isAllowed, wireTime } from './wire.ts';
 export type { FuturesEntry, IndexEntry } from './wire.ts';
-export { createUsMarket, SSE_US_BIDASK, SSE_US_TICK, usTime } from './us.ts';
+export { createUsMarket, SSE_US_BIDASK, SSE_US_TICK, US_BATCH_MS, usTime } from './us.ts';
 export type { UsMarket, WireUsBidAsk, WireUsInfo, WireUsSnapshot, WireUsTick } from './us.ts';

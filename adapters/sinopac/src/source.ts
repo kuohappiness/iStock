@@ -21,6 +21,7 @@ import { ensureBinary, verifyBinary } from './binary.ts';
 import type { BinaryResult } from './binary.ts';
 import { createShioajiClient } from './client.ts';
 import type { ShioajiClient } from './client.ts';
+import { US_BATCH_MS } from './us.ts';
 import { SHIOAJI_PINS, SHIOAJI_VERSION } from './pins.ts';
 import type { ShioajiPin } from './pins.ts';
 import { buildEnv, createShioajiProcess, findDotEnv, RECYCLES_PER_DAY } from './process.ts';
@@ -186,6 +187,8 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   const client = createShioajiClient({
     port, auth: () => (credentials ? `${credentials.apiKey}:${credentials.secretKey}` : ''), canSend,
     ...(options.fetch ? { fetch: options.fetch } : {}),
+    // 只跑台股與台指期的照舊，來一段讀一段。
+    batchMs: options.us ? US_BATCH_MS : undefined,
   });
   const adapter = createSinopacAdapter({
     client, expectSimulation: !options.production, emit: options.emit, systemNow: options.systemNow,

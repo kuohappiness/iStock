@@ -23,6 +23,12 @@ export const US_VENUE = 'US';
 /** 一檔美股在來源那邊怎麼叫。 */
 export interface UsEntry { us: true; instrument: InstrumentId; securityType: 'STK'; exchange: string; code: string }
 
+/**
+ * 💡 有開美股時，推播讀完一段停多久再讀（client.ts 的 batchMs）：熱門的十檔一秒約 500 筆成交加一檔 130 筆買賣價，一筆叫醒一次要用一個核心的約 14%，
+ * 停 50 毫秒約 4%（結果檔〈第 2 段〉）。價格最多晚這麼久。
+ */
+export const US_BATCH_MS = 50;
+
 /** 商品清單一頁幾筆、最多幾頁；商品資料同時查幾檔。 */
 const PAGE = 500;
 const MAX_PAGES = 100;
