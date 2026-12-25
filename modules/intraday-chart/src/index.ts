@@ -255,11 +255,13 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     const dims = shared ? dockDims(shared) : fillDims(H, range ? axisWidth([formatPrice(range.hi, d), formatPrice(range.lo, d)]) : undefined);
     const RIGHT = dims.right;
     if (outside) {
-      // 量柱高的是正規盤：開盤以前總量寫在右邊（還沒有柱子），之後寫在左邊（夜盤、盤前的柱子很矮）；左邊寫不下就不寫「總量」兩個字
+      // 量柱高的是正規盤：開盤以前總量寫在右邊（還沒有柱子），之後寫在左邊（夜盤、盤前的柱子很矮）；寫不下（右邊會壓到柱子）就不寫「總量」兩個字
       const main = axis.sessions.find((s) => !s.extended)!;
       const early = (minutes.at(-1)?.m ?? 0) < main.offset;
-      const left = shared ? 8 : dims.left + 4, room = (shared ? shared.xOf(main.offset) : dims.left + (main.offset / axis.total) * (width - dims.left - RIGHT)) - left;
-      if (!early && total.textContent.length * 8 > room) total.textContent = total.textContent.replace('總量 ', '');
+      const xOf = (m: number) => (shared ? shared.xOf(m) : dims.left + (m / axis.total) * (width - dims.left - RIGHT));
+      const left = shared ? 8 : dims.left + 4;
+      const room = early ? width - (shared ? 8 : RIGHT) - xOf((minutes.at(-1)?.m ?? 0) + 1) - 4 : xOf(main.offset) - left;
+      if (total.textContent.length * 8 > room) total.textContent = total.textContent.replace('總量 ', '');
       set(total, { x: early ? width - (shared ? 8 : RIGHT) : left, y: shared ? shared.volume.top + 16 : dims.volTop + 9, 'text-anchor': early ? 'end' : 'start' });
     }
     else if (shared) set(total, { x: width - 8, y: shared.volume.top + 16, 'text-anchor': 'end' });
