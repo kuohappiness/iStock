@@ -3,8 +3,8 @@
 // - 一檔的報價：快照與即時成交合起來；每一檔記著手上資料的資料時間，比它舊的快照不用（5-8）。
 // - 資料是不是活的：看該活著的那條資料流，不看多久沒成交。
 import { ownDayMarket } from './days.ts';
-import { limitPrices, localParts, marketDays, parseInstrumentId, tickRule } from '@istock/sdk';
-import type { Book, ConnectionState, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
+import { kindRules, limitPrices, localParts, mainName, marketDays, marketOf, parseInstrumentId, tickRule } from '@istock/sdk';
+import type { Book, ConnectionState, Instrument, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
 
 // ---- 行情時鐘 ----
 
@@ -75,6 +75,8 @@ export interface QuoteState {
    * （PR #234 獨立查核 3）。
    */
   partial: boolean;
+  /** 有盤外時段的市場：今天正規盤收盤之後已經有別的成交價，之後就算剛好回到收盤價也算盤後的（afterRegular）。 */
+  after?: boolean;
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
@@ -89,6 +91,18 @@ export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
 export function freshSnapshot(subscribed: StreamPosition | undefined, generation: string, seq: number | undefined): boolean {
   return !(subscribed && seq !== undefined && subscribed.generation === generation && seq <= subscribed.seq);
 }
+
+/**
+ * 有盤外時段的市場：最新價是不是今天正規盤收盤之後才成交的。收盤那一筆在 16:00 過幾秒才到，看時間分不出來，要價格和收盤價不同才算；
+ * 差過一次就記著（q.after），不會在價格剛好回到收盤價的那一筆跳回去。
+ */
+function afterRegular(q: QuoteState): boolean {
+  if (q.after) return true;
+  if (q.close === undefined || q.last === undefined || q.last === q.close || q.day === undefined || q.dataTs === undefined) return false;
+  return marketDays(parseInstrumentId(q.instrument).venue).hasExtended && q.dataTs >= regularEnd(q.instrument, q.day);
+}
+/** 這個交易日正規盤收盤的時刻。 */
+const regularEnd = (instrument: InstrumentId, day: TradingDay): Micros => marketDays(parseInstrumentId(instrument).venue).regular(day).at(-1)!.end;
 
 /** 寫進一份快照（帶試撮價的，成交價那一格用試撮價、標試撮）；比手上的資料舊就不用（參考價例外：手上沒有才補；手上是開 App 先畫的那一份時一律換掉）。回傳有沒有改。 */
 export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
@@ -105,6 +119,7 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.last = s.trialPrice ?? s.last;
   // 有盤外時段的市場（美股）：今天那根日 K 的收盤是正規盤的，盤外的成交不算
   q.close = marketDays(parseInstrumentId(s.instrument).venue).hasExtended ? s.regularLast : s.last;
+  if (q.day !== s.tradingDay) q.after = false;
   q.day = s.tradingDay;
   q.open = s.open;
   q.high = s.high;
@@ -116,13 +131,13 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.trial = s.trialPrice !== undefined;
   q.cached = false;
   q.partial = false;
+  q.after = afterRegular(q);
   return true;
 }
 
-/** 一筆真的成交（不是試撮）接進今天的開高低收量。 */
-function addToDay(q: QuoteState, t: Trade): void {
-  // 盤外的成交（美股的夜盤、盤前、盤後）只算量，不算進開高低收
-  if (!marketDays(parseInstrumentId(t.instrument).venue).place(t)?.extended) {
+/** 一筆真的成交（不是試撮）接進今天的開高低收量；盤外的（outside）只算量，不算進開高低收。 */
+function addToDay(q: QuoteState, t: Trade, outside: boolean): void {
+  if (!outside) {
     q.close = t.price;
     q.open ??= t.price;
     q.high = q.high === undefined ? t.price : Math.max(q.high, t.price);
@@ -141,7 +156,7 @@ export function applyTrade(q: QuoteState, t: Trade, day: TradingDay = marketDays
     // 手上是開 App 先畫的那一份：開高低量不接著用（可能是更早的），參考價同一天才留；之後只更新成交價，等快照補齊
     if (q.day !== day) q.referencePrice = undefined;
     q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined; q.turnover = undefined;
-    q.day = day; q.dataTs = undefined; q.cached = false; q.partial = true;
+    q.day = day; q.dataTs = undefined; q.cached = false; q.partial = true; q.after = false;
   }
   if (q.dataTs !== undefined && t.ts < q.dataTs) return false;
   q.dataTs = t.ts;
@@ -151,18 +166,23 @@ export function applyTrade(q: QuoteState, t: Trade, day: TradingDay = marketDays
     q.referencePrice = undefined;
     q.day = day;
     q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined; q.turnover = undefined;
+    q.after = false;
   }
   q.last = t.price;
   q.trial = t.trial === true;
   if (t.trial) return true;
+  const session = marketDays(parseInstrumentId(t.instrument).venue).place(t);
+  const outside = session?.extended === true;
   if (q.partial) {
-    // 只有成交價：只改成交價與累計量，等快照補齊
-    q.close = t.price;
+    // 只有成交價：只改成交價與累計量，等快照補齊（盤外的不當成正規盤的收盤）
+    if (!outside) q.close = t.price;
     if (t.cumVolume !== undefined) q.volume = t.cumVolume;
     if (t.cumTurnover !== undefined) q.turnover = t.cumTurnover;
     return true;
   }
-  addToDay(q, t);
+  addToDay(q, t, outside);
+  // 盤後的成交，照來源標的時段分：價格剛好等於收盤價的也算
+  if (outside && q.close !== undefined && session.start >= regularEnd(q.instrument, day)) q.after = true;
   return true;
 }
 
@@ -207,18 +227,20 @@ export function isLive(connection: ConnectionState, input: { instrument: Instrum
 
 /** subscribed：有即時訂閱。沒有的話價格來自快照（畫面標出是幾點幾分的）。 */
 /** realtime：這台收不收得到這一檔的即時成交（自選股第 2 段，資料中心照伺服器的 mode 算），不知道是 undefined；沒給時自己訂了逐筆的算 true。 */
-export function toQuote(q: QuoteState, info: { name: string; priceDecimals: number; kind?: string; tickRule?: string } | undefined, live: boolean, subscribed: boolean, realtime?: boolean): Quote {
-  const limits = limitsOf(q.referencePrice, info);
-  const limit = limitOf(q.last, q.referencePrice, info);
+/** outsideNow：有盤外時段的市場現在是哪一段（TradingDays.outsideNow）；沒有盤外的市場是 undefined。 */
+export function toQuote(q: QuoteState, info: { symbol?: string; name: string; priceDecimals: number; kind?: string; tickRule?: string } | undefined, live: boolean, subscribed: boolean, realtime?: boolean, outsideNow?: string): Quote {
+  const limits = hasLimits(q.instrument, info?.kind) ? limitsOf(q.referencePrice, info) : undefined;
+  const limit = limits && limitOf(q.last, q.referencePrice, info);
   const isRealtime = realtime ?? (subscribed ? true : undefined);
   return {
-    instrument: q.instrument, name: info?.name ?? q.instrument, priceDecimals: info?.priceDecimals ?? 2,
+    instrument: q.instrument, name: info ? mainName({ symbol: info.name, ...info, instrument: q.instrument }) : q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
     ...(q.turnover === undefined ? {} : { turnover: q.turnover }),
     ...(info?.kind === 'index' ? { index: true as const } : info?.kind === 'future' ? { future: true as const } : {}),
     ts: q.dataTs, ...(q.day === undefined ? {} : { tradingDay: q.day }), fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
     ...(limit ? { limit } : {}),
     ...(limits ? limits : {}),
+    ...(outsideNow === undefined ? {} : { outside: { now: outsideNow, regularLast: q.close, after: afterRegular(q) ? afterTitle(q.instrument) : undefined } }),
     ...(isRealtime === undefined ? {} : { realtime: isRealtime }),
     ...(q.cached ? { cached: true } : {}),
   };
@@ -233,6 +255,13 @@ export function limitOf(last: number | undefined, reference: number | undefined,
   if (last === undefined || !limits) return undefined;
   return last >= limits.limitUp ? 'up' : last <= limits.limitDown ? 'down' : undefined;
 }
+
+/** 這個市場的這一種商品有沒有漲跌停（市場規則寫 priceLimit: false 的沒有；美股）。 */
+const hasLimits = (instrument: InstrumentId, kind: string | undefined): boolean =>
+  kindRules(parseInstrumentId(instrument).venue, kind as Instrument['kind'])?.priceLimit !== false;
+
+/** 正規盤後面那一段的名稱（盤後）。 */
+const afterTitle = (instrument: InstrumentId): string => marketOf(parseInstrumentId(instrument).venue).sessions.at(-1)?.title ?? '盤外';
 
 /** 漲停、跌停價（股票才算，規則同 limitOf）；算不出來是 undefined。 */
 export function limitsOf(reference: number | undefined, info: { kind?: string; tickRule?: string } | undefined): { limitUp: number; limitDown: number } | undefined {

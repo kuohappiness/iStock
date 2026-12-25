@@ -1,0 +1,57 @@
+// 上一個正規盤那天的漲跌（src/outside-hours.ts）。預期值都是寫死的。2026-12-24（四）提早收盤、12-25 休市，下一個交易日是 12-28（一）。
+import '../../../apps/server/src/markets.ts';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { InstrumentId, Quote, StaleListener } from '@istock/sdk';
+import { closeBeforeLast, createBeforeLast, formatPointed, mainName, nameAndCode, shownDecimals, sideName } from '../src/index.ts';
+
+const SPY = 'US:SPY' as InstrumentId;
+const bar = (tradingDay: string, close: number) => ({ tradingDay, close });
+const q = (tradingDay: string | undefined, referencePrice: number) => ({ instrument: SPY, referencePrice, ...(tradingDay === undefined ? {} : { tradingDay }) });
+
+test('最近兩根日 K 要剛好是前兩個交易日，最後一根的收盤要等於參考價；少一天、參考價調過的不猜', () => {
+  const bars = [bar('2026-12-22', 590), bar('2026-12-23', 594), bar('2026-12-24', 600)];
+  assert.equal(closeBeforeLast(q('2026-12-28', 600), bars), 594, '跨過休市與週末');
+  assert.equal(closeBeforeLast(q('2026-12-24', 594), bars), 590, '今天的那一根不算');
+  assert.equal(closeBeforeLast(q('2026-12-28', 300), bars), undefined, '分割：參考價和收盤不同');
+  assert.equal(closeBeforeLast(q('2026-12-29', 600), bars), undefined, '少了昨天的');
+  assert.equal(closeBeforeLast(q('2026-12-28', 600), [bars[0]!, bars[2]!]), undefined, '中間少一天');
+  assert.equal(closeBeforeLast(q('2026-12-28', 600), [bars[2]!]), undefined);
+  assert.equal(closeBeforeLast(q(undefined, 600), bars), undefined);
+});
+
+test('需要時才拿日 K，一天一次；拿到了通知；重新連上後再拿；拿不到不寫', async () => {
+  let asked = 0, ready = 0, fail = false;
+  let stale: StaleListener = () => {};
+  const data = { series: async () => { asked++; if (fail) throw new Error('x'); return { bars: [bar('2026-12-23', 594), bar('2026-12-24', 600)], origin: 'network' } as never; }, onStale: (fn: StaleListener) => { stale = fn; return () => { stale = () => {}; }; } };
+  const before = createBeforeLast(data, () => { ready++; });
+  const quote = (outside: Quote['outside'], extra = {}) => ({ ...q('2026-12-28', 600), ...(outside ? { outside } : {}), ...extra }) as Quote;
+  assert.equal(before.of(quote(undefined)), undefined);
+  assert.equal(before.of(quote({ now: '', regularLast: 601, after: undefined })), undefined);
+  assert.equal(before.of(quote({ now: '盤前', regularLast: undefined, after: undefined }, { cached: true })), undefined);
+  assert.equal(asked, 0, '沒有盤外的市場、正規盤開了、上次存的那一份都不用拿');
+  const early = quote({ now: '盤前', regularLast: undefined, after: undefined });
+  assert.equal(before.of(early), undefined);
+  before.of(early);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual([asked, ready, before.of(early)], [1, 1, 594]);
+  fail = true;
+  stale('all', () => true, false);
+  before.of(early);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual([asked, ready, before.of(early), asked], [2, 1, undefined, 2], '拿不到：不寫，也不一直重試');
+  before.dispose();
+});
+
+test('畫面上一個位置的價格：美股 1 美元以上 2 位、以下 4 位；台股、期貨照原本的位數', () => {
+  assert.deepEqual([shownDecimals(SPY, 4, 600.12), shownDecimals(SPY, 4, 1), shownDecimals(SPY, 4, 0.9999), shownDecimals(SPY, 4, undefined)], [2, 2, 4, 4]);
+  assert.deepEqual([shownDecimals('SIM:A001', 2, 600), shownDecimals('TAIFEX:TXFR1', 0, 23_000)], [2, 0]);
+  assert.deepEqual([formatPointed(SPY, 600.1267, 4), formatPointed(SPY, 0.51234, 4), formatPointed(SPY, -0.4567, 4, 600), formatPointed('SIM:A001', 48.355, 2)], ['600.13', '0.5123', '-0.46', '48.36']);
+});
+
+test('名稱：美股主要寫代號、旁邊寫英文短名，還沒查到的不寫兩次；台股照舊', () => {
+  const us = { instrument: SPY, symbol: 'SPY', name: 'Sample 500 ETF' }, tw = { instrument: 'SIM:A001' as InstrumentId, symbol: 'A001', name: '模擬一號' };
+  assert.deepEqual([mainName(us), sideName(SPY, us), sideName(SPY, { ...us, name: 'SPY' }), sideName(SPY, undefined)], ['SPY', 'Sample 500 ETF', '', '']);
+  assert.deepEqual([mainName(tw), sideName(tw.instrument, tw), sideName(tw.instrument, undefined)], ['模擬一號', 'A001', 'A001']);
+  assert.deepEqual([nameAndCode('SPY', 'SPY'), nameAndCode('模擬一號', 'A001'), nameAndCode(undefined, 'A001'), nameAndCode('', 'A001')], ['SPY', '模擬一號 A001', 'A001', 'A001']);
+});

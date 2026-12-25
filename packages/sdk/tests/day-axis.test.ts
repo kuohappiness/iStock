@@ -70,8 +70,8 @@ const east = (day: string, hour: number, minute: number) => localToMicros('US', 
 test('美股：一整天 22 小時四段接成一條；整點寫台北時間，冬天和夏天差一小時，位置不變', () => {
   const winter = dayAxis(SPY, '2027-03-12'), summer = dayAxis(SPY, '2027-03-15');
   assert.deepEqual(winter.sessions, [
-    { id: 'overnight', title: '夜盤', offset: 0, length: 420 }, { id: 'pre', title: '盤前', offset: 420, length: 330 },
-    { id: 'regular', title: '正規盤', offset: 750, length: 390 }, { id: 'post', title: '盤後', offset: 1140, length: 240 },
+    { id: 'overnight', title: '夜盤', extended: true, offset: 0, length: 420 }, { id: 'pre', title: '盤前', extended: true, offset: 420, length: 330 },
+    { id: 'regular', title: '正規盤', offset: 750, length: 390 }, { id: 'post', title: '盤後', extended: true, offset: 1140, length: 240 },
   ]);
   assert.deepEqual([winter.total, summer.total, sessionBreaks(winter)], [1380, 1380, [420, 750, 1140]]);
   // 夜盤前一晚 21:00 是第 0 分鐘，09:30 是第 750 分鐘：兩邊都一樣
