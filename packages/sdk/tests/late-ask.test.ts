@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import '../../../apps/server/src/markets.ts';
-import { appendFound, createLateAsk, LATE_ASK_MS, marketTag, parseCodes, pasteSummary, provisionalInfo, shownName } from '../src/index.ts';
+import { appendFound, createLateAsk, exactMayCome, LATE_ASK_MS, marketTag, parseCodes, pasteSummary, provisionalInfo, shownName } from '../src/index.ts';
 
 function late(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -88,4 +88,10 @@ test('一串代號：還在問伺服器時寫「正在找」，不寫「不認�
   const r = parseCodes('1 SPY', (c) => (c === '1' ? 'T:1' : undefined), new Set());
   assert.equal(pasteSummary(r, true), '認得 1 檔・正在找 SPY');
   assert.equal(pasteSummary(r), '認得 1 檔・不認得 SPY');
+});
+
+test('Enter 要不要等：英文字母開頭、列出來的又沒有代號一樣的才等', () => {
+  const shown = [{ instrument: 'SIM:A001' }];
+  assert.deepEqual([exactMayCome('f', undefined, shown), exactMayCome(' Ｆ', undefined, shown), exactMayCome('A001', 'SIM:A001', shown), exactMayCome('F', 'US:F', shown)], [true, true, false, true]);
+  assert.deepEqual([exactMayCome('台', undefined, shown), exactMayCome('00', undefined, shown), exactMayCome('', undefined, [])], [false, false, false]);
 });

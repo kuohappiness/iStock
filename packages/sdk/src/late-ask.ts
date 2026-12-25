@@ -1,6 +1,7 @@
 // 打字時要問伺服器的（清單留在伺服器的市場，DeviceData.serverList）：停一下才問、又打了字舊的就不算。
 // 代號搜尋（外殼）與自選股的輸入框共用。純計算，不碰 DOM。
-import type { ServerList } from './index.ts';
+import { marketTag } from './display.ts';
+import type { InstrumentId, ServerList } from './index.ts';
 
 /** 💡 打字停多久才問（毫秒）。 */
 export const LATE_ASK_MS = 150;
@@ -58,6 +59,16 @@ export function createLateAsk(delayMs = LATE_ASK_MS): LateAsk {
 
 /** 沒問到時寫的那一句（代號搜尋、自選股、加進自選股共用）。 */
 export const missedText = (list: ServerList): string => `連不上伺服器，沒有找${list.markets().join('、')}`;
+
+/**
+ * 按 Enter 時伺服器還沒回：手上列出來的沒有代號完全一樣的（exact 是打的代號認得的那一檔），打的又像代號（英文字母開頭），
+ * 伺服器可能有，要等它，不直接用手上的第一筆（打 F 會選到名稱裡有 f 的別檔）。中文、數字開頭的不等。
+ */
+export const exactMayCome = (query: string, exact: string | undefined, shown: readonly { instrument: string }[]): boolean =>
+  /^[a-z]/i.test(query.normalize('NFKC').trim()) && !shown.some((i) => i.instrument === exact);
+
+/** 代號完全一樣的那一檔晚到、接在後面（可能要捲下去才看得到），反白移過去時寫的那一句。 */
+export const exactText = (info: { instrument: InstrumentId; symbol: string }): string => `代號一樣的是 ${info.symbol}（${marketTag(info.instrument)}），按 Enter 就是它`;
 
 /** 伺服器的結果接在裝置上找到的後面：已經列出來的不動、不重複。 */
 export function appendFound<T extends { instrument: string }>(shown: readonly T[], more: readonly T[]): T[] {

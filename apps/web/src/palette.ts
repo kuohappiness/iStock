@@ -6,7 +6,7 @@
 //   Enter（或 Shift+Enter）一次加進下面選的群組；解析和自選股面板的代號框是同一份（@istock/sdk 的 parseCodes）。
 // - 清單留在伺服器的市場（美股）打字停一下另外問，結果接在裝置上找到的後面、標出市場：已經列出來的不動（docs/tasks/us-stocks.md 第 3 段）。
 // 用 <dialog> 的 showModal()：焦點留在裡面、Esc 關閉、蓋在所有面板上面都由瀏覽器做。
-import { appendFound, createLateAsk, marketTag, missedText, parseCodes, pasteSummary, shownName, splitCodes } from '@istock/sdk';
+import { appendFound, createLateAsk, exactMayCome, exactText, marketTag, missedText, parseCodes, pasteSummary, shownName, splitCodes } from '@istock/sdk';
 import type { InstrumentBasics, InstrumentId, InstrumentInfo, PasteResult, ServerList, SwitchInput, WatchlistAccess } from '@istock/sdk';
 import { buildIndex, RecentPicks, search } from './search.ts';
 import type { SearchIndex } from './search.ts';
@@ -98,6 +98,8 @@ export function createPalette(deps: PaletteDeps): Palette {
   let index: SearchIndex = buildIndex([]);
   let results: InstrumentBasics[] = [];
   let active = 0;
+  /** 打完字之後自己換過反白：伺服器晚回時不動它。 */
+  let moved = false;
   /** 貼進一串代號時的解析結果（不是一串時是 undefined）。 */
   let batch: PasteResult | undefined;
 
@@ -105,10 +107,14 @@ export function createPalette(deps: PaletteDeps): Palette {
   const late = createLateAsk();
   let more: readonly InstrumentBasics[] = [];
   let askFailed = false;
+  /** 下面那一行是伺服器回來時寫的（再打字就收掉）。 */
+  let lateNote = false;
   const codesOf = (query: string) => new Set(splitCodes(query).map((c) => deps.watchlist.resolve(c)).filter((id) => id !== undefined));
   const askServer = () => {
     more = [];
-    if (askFailed) { askFailed = false; note.textContent = ''; }
+    askFailed = false;
+    moved = false;
+    if (lateNote) { lateNote = false; note.textContent = ''; }
     const query = input.value;
     if (!deps.serverList.markets().length || !query.trim()) { late.cancel(); return; }
     late.ask(async () => {
@@ -122,10 +128,20 @@ export function createPalette(deps: PaletteDeps): Palette {
       more = answer ?? [];
       if (!answer) {
         askFailed = true;
+        lateNote = true;
         note.dataset.tone = 'warn';
         note.textContent = missedText(deps.serverList);
       }
       render(true, false);
+      // 打的代號就是它：反白移過去（列不動），不會選到名稱裡剛好有這幾個字的別檔
+      const exact = deps.watchlist.resolve(query);
+      const at = moved || batch ? -1 : results.findIndex((r) => r.instrument === exact);
+      if (at <= 0) return;
+      active = at;
+      highlight(false);
+      lateNote = true;
+      note.dataset.tone = '';
+      note.textContent = exactText(results[at]!);
     });
   };
 
@@ -290,6 +306,7 @@ export function createPalette(deps: PaletteDeps): Palette {
   const move = (step: number) => {
     if (!results.length) return;
     active = (active + step + results.length) % results.length;
+    moved = true;
     highlight();
   };
 
@@ -309,11 +326,12 @@ export function createPalette(deps: PaletteDeps): Palette {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1); return; }
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    // 伺服器還沒回、裝置上又沒找到（或一串裡有還在找的）：等它回來再做，不漏掉
-    if (late.pending && (batch || !results.length)) {
+    // 伺服器還沒回、裝置上又沒找到（或一串裡有還在找的、代號一樣的可能在伺服器）：等它回來再做，不漏掉、不選錯
+    const maybe = !batch && !moved && exactMayCome(input.value, deps.watchlist.resolve(input.value), results);
+    if (late.pending && (batch || !results.length || maybe)) {
       if (e.repeat) return;
       const [opened, edit] = [openCount, edits];
-      void late.settle().then(() => { if (dialog.open && opened === openCount && edit === edits) enter(e); });
+      void late.settle().then(() => { if (dialog.open && opened === openCount && edit === edits && !(maybe && askFailed)) enter(e); });
       return;
     }
     enter(e);

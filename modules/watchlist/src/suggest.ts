@@ -1,7 +1,7 @@
 // 新增個股那一排的候選清單：只打一檔時，照打的字列出可能的股票（代號開頭、名稱；比對在主程式 DeviceData.search，
 // 和外殼的代號搜尋同一套），上下鍵換、Enter 或點一下就加；打了兩檔以上（有空白、逗號）不列，改看貼上的預覽。
 // 手機與電腦共用。在裝置上比對；清單留在伺服器的市場（美股）打字停一下另外問，結果接在後面、標出市場，已經列出來的不動。
-import { appendFound, createLateAsk, marketTag, missedText, shownName, shownSymbol } from '@istock/sdk';
+import { appendFound, createLateAsk, exactMayCome, exactText, marketTag, missedText, shownName, shownSymbol } from '@istock/sdk';
 import type { InstrumentBasics, InstrumentId, ServerList } from '@istock/sdk';
 
 /** 💡 最多列幾筆（清單自己捲，一次看得到約 6 筆）。 */
@@ -23,7 +23,9 @@ export interface SuggestHooks {
   search(query: string, limit: number): InstrumentBasics[];
   /** 清單留在伺服器的市場；沒有就不問。 */
   serverList?: ServerList | undefined;
-  /** 寫在那一排下面的一句話（沒問到伺服器）。 */
+  /** 打的代號是哪一檔（完全一樣才算）。 */
+  resolve(code: string): InstrumentId | undefined;
+  /** 寫在那一排下面的一句話（沒問到伺服器、代號一樣的在下面）。 */
   say(text: string): void;
   /** 這一檔已經在目前的群組裡（列出來但標「已在群組」）。 */
   has(id: InstrumentId): boolean;
@@ -55,6 +57,9 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
   input.setAttribute('aria-expanded', 'false');
   let items: InstrumentBasics[] = [];
   let active = 0;
+  /** 打完字之後自己換過反白：伺服器晚回時不動它。 */
+  let moved = false;
+  let failed = false;
 
   /** 標出選著的那一筆；scroll 是上下鍵換的時候：只捲清單自己（不動外層，打字時畫面不跳）。 */
   const mark = (scroll = false) => {
@@ -117,7 +122,7 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
   list.addEventListener('mousemove', (e) => {
     const li = (e.target as Element).closest<HTMLElement>('li[data-id]');
     const i = li ? [...list.children].indexOf(li) : -1;
-    if (i >= 0 && i !== active) { active = i; mark(); }
+    if (i >= 0 && i !== active) { active = i; moved = true; mark(); }
   });
   list.addEventListener('click', (e) => {
     const li = (e.target as Element).closest<HTMLElement>('li[data-id]');
@@ -132,14 +137,22 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
       const q = suggestQuery(input.value);
       items = q ? hooks.search(q, SUGGEST_LIMIT) : [];
       active = 0;
+      moved = failed = false;
       render();
       const { serverList } = hooks;
       if (!q || !serverList?.markets().length) { late.cancel(); return; }
       late.ask(() => serverList.search(q), (more) => {
-        if (!more) { hooks.say(missedText(serverList)); return; }
+        if (!more) { failed = true; hooks.say(missedText(serverList)); return; }
         const from = items.length;
         items = appendFound(items, more);
         if (items.length > from) render(from);
+        // 打的代號就是它：反白移過去（列不動），不會加到名稱裡剛好有這幾個字的別檔
+        const exact = hooks.resolve(q);
+        const at = moved ? -1 : items.findIndex((i) => i.instrument === exact);
+        if (at <= 0) return;
+        active = at;
+        mark();
+        hooks.say(exactText(items[at]!));
       });
     },
     clear,
@@ -148,13 +161,17 @@ export function createSuggest(input: HTMLInputElement, hooks: SuggestHooks): Sug
       if (list.hidden || composing(e)) return false;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        moved = true;
         mark(true);
         return true;
       }
       if (e.key === 'Enter') {
         const info = items[active];
         if (!info) return false;
-        hooks.pick(info.instrument);
+        const typed = input.value;
+        if (!late.pending || moved || !exactMayCome(typed, hooks.resolve(typed), items)) { hooks.pick(info.instrument); return true; }
+        // 代號一樣的可能在伺服器：等它回來再加，不加錯檔
+        if (!e.repeat) void late.settle().then(() => { const now = items[active]; if (now && !failed && input.value === typed) hooks.pick(now.instrument); });
         return true;
       }
       return false;

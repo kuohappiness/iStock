@@ -155,6 +155,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const suggest = createSuggest(input, {
     search: (q, limit) => context.data.search(q, limit),
     serverList: context.data.serverList,
+    resolve: (code) => context.watchlist.resolve(code),
     say: (text) => { note.textContent = text; },
     has: (id) => inGroup(id),
     pick: (id) => { void addPicked(id); },
