@@ -1,7 +1,7 @@
 // 線以外的畫法（畫線第 5 段，草稿 P11-O 的 notes〈每個效果的 Canvas 2D 畫法〉）：通道與矩形的填色、錨點的小方點、文字註記、買賣點、量尺的尺寸標註。
 // 和 scene.ts 一樣：座標進來是 CSS 像素，這裡乘像素比畫在螢幕實際的點上；同顏色的一次畫（填色、方點）；文字的寬度量一次記住，不每格量。
 // 這裡畫的東西回傳在畫面上的框（CSS 像素），核心拿來點選（文字、買賣點的框、量尺的標籤）。線的文字不寫 console。
-import { formatPct, formatPrice } from '@istock/sdk';
+import { formatPct } from '@istock/sdk';
 import type { SurfaceFrame } from '@istock/sdk';
 
 type Ctx = CanvasRenderingContext2D;
@@ -214,10 +214,10 @@ export interface Measured { change: number; percent: number; bars: number; days:
 
 /**
  * 量尺（尺寸標註，P11-O 亮點 2）：起點 a、終點 b（CSS 像素）。從起點拉出價格（直的）、時間（橫的）兩條尺寸線，45° 斜短劃收尾，
- * 兩點之間一條虛的對角線、範圍淡淡填色；數字寫在尺寸線上的小框裡。回傳兩個小框與三條線（點選用）。
+ * 兩點之間一條虛的對角線、範圍淡淡填色；priceOf 是價差的寫法；數字寫在尺寸線上的小框裡。回傳兩個小框與三條線（點選用）。
  */
 export function drawMeasure(
-  frame: SurfaceFrame<Ctx>, ink: Ink, a: { x: number; y: number }, b: { x: number; y: number }, m: Measured, decimals: number, scale: number, strong: boolean,
+  frame: SurfaceFrame<Ctx>, ink: Ink, a: { x: number; y: number }, b: { x: number; y: number }, m: Measured, priceOf: (change: number) => string, strong: boolean,
 ): { boxes: Box[]; lines: number[][] } {
   const ctx = frame.context;
   const r = frame.pixelRatio.x;
@@ -260,7 +260,7 @@ export function drawMeasure(
   // 數字
   const font = `${strong ? 600 : 400} ${Math.round(FONT_PX * r)}px ${ink.fontNum}`;
   const sign = m.change > 0 ? '+' : '';
-  const priceText = `${sign}${formatPrice(Math.round(m.change * scale), decimals)} · ${formatPct(m.percent)}`;
+  const priceText = `${sign}${priceOf(m.change)} · ${formatPct(m.percent)}`;
   const timeText = `${m.bars} 根 · ${m.days} 天`;
   const label = (text: string, cx: number, cy: number, color: string): Box => {
     const w = textWidth(ctx, font, text) / r + 12;

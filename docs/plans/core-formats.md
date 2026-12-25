@@ -719,10 +719,11 @@ MACD（運算模組）的例子：
 | `currency` | 是 | 幣別 |
 | `sessions` | 是 | 一個交易日裡的交易時段，照時間排、不重疊（從 `preopen` 算到 `lateUntil`；和前後的交易日也不能重疊），見下表 |
 | `holidays` | 否 | 休市日：`years`（表上有的年份）、`closed`（每一天的 `day` 與 `name`）、`exceptions`（那個交易日和平常不一樣：`day`、`sessions` 列出有開的那幾段的 `id`，要改時刻的另外寫，例如提早收盤改 `close`、`lateUntil`、`closingAuction`）。那一晚的夜盤不開時（例如下午才宣布停止上班），`day` 寫再下一個交易日：那段夜盤是它的。`years` 以外的年份是「不知道」，照交易日處理；整個不寫是每年星期一到五都開（模擬行情） |
-| `kinds` | 是 | 有哪幾種商品（`Instrument.kind`），每一種的交易單位 `lotSize`（一張幾股；期貨一口是 1）、升降單位規則 `tickRule`、選填的 `multiplier`（成交金額＝價格 × 數量 × 它，不寫是 1）、`corporateActions`（參考價和前一天收盤不同算不算除權息；期貨的參考價是結算價，不算）、選填的 `settlement`（每個月到期換月的商品：每月第 `week` 個星期 `weekday` 結算，遇休市順延，到期的月份交易到 `close`；有寫的才算換月價差、K 線才調平，[台指期第 5 段](../tasks/taifex-futures.md#第-5-段歷史-k-與換月調平)）。大盤指數（`index`）就是台股的一種商品（[D-011](../decisions/D-011.md)） |
+| `kinds` | 是 | 有哪幾種商品（`Instrument.kind`），每一種的交易單位 `lotSize`（一張幾股；期貨一口是 1）、升降單位規則 `tickRule`、選填的 `multiplier`（成交金額＝價格 × 數量 × 它，不寫是 1）、`corporateActions`（參考價和前一天收盤不同算不算除權息；期貨的參考價是結算價，不算）、選填的 `priceLimit`（`false` 是沒有每天的漲跌停，例如美股；不寫照原本的，股票是參考價 ±10%）、選填的 `settlement`（每個月到期換月的商品：每月第 `week` 個星期 `weekday` 結算，遇休市順延，到期的月份交易到 `close`；有寫的才算換月價差、K 線才調平，[台指期第 5 段](../tasks/taifex-futures.md#第-5-段歷史-k-與換月調平)）。大盤指數（`index`）就是台股的一種商品（[D-011](../decisions/D-011.md)） |
 | `tickRules` | 否 | 升降單位的規則表：`name`、`decimals`、`bands`（`from` 起用 `tick`；`from` 要是這一段與前一段 `tick` 的倍數）。名稱在所有市場裡不能重複。選填的 `offTick`：成交落在兩個升降單位中間、小數比 `decimals` 多都是正常的（美股場外的成交），四捨五入、不記警告 |
 | `listing` | 否 | 商品清單放哪裡：不寫就是整份送給裝置（台股、期貨）；`search` 是留在伺服器，裝置搜尋時才問，只有有人要的那幾檔才查商品資料與快照（美股一萬兩千多檔，[美股第 1 段](../tasks/us-stocks.md#第-1-段市場規則與核心)第 6 點）。要有 `stock` 這種商品：還沒查過的先照它的規則 |
 | `booksPerSecond` | 否 | 買賣價每檔每秒最多送裝置幾次（1～50），中間的只留最新一筆，停下來時最後一筆一定送到；不寫就每一筆都送。伺服器自己（快照、到價提醒）照樣用每一筆，逐筆成交不合併 |
+| `bookLevels` | 否 | 來源的買賣價有幾檔（1～5），不寫是 5。寫 1 的（美股），五檔那一格只留一列，不留其他四檔的空位 |
 
 | `sessions` 的欄位 | 意思 |
 |---|---|
@@ -777,7 +778,7 @@ MACD（運算模組）的例子：
 ```json
 {
   "timeZone": "America/New_York", "displayTimeZone": "Asia/Taipei",
-  "listing": "search", "booksPerSecond": 4,
+  "listing": "search", "booksPerSecond": 4, "bookLevels": 1,
   "sessions": [
     { "id": "overnight", "title": "夜盤", "on": "dayBefore", "extended": true, "open": "21:00", "close": "28:00", "lateUntil": "28:00" },
     { "id": "pre", "title": "盤前", "extended": true, "open": "04:00", "close": "09:30", "lateUntil": "09:30" },

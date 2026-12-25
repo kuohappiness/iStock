@@ -11,7 +11,7 @@
 //   畫到一半放上第二根手指（捏合）：丟掉畫到一半的、工具還在。沒接鍵盤時「取消」「完成」兩顆（touch.ts）。
 //   手機（layout phone）只畫線與點一下選取：選了出現「隱藏／刪除」，可以復原，其他線退成 60%；不能畫、不能拖。
 import {
-  basisConverter, continuousSource, checkDrawing, checkStyle, daysBetween, displayParts, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
+  basisConverter, continuousSource, checkDrawing, checkStyle, daysBetween, displayParts, formatPct, formatPointed, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
   slotView, splitSlot, strokeOf, SURFACE_TAP, tradingMinuteAxis, venueSchedule,
 } from '@istock/sdk';
 import type {
@@ -1000,7 +1000,7 @@ export function createCore(env: CoreEnv): Core {
     if (d.kind === 'measure') {
       const p1 = anchorXY(item, 1, view);
       if (!p1) return undefined;
-      return drawMeasure(frame, ink, p0, p1, measured(d, item.anchors[0]!, item.anchors[1]!), data!.priceDecimals, scaleOf(), strong);
+      return drawMeasure(frame, ink, p0, p1, measured(d, item.anchors[0]!, item.anchors[1]!), (change) => formatPointed(data!.instrument, change, data!.priceDecimals, item.anchors[0]!.price), strong);
     }
     return undefined;
   };
@@ -1138,7 +1138,7 @@ export function createCore(env: CoreEnv): Core {
         const first = creating.points[0];
         const priceNow = view.priceAt((c as { sy?: number }).sy ?? pointer.y);
         const parts: string[] = [];
-        if (priceNow !== undefined) parts.push(formatPrice(Math.round(priceNow * scaleOf()), data.priceDecimals));
+        if (priceNow !== undefined) parts.push(formatPointed(data.instrument, priceNow, data.priceDecimals));
         if (first && priceNow !== undefined && def.points >= 2) {
           const firstPrice = item0Price(first);
           if (firstPrice) parts.push(formatPct(((priceNow - firstPrice) / firstPrice) * 100));
@@ -1205,11 +1205,11 @@ export function createCore(env: CoreEnv): Core {
       for (const item of order) {
         if (item.drawing.kind !== 'hline' || item === sel || !priceShown(item.drawing.id) || !visibleOn(item, data.interval, pr)) continue;
         const a = item.anchors[0]!;
-        price.push({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data.priceDecimals), color: colorOf(item.drawing.style.color), background });
+        price.push({ at: a.price, text: formatPointed(data.instrument, a.price, data.priceDecimals), color: colorOf(item.drawing.style.color), background });
       }
       if (sel) {
         const color = colorOf(sel.drawing.kind === 'mark' ? (sel.drawing.side === 'sell' ? 'down' : 'up') : sel.drawing.style.color);
-        if (priceShown(sel.drawing.id)) for (const a of sel.anchors) price.push({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data.priceDecimals), color, background });
+        if (priceShown(sel.drawing.id)) for (const a of sel.anchors) price.push({ at: a.price, text: formatPointed(data.instrument, a.price, data.priceDecimals), color, background });
         sel.anchors.forEach((a, j) => { if (Number.isFinite(a.x)) time.push({ at: a.x, text: timeText(a.x, sel.drawing.points[j]), color, background }); });
       }
     }

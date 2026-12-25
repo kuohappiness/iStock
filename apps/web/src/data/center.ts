@@ -1452,8 +1452,12 @@ export class DataCenter implements DeviceData {
     if (!q) return undefined;
     const subscribed = this.#live.has(id);
     // 開 App 先畫的那一份（上次存的）不算即時：畫成灰的，和斷線時一樣
-    const live = !q.cached && isLive(this.#state, { instrument: id, subscribed, dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now: this.now() });
-    return toQuote(q, this.info(id), live, subscribed, this.#realtime(id, subscribed));
+    const now = this.now();
+    const realtime = this.#realtime(id, subscribed);
+    const outside = this.#days.outsideNow(id, now);
+    // 有盤外時段的市場：夜盤一整晚可能沒有幾筆成交，伺服器有即時訂閱的就是活的，不看最後一筆多久了
+    const live = !q.cached && isLive(this.#state, { instrument: id, subscribed: subscribed || (outside !== undefined && realtime === true), dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now });
+    return toQuote(q, this.info(id), live, subscribed, realtime, outside);
   }
 
   book(id: InstrumentId): Book | undefined { return this.#quotes.get(id)?.book; }

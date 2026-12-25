@@ -125,8 +125,8 @@ test('1 分 K 從每一段的開盤起算；四段中間不混', () => {
     ['2026-12-14T21:00', '2026-12-15T03:59', '2026-12-15T04:00', '2026-12-15T09:29', '2026-12-15T09:30', '2026-12-15T16:00', '2026-12-15T19:59', undefined]);
 });
 
-test('商品：一股一個單位、USD、不從參考價推除權息；代號可以帶點與 -', () => {
-  for (const kind of ['stock', 'etf'] as const) assert.deepEqual(kindRules(V, kind), { lotSize: 1, tickRule: 'us-stock', corporateActions: false });
+test('商品：一股一個單位、USD、不從參考價推除權息、沒有漲跌停；代號可以帶點與 -', () => {
+  for (const kind of ['stock', 'etf'] as const) assert.deepEqual(kindRules(V, kind), { lotSize: 1, tickRule: 'us-stock', corporateActions: false, priceLimit: false });
   assert.equal(kindRules(V, 'future'), undefined);
   assert.deepEqual([marketOf(V).rules.currency, marketOf(V).rules.venues], ['USD', ['US']], '市場代碼只有一個，不照交易所分');
   assert.deepEqual(['US:SPY', 'US:ABC.B', 'US:ABC-PA', 'US:ABC/B', 'US:ABC B'].map(isValidInstrument), [true, true, true, false, false]);
@@ -191,7 +191,7 @@ test('算進日 K 的只有正規盤：regular 那一段、日 K 的合併；沒
   assert.equal(mergeBars(bars, '60m').length, 5, '分鐘週期照樣有盤外的');
 });
 
-test('送裝置的量：整個市場的清單留在伺服器、買賣價每秒最多送 4 次；台股、台指期沒有這兩項', () => {
-  assert.deepEqual([marketOf(V).rules.listing, marketOf(V).rules.booksPerSecond], ['search', 4]);
-  for (const venue of ['TWSE', 'TPEX', 'SIM', 'TAIFEX']) assert.deepEqual([marketOf(venue).rules.listing, marketOf(venue).rules.booksPerSecond], [undefined, undefined], venue);
+test('送裝置的量：整個市場的清單留在伺服器、買賣價每秒最多送 4 次、只有一檔；台股、台指期沒有這幾項', () => {
+  assert.deepEqual([marketOf(V).rules.listing, marketOf(V).rules.booksPerSecond, marketOf(V).rules.bookLevels], ['search', 4, 1]);
+  for (const venue of ['TWSE', 'TPEX', 'SIM', 'TAIFEX']) assert.deepEqual([marketOf(venue).rules.listing, marketOf(venue).rules.booksPerSecond, marketOf(venue).rules.bookLevels], [undefined, undefined, undefined], venue);
 });

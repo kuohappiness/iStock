@@ -11,10 +11,11 @@ const SOURCE = 'sim';
 const days = marketDays('US');
 const common = (ts: Micros) => ({ v: 0 as const, source: SOURCE, ts });
 
-/** 查得到名稱的（自編的英文短名），其他的名稱就寫代號加 Inc。 */
-const NAMES: Record<string, { name: string; kind: 'stock' | 'etf'; price: number }> = {
+/** 查得到名稱的（自編的英文短名），其他的名稱就寫代號加 Inc。quiet：盤外完全沒有成交。 */
+const NAMES: Record<string, { name: string; kind: 'stock' | 'etf'; price: number; quiet?: true }> = {
   SPY: { name: 'Sample 500 ETF', kind: 'etf', price: 690 }, QQQ: { name: 'Sample 100 ETF', kind: 'etf', price: 620 },
   NVDA: { name: 'Sample Chip', kind: 'stock', price: 180 }, AAPL: { name: 'Sample Fruit', kind: 'stock', price: 270 }, F: { name: 'Sample Motor', kind: 'stock', price: 13 },
+  THIN: { name: 'Sample Quiet', kind: 'stock', price: 40, quiet: true },
 };
 /** 整個市場的清單：上面幾檔，加上一些開頭是 S 的湊數。 */
 export const SYMBOLS: readonly string[] = [...Object.keys(NAMES), 'BRK.B', ...Array.from({ length: 40 }, (_, i) => `S${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + ((i * 7) % 26))}`)];
@@ -42,6 +43,7 @@ function* trades(id: InstrumentId, day: TradingDay, from: Micros, until: Micros)
   const s = seedOf(id) * 6;
   const ends: Record<string, [number, number]> = { overnight: [reference, (reference + open) / 2], pre: [(reference + open) / 2, open], regular: [open, close], post: [close, close * (1 + 0.006 * Math.sin(s + 1.2))] };
   for (const part of days.sessions(day)) {
+    if (part.extended && NAMES[symbolOf(id)]?.quiet) continue;
     const step = stepOf(part), length = part.end - part.start;
     const [a, b] = ends[part.id]!;
     for (let ts = from <= part.start ? part.start : part.start + Math.ceil((from - part.start) / step) * step; ts < Math.min(part.end, until); ts += step) {

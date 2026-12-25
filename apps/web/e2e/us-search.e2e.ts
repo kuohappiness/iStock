@@ -423,6 +423,11 @@ test('手機：編輯時的輸入框也找得到美股', async () => {
     assert.match(id, /^US:SC/);
     await option.click();
     await row(id, phone.page).waitFor({ timeout: 15_000 });
+    // 還沒查到商品資料、沒有報價時就看得到代號；之後英文短名補在下面，代號不動
+    const shown = () => row(id, phone.page).evaluate((tr) => [tr.querySelector('.wl-name')?.textContent, tr.querySelector('.wl-side')?.firstChild?.textContent]);
+    assert.equal((await shown())[0], id.slice(3));
+    await phone.page.waitForFunction((x) => document.querySelector(`tr[data-instrument="${x}"] .wl-side`)?.firstChild?.textContent, id);
+    assert.equal((await shown())[0], id.slice(3));
     assert.deepEqual(phone.errors, []);
   } finally { await phone.context.close(); }
 });
