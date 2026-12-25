@@ -110,10 +110,10 @@ test('正規盤最後一根的收盤和換日後的參考價：一樣、差一�
   ]);
   assert.ok(!/600|555/.test(got.lines.join('\n')), '不回價格');
   assert.equal((await run(NOW, true)).lines.at(-1), '沒有比正規盤的收盤和參考價：商品資料查不到');
-  // 台北 08:30～14:00（美東 19:30～01:00）。
+  // 台北 08:00（台股換日）～14:00，美東 19:00～01:00。
   const at = async (text: string) => (await run(et(text))).lines.at(-1);
+  // 前面查四次商品資料過了 20 毫秒，走到這裡剛好是 08:00、14:00。
   const skipped = '沒有比正規盤的收盤和參考價：台股盤中歷史 K 的次數有限';
-  assert.deepEqual([await at('2026-12-01T19:30:00'), await at('2026-12-02T00:59:00')], [skipped, skipped]);
-  // 前面查四次商品資料過了 20 毫秒：第二個走到這裡剛好是 14:00。
-  assert.ok(![await at('2026-12-01T19:29:00'), await at('2026-12-02T00:59:59.980')].includes(skipped));
+  assert.deepEqual([await at('2026-12-01T18:59:59.980'), await at('2026-12-02T00:59:00')], [skipped, skipped]);
+  assert.ok(![await at('2026-12-01T18:59:00'), await at('2026-12-02T00:59:59.980')].includes(skipped));
 });

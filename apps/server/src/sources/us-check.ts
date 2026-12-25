@@ -119,7 +119,7 @@ type RawBars = { datetime?: unknown; Session?: unknown; Volume?: unknown };
  */
 async function compareCloses(market: ReturnType<typeof createUsMarket>, symbols: readonly string[], days: MarketDays, now: () => Micros, say: (name: string, value: string | number) => void) {
   const minute = localParts(now(), 'TWSE').microsOfDay / MICROS_PER_MINUTE;
-  if (minute >= 8 * 60 + 30 && minute < 14 * 60) { say('沒有比正規盤的收盤和參考價', '台股盤中歷史 K 的次數有限'); return; }
+  if (minute >= 8 * 60 && minute < 14 * 60) { say('沒有比正規盤的收盤和參考價', '台股盤中歷史 K 的次數有限'); return; }
   const ids = CLOSES.filter((id) => symbols.includes(codeOf(id)));
   const asked = now();
   const details = await market.details(ids.map((instrument) => ({ instrument })));
