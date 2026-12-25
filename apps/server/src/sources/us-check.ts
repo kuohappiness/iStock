@@ -14,6 +14,9 @@ export const US_CHECK_MAX_SECONDS = 300;
 const MAIN = 'US:SPY';
 const OTHER = 'US:NVDA';
 const DOTTED = 'US:BRK.A';
+/** 比「正規盤最後一根的收盤」與「換日後的參考價」的那幾檔：成交多的與少一點的都有。 */
+const CLOSES = ['SPY', 'QQQ', 'VTI', 'NVDA', 'AAPL', 'MSFT', 'TSLA', 'AMZN', 'META', 'KO', 'JPM', 'F'].map((c): InstrumentId => `US:${c}`);
+const CENT = 100;
 const KIND = { security_type: 'STK', region: 'US' } as const;
 const SESSIONS = ['PreMarket', 'Regular', 'AfterHours', 'Overnight'];
 const SESSION_IDS: Readonly<Record<string, string>> = { PreMarket: 'pre', Regular: 'regular', AfterHours: 'post', Overnight: 'overnight' };
@@ -109,6 +112,38 @@ export function createUsTicks(days: MarketDays, now: () => Micros, live: (event:
 export interface UsCheck { lines: string[]; conditions: Record<string, number>; warnings: Record<string, number>; snapshotFields: string[]; stream: Pick<StreamSummary, 'skipped' | 'subscribed' | 'unsubscribed'> }
 
 type RawBars = { datetime?: unknown; Session?: unknown; Volume?: unknown };
+
+/**
+ * 正規盤 1 分 K 最後一根的收盤，和換日後的參考價（來源的昨收）是不是剛好一樣；順便量查一檔商品資料要多久。
+ * 不一樣的再看是不是等於盤後第一根的開盤：收盤集合競價那一筆可能落在 16:00 那一根。一檔查一次商品資料、一次歷史 K。
+ */
+async function compareCloses(market: ReturnType<typeof createUsMarket>, symbols: readonly string[], days: MarketDays, now: () => Micros, say: (name: string, value: string | number) => void) {
+  const minute = localParts(now(), 'TWSE').microsOfDay / MICROS_PER_MINUTE;
+  if (minute >= 8 * 60 + 30 && minute < 14 * 60) { say('沒有比正規盤的收盤和參考價', '台股盤中歷史 K 的次數有限'); return; }
+  const ids = CLOSES.filter((id) => symbols.includes(codeOf(id)));
+  const asked = now();
+  const details = await market.details(ids.map((instrument) => ({ instrument })));
+  const took = now() - asked;
+  if (!details.ok) { say('沒有比正規盤的收盤和參考價', '商品資料查不到'); return; }
+  say('一次查幾檔商品資料、共幾毫秒', `${ids.length}、${Math.round(took / 1000)}`);
+  const facts = { same: 0, cent: 0, more: 0, next: 0, missing: 0, failed: 0 };
+  for (const { instrument, referencePrice, tradingDay } of details.value.days) {
+    const day = days.previous(tradingDay);
+    const got = await market.historyBars({ instrument, interval: '1m', start: day, end: day });
+    if (!got.ok) { facts.failed++; continue; }
+    const bars = got.value.filter((b) => b.tradingDay === day);
+    const last = bars.filter((b) => days.at(b.start)?.id === 'regular').at(-1);
+    // 最後一分鐘沒有成交的不比：那一根不是收盤。
+    if (!last || days.at(last.start + MICROS_PER_MINUTE)?.id === 'regular') { facts.missing++; continue; }
+    const off = Math.abs(last.close - referencePrice);
+    if (off === 0) { facts.same++; continue; }
+    if (off <= CENT) facts.cent++; else facts.more++;
+    if (bars.find((b) => b.start === last.start + MICROS_PER_MINUTE)?.open === referencePrice) facts.next++;
+  }
+  say('正規盤最後一根的收盤和參考價剛好一樣、差一分錢以內、差更多的各幾檔', `${facts.same}、${facts.cent}、${facts.more}`);
+  say('不一樣的裡面，盤後第一根的開盤剛好是參考價的幾檔', facts.next);
+  say('沒有比的裡面，參考價還沒換、最後一分鐘沒有成交、歷史 K 查不到的各幾檔', `${details.value.early?.length ?? 0}、${facts.missing}、${facts.failed}`);
+}
 
 /** 整個核對。skip 在要訂之前才問：回了原因就不訂，其餘照樣核對。 */
 export async function checkUs(
@@ -266,5 +301,6 @@ export async function checkUs(
     say('其中最高、最低、收盤一樣的各幾分鐘', `${same.high}、${same.low}、${same.close}`);
     say('算價格的成交量合計是 1 分 K 的幾倍（零股不推，會少一點）', ratio(mineVolume, theirVolume));
   }
+  await compareCloses(market, symbols, days, now, say);
   return { lines, conditions: ticks.conditions.entries(), warnings: warnings.entries(), snapshotFields: fieldsOf(row).fields, stream: { ...(stream.skipped ? { skipped: stream.skipped } : {}), subscribed: stream.subscribed, unsubscribed: stream.unsubscribed } };
 }
