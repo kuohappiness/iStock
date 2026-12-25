@@ -81,12 +81,19 @@ test('伺服器晚回：台股的先列出來，美股的接在後面；選著�
   assert.equal((await found()).length, 9, '不等伺服器');
   release();
   // 伺服器回一檔已經列出來的、一檔沒有的
-  await page.route('**/api/search?*', (route) => route.fulfill({ json: { instruments: ['A001', 'AAPL'].map((symbol) => ({ instrument: symbol === 'A001' ? 'SIM:A001' : 'US:AAPL', symbol, name: symbol, kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' })) } }), { times: 1 });
+  const answers = holdSearch();
+  await page.route('**/api/search?*', async (route) => { await hold; await route.fulfill({ json: { instruments: ['A001', 'AAPL'].map((symbol) => ({ instrument: symbol === 'A001' ? 'SIM:A001' : 'US:AAPL', symbol, name: symbol, kind: 'stock', priceDecimals: 4, tickRule: 'us-stock' })) } }); }, { times: 1 });
   await page.locator('.pl-input').fill('A0');
   const before = await found();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
+  const top = () => page.locator('.pl-list').evaluate((el) => el.scrollTop);
+  await page.locator('.pl-list').evaluate((el) => { el.scrollTop = 120; });
+  const scrolled = await top();
+  assert.ok(scrolled > 0);
+  answers();
   await waitFound('US:AAPL');
+  assert.equal(await top(), scrolled, '捲到哪裡就停在哪裡');
   assert.deepEqual(await found(), [...before, 'US:AAPL'], '重複的不列兩次');
   assert.equal(await page.locator('dialog.palette [aria-selected=true]').getAttribute('data-instrument'), before[2]);
 });

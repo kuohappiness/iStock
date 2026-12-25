@@ -125,7 +125,7 @@ export function createPalette(deps: PaletteDeps): Palette {
         note.dataset.tone = 'warn';
         note.textContent = missedText(deps.serverList);
       }
-      render(true);
+      render(true, false);
     });
   };
 
@@ -148,14 +148,15 @@ export function createPalette(deps: PaletteDeps): Palette {
     if (groupSelect.selectedIndex < 0) groupSelect.selectedIndex = 0;
   };
 
-  const highlight = () => {
+  /** scroll：反白換了才捲進畫面；伺服器晚回、接在後面時不捲，看到哪裡就停在哪裡。 */
+  const highlight = (scroll = true) => {
     list.querySelectorAll<HTMLElement>('[role=option]').forEach((li, i) => li.setAttribute('aria-selected', String(i === active)));
     const li = list.children[active] as HTMLElement | undefined;
-    if (li) { input.setAttribute('aria-activedescendant', li.id); li.scrollIntoView({ block: 'nearest' }); } else input.removeAttribute('aria-activedescendant');
+    if (li) { input.setAttribute('aria-activedescendant', li.id); if (scroll) li.scrollIntoView({ block: 'nearest' }); } else input.removeAttribute('aria-activedescendant');
   };
 
   /** keep：重畫時反白留在原本那一檔（清單變了、群組的內容推過來時；打字時從第一列開始，第 3 段的建議 ①）。 */
-  const render = (keep = false) => {
+  const render = (keep = false, scroll = true) => {
     const kept = keep ? results[active]?.instrument : undefined;
     const keepActive = () => { const i = kept === undefined ? -1 : results.findIndex((r) => r.instrument === kept); active = i < 0 ? 0 : i; };
     const query = input.value;
@@ -184,7 +185,7 @@ export function createPalette(deps: PaletteDeps): Palette {
         li.append(symbol, name);
         return li;
       }));
-      highlight();
+      highlight(scroll);
       return;
     }
     batch = undefined;
@@ -219,7 +220,7 @@ export function createPalette(deps: PaletteDeps): Palette {
       li.append(symbol, name, kind, add);
       return li;
     }));
-    highlight();
+    highlight(scroll);
   };
 
   const choose = (info: InstrumentBasics, how: SwitchInput) => {
