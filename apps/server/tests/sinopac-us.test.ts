@@ -247,13 +247,24 @@ test('斷線再接回：台股先重送、美股排最後；美股訂不到不�
   const since = s.fake.clock.now();
   const count = () => s.fake.requests.filter((r) => r.path.endsWith('/subscribe')).length;
   const before = count();
+  const answer = s.fake.us!;
+  const stockFirst: boolean[] = [];
+  s.fake.us = (path, request) => { if (path.endsWith('/subscribe')) stockFirst.push(s.fake.subscribed.has('A001|tick')); return answer(path, request); };
   s.fake.restart();
   s.us.subscribed.length = 0;
   await connected(s, 2);
   assert.ok(s.fake.subscribed.has('A001|tick'));
   assert.ok(count() >= before + 2, '美股也試過了才說連上');
+  assert.equal(stockFirst[0], true, '美股先訂的，重送時排最後');
   assert.deepEqual(s.us.subscribed, []);
-  await until(() => s.us.asked.subscribe.length >= 4, '美股自己再試');
+  // 還訂不到時又斷線：台股從現在起斷，美股從上一次起
+  s.fake.clock.set(since + 30_000_000);
+  const again = s.statuses().length;
+  s.fake.restart();
+  await connected(s, 3);
+  const cut = s.statuses().slice(again).filter((x) => x.state === 'reconnecting');
+  assert.deepEqual(cut.slice(0, 3).map((x) => [x.venue, x.ts >= since + 30_000_000]), [['US', false], ['TWSE', true], ['TPEX', true]]);
+  await until(() => s.us.asked.subscribe.length >= 5, '美股自己再試');
   s.fake.clock.set(since + 60_000_000);
   const from = s.statuses().length;
   s.us.subscribeStatus = undefined;
@@ -265,10 +276,27 @@ test('斷線再接回：台股先重送、美股排最後；美股訂不到不�
   // 來源說沒有這一檔：不再試
   s.us.subscribeStatus = 404;
   s.fake.restart();
-  await connected(s, 4);
+  await connected(s, 5);
   const tried = s.us.asked.subscribe.length;
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(s.us.asked.subscribe.length, tried);
+});
+
+test('期貨看換約時順便再試的只有期貨：訂不到的美股照自己的時間試，不會說成期貨斷過', async (t) => {
+  let months = 0;
+  // 美股自己再試的那個計時器（30 秒）不響；台指期一切正常時 5 分鐘看一次換約
+  const timers = { setTimeout: (fn: () => void, ms: number) => { if (ms === 5 * 60_000) months++; return ms === 30_000 ? undefined : setTimeout(fn, Math.min(ms, 20)); }, clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
+  const s = await setup(t, undefined, { timers, futures: { days: marketDays('TAIFEX') } });
+  s.adapter.start();
+  await connected(s);
+  await s.adapter.subscribe(SPY, 'trade');
+  s.us.subscribeStatus = 503;
+  s.fake.restart();
+  await connected(s, 2);
+  const [tried, checked, from] = [s.us.asked.subscribe.length, months, s.statuses().length];
+  s.us.subscribeStatus = undefined;
+  await until(() => months >= checked + 3, '看了幾次換約');
+  assert.deepEqual([s.us.asked.subscribe.length, s.statuses().length], [tried, from]);
 });
 
 test('好幾檔美股一起訂不到：全部試完才說一次斷過，台股不跟著說好幾次；試到一半又斷線，等重連時一起說', async (t) => {
