@@ -128,7 +128,7 @@ test('伺服器停著的那段：重開後從資料庫裡最後一根之後判�
   await h.deal('2026-12-02T16:40:10', 600);
   await h.walkTo('2026-12-02T16:42:00');
   await h.core.stop();
-  const again = await startUs(t, '2026-12-02T18:00:00', { jump: false, viewing: [TW], dir: h.dir, setup(s) { s.history = history(minute('2026-12-02T16:39:00', 600, 650), minute('2026-12-02T17:00:00', 600, 621)); } });
+  const again = await startUs(t, '2026-12-02T18:00:00', { jump: false, listed: false, viewing: [TW], dir: h.dir, setup(s) { s.history = history(minute('2026-12-02T16:39:00', 600, 650), minute('2026-12-02T17:00:00', 600, 621)); } });
   await recovered(again, 60);
   assert.deepEqual(await hits(again), [['trigger', 'up', '2026-12-02', 'backfill', '12-02T16:41', '12-02T18:01']]);
 });
@@ -146,6 +146,22 @@ test('接回之後、補判之前的第一筆成交就碰到：標晚到；補�
   assert.match(h.pushed.at(-1)!, /晚到/);
   await recovered(h);
   assert.deepEqual((await hits(h)).map((e) => [e[0], e[1], e[3]]), [['trigger', 'up', 'trade']]);
+});
+
+test('接回之後、第一筆成交之前別人加了另一檔美股：這一檔的第一筆照樣標晚到', async (t) => {
+  const h = await startUs(t, '2026-12-02T16:30:00', { jump: false, viewing: [TW], setup(s) { s.listed = [TW, US, 'US:NEW']; } });
+  await create(h, 'up', 'price.gte', usd(620));
+  await h.deal('2026-12-02T16:59:00', 600);
+  await h.go('2026-12-02T18:00:00');
+  await h.after(60);
+  await h.done();
+  h.core.setDemand('d3', 'viewing', ['US:NEW']);
+  await h.go('2026-12-02T18:01:05');
+  await h.until(() => h.core.instrument('US:NEW')?.name === '虛構NEW');
+  await h.settle();
+  await h.deal('2026-12-02T18:01:10', 621);
+  await h.done();
+  assert.match(h.pushed.at(-1)!, /晚到/);
 });
 
 test('睡著前半分鐘才離開價位的：那一分鐘的 1 分 K 含離開之前的，不算', async (t) => {

@@ -4,7 +4,7 @@
 import type { IndicatorInfo } from './indicator.ts';
 import type { ChartSurface, LayerHost } from './surface.ts';
 import type { TodayHost, TodayScale } from './today.ts';
-import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
 
 export * from '@istock/model';
 // 畫線的格式、交易分鐘軸、基準換算與幾何（@istock/model/drawing）：畫線模組只能引用 @istock/sdk，從這裡拿（畫線第 4 段）。
@@ -71,6 +71,11 @@ export interface SourceUsage {
  * 轉接器（伺服器端）。向來源要東西的方法都是非同步的：真的來源要經過網路（永豐是本機的 shioaji 程式），
  * 模擬行情也照這個形狀，核心才不必分兩種寫法；算得久的（模擬行情的全市場快照）在中間讓出主執行緒（docs/tasks/skeleton.md 第 3 段）。
  */
+/** 清單留在伺服器的市場的一檔：代號與交易所（來源的寫法，例如 NYSE；只給轉接器查的時候用）。 */
+export interface CatalogEntry { symbol: string; exchange: string }
+/** 要查商品資料的一檔；exchange 是 catalog 給的那個，清單還沒問到時沒有。 */
+export interface DetailRequest { instrument: InstrumentId; exchange?: string | undefined }
+
 export interface Adapter {
   readonly source: string;
   /**
@@ -95,6 +100,12 @@ export interface Adapter {
   liveKinds?(instrument: InstrumentId): readonly LiveKind[] | undefined;
   /** 商品清單與當日資料（instrument.list）。 */
   instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>>;
+  /**
+   * 選用：清單留在伺服器的市場（說明書的 listing 是 search）用這兩個，instruments() 裡不放它們。
+   * catalog 是整個市場只有代號與交易所的清單（一個交易日問一次；問不到隔 5～30 分鐘再問），details 是指定的那幾檔的商品資料與當日資料，查不到的那一檔不放。
+   */
+  catalog?(venue: Venue): Promise<AdapterResult<CatalogEntry[]>>;
+  details?(instruments: readonly DetailRequest[]): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>>;
   /** 快照：不給代號就是全市場（snapshot.market）。 */
   snapshots(instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>>;
   historyBars(request: HistoryBarRequest): Promise<AdapterResult<Bar[]>>;

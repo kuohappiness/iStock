@@ -412,6 +412,10 @@ export class DataCenter implements DeviceData {
   /** 第幾次向伺服器拿商品清單、已經用上的是第幾次的：比較早送出、晚到的那一份不蓋掉比較新的（PR #234 獨立查核 4）。 */
   #instrumentsSeq = 0;
   #instrumentsApplied = 0;
+  /** 這次連上之後，因為訂到的那一檔沒有商品資料重拿過清單。 */
+  #askedMissing = false;
+  /** 伺服器推來的商品資料，和推來時已經送出第幾次清單的請求。 */
+  readonly #pushedInstruments = new Map<InstrumentId, { info: InstrumentInfo; seq: number }>();
 
   async #loadInstruments(): Promise<void> {
     const seq = ++this.#instrumentsSeq;
@@ -432,12 +436,37 @@ export class DataCenter implements DeviceData {
       this.#bySymbol.set(info.instrument.slice(info.instrument.indexOf(':') + 1).toUpperCase(), info.instrument);
     }
     for (const info of res.instruments) this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
+    // 這一份在路上時伺服器推來的那幾檔，這一份裡可能還沒有
+    for (const [id, pushed] of this.#pushedInstruments) {
+      if (pushed.seq < seq) this.#pushedInstruments.delete(id);
+      else this.#putInstrument(pushed.info);
+    }
     // 名稱與小數位數在畫報價時才讀：清單比自選股、快照晚到的時候（開 App 時連不上、之後才連上），畫面要重畫一次（第三輪審查 R3-M1）
     for (const id of this.#quotes.keys()) this.#dirty.add(id);
     // 還沒有報價的也要（只有存著的 K 棒、15:00 剛換日的期貨）：小數位數不是 2 位的會差 100 倍
     for (const { ids } of this.#watchers) for (const id of ids) if (this.#info.has(id)) this.#dirty.add(id);
     this.#schedule();
     await this.#options.cache?.validated(validatedAt).catch(() => undefined);
+  }
+
+  /** 重拿清單，這次連線不再因為缺商品資料重拿；沒拿到的，下一次訂到時再試。 */
+  #reloadForMissing(): void {
+    this.#askedMissing = true;
+    void this.#loadInstruments().catch(() => { this.#askedMissing = false; });
+  }
+
+  /** 清單留在伺服器的市場（美股）：有人要的那一檔查到商品資料了，加進手上的清單（有的換掉）。 */
+  #addInstrument(info: InstrumentInfo): void {
+    this.#pushedInstruments.set(info.instrument, { info, seq: this.#instrumentsSeq });
+    this.#putInstrument(info);
+    this.#dirty.add(info.instrument);
+    this.#schedule();
+  }
+
+  #putInstrument(info: InstrumentInfo): void {
+    this.#info.set(info.instrument, info);
+    this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
+    this.#instrumentList = [...this.#instrumentList.filter((i) => i.instrument !== info.instrument), info];
   }
 
   /** 伺服器推的自選股變動收到幾次（重拿清單時看中間有沒有新的變動）。 */
@@ -750,12 +779,13 @@ export class DataCenter implements DeviceData {
     switch (m.type) {
       case 'hello':
         this.clock.hello(m.now);
+        this.#askedMissing = false;
         this.#marketDays(m.others, true);
         {
           // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）。
           // 開 App 時連不上、商品清單沒拿到的，連上時補拿（第三輪審查 R3-M1）。
           const changed = m.tradingDay ? this.#advanceDay(m.tradingDay) : false;
-          if (changed) void this.#loadInstruments().catch(() => undefined);
+          if (changed) this.#reloadForMissing();
           else void this.#ensureInstruments().catch(() => undefined);
           if (changed) void this.#reloadSnapshots().catch(() => undefined);
         }
@@ -799,6 +829,7 @@ export class DataCenter implements DeviceData {
           void this.#reloadSnapshots().catch(() => undefined);
         }
         return;
+      case 'instrument': this.#addInstrument(m.instrument); return;
       case 'corporateAction': void this.#addAction(m.action); return;
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
       case 'mode': this.#setMode(m.instrument, m.mode); return;
@@ -833,6 +864,10 @@ export class DataCenter implements DeviceData {
   #subscribed(s: StreamPosition): void {
     const [type, id] = s.stream.split('|');
     if (!id) return;
+    // 斷線期間別台加的美股：查到商品資料的那一則沒收到，重拿一次清單（連上一次最多一次）
+    if (this.#instrumentsLoaded && !this.#info.has(id) && !this.#askedMissing) {
+      this.#reloadForMissing();
+    }
     if (type === 'snapshot') {
       this.#snapshotSubscribed.set(s.stream, s);
       if (this.#watchlistWanted.has(id)) {

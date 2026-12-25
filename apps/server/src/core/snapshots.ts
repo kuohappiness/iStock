@@ -44,17 +44,20 @@ const REFRESH_EVERY = 30;
 /**
  * 一個交易日裡排好的刷新時間：💡 每一段開盤前 15 分鐘（還沒換日的不算）、開盤後 5 分鐘，之後每 30 分鐘到收盤前 25 分鐘，
  * 最後一段收盤後 15 分鐘再一次（收盤後那一份）。台股是 08:45、09:05、09:35～13:05、13:45，一天 11 次；預算不夠的那一次跳過。
+ * 盤外的那幾段（美股）只在開始後 5 分鐘刷新一次；收盤後那一份是正規盤之後的第一段盤外的那一次（16:05），美股一天 17 次。
  */
 export function refreshSlots(venue: Venue, day: TradingDay, days: MarketDays = marketDays(venue)): Micros[] {
   const sessions = days.sessions(day);
   const slots: Micros[] = [];
-  for (const { start, end } of sessions) {
+  for (const { start, end, extended } of sessions) {
+    if (extended) { slots.push(start + 5 * MICROS_PER_MINUTE); continue; }
     const before = start - 15 * MICROS_PER_MINUTE;
     if (before >= days.startsAt(day)) slots.push(before);
     slots.push(start + 5 * MICROS_PER_MINUTE);
     for (let t = start + (5 + REFRESH_EVERY) * MICROS_PER_MINUTE; t <= end - 25 * MICROS_PER_MINUTE; t += REFRESH_EVERY * MICROS_PER_MINUTE) slots.push(t);
   }
-  slots.push(sessions.at(-1)!.end + 15 * MICROS_PER_MINUTE);
+  // 正規盤後面還有盤外的：那一段的那一次就是收盤後那一份
+  if (!sessions.at(-1)!.extended) slots.push(sessions.at(-1)!.end + 15 * MICROS_PER_MINUTE);
   return slots;
 }
 
@@ -63,7 +66,7 @@ export function refreshSlots(venue: Venue, day: TradingDay, days: MarketDays = m
  * 台股是 14:15、14:45，之後每小時的 45 分到 23:45。
  */
 export function backupSlots(venue: Venue, day: TradingDay, days: MarketDays = marketDays(venue)): Micros[] {
-  const { end } = days.sessions(day).at(-1)!;
+  const { end } = days.regular(day).at(-1)!;
   const until = Math.min(days.startsAt(days.next(day)), localToMicros(venue, localParts(end, venue).day, 24));
   const slots: Micros[] = [];
   for (let t = end + 45 * MICROS_PER_MINUTE; t < until; t += (slots.length > 1 ? 60 : 30) * MICROS_PER_MINUTE) slots.push(t);

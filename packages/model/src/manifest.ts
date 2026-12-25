@@ -106,6 +106,8 @@ const market = z.strictObject({
     name: z.string().regex(ID), decimals: z.int().min(0).max(8),
     bands: z.array(z.strictObject({ from: z.int().min(0), tick: z.int().positive() })).min(1), offTick: z.boolean().optional(),
   })).optional(),
+  listing: z.enum(['search']).optional(),
+  booksPerSecond: z.int().positive().max(50).optional(),
 });
 
 const quota = z.strictObject({ max: z.int().positive().optional(), scope: z.enum(['connection', 'login']).optional(), reported: z.boolean().optional() });

@@ -30,10 +30,10 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
   const asked: string[] = [];
   const froms: [string, string][] = [];
   /** K 棒、快照的回應要等它（沒給就馬上回）；down 是 K 棒連不上。 */
-  const extra: { rolls?: Record<string, ContinuousRoll[]>; actionsAsked: string[] } = { actionsAsked: [] };
-  const gate: { bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
-  /** 拿過幾次全市場快照。 */
-  const loads = { snapshots: 0 };
+  const extra: { rolls?: Record<string, ContinuousRoll[]>; actionsAsked: string[]; listed: InstrumentInfo[] } = { actionsAsked: [], listed: [] };
+  const gate: { instruments?: Promise<void>; listDown?: boolean; bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
+  /** 拿過幾次全市場快照、商品清單。 */
+  const loads = { snapshots: 0, instruments: 0 };
   const sockets: { onmessage?: (e: { data: string }) => void; onclose?: () => void; readyState: number }[] = [];
   const json = (value: unknown) => new Response(JSON.stringify(value));
   let snapshots: Snapshot[] = [];
@@ -57,7 +57,13 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
   stub('fetch', async (path: string, init?: RequestInit) => {
     const url = new URL(path, 'http://test');
     switch (url.pathname) {
-      case '/api/instruments': return json({ tradingDay: today, instruments: [info(TW, 'stock'), info(TX, 'future')] });
+      case '/api/instruments': {
+        const list = json({ tradingDay: today, instruments: [info(TW, 'stock'), info(TX, 'future'), ...extra.listed] });
+        await gate.instruments;
+        loads.instruments++;
+        if (gate.listDown) throw new TypeError('test');
+        return list;
+      }
       case '/api/watchlist': return json({ format: 0, groupsRevision: 0, groups: [] });
       case '/api/snapshot': {
         loads.snapshots++;
@@ -714,4 +720,74 @@ test('問換月的價差在路上時歷史補好了：這一次的不留著，�
   await first;
   assert.deepEqual(await closes(h, TX, '1m'), [1070]);
   h.center.stop();
+});
+
+test('伺服器推來一檔剛查到的商品資料（美股的清單留在伺服器）：名稱、小數位數馬上用得到，搜尋也找得到；再推一次是換掉', async (t) => {
+  const h = await open(t, '2026-12-23T10:00:00');
+  const us = { ...info('US:SPY', 'etf'), name: '虛構基金', priceDecimals: 4 };
+  assert.equal(h.center.info('US:SPY'), undefined);
+  const drawn: string[] = [];
+  const stop = h.center.watch(['US:SPY'], (changed) => drawn.push(...changed));
+  await new Promise((r) => setTimeout(r, 5));
+  drawn.length = 0;
+  h.receive({ type: 'instrument', instrument: us });
+  assert.deepEqual(h.center.info('US:SPY'), us);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(drawn, ['US:SPY'], '正在畫的那一列重畫');
+  stop();
+  assert.deepEqual(h.center.search('spy').map((i) => i.instrument), ['US:SPY']);
+  assert.equal(h.center.resolve('spy'), 'US:SPY');
+  h.receive({ type: 'instrument', instrument: { ...us, name: '虛構新名' } });
+  assert.deepEqual(h.center.instruments().map((i) => i.name), [TW, TX, '虛構新名']);
+  assert.deepEqual(h.center.search('新名').map((i) => i.instrument), ['US:SPY']);
+  // 重拿清單在路上時推來的：舊的那一份裡沒有它，也不會不見；之後才送出的那一份照伺服器的
+  let release!: () => void;
+  h.gate.instruments = new Promise((r) => { release = r; });
+  const before = h.loads.instruments;
+  h.receive({ type: 'tradingDay', tradingDay: '2026-12-24' });
+  await new Promise((r) => setTimeout(r, 5));
+  h.receive({ type: 'instrument', instrument: { ...us, name: '路上推來的' } });
+  release();
+  h.gate.instruments = undefined;
+  while (h.loads.instruments === before) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(h.center.info('US:SPY')?.name, '路上推來的');
+  assert.deepEqual(h.center.search('路上').map((i) => i.instrument), ['US:SPY']);
+  h.receive({ type: 'tradingDay', tradingDay: '2026-12-25' });
+  while (h.loads.instruments === before + 1) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(h.center.info('US:SPY'), undefined);
+});
+
+test('斷線期間別台加的美股：重新連上、訂到它時沒有商品資料，重拿一次清單；同一次連線不一直重拿', async (t) => {
+  const h = await open(t, '2026-12-23T10:00:00');
+  const position = (id: string) => ({ stream: `snapshot|${id}|regular`, generation: 'g', seq: 0 });
+  h.receive({ type: 'subscribed', streams: [position(TW)] });
+  const before = h.loads.instruments;
+  h.extra.listed = [{ ...info('US:SPY', 'etf'), priceDecimals: 4 }];
+  await h.reconnect('2026-12-23T10:05:00', '2026-12-23');
+  assert.equal(h.center.info('US:SPY'), undefined);
+  h.receive({ type: 'subscribed', streams: [position('US:SPY'), position('US:NOPE')] });
+  while (h.loads.instruments === before) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(h.center.info('US:SPY')?.priceDecimals, 4);
+  h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(h.loads.instruments, before + 1);
+  // 那一次沒拿到：再訂到時再試
+  await h.reconnect('2026-12-23T10:10:00', '2026-12-23');
+  h.gate.listDown = true;
+  h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
+  while (h.loads.instruments === before + 1) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  h.gate.listDown = false;
+  h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
+  while (h.loads.instruments === before + 2) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  // 換了日的重連已經在重拿：不多拿一次
+  await h.reconnect('2026-12-24T09:00:00', '2026-12-24');
+  h.receive({ type: 'subscribed', streams: [position('US:NOPE')] });
+  while (h.loads.instruments === before + 3) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(h.loads.instruments, before + 4);
 });

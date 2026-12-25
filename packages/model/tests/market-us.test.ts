@@ -190,3 +190,8 @@ test('算進日 K 的只有正規盤：regular 那一段、日 K 的合併；沒
   assert.equal(mergeBars(bars.slice(0, 2), '1d').length, 0, '只有盤外的不出一根日 K');
   assert.equal(mergeBars(bars, '60m').length, 5, '分鐘週期照樣有盤外的');
 });
+
+test('送裝置的量：整個市場的清單留在伺服器、買賣價每秒最多送 4 次；台股、台指期沒有這兩項', () => {
+  assert.deepEqual([marketOf(V).rules.listing, marketOf(V).rules.booksPerSecond], ['search', 4]);
+  for (const venue of ['TWSE', 'TPEX', 'SIM', 'TAIFEX']) assert.deepEqual([marketOf(venue).rules.listing, marketOf(venue).rules.booksPerSecond], [undefined, undefined], venue);
+});

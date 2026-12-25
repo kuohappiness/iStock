@@ -239,6 +239,9 @@ export interface InstrumentsResponse {
   instruments: InstrumentInfo[];
 }
 
+/** GET /api/search?q=：清單留在伺服器的市場（美股）照打的字找，最好的在前。還沒查過商品資料的 name 就是代號。 */
+export interface SearchResponse { instruments: InstrumentInfo[] }
+
 /**
  * GET /api/actions：一檔的價格調整。rolls 只有每個月換月的連續合約（期貨近月）才有：每次換月的價差（docs/tasks/taifex-futures.md 第 5 段），
  * 還沒有價差的 spread 是 null；可能有還沒到的那一次（先抓好的），裝置照自己的今天拿掉。
@@ -268,6 +271,8 @@ export type ServerMessage =
   | { type: 'snapshot.version'; version: number; refreshedAt: Micros | null }
   /** 伺服器向來源訂閱的狀態：realtime 有即時的成交、snapshot 要了但沒拿到名額（或還在訂）、none 沒有人要（只有快照）。 */
   | { type: 'mode'; instrument: InstrumentId; mode: LiveMode }
+  /** 清單留在伺服器的市場：有人要的那一檔查到商品資料了（名稱、小數位數）；沒有的加進手上的清單，有的換掉。舊的裝置不認得、不看。 */
+  | { type: 'instrument'; instrument: InstrumentInfo }
   /**
    * 自選股的即時狀態（第 2 段；群組設定用），連上時送一次，之後變了再推：notRealtime 是每一組現在有幾檔不是即時（只要快照的組不列）；
    * always 是設成一直即時的群組加起來幾檔、比名額多幾檔（已經由正在看的個股、到價提醒訂了成交的不算）。

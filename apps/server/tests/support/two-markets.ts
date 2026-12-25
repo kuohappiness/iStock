@@ -48,6 +48,9 @@ export interface Source {
   /** 這一檔的參考價是哪一天的（預設是它的市場現在的交易日）；undefined 是那一檔沒有參考價。 */
   dated(instrument: string): string | undefined;
   listFails: boolean;
+  /** 清單留在伺服器的市場的代號（不寫是 listed 裡的那幾檔）；查不查得到。 */
+  catalog?: string[];
+  catalogFails?: boolean;
   /** 商品資料的參考價（預設 10,000）。 */
   reference?(instrument: string): number | undefined;
   /** 快照：回傳 undefined 的那幾檔不回。 */
@@ -83,9 +86,28 @@ export async function startTwo(t: TestContext, start: string, options: Options =
   };
   options.setup?.(source);
   /** 問過來源什麼：清單、快照（哪幾檔、什麼時候）、歷史 K。 */
-  const asked = { lists: [] as string[], snapshots: [] as string[], history: [] as HistoryBarRequest[] };
+  const asked = { lists: [] as string[], catalogs: [] as string[], details: [] as string[][], exchanges: [] as (string | undefined)[], snapshots: [] as string[], history: [] as HistoryBarRequest[] };
   let gate: Promise<void> | undefined;
   const storage = await openTestStorage({ dir, flushEveryMs: 5, systemNow: () => now, ...options.storage });
+  /** 清單留在伺服器的市場（美股）：不在整份清單裡，走 catalog 與 details。 */
+  const onServer = (instrument: string) => marketOf(parseInstrumentId(instrument).venue).rules.listing === 'search';
+  const listing = async (listed: readonly string[]): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> => {
+    await gate;
+    if (source.listFails) return { ok: false, error: { code: 'disconnected', message: 'test' } };
+    const instruments = listed.map((instrument): Instrument => {
+      const { venue, symbol } = parseInstrumentId(instrument);
+      const { rules } = marketOf(venue);
+      const future = venue === nightVenue && rules.kinds.future;
+      const etf = venue === nightVenue && rules.kinds.etf;
+      if (etf) return { type: 'instrument', v: 0, source: 'fake', ts: now, instrument, symbol, venue, name: `虛構${symbol}`, kind: 'etf', currency: rules.currency, priceDecimals: 4, lotSize: 1, tickRule: etf.tickRule };
+      return { type: 'instrument', v: 0, source: 'fake', ts: now, instrument, symbol, venue, name: `虛構${symbol}`, kind: future ? 'future' : 'stock', currency: 'TWD', priceDecimals: future ? 0 : 2, lotSize: future ? 1 : 1000, tickRule: future ? future.tickRule : 'tw-stock' };
+    });
+    const days = listed.flatMap((instrument): InstrumentDay[] => {
+      const tradingDay = source.dated(instrument);
+      return tradingDay === undefined ? [] : [{ type: 'instrumentDay', v: 0, source: 'fake', ts: now - 3600_000_000, instrument, tradingDay, referencePrice: source.reference?.(instrument) ?? 10_000, limitUp: 11_000, limitDown: 9_000 }];
+    });
+    return { ok: true, value: { instruments, days } };
+  };
   const core = createCore({
     createAdapter(push) {
       emit = push;
@@ -94,24 +116,13 @@ export async function startTwo(t: TestContext, start: string, options: Options =
         subscribe: async (instrument) => (source.refused.includes(instrument) ? { ok: false, error: { code: 'notSupported', message: 'test' } } : { ok: true, value: undefined }),
         unsubscribe: async () => {},
         relogin: () => source.relogin?.() ?? false,
-        async instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> {
-          asked.lists.push(hm(now));
-          await gate;
-          if (source.listFails) return { ok: false, error: { code: 'disconnected', message: 'test' } };
-          const instruments = source.listed.map((instrument): Instrument => {
-            const { venue, symbol } = parseInstrumentId(instrument);
-            const { rules } = marketOf(venue);
-            const future = venue === nightVenue && rules.kinds.future;
-            const etf = venue === nightVenue && rules.kinds.etf;
-            if (etf) return { type: 'instrument', v: 0, source: 'fake', ts: now, instrument, symbol, venue, name: `虛構${symbol}`, kind: 'etf', currency: rules.currency, priceDecimals: 4, lotSize: 1, tickRule: etf.tickRule };
-            return { type: 'instrument', v: 0, source: 'fake', ts: now, instrument, symbol, venue, name: `虛構${symbol}`, kind: future ? 'future' : 'stock', currency: 'TWD', priceDecimals: future ? 0 : 2, lotSize: future ? 1 : 1000, tickRule: future ? future.tickRule : 'tw-stock' };
-          });
-          const days = source.listed.flatMap((instrument): InstrumentDay[] => {
-            const tradingDay = source.dated(instrument);
-            return tradingDay === undefined ? [] : [{ type: 'instrumentDay', v: 0, source: 'fake', ts: now - 3600_000_000, instrument, tradingDay, referencePrice: source.reference?.(instrument) ?? 10_000, limitUp: 11_000, limitDown: 9_000 }];
-          });
-          return { ok: true, value: { instruments, days } };
+        instruments: () => { asked.lists.push(hm(now)); return listing(source.listed.filter((id) => !onServer(id))); },
+        async catalog(venue) {
+          asked.catalogs.push(hm(now));
+          if (source.catalogFails) return { ok: false, error: { code: 'disconnected', message: 'test' } };
+          return { ok: true, value: (source.catalog ?? source.listed.filter((id) => parseInstrumentId(id).venue === venue).map((id) => parseInstrumentId(id).symbol)).map((symbol) => ({ symbol, exchange: 'NYSE' })) };
         },
+        details: (list) => { asked.details.push(list.map((d) => d.instrument).sort()); asked.exchanges.push(...list.map((d) => d.exchange)); return listing(source.listed.filter((id) => list.some((d) => d.instrument === id))); },
         async snapshots(ids = []) {
           asked.snapshots.push(`${hm(now)} ${ids.join(',')}`);
           if (ids.some((id) => source.stuck.includes(id))) await new Promise(() => {});
