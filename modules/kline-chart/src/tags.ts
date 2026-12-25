@@ -14,7 +14,7 @@
 //   拖、縮放、新的一根都跟著重算；靠邊時字往內收，不被價格軸切掉。
 import { LineStyle } from 'lightweight-charts';
 import type { IChartApi, IPriceLine, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
-import { chartTime, formatPrice, shownLevel } from '@istock/sdk';
+import { changeBase, chartTime, formatPrice, shownLevel } from '@istock/sdk';
 import type { Bar, InstrumentId, PanelContext } from '@istock/sdk';
 import { bellBars } from './bells.ts';
 import type { DockLine } from './today.ts';
@@ -248,7 +248,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     if (last !== undefined) {
       lastTag.textContent = formatPrice(last, d);
       lastTag.setAttribute('aria-label', toggle ? `現價 ${lastTag.textContent}：${shown.last ? '收起橫線' : '畫出橫線'}` : `現價 ${lastTag.textContent}，點了用這個價位設提醒`);
-      const ref = q?.referencePrice;
+      const ref = changeBase(q);
       lastTag.dataset.dir = ref === undefined || last === ref ? 'flat' : last > ref ? 'up' : 'down';
       place(lastTag, last);
       // 提醒的價位框和現價框疊在一起時，提醒那個往外讓開（兩個數字都看得到；線的位置不變）

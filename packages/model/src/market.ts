@@ -58,6 +58,8 @@ export interface KindRules {
   multiplier?: number | undefined;
   /** 參考價和前一天收盤不同算不算除權息；不寫是算。 */
   corporateActions?: boolean | undefined;
+  /** 有沒有每天的漲跌停價；不寫是照原本的算（股票 ±10%），false 是沒有（美股）。 */
+  priceLimit?: boolean | undefined;
   /** 每個月換一次的連續合約（期貨近月）：哪一天結算；不寫是沒有換月。結算日的下一個交易日起是新的月份。 */
   settlement?: SettlementRule | undefined;
 }
@@ -85,6 +87,8 @@ export interface MarketRules {
   listing?: 'search' | undefined;
   /** 買賣價（五檔）每檔每秒最多送裝置幾次，停下來時最後一筆一定送到；不寫是每一筆都送。伺服器自己照樣用每一筆。 */
   booksPerSecond?: number | undefined;
+  /** 來源的買賣價有幾檔（1～5）；不寫是 5 檔。 */
+  bookLevels?: number | undefined;
 }
 
 /** 一段時段換成分鐘（從開盤那一天當地的 00:00 起算，超過 1440 是隔天）。 */

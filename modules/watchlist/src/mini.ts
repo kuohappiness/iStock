@@ -183,7 +183,9 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     const bar = (size.fixed ? candleScale(ref, size.fixed) : scale) ?? scale;
     const by = (price: number) => (size.fixed ? clampY(yOf(bar!, price, H, FIXED_PAD), H) : y(bar!, price));
     // 收盤前試撮時 last 是試撮價（可能超出今天的高低）：K 棒的收夾在高低之間
-    const close = bars?.last !== undefined && bars.trial && bars.high !== undefined && bars.low !== undefined ? Math.min(bars.high, Math.max(bars.low, bars.last)) : bars?.last;
+    // 有盤外時段的市場：K 棒只算正規盤，盤後收在正規盤的收盤
+    const lastBar = bars?.outside ? bars.outside.regularLast : bars?.last;
+    const close = lastBar !== undefined && bars?.trial && bars.high !== undefined && bars.low !== undefined ? Math.min(bars.high, Math.max(bars.low, lastBar)) : lastBar;
     const c = close !== undefined && bars?.open !== undefined ? (close > bars.open ? 'up' : close < bars.open ? 'down' : 'flat') : undefined;
     candle.dataset.dir = c ?? '';
     if (!scale || !bar || !q) { candle.dataset.empty = '1'; spark.dataset.empty = '1'; return; }
@@ -192,7 +194,7 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     const tick = size.tick;
     if (ref !== undefined && tick) set(refTick, { x1: tick[0], x2: tick[1], y1: by(ref), y2: by(ref) }); else refTick.removeAttribute('x1');
     refTick.toggleAttribute('hidden', ref === undefined || !tick);
-    const hasBar = !q.cached && q.open !== undefined && q.high !== undefined && q.low !== undefined && q.last !== undefined;
+    const hasBar = !q.cached && q.open !== undefined && q.high !== undefined && q.low !== undefined && close !== undefined;
     wick.toggleAttribute('hidden', !hasBar);
     body.toggleAttribute('hidden', !hasBar);
     if (hasBar) {

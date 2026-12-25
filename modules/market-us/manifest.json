@@ -18,6 +18,7 @@
         "currency": "USD",
         "listing": "search",
         "booksPerSecond": 4,
+        "bookLevels": 1,
         "sessions": [
           { "id": "overnight", "title": "夜盤", "on": "dayBefore", "extended": true, "open": "21:00", "close": "28:00", "lateUntil": "28:00" },
           { "id": "pre", "title": "盤前", "extended": true, "open": "04:00", "close": "09:30", "lateUntil": "09:30" },
@@ -55,8 +56,8 @@
           ]
         },
         "kinds": {
-          "stock": { "lotSize": 1, "tickRule": "us-stock", "corporateActions": false },
-          "etf": { "lotSize": 1, "tickRule": "us-stock", "corporateActions": false }
+          "stock": { "lotSize": 1, "tickRule": "us-stock", "corporateActions": false, "priceLimit": false },
+          "etf": { "lotSize": 1, "tickRule": "us-stock", "corporateActions": false, "priceLimit": false }
         },
         "tickRules": [
           { "name": "us-stock", "decimals": 4, "offTick": true, "bands": [{ "from": 0, "tick": 1 }, { "from": 10000, "tick": 100 }] }

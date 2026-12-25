@@ -9,8 +9,8 @@
 // - 有兩張以上的 K 線時（第 5 段）：股名變成按鈕（旁邊 ▾），點了打開換股清單（pick.ts），挑了就固定看那一檔，股名後面標「固定」；
 //   週期列左邊出現連結圖示（打開時幾張同步，sync.ts）。只有一張時兩個都不出現（固定著的那一張股名照樣能點，才改得回來）。
 // 手機不用這個：手機個股頁的標題與價格是報價面板（modules/quote）。
-import { change, formatClock, formatPrice, shownSymbol } from '@istock/sdk';
-import type { InstrumentId, PanelContext } from '@istock/sdk';
+import { createBeforeLast, formatClock, formatPct, formatPrice, sideName, stockPrices, titleName } from '@istock/sdk';
+import type { Change, InstrumentId, PanelContext } from '@istock/sdk';
 
 /** 標題列比這個窄（像素）就把試撮、快照那段字移到下一行：放得下股名、價格與「固定」，再加那段字就放不下。 */
 const NARROW_PX = 640;
@@ -57,6 +57,14 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   last.dataset.testid = 'kline-last';
   const diff = el('span', 'kl-diff num', title);
   const pct = el('span', 'kl-pct num', title);
+  // 盤外的價格（美股的夜盤、盤前、盤後），都沒開時最後寫休市；前面那一組是正規盤的；要寫的時候才放進來，沒有盤外的市場和以前一樣
+  const outside = document.createElement('span');
+  outside.className = 'kl-outside';
+  const outsideLabel = el('span', 'kl-outside-label', outside);
+  const outsideLast = el('span', 'kl-last num', outside);
+  const outsideDiff = el('span', 'kl-diff num', outside);
+  const outsidePct = el('span', 'kl-pct num', outside);
+  const closed = el('span', 'kl-outside-label', outside);
   // 價格不是一般的成交時寫出來（和原本的報價面板一樣）：試撮、用快照（幾點幾分的）、資料不是即時的
   const flags = el('span', 'kl-flags', title);
   // K 線那一塊窄（例如 1536 寬左右並排兩張）：這段字移到下一行、週期列的左邊，不和股名搶位置
@@ -65,6 +73,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     if (element.classList.contains('kl-narrow') === on) return;
     element.classList.toggle('kl-narrow', on);
     if (on) title.after(flags); else title.append(flags);
+    if (outside.parentElement) flags.before(outside);
   }) : undefined;
   narrow?.observe(element);
   const note = el('div', 'kl-note');
@@ -85,6 +94,16 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
 
   /** 字一樣就不寫（每筆成交都會叫 render，寫了就要重排版面）。 */
   const put = (e: HTMLElement, text: string) => { if (e.textContent !== text) e.textContent = text; };
+  const beforeLast = createBeforeLast(context.data, () => schedule());
+  /** 價格、漲跌點數（三角形標方向：CSS 的 data-dir，後面只寫數字、不寫 +／−）、幅度，照漲跌上色。 */
+  const paint = (price: HTMLElement, diffAt: HTMLElement, pctAt: HTMLElement, line: { price: number | undefined; change: Change | undefined }, d: number) => {
+    const c = line.change;
+    put(price, line.price === undefined ? '—' : formatPrice(line.price, d));
+    put(diffAt, c ? formatPrice(Math.abs(c.diff), d) : '');
+    diffAt.dataset.dir = c?.direction ?? '';
+    put(pctAt, c ? formatPct(c.pct) : '');
+    for (const e of [price, diffAt, pctAt]) { e.classList.toggle('up', c?.direction === 'up'); e.classList.toggle('down', c?.direction === 'down'); }
+  };
   const render = () => {
     const startedAt = performance.now();
     frame = 0;
@@ -92,17 +111,19 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     if (!id) return;
     const q = context.data.quote(id);
     const d = q?.priceDecimals ?? 2;
-    put(name, q?.name ?? '');
+    put(name, titleName(id, q, context.data.info(id)));
     if (!name.disabled) { name.setAttribute('aria-label', `換股：${name.textContent ?? ''}`); name.title = name.textContent ?? ''; }
-    put(code, shownSymbol(id, context.data.info(id)));
-    put(last, q?.last === undefined ? '—' : formatPrice(q.last, d));
-    last.dataset.value = q?.last === undefined ? '' : String(q.last);
-    const c = change(q?.last, q?.referencePrice);
-    // 漲跌點數：三角形標方向（CSS 的 data-dir），後面只寫數字（不寫 +／−）
-    put(diff, c ? formatPrice(Math.abs(c.diff), d) : '');
-    diff.dataset.dir = c?.direction ?? '';
-    put(pct, c ? `${c.pct > 0 ? '+' : ''}${c.pct.toFixed(2)}%` : '');
-    for (const e of [last, diff, pct]) { e.classList.toggle('up', c?.direction === 'up'); e.classList.toggle('down', c?.direction === 'down'); }
+    put(code, sideName(id, context.data.info(id)));
+    const prices = stockPrices(q, beforeLast.of(q));
+    last.dataset.value = prices.main.price === undefined ? '' : String(prices.main.price);
+    paint(last, diff, pct, prices.main, d);
+    put(closed, prices.closed);
+    const extended = prices.outside !== undefined || prices.closed !== '';
+    if (extended !== (outside.parentElement !== null)) { if (extended) flags.before(outside); else outside.remove(); }
+    put(outsideLabel, prices.outside?.label ?? '');
+    // 沒有的時候也重畫：換股之後不留著上一檔的漲跌
+    paint(outsideLast, outsideDiff, outsidePct, prices.outside ?? { price: undefined, change: undefined }, d);
+    if (!prices.outside) put(outsideLast, '');
     element.classList.toggle('stale', q !== undefined && !q.live);
     const notes: string[] = [];
     if (q?.trial) notes.push('試撮');
@@ -146,6 +167,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
       narrow?.disconnect();
       widgets.dispose();
       noteWidgets.dispose();
+      beforeLast.dispose();
       unwatch();
       cancelAnimationFrame(frame);
     },

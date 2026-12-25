@@ -1,7 +1,7 @@
 /* 今日走勢圖（手機與電腦同一個樣子）：顏色都用主題的變數（漲、跌、平、灰字、細線），不寫死；畫滿那一格 */
 .ic { position: relative; height: 100%; overflow: hidden; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
 .ic-svg { display: block; overflow: visible; }
-.ic-svg.blank > :not(defs):not(.ic-grid):not(.ic-hours) { display: none; }
+.ic-svg.blank > :not(defs):not(.ic-grid):not(.ic-hours):not(.ic-regular) { display: none; }
 .ic-empty { position: absolute; left: 0; right: 0; top: 40%; text-align: center; color: var(--muted); font-size: var(--fs-sm); }
 .ic-empty[hidden] { display: none; }
 .ic-grid line { stroke: var(--line-soft); stroke-width: 1; stroke-dasharray: 1 3; }
@@ -37,11 +37,14 @@
 .ic-halo.up { fill: var(--up); stroke: var(--up); }
 .ic-halo.down { fill: var(--down); stroke: var(--down); }
 .stale .ic-halo { fill: var(--stale); stroke: var(--stale); }
-/* 指數（D-011）與期貨：上下兩格不是漲停、跌停，不填色 */
-:is(.ic-index, .ic-future) .ic-axis-box-up, :is(.ic-index, .ic-future) .ic-axis-box-down { fill: none; }
-:is(.ic-index, .ic-future) .ic-axis-price-up, :is(.ic-index, .ic-future) .ic-axis-price-down { fill: var(--muted); }
+/* 指數（D-011）、期貨與有盤外時段的市場：上下兩格不是漲停、跌停，不填色 */
+:is(.ic-index, .ic-future, .ic-outside) .ic-axis-box-up, :is(.ic-index, .ic-future, .ic-outside) .ic-axis-box-down { fill: none; }
+:is(.ic-index, .ic-future, .ic-outside) .ic-axis-price-up, :is(.ic-index, .ic-future, .ic-outside) .ic-axis-price-down { fill: var(--muted); }
 /* 夜盤與日盤中間：一條比格線清楚的虛線，兩邊寫名字（台指期第 4 段） */
 .ic-grid .ic-break { stroke: var(--muted); stroke-dasharray: 3 3; stroke-opacity: 0.8; }
+/* 有盤外時段的市場（美股）：正規盤整段鋪淡淡的底色，名稱用亮一點的字 */
+.ic-regular { fill: var(--text); fill-opacity: 0.05; }
+.ic-session-main { fill: var(--text); }
 /* 指數沒有均價（均價是成交金額除以量，指數的量是 0 或不是真的量）：不畫均價線（獨立查核小 3） */
 .ic-index .ic-avg { display: none; }
 /* 接在 K 線今天的 K 棒右邊（電腦版第 6 段，草稿 P06-C）：底透明（K 線的橫線在下面接過來）、字和 K 線的軸一樣大，昨收是虛線加小字 */

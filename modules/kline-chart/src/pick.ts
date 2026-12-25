@@ -6,7 +6,7 @@
 // - iPad 收起自選股時（第 7 段，PanelContext.switcher）只有一張 K 線也能點股名：這時挑的是換檔（不固定），清單照自選股畫面上的順序在前、
 //   目前這一檔標出來。
 // - 鍵盤：打開時焦點在篩選格；↓ 移到清單、↑↓ 在清單裡移動、Enter 挑選、Esc 收起來（焦點回到股名）。觸控時焦點放在清單裡，不跳出螢幕鍵盤蓋住清單。
-import { MARKET_INDICES, resolveIndex, shownSymbol } from '@istock/sdk';
+import { MARKET_INDICES, resolveIndex, shownName, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, PanelContext } from '@istock/sdk';
 
 export interface StockPicker {
@@ -35,7 +35,8 @@ export function pickItems(context: Pick<PanelContext<HTMLElement>, 'watchlist' |
     for (const id of g.items) {
       if (seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, code: shownSymbol(id, context.data.info(id)), name: context.data.quote(id)?.name ?? '' });
+      const info = context.data.info(id);
+      out.push({ id, code: shownSymbol(id, info), name: info ? shownName(info) : context.data.quote(id)?.name ?? '' });
     }
   }
   return out;

@@ -3,7 +3,7 @@
 // - ☆ 空心時點一下：加進目前看的群組、☆ 變實心，畫面下方浮出「已加入〈群組〉・改群組」4 秒；按「改群組」選另一組（移過去）。
 // - ☆ 實心時點一下：打開群組清單（勾的是已經在裡面的組），勾選、取消一組馬上送；最下面可以新增群組。不會一點就被移除。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { shownSymbol } from '@istock/sdk';
+import { nameAndCode, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, Widget, WidgetContext, WidgetFactory } from '@istock/sdk';
 import { itemReason } from './edit-core.ts';
 import { createGroupPicker } from './edit-ui.ts';
@@ -207,7 +207,7 @@ function createSheet(context: WidgetContext<HTMLElement>, phone: boolean): Sheet
     const here = id;
     const quote = context.data.quote(here);
     const code = shownSymbol(here, context.data.info(here));
-    title.textContent = `${quote?.name ? `${quote.name} ${code}` : code} 放在哪幾組`;
+    title.textContent = `${nameAndCode(quote?.name, code)} 放在哪幾組`;
     const groups = access.groups();
     // 自動群組（第 5 段）做好之後不列在這裡
     list.replaceChildren(...groups.map((g) => {

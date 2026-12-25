@@ -3,8 +3,8 @@
 // 標題列留一塊位置（instrumentActions）給別的模組的小元件（自選股的 ☆，自選股第 3 段）：這裡只留位置、換股票時告訴它，不認得它的規則。
 // 標題下面也留一整行（instrumentNote，自選股第 4 段的備註）；沒有模組放東西時那一行是空的、不佔高度。
 // 價格寫進畫面在 requestAnimationFrame 的回呼裡，寫完回報效能紀錄（價格延遲用回呼開始時的 performance.now()）。
-import { change, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, shownSymbol, volumeUnit } from '@istock/sdk';
-import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
+import { createBeforeLast, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, sideName, stockPrices, titleName, volumeUnit } from '@istock/sdk';
+import type { Change, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 
 const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
@@ -39,6 +39,14 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   if (phone) priceRow.append(noteRow);
   const diff = el('span', 'qt-diff num', changeBox);
   const pct = el('span', 'qt-pct num', changeBox);
+  // 盤外的那一行（美股的夜盤、盤前、盤後）：哪一段、盤外的價格、漲跌與幅度，都沒開時最後寫休市；上面是正規盤的。要寫的時候才放進來，沒有盤外的市場和以前一樣
+  const outside = document.createElement('div');
+  outside.className = 'qt-outside';
+  const outsideLabel = el('span', 'qt-outside-label', outside);
+  const outsideLast = el('span', 'qt-outside-last num', outside);
+  const outsideDiff = el('span', 'qt-diff num', outside);
+  const outsidePct = el('span', 'qt-pct num', outside);
+  const closed = el('span', 'qt-outside-label', outside);
   const grid = el('dl', 'qt-grid');
   grid.hidden = phone;
   const field = (label: string) => { el('dt', '', grid).textContent = label; return el('dd', 'num', grid); };
@@ -56,6 +64,16 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let unwatch = () => {};
   let frame = 0;
   let pendingPerf = false;
+  const beforeLast = createBeforeLast(context.data, () => schedule());
+  /** 一組價格、漲跌、幅度照漲跌上色；手機的漲跌點數用三角形標方向，後面只寫數字。 */
+  const paint = (price: HTMLElement, diffAt: HTMLElement, pctAt: HTMLElement, c: Change | undefined, d: number) => {
+    if (phone) {
+      diffAt.textContent = c ? formatPrice(Math.abs(c.diff), d) : '';
+      diffAt.dataset.dir = c?.direction ?? '';
+    } else diffAt.textContent = c ? formatChange(c.diff, d) : '';
+    pctAt.textContent = c ? formatPct(c.pct) : '';
+    for (const e of [price, diffAt, pctAt]) { e.classList.toggle('up', c?.direction === 'up'); e.classList.toggle('down', c?.direction === 'down'); }
+  };
 
   const render = () => {
     const startedAt = performance.now();
@@ -66,9 +84,10 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const info = context.data.info(id);
     const d = info?.priceDecimals ?? 2;
     const fmt = (v: number | undefined) => (v === undefined ? '—' : formatPrice(v, d));
-    name.textContent = q?.name ?? '';
-    symbol.textContent = shownSymbol(id, info);
-    const lastText = fmt(q?.last);
+    name.textContent = titleName(id, q, info);
+    symbol.textContent = sideName(id, info);
+    const prices = stockPrices(q, beforeLast.of(q));
+    const lastText = fmt(prices.main.price);
     const dot = lastText.indexOf('.');
     // 手機：小數那一段小一號（整數與小數分兩段寫，整段的字還是成交價）
     if (phone && dot > 0) {
@@ -86,17 +105,16 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         }
       }
     } else last.textContent = lastText;
-    last.dataset.value = q?.last === undefined ? '' : String(q.last);
+    last.dataset.value = prices.main.price === undefined ? '' : String(prices.main.price);
     // 漲停、跌停：價格框整塊填色、白字（和自選股成交價那一格一樣，草稿 P10）
     if (last.dataset.limit !== (q?.limit ?? '')) last.dataset.limit = q?.limit ?? '';
-    const c = change(q?.last, q?.referencePrice);
-    if (phone) {
-      // 漲跌點數：三角形標方向，後面只寫數字
-      diff.textContent = c ? formatPrice(Math.abs(c.diff), d) : '';
-      diff.dataset.dir = c?.direction ?? '';
-    } else diff.textContent = c ? formatChange(c.diff, d) : '';
-    pct.textContent = c ? formatPct(c.pct) : '';
-    for (const e of [last, diff, pct]) { e.classList.toggle('up', c?.direction === 'up'); e.classList.toggle('down', c?.direction === 'down'); }
+    paint(last, diff, pct, prices.main.change, d);
+    closed.textContent = prices.closed;
+    const extended = prices.outside !== undefined || prices.closed !== '';
+    if (extended !== (outside.parentElement !== null)) { if (extended) priceRow.after(outside); else outside.remove(); }
+    outsideLabel.textContent = prices.outside?.label ?? '';
+    outsideLast.textContent = prices.outside ? fmt(prices.outside.price) : '';
+    paint(outsideLast, outsideDiff, outsidePct, prices.outside?.change, d);
     open.textContent = fmt(q?.open);
     high.textContent = fmt(q?.high);
     low.textContent = fmt(q?.low);
@@ -133,6 +151,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     dispose() {
       widgets.dispose();
       noteWidgets.dispose();
+      beforeLast.dispose();
       unwatch();
       cancelAnimationFrame(frame);
       root.replaceChildren();
