@@ -250,6 +250,7 @@ export function createPalette(deps: PaletteDeps): Palette {
     const groupId = groupSelect.value || undefined;
     const groupName = groupSelect.selectedOptions[0]?.text.replace(/（\d+）$/, '').replace(/（新建）$/, '') ?? '自選股';
     recent.add(info.instrument);
+    lateNote = false;
     note.textContent = '';
     note.dataset.tone = '';
     const mine = ++adding;
@@ -279,6 +280,7 @@ export function createPalette(deps: PaletteDeps): Palette {
     const mine = ++adding;
     /** 還是送出時的那一次打開、打的字沒動過：結果才寫到畫面上、才動輸入框（獨立查核第 3 輪；第 3 段建議 ①）。 */
     const same = () => dialog.open && opened === openCount && edits === edit;
+    lateNote = false;
     note.dataset.tone = '';
     const say = (tone: string, text: string) => {
       if (mine !== adding || opened !== openCount) return;
