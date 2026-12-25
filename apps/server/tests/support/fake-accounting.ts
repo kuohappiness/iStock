@@ -26,16 +26,17 @@ const LOTS: Body[][] = [
   // 第二批原本 88 張、賣掉 57 張剩 31 張，手續費還是 88 張的。
   [lot({ date: '2026-11-02', code: '9101', quantity: 26_000, price: 50, dseq: 'A7001', fee: 1852, pnl: 255_320 }), lot({ date: '2026-11-03', code: '9101', quantity: 31_000, price: 50, dseq: 'A7002', fee: 6270, pnl: 304_420 })],
   [lot({ date: '2026-11-03', code: '9102', quantity: 300, price: 123.5, dseq: 'A7002', fee: 52, pnl: -3600 }), lot({ date: '2026-12-01', code: '9102', quantity: 21, price: 0, dseq: '', fee: 0, pnl: -252 })],
-  [lot({ date: '2026-11-04', code: '9102', quantity: 43_000, price: 118.5, dseq: 'A7003', fee: 7261, pnl: -301_234, cond: 'MarginTrading' })],
+  [lot({ date: '2026-11-04', code: '9102', quantity: 43_000, price: 118.5, dseq: 'A7003', fee: 7261, pnl: -301_234, interest: 234, cond: 'MarginTrading' })],
   [],
 ];
 /** 已實現：[列, 明細]。2024-12 那一筆隔了 21 個月沒有資料，還在 24 個月以內。 */
-const CLOSED: [Body, Body[]][] = [
-  // 賣 57 張：賣出 3,420,000 減成本 2,850,000 減手續費 8,934 減稅 10,260。
+type Closed = [Body, Body[]];
+const CLOSED: Closed[] = [
+  // 賣 57 張：賣出 3,420,000 減成本 2,850,000 減手續費 8,934 減稅 10,260。當沖：毛利 13,800 減 2,047 減 1,087。
   [closed({ date: '2026-12-28', code: '9101', quantity: 57_000, price: 60, dseq: 'B8001', pnl: 550_806 }), [sold({ date: '2026-11-03', code: '9101', quantity: 57_000, dseq: 'A7002', price: 50, cost: 2_850_000, fee: 8934, tax: 10_260 })]],
-  [closed({ date: '2026-10-15', code: '9104', quantity: 23_000, price: 31.5, dseq: 'B8002', pnl: 13_333 }), [sold({ date: '2026-10-15', code: '9104', quantity: 23_000, dseq: 'A7004', price: 30.9, cost: 710_700, fee: 2047, tax: 1087, trade_type: 'DayTrade' })]],
-  [closed({ date: '2026-10-15', code: '9104', quantity: 23_000, price: 31.5, dseq: 'B8002', pnl: 13_333 }), [sold({ date: '2026-10-15', code: '9104', quantity: 23_000, dseq: 'A7004', price: 30.9, cost: 710_700, fee: 2047, tax: 1087, trade_type: 'DayTrade' })]],
-  [closed({ date: '2024-12-31', code: '9109', quantity: 789, price: 15.55, dseq: 'B8001', pnl: 4321, cond: 'ShortSelling' }), [sold({ date: '2024-12-02', code: '9109', quantity: 789, dseq: 'A7005', price: 21.21, cost: 16_734, fee: 45, tax: 50, cond: 'ShortSelling' })]],
+  [closed({ date: '2026-10-15', code: '9104', quantity: 23_000, price: 31.5, dseq: 'B8002', pnl: 10_666 }), [sold({ date: '2026-10-15', code: '9104', quantity: 23_000, dseq: 'A7004', price: 30.9, cost: 710_700, fee: 2047, tax: 1087, trade_type: 'DayTrade' })]],
+  [closed({ date: '2026-10-15', code: '9104', quantity: 23_000, price: 31.5, dseq: 'B8002', pnl: 10_666 }), [sold({ date: '2026-10-15', code: '9104', quantity: 23_000, dseq: 'A7004', price: 30.9, cost: 710_700, fee: 2047, tax: 1087, trade_type: 'DayTrade' })]],
+  [closed({ date: '2024-12-31', code: '9109', quantity: 789, price: 15.55, dseq: 'B8001', pnl: 4321, cond: 'ShortSelling' }), [sold({ date: '2024-12-02', code: '9109', quantity: 789, dseq: 'A7005', price: 21.21, cost: 16_734, fee: 45, tax: 50, shortselling_fee: 50, cond: 'ShortSelling' })]],
 ];
 const FUTURE = { id: 0, code: 'ZZF7', direction: 'Buy', quantity: 1, price: 23_456, last_price: 23_567, pnl: 22_222 };
 const MARGIN_FIELDS = `yesterday_balance today_balance deposit_withdrawal fee tax initial_margin maintenance_margin margin_call risk_indicator royalty_revenue_expenditure equity equity_amount
@@ -62,6 +63,8 @@ export interface FakeAccounting {
   /** 券商那邊變了：餘額與交割款改掉（第 3 次比得出來）。 */
   changed: boolean;
   accounts: Body[];
+  /** 證券帳戶的已實現：[列, 明細]。 */
+  closed: Closed[];
   /** 賣光了：證券帳戶沒有庫存。 */
   soldOut: boolean;
   /** 真的程序結束時連線會斷：假的由測試叫。 */
@@ -86,7 +89,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
   const list = (path: string, id: unknown, rows: Body[], details: Body[][]) => { cache = { path, account: id, details }; return rows; };
   const detail = (path: string, body: Body) => (cache?.path === path && cache.account === body.account_id ? cache.details[body.detail_id as number] ?? [] : []);
   const fake: FakeAccounting = {
-    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), failAccounts: new Set(), soldOut: false, drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false,
+    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), failAccounts: new Set(), soldOut: false, drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false, closed: CLOSED,
     accounts: [account('S', '7654321'), account('F', '7650987'), account('H', '7651234')],
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
@@ -106,7 +109,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
           [[['Trade', '12.300'], ['NonTrade', '0.045']].map(([kind, q]) => ({ account_type: 'H', code: 'ZZUS', quantity: q, original_quantity: '13.987', acquired_date: '2026-09-09', acquisition_type: kind, price: '101.01', cost: '1242.42', market_price: '111.11', pnl: '62.345', settlement_currency: 'USD', currency: 'USD', base_currency: 'TWD' }))]);
       case '/api/v1/portfolio/position_detail': return detail('position', b);
       case '/api/v1/portfolio/profit_loss': {
-        let hit = b.account_type === 'S' ? CLOSED.filter(([r]) => (r.date as string) >= (b.begin_date as string) && (r.date as string) <= (b.end_date as string)) : [];
+        let hit = b.account_type === 'S' ? fake.closed.filter(([r]) => (r.date as string) >= (b.begin_date as string) && (r.date as string) <= (b.end_date as string)) : [];
         // 期間超過兩年：默默只給最近的兩筆（探針要看得出來）。
         if (Date.parse(b.end_date as string) - Date.parse(b.begin_date as string) > 731 * 86_400_000) hit = hit.slice(0, 2);
         return list('closed', id, hit.map(([r], i) => ({ id: i, ...r })), hit.map(([, d]) => d));

@@ -30,6 +30,9 @@ const RUN_1_FROM = '15:00';
 const RUN_2_FROM = '20:30';
 const RUN_3_BEFORE = '08:30';
 const SAMPLE_MS = 5_000;
+/** 登出後看永豐那邊的連線退回去了沒：隔多久看一次、最多看幾次。 */
+const CONNECTIONS_WAIT_MS = 5_000;
+const CONNECTIONS_TRIES = 12;
 /** 伺服器停下時最多等它關多久（Windows 服務整個停止的時限是 30 秒，後面還有看盤那支要登出）。 */
 const CLOSE_MS = 12_000;
 /** 掃它留下的檔時，一次讀多少（分段讀，不卡住行情）。 */
@@ -62,6 +65,8 @@ export interface ProbeResult {
   logout?: LogoutResult;
   /** 看盤那支：跑的前後是不是同一個程序、這段時間斷了幾次。 */
   market: { samePid: boolean; connected: boolean; drops: number };
+  /** 永豐那邊的連線：開始前、登出後（沒退回開始前的數字就再等，waited 是等了幾秒）。沒開成就沒有。 */
+  connections?: { before?: number; after?: number; waited: number };
   /** 它自己的檔裡找到帳號、身分證字號、姓名、金鑰的各有幾個檔；刪掉了沒。 */
   left?: LeftBehind;
   report?: ProbeReport;
@@ -83,6 +88,8 @@ export interface AccountingProbeOptions {
   store(name: string, value: string): Promise<void>;
   log: Logger;
   market(): MarketState;
+  /** 看盤那支問到的：這個人現在在永豐那邊有幾條連線；問不到是 undefined。 */
+  connections(): Promise<number | undefined>;
   /** 系統時鐘（毫秒）。 */
   nowMs?: (() => number) | undefined;
   /** 測試換掉。 */
@@ -98,6 +105,12 @@ export interface AccountingProbe {
   close(): Promise<void>;
 }
 
+/** 等一下；要停了就不等。 */
+const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  const timer = setTimeout(done, ms);
+  function done() { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); }
+  signal.addEventListener('abort', done, { once: true });
+});
 const taipei = (ms: number) => new Date(ms + 8 * 3_600_000).toISOString();
 
 /** 刪掉帳務那支的 log、工作資料夾與登入暫存；刪不掉回 false。 */
@@ -228,8 +241,10 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     const result: ProbeResult = { run, day, time, opened: false, startSeconds: 0, totalSeconds: 0, memoryMB: null, market: { samePid: true, connected: before.connected, drops: 0 }, saved: 'none' };
     let identifiers: Identifiers = { account: [], person: [], name: [], branch: [] };
     const sampler = options.platform.measure.sampler();
+    const pause = options.probe?.sleep ?? wait;
     let timer: ReturnType<typeof setInterval> | undefined;
     try {
+      const connections = await options.connections();
       progress('啟動帳務的 shioaji、登入');
       const opened = await openAccountingSession({ secret: options.secret, dir, today: () => taipei(nowMs()).slice(0, 10), log: options.log, signal, ...options.session });
       result.startSeconds = seconds();
@@ -282,6 +297,13 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
         }
         const exit = session.exit();
         if (exit) result.failure = { reason: 'exited', exit };
+        progress('看永豐那邊的連線退回去了沒');
+        for (let i = 0; !signal.aborted; i++) {
+          const after = await options.connections();
+          result.connections = { ...(connections === undefined ? {} : { before: connections }), ...(after === undefined ? {} : { after }), waited: (i * CONNECTIONS_WAIT_MS) / 1000 };
+          if (connections === undefined || (after !== undefined && after <= connections) || i >= CONNECTIONS_TRIES) break;
+          await pause(CONNECTIONS_WAIT_MS, signal);
+        }
       }
     } catch (error) {
       // 只記錯誤的種類：訊息可能帶路徑或內容。
