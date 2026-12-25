@@ -68,7 +68,7 @@
   - 在使用者的電腦上執行的檢查，只印「通過、沒通過」與數字（第 4 段的 `istock-admin doctor`），不印出電腦名稱、使用者名稱、私人網路的網址與信箱。掃描讀不到某個位置時回報「沒掃完」，不算成 0。
 - **執行環境**：Node.js 26 LTS（現在是 26.13.1）。伺服器的 TypeScript 直接用 Node 執行，不另外編譯（Node 會先去掉型別再跑，見〈平台事實〉），所以只能用去得掉的型別寫法：TypeScript 設定打開 `erasableSyntaxOnly` 與 `verbatimModuleSyntax`（只引用型別的要寫 `import type`），引用寫 `.ts` 副檔名，不用 `enum`、`namespace`，不用 `tsconfig` 的路徑別名（Node 不讀）。Node 不處理真的放在 `node_modules` 裡的 `.ts`，所以自己的套件一律留在 workspace 的資料夾、經連結引用，不複製進 `node_modules`（例如不用 `pnpm deploy`）。網頁 App 由 Vite 打包。型別檢查用 `tsc --noEmit`。
 - **套件**：照 D-004 第 8 點（固定 pnpm 的版本、安裝時不跑套件的腳本、新版本發佈滿幾天才裝、鎖檔進 repo）。每加一個套件，PR 說明寫為什麼要它、有沒有更小的做法。
-- **只有某個作業系統才有的程式集中在一處**（使用者 2026-11-30 同意；要保留之後用設定把伺服器改裝在一直開著的 Linux 主機的彈性，見 [backlog](../backlog.md#行情來源與資料服務開工前要確認的事)「伺服器自架」那一項）：
+- **只有某個作業系統才有的程式集中在一處**（使用者 2026-11-30 同意；要保留之後用設定把伺服器改裝在一直開著的 Linux 主機的彈性，見 [Linux 主機的規格](linux-host.md)）：
   - DPAPI、具名管道、`icacls` 與 SID、WinSW、`SetThreadExecutionState`、PowerShell、`powercfg`、`/proc`、檔案的權限位元這類呼叫，只寫在每個套件自己的 `src/platform/<平台>/`（`apps/server`、`adapters/sinopac` 各一個，轉接器不准引用 `apps/server`），其他程式只引用那裡的介面。
   - 平台分三種：「Windows 服務」（第一階段）；「Linux 開發與 CI」（雲端與 CI，保管處一律拒絕存真的帳密，4b 第 3 點）；「Linux 部署」（之後才做，要明確的設定才打開，現在不寫）。
   - 每個介面一組兩個平台都要過的共用測試；`pnpm check` 擋住 `platform/` 以外直接判斷作業系統（`process.platform`）或呼叫上面那些工具。
