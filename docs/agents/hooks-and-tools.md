@@ -6,7 +6,7 @@
 
 什麼時候跑哪一個見 [quality.md〈檢查指令〉](quality.md#檢查指令)；這裡是每個工具查什麼、怎麼查。
 
-- `node tools/check.mjs`：提交前與 CI 都跑。查資訊外流、還沒填的空格、連到不存在的檔、git hook 的執行權限、鎖檔和裝好的套件（`pnpm-lock.yaml` 和 `node_modules/.pnpm/lock.yaml` 比內容，對不上就要 `pnpm install --frozen-lockfile`；從沒裝過只提醒）、Windows 路徑相容性（保留裝置名、禁用字元、結尾空白或句點、大小寫相撞）、以及最上層的資料夾有沒有寫進 [workflow.md〈資料夾總表〉](../workflow.md#資料夾總表)（只看最上層；表裡寫了卻不在的資料夾由連結那一項擋）。不用安裝套件，Node 20 以上直接跑。
+- `node tools/check.mjs`：提交前與 CI 都跑。查資訊外流、還沒填的空格、連到不存在的檔、git hook 的執行權限、鎖檔和裝好的套件（`pnpm-lock.yaml` 和 `node_modules/.pnpm/lock.yaml` 比內容，對不上就要 `pnpm install --frozen-lockfile`；從沒裝過只提醒）、Windows 路徑相容性（保留裝置名、禁用字元、結尾空白或句點、大小寫相撞）、以及最上層的資料夾有沒有寫進 [workflow.md〈資料夾總表〉](../workflow.md#資料夾總表)（漏寫的只看最上層；表裡寫了、repo 裡卻沒有的資料夾也擋）。不用安裝套件，Node 20 以上直接跑。
 - `node tools/project-dashboard/build.mjs`：從 `docs/feature-map.md` 產生專案總覽的網頁（[D-006](../decisions/D-006.md)），`--check` 只檢查格式。CI 的 `check` 在分支上產生一次；`.github/workflows/pages.yml` 只在 `main` 跑：`build` 只讀 repo，`deploy` 只有 `pages: write` 與 `id-token: write`、不 checkout，由 `tests/project-dashboard.test.mjs` 守住觸發條件、權限與雜湊。
 - `node tools/feature-map-sync.mjs`：只在 CI 跑。功能地圖每列的狀態和管它的規格（說明欄開頭的連結，連到入口或入口裡的一節）對不上就擋，例如規格已合併、那一列還是進行中；連到整份規格、各段寫了狀態行時，進度（例如 5/7）也要和已合併的段數對得上（[workflow.md〈每類文件〉](../workflow.md#每類文件)）。
 - `node tools/handoff.mjs`：CI 的 `handoff` 在 PR 的說明改了、推了新的 commit 時跑，查四塊有沒有空欄、每個工作包五個欄位與 700 字的上限；只印欄名，不印說明的內容。

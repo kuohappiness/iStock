@@ -31,7 +31,7 @@ docs/decisions/D-xxx.md ……… 一條決定一個檔，寫「來自」；索�
 
 ## 資料夾總表
 
-新的檔放哪裡，只看這張表；資料夾的用途只寫在這裡，別的文件連過來。最上層多一個資料夾，就在同一個 commit 加一列，不然 `node tools/check.mjs` 會擋（提交前與 CI 都跑）。不進 git 的（`node_modules/`、`dist/`、`.local/`）不列，見 `.gitignore`。
+新的檔放哪裡，只看這張表；資料夾的用途只寫在這裡，別的文件連過來。最上層多一個資料夾，就在同一個 commit 加一列，資料夾拿掉也把那一列刪掉；第一格寫成 `` `名稱/` `` 才算數。沒做到 `node tools/check.mjs` 會擋（提交前與 CI 都跑）。不進 git 的（`node_modules/`、`dist/`、`.local/`）不列，見 `.gitignore`。
 
 **程式**（為什麼這樣分：[D-004](decisions/D-004.md) 第 8 點）
 
@@ -39,8 +39,8 @@ docs/decisions/D-xxx.md ……… 一條決定一個檔，寫「來自」；索�
 |---|---|---|---|
 | [`apps/`](../apps/) | 跑起來的程式：`server/` 是核心服務（事件匯流排、K 棒合成、訂閱額度、儲存、連線、推播），`web/` 是網頁 App 的外殼（版面、模組載入） | 每個模組都要用到的核心與外殼；單一功能做成模組，不放這裡 | [藍圖第 4 節](plans/product-vision.md#4-原子化模組架構) |
 | [`packages/`](../packages/) | 前後端共用的套件：`model/` 是標準資料模型、編碼與解碼、模組說明書的格式，`sdk/` 是模組唯一可以引用的介面 | 兩邊都要用的定義與工具；改公開的格式要先看相不相容 | [核心格式](plans/core-formats.md) |
-| [`modules/`](../modules/) | 功能模組：畫面、運算、市場規則、主題，一個模組一個資料夾 | 一份說明書（`manifest.json`）加它的程式；只能引用自己的檔與 `packages/sdk`，`pnpm check` 會擋 | [核心格式第 6 節](plans/core-formats.md#6-寫法) |
-| [`adapters/`](../adapters/) | 資料來源的轉接器，一個來源一個資料夾 | 把一個來源換成標準資料的程式與說明書；引用的限制和模組一樣 | [quality.md〈接新的外部來源〉](agents/quality.md#接新的外部來源) |
+| [`modules/`](../modules/) | 功能模組：畫面、運算、市場規則、主題，一個模組一個資料夾 | 一份說明書（`manifest.json`）加它的程式；只能引用自己的檔、`packages/sdk` 與自己的 `package.json` 列出的外部套件，測試另外可以用 Node 的內建模組，`pnpm check` 會擋 | [核心格式第 6 節](plans/core-formats.md#6-寫法) |
+| [`adapters/`](../adapters/) | 資料來源的轉接器，一個來源一個資料夾 | 把一個來源換成標準資料的程式與說明書；引用的限制和模組一樣，但程式也可以用 Node 的內建模組 | [quality.md〈接新的外部來源〉](agents/quality.md#接新的外部來源) |
 | [`installer/`](../installer/) | 安裝、啟動、更新伺服器的腳本與說明 | 使用者在自己的電腦上會點、會照著做的 | [安裝說明](../installer/README.md) |
 | [`assets/`](../assets/) | 圖示與字型 | `icons/`、`fonts/` 裡一個 300 KB 以下的圖示、字型檔；其他資料夾不收二進位檔，截圖一律不收 | [D-002](decisions/D-002.md) |
 
@@ -49,7 +49,7 @@ docs/decisions/D-xxx.md ……… 一條決定一個檔，寫「來自」；索�
 | 資料夾 | 用途 | 什麼放得進去 | 細節 |
 |---|---|---|---|
 | [`tools/`](../tools/) | 檢查、產生文件、管理伺服器的指令；`probes/` 是試平台行為的探針 | 開發與維運用的程式；產品執行時只引用 `leak-scan.mjs`（log 遮蔽金鑰） | [hooks-and-tools.md](agents/hooks-and-tools.md) |
-| [`tests/`](../tests/) | `tools/` 與 hook 的測試 | 只放 repo 工具的測試；產品程式的測試放各套件自己的 `tests/`。每一個 `tests/`（含各套件的）都只放測試程式、`README.md` 與 `fixtures/`（產生器做的假資料） | [quality.md〈檢查指令〉](agents/quality.md#檢查指令) |
+| [`tests/`](../tests/) | `tools/` 與 hook 的測試 | 只放 repo 工具的測試；產品程式的測試放各套件自己的 `tests/`，網頁的端對端測試放 `apps/web/e2e/`。每一個 `tests/`（含各套件的）都只放測試程式、`README.md` 與 `fixtures/`（產生器做的假資料） | [quality.md〈檢查指令〉](agents/quality.md#檢查指令) |
 | [`.githooks/`](../.githooks/) | 提交與推送前的檢查 | git 會執行的 hook，本身只叫 `tools/` 的程式 | [hooks-and-tools.md〈檢查工具的細節〉](agents/hooks-and-tools.md#檢查工具的細節) |
 | [`.github/`](../.github/) | CI 的 workflow、PR 範本、`main` 的保護規則 | GitHub 會讀的設定 | [hooks-and-tools.md〈檢查工具的細節〉](agents/hooks-and-tools.md#檢查工具的細節) |
 | [`.claude/`](../.claude/) | Claude 的設定、hook 與 skill | 只有某類工作才用到的做法寫成 skill | [hooks-and-tools.md〈Claude 的 hook〉](agents/hooks-and-tools.md#claude-的-hook)、[〈改 AGENTS.md 的五關〉](#改-agentsmd-的五關) |

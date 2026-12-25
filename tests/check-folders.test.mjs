@@ -65,6 +65,8 @@ test('只有第一格算：寫在用途裡、只寫子資料夾、寫在別的�
   for (const [why, text] of [
     ['寫在用途那一格', `${HEAD}${ROWS.replace('文件 |', '文件，不含 `scripts/` |')}`],
     ['寫在表外的句子', `${HEAD}${ROWS}\n\`scripts/\` 放腳本。\n`],
+    ['沒寫斜線', `${HEAD}${ROWS}| \`scripts\` | 腳本 |\n`],
+    ['第一格的第二個', `${HEAD}${ROWS.replace('../tools/)', '../tools/)、`scripts/`')}`],
     ['只寫子資料夾', `${HEAD}${ROWS}| \`scripts/sub/\` | 腳本 |\n`],
     ['寫在下一節的表', `${HEAD}${ROWS}\n## 別的\n\n| \`scripts/\` | 腳本 |\n`],
     ['寫在前一節的表', `| \`scripts/\` | 腳本 |\n\n${HEAD}${ROWS}`],
@@ -85,12 +87,38 @@ test('--staged 看暫存區的表，不看工作樹裡還沒 add 的', { skip },
   assert.equal(check().status, 0);
 });
 
-test('那一節的標題不見了就擋；表裡寫的資料夾不在，由連結的檢查擋', { skip }, (t) => {
+test('那一節的標題不見了就擋；表裡寫的資料夾不在，也擋', { skip }, (t) => {
   const { put, git, blocks } = repo(t);
   put('docs/workflow.md', (HEAD + ROWS).replace('資料夾總表', '資料夾'));
   git('add', '--', 'docs', 'tools');
   blocks(/找不到「## 資料夾總表」這一節/, '標題改名');
   put('docs/workflow.md', `${HEAD}${ROWS}| [\`gone/\`](../gone/) | 不在了 |\n`);
   git('add', '--', 'docs');
-  blocks(/連結 \.\.\/gone\/ 找不到檔案/, '資料夾不在了');
+  blocks(/連結 \.\.\/gone\/ 找不到檔案/, '有寫連結');
+  put('docs/workflow.md', `${HEAD}${ROWS}| \`gone/\` | 不在了 |\n`);
+  git('add', '--', 'docs');
+  blocks(/^docs\/workflow\.md:9 {2}〈資料夾總表〉寫了 gone\/，repo 裡卻沒有/m, '沒寫連結');
+  put('docs/workflow.md', `${HEAD}${ROWS}| \`docs/gone/\` | 不在了 |\n`);
+  git('add', '--', 'docs');
+  blocks(/寫了 docs\/gone\/，repo 裡卻沒有/, '子資料夾也核對');
+});
+
+test('CRLF 的檔、表裡分小標題：一樣認得；子資料夾的列、最上層的子模組也核對', { skip }, (t) => {
+  const { put, git, passes, blocks } = repo(t);
+  put('docs/deep/a.md', '# 甲\n');
+  put('scripts/a.txt', 'a\n');
+  const text = `${HEAD}${ROWS}| \`docs/deep/\` | 子資料夾 |\n\n### 小標題\n\n| \`scripts/\` | 腳本 |\n`;
+  put('docs/workflow.md', text.replaceAll('\n', '\r\n'));
+  git('add', '--', 'docs', 'tools', 'scripts');
+  passes('CRLF');
+  put('docs/workflow.md', (HEAD + ROWS).replaceAll('\n', '\r\n'));
+  git('add', '--', 'docs');
+  blocks(/^scripts\/ {2}最上層的資料夾/m, 'CRLF 漏寫');
+  put('docs/workflow.md', text);
+  git('add', '--', 'docs');
+  git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},vendored`);
+  blocks(/^vendored\/ {2}最上層的資料夾/m, '子模組');
+  put('docs/workflow.md', `${text}| \`vendored/\` | 子模組 |\n`);
+  git('add', '--', 'docs');
+  passes('子模組寫進表');
 });

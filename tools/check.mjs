@@ -12,7 +12,7 @@
 //      不然型別檢查與測試是用舊的套件跑的。從沒裝過套件時只提醒、不擋：這支檢查本身不用套件，沒裝的 clone 也要擋得住金鑰。
 //   6. Windows 的檔名規則（tools/ci-scope.mjs）。
 //   7. --staged 時：要經過外層腳本的雲端（Gemini），這次的 git 有沒有經過它（tools/cloud-guard/）。
-//   8. 最上層的資料夾都要寫進 docs/workflow.md〈資料夾總表〉；表裡寫了卻不在的資料夾，由第 3 項的連結擋。
+//   8. 最上層的資料夾都要寫進 docs/workflow.md〈資料夾總表〉，表裡第一格寫成 `名稱/` 的資料夾也都要在。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
@@ -184,7 +184,7 @@ for (const issue of windowsTreeProblems(files.map((file) => file.path))) {
 const guard = staged ? hookGuardProblem() : undefined;
 if (guard) problems.push(guard);
 
-// 8. 最上層的資料夾沒寫進總表。沒有 docs/workflow.md 時不查：它被刪掉或改名，AGENTS.md 連到它的連結會先壞，第 3 項擋得到。
+// 8. 最上層的資料夾和總表對不上。沒有 docs/workflow.md 時不查：它被刪掉或改名，AGENTS.md 連到它的連結會先壞，第 3 項擋得到。
 const FOLDER_TABLE = 'docs/workflow.md';
 const FOLDER_HEADING = '## 資料夾總表';
 const workflow = files.find((file) => file.path === FOLDER_TABLE)?.text;
@@ -196,12 +196,17 @@ if (workflow !== undefined) {
   } else {
     // 只認每一列第一格的 `名稱/`：說明文字裡提到某個資料夾不算寫進表。
     const listed = new Set();
-    for (const line of lines.slice(start + 1)) {
+    // 子模組在 git 裡是一筆沒有斜線的路徑，也當成資料夾。
+    const folders = new Set([...dirs, ...files.filter((file) => file.mode === '160000').map((file) => file.path)]);
+    for (const [index, line] of lines.entries()) {
+      if (index <= start) continue;
       if (/^##? /.test(line)) break;
       const name = /^\|[^|`]*`([^`|]+)\/`/.exec(line)?.[1];
-      if (name) listed.add(name);
+      if (!name) continue;
+      listed.add(name);
+      if (!folders.has(name)) add(FOLDER_TABLE, index + 1, `〈資料夾總表〉寫了 ${name}/，repo 裡卻沒有`, '資料夾拿掉了就刪掉這一列，改名了就改這一列；是新資料夾的話，記得一起 git add');
     }
-    for (const dir of dirs) {
+    for (const dir of folders) {
       if (dir.includes('/') || listed.has(dir)) continue;
       add(`${dir}/`, 0, `最上層的資料夾沒有寫進 ${FOLDER_TABLE}〈資料夾總表〉`, '在表裡加一列，寫用途、什麼放得進去、細節在哪裡；放得進現有資料夾的就搬過去');
     }
