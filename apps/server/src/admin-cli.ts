@@ -54,6 +54,7 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   futures-probe [秒數] 台指期第 0 段：金鑰收不收得到台指期近月（商品檔、歷史 1 分 K、訂閱推播幾秒，預設 60、最多 300）；只印個數、時間與欄位名稱
   index-probe [秒數]   大盤指數第 0 段：金鑰收不收得到加權與櫃買指數（商品檔、歷史 1 分 K 與往前多久、快照；推播分兩段各看幾秒，預設 60、最多 300）；只印個數、時間、代號與欄位名稱
   us-probe [秒數]      美股的試讀：金鑰收不收得到美股、標普 500 的 ETF 在不在清單（商品檔、各時段的歷史 1 分 K 與往前多久、快照、推播幾秒，預設 60、最多 300）；只印個數、時間、交易所與欄位名稱
+  us-check [秒數]      美股第 2 段：用真行情核對文件沒寫清楚的事（時間、日期、時段、累計量、快照、哪些成交算價格；推播幾秒，預設 60、最多 300）；只印是、否、筆數、比例與時間，不印價格與量
   index-check          大盤指數第 3 段：今天收到的加權、櫃買推播和來源的歷史 1 分 K、快照比（筆數、時段、哪個是累計、單位的判斷、每分鐘對得上幾根）；只印個數、比例、時間與單位，不印點數、量與金額
   index-history        大盤指數的歷史 K：收盤後自己向來源查加權、櫃買的 1 分 K 合成日 K，往前補到來源最早；這個指令看進度（查到哪一天、這個晚上用了多少流量）
   index-history-auto <on|off> 指數的歷史 K 收盤後自己收（預設開著）
@@ -159,7 +160,7 @@ async function main(): Promise<number> {
     case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status': case 'minute-status': case 'minute-reset':
       request = { cmd: command };
       break;
-    case 'futures-probe': case 'index-probe': case 'us-probe':
+    case 'futures-probe': case 'index-probe': case 'us-probe': case 'us-check':
       if (rest.length > 1 || (rest[0] !== undefined && (!/^[1-9]\d{0,2}$/.test(rest[0]) || Number(rest[0]) > 300))) { console.error(USAGE); return 2; }
       request = { cmd: command, args: rest[0] ? { seconds: Number(rest[0]) } : {} };
       break;

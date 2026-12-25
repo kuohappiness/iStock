@@ -130,6 +130,8 @@ export interface SinopacAdapter extends Adapter {
   readonly liveIndexes: ReadonlySet<string>;
   /** 訂著的期貨，永豐的代號（TXFR1；futures-probe 看）。 */
   readonly liveFutures: ReadonlySet<string>;
+  /** 現在訂著的美股（商品代碼）；us-check 看，同上。 */
+  readonly liveUs: ReadonlySet<InstrumentId>;
   /** 一定有（不是選填）：包它的來源、伺服器都要轉交，核心才知道指數只有成交（第 1 輪審查第 1 點）。 */
   liveKinds(instrument: InstrumentId): readonly LiveKind[] | undefined;
   /** 重開 SSE、重送訂閱（核心看出行情停了卻沒斷線時）。 */
@@ -791,6 +793,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     get warnings() { return warnings; },
     get liveIndexes() { return liveCodes('IND'); },
     get liveFutures() { return liveCodes('FUT'); },
+    get liveUs() { return new Set([...subs.values()].flatMap(({ k }) => (k.us ? [k.instrument] : []))); },
 
     liveKinds(instrument: InstrumentId): readonly LiveKind[] | undefined {
       return INDEX_IDS.has(instrument) ? ['trade'] : undefined;

@@ -127,6 +127,8 @@ export interface SinopacSource extends Adapter {
   readonly listener: ListenerCheck;
   readonly adapter: SinopacAdapter;
   liveKinds(instrument: InstrumentId): readonly LiveKind[] | undefined;
+  catalog: SinopacAdapter['catalog'];
+  details: SinopacAdapter['details'];
   readonly client: ShioajiClient;
   readonly port: number;
   readonly dirs: { bin: string; work: string; home: string; logs: string };

@@ -19,6 +19,7 @@
 //   （不回群組名稱與代號，也不存）。
 // - futures-probe（台指期第 0 段）：行情權限的金鑰收不收得到台指期：商品檔、歷史 K、推播，只回個數、時間與欄位名稱（futures-probe.ts）
 // - index-probe（大盤指數第 0 段）：收不收得到加權與櫃買指數：商品檔、歷史 K 能往前多久、推播，只回個數、時間與欄位名稱（index-probe.ts）
+// - us-check（美股第 2 段）：用真行情核對轉接器的換算：時間、日期、時段、累計量、快照、哪些成交算價格，只回是否、筆數、比例與時間（us-check.ts）
 // - us-probe（美股的試讀）：收不收得到美股、標普 500 的 ETF 在不在清單：商品檔、各時段的歷史 K 能往前多久、推播的量與延遲，只回個數、時間與欄位名稱（us-probe.ts）
 // - recording-summary（第 8 段交易日）：錄下來的檔的摘要（recording/summary.ts）。
 // - usage、snapshot-cost（8-7）：來源報的用量；全市場快照一次刷新用掉多少。
@@ -54,6 +55,7 @@ import { checkIndexes, createIndexCapture } from './index-check.ts';
 import { fitReply, INDEX_PROBE_MAX_SECONDS, probeIndexes } from './index-probe.ts';
 import type { ResourceRow } from './resources.ts';
 import { isTw } from './tw.ts';
+import { checkUs, US_CHECK_MAX_SECONDS } from './us-check.ts';
 import { probeUs, US_PROBE_MAX_SECONDS } from './us-probe.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
@@ -171,12 +173,12 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   let recording: Recording | undefined;
   /** 收到推播的代號（只在記憶體，只回個數）。 */
   const seen = { tick: new Set<string>(), bidask: new Set<string>() };
-  /** futures-probe、index-probe、us-probe 跑的時候看轉接器收到的原始推播（只在那段時間；同一時間只跑一個試讀）。 */
+  /** futures-probe、index-probe、us-probe、us-check 跑的時候看轉接器收到的原始推播（只在那段時間；同一時間只跑一個試讀）。 */
   let probeTap: ((event: { event: string; data: string }) => void) | undefined;
   let probing = false;
   /** 試讀開始前：同一時間只跑一個；回看推播幾秒（沒給是 60）。 */
   const probeSeconds = (args: Record<string, unknown>, max: number): number => {
-    if (probing) throw new AdminError('上一次的試讀（futures-probe、index-probe 或 us-probe）還在跑');
+    if (probing) throw new AdminError('上一次的試讀（futures-probe、index-probe、us-probe 或 us-check）還在跑');
     const { seconds = 60 } = args;
     if (!(typeof seconds === 'number' && Number.isInteger(seconds) && seconds >= 1 && seconds <= max)) throw new AdminError(`秒數要是 1～${max} 的整數`);
     return seconds;
@@ -249,6 +251,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         unsubscribe: (instrument, kind) => inner.unsubscribe(instrument, kind),
         liveKinds: (instrument) => inner.liveKinds(instrument),
         instruments: () => inner.instruments(),
+        catalog: (venue) => inner.catalog(venue),
+        details: (requests) => inner.details(requests),
         snapshots: (instruments) => inner.snapshots(instruments),
         historyBars: async (request) => {
           const outcome = await inner.historyBars(request);
@@ -607,6 +611,20 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               skipped: got.stream.skipped !== undefined, matched: got.stream.matched,
             });
             return { connected, mode, usageBytes, ...got };
+          } finally { probing = false; probeTap = undefined; }
+        },
+
+        // 美股第 2 段：文件沒寫清楚的用真行情對一次。伺服器還沒打開美股也能跑：自己換算，不經過核心。和試讀同一時間只跑一個。
+        'us-check': async (args) => {
+          const s = need();
+          const seconds = probeSeconds(args, US_CHECK_MAX_SECONDS);
+          probing = true;
+          try {
+            // 轉接器訂著美股時不自己訂退（結束的退訂會把核心訂的一起退掉）
+            const skip = () => (s.adapter.mode !== 'ok' ? `轉接器的模式是 ${s.adapter.mode}` : downSince !== undefined ? '串流沒有連上' : s.adapter.liveUs.size > 0 ? '轉接器正在訂美股' : undefined);
+            const got = await checkUs(s.client, (listener) => { probeTap = listener; }, options.us?.days ?? marketDays('US'), systemNow, seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
+            host.log.info('sinopac.us-check', { lines: got.lines.length, skipped: got.stream.skipped !== undefined, unsubscribed: Object.values(got.stream.unsubscribed).every((r) => r.ok || r.notNeeded) });
+            return got;
           } finally { probing = false; probeTap = undefined; }
         },
 

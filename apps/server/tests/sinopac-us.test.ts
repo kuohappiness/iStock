@@ -186,6 +186,7 @@ test('訂閱：交易所照原樣、成交用精簡版；重開之後沒有來�
     { security_type: 'STK', exchange: 'NYSE', code: 'SPY', quote_type: 'Tick' }, { security_type: 'STK', exchange: 'NYSE', code: 'SPY', quote_type: 'BidAsk' }, { security_type: 'STK', exchange: 'NYSE', code: 'BRK.A', quote_type: 'Tick' },
   ]);
   assert.deepEqual(s.fake.requests.filter((r) => r.path.startsWith('/api/v1/data/contracts') && r.query?.region !== 'US'), [], '只要美股的不等台股的清單');
+  assert.deepEqual([...s.adapter.liveUs], [SPY, BRK]);
   const now = s.fake.clock.now();
   s.fake.send('tick_stk_us', tick(now));
   s.fake.send('tick_stk_us', tick(now, { updates_last: false }));

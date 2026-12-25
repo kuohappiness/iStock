@@ -19,6 +19,7 @@ import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import type { FuturesFacts } from '../src/sources/futures-facts.ts';
 import { countApps, createSinopacServer, skipInScan, taipeiDay } from '../src/sources/sinopac.ts';
+import type { UsCheck } from '../src/sources/us-check.ts';
 import type { UsProbe } from '../src/sources/us-probe.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
 import { addDays, marketDays } from '@istock/model';
@@ -32,7 +33,7 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean } = {}) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = extra.repoRoot ?? mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
@@ -56,6 +57,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
     dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
     ...(extra.secretChecks ? { secretChecks: extra.secretChecks } : {}),
     ...(extra.futures ? { futures: { days: marketDays('TAIFEX') } } : {}),
+    ...(extra.us ? { us: { days: marketDays('US') } } : {}),
     ...(extra.serviceLogDir ? { serviceLogDir: extra.serviceLogDir } : {}),
     source: {
       pin, platform, listenerPollMs: 20,
@@ -519,6 +521,36 @@ test('美股的試讀：us-probe 從清單找到 SPY 掛的交易所，照它查
   assert.equal(server.source?.adapter.mode, 'ok');
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
   for (const seconds of [0, 301, 1.5, '60']) await assert.rejects(Promise.resolve(commands['us-probe']!({ seconds })), /秒數/);
+});
+
+test('美股第 2 段：伺服器包的轉接器轉交清單與商品資料；us-check 照轉接器的換算核對、只回是否與筆數；轉接器訂著美股時不自己訂退', async (t) => {
+  const lines: { event: string; fields: Readonly<Record<string, unknown>> | undefined }[] = [];
+  const { fake, adapter, commands } = await setup(t, { us: true, log: { ...quietLog, info: (event, fields) => { lines.push({ event, fields }); } } });
+  const subscribed: string[] = [];
+  fake.us = (path, request) => {
+    if (path.endsWith('/info')) { const code = path.split('/').at(-2); return code === 'SPY' || code === 'NVDA' ? { code, exchange: 'NYSE', reference: 738.12, reference_date: '2026-11-30' } : undefined; }
+    if (path.endsWith('/contracts')) return { contracts: [{ code: 'SPY', exchange: 'NYSE' }], total: 1 };
+    if (path.endsWith('/subscribe')) { subscribed.push(`${String(request.code)}.${String(request.quote_type)}`); return { success: true }; }
+    if (path.endsWith('/unsubscribe')) { subscribed.splice(subscribed.indexOf(`${String(request.code)}.${String(request.quote_type)}`), 1); return { success: true }; }
+    return undefined;
+  };
+  assert.deepEqual(await adapter.catalog!('US'), { ok: true, value: [{ symbol: 'SPY', exchange: 'NYSE' }] });
+  const details = await adapter.details!([{ instrument: 'US:SPY' }]);
+  assert.ok(details.ok && details.value.instruments[0]?.name === 'SPY');
+  const running = commands['us-check']!({ seconds: 1 }) as Promise<UsCheck>;
+  await until(() => subscribed.length === 3);
+  await assert.rejects(Promise.resolve(commands['us-probe']!({ seconds: 1 })), /還在跑/);
+  fake.send('tick_stk_us', { code: 'SPY', price: '738.12', volume: 4321, total_volume: 987654, session: 'Regular', updates_last: true, odd_lot: false, trade_cond: 0, exchange_datetime: Date.now() * 1000 });
+  const got = await running;
+  assert.ok(got.lines.includes('清單查得到：是') && got.lines.some((l) => l.startsWith('收到成交幾筆') && l.includes('：1、')), got.lines.join('\n'));
+  assert.deepEqual(subscribed, [], '時間到退訂');
+  const text = JSON.stringify([got, lines]);
+  for (const x of ['738', '4321', '987654']) assert.ok(!text.includes(x), `不回 ${x}`);
+  assert.deepEqual(lines.find((l) => l.event === 'sinopac.us-check')?.fields, { lines: got.lines.length, skipped: false, unsubscribed: true });
+  assert.ok((await adapter.subscribe('US:SPY', 'trade')).ok);
+  const held = await commands['us-check']!({ seconds: 1 }) as UsCheck;
+  assert.deepEqual([held.stream.skipped, subscribed], ['轉接器正在訂美股', ['SPY.Tick']], '核心訂的留著');
+  await assert.rejects(Promise.resolve(commands['us-check']!({ seconds: 301 })), /秒數/);
 });
 
 test('美股的試讀：金鑰收不到美股（清單、歷史 K、訂閱都被拒）時照樣走完、送退訂，只回狀態碼；轉接器的模式不對就不訂', async (t) => {
