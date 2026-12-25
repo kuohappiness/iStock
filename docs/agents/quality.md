@@ -78,7 +78,7 @@
 | 改了 `docs/feature-map.md` | 再跑 `node tools/project-dashboard/build.mjs --check` |
 | 改了 `tools/`、`.githooks/`、`.claude/hooks/` | 先讀 [hooks-and-tools.md](hooks-and-tools.md)；`node --test tests/*.test.mjs`，改到 Claude 的 hook 規則再加差異測試 |
 
-- 產品程式（骨架第 1 段起，`pnpm install --frozen-lockfile` 之後）：`pnpm typecheck`（TypeScript 7，只檢查不輸出）、`pnpm test`（`tools/run-tests.mjs`：repo 裡每個 `.test.ts`（`node_modules`、`.git`、`dist` 與放本機檔的那個資料夾以外），一個都找不到、路徑有 `[ ]` 這類樣式字元或是符號連結就失敗；CI 在 UTC、Asia/Taipei、America/New_York 三個時區各跑一次；只重跑幾個檔時把路徑寫在後面：`node tools/run-tests.mjs <測試檔>…`）、`pnpm check`（`tools/workspace-check.mjs`：模組邊界、每份 `manifest.json` 與進入點的匯出、`adapters/*` 才能是轉接器、`fixtures/` 照檔頭的產生器重新產生逐字比對；`pnpm fixtures:write` 照產生器重寫；不認得的參數 exit 2）。
+- 產品程式（骨架第 1 段起，`pnpm install --frozen-lockfile` 之後）：`pnpm typecheck`（TypeScript 7，只檢查不輸出）、`pnpm test`（`tools/run-tests.mjs`：repo 裡每個 `.test.ts`（`node_modules`、`.git`、`dist` 與放本機檔的那個資料夾以外），一個都找不到、路徑有 `[ ]` 這類樣式字元或是符號連結就失敗；CI 在 UTC、Asia/Taipei、America/New_York 三個時區各跑一次；只重跑幾個檔時把路徑寫在後面：`node tools/run-tests.mjs <測試檔>…`）、`pnpm e2e`（先 `pnpm build:web`；同一支工具加 `--e2e`，跑每個 `.e2e.ts`，新增的檔會自己找到、不用登記；只跑幾個檔：`pnpm e2e apps/web/e2e/<檔名>.e2e.ts`）、`pnpm check`（`tools/workspace-check.mjs`：模組邊界、每份 `manifest.json` 與進入點的匯出、`adapters/*` 才能是轉接器、`fixtures/` 照檔頭的產生器重新產生逐字比對；`pnpm fixtures:write` 照產生器重寫；不認得的參數 exit 2）。
 - 測試資料：任何一層叫 `tests/`、`test/`、`__tests__/` 的資料夾裡，只放測試程式、`README.md` 與 `fixtures/`；`fixtures/` 的檔第一行寫產生器、種子與參數（寫法見 `tools/leak-scan.mjs` 的 `FIXTURE_HEADER`）。測試程式每個檔最多 128 KB、一行最多 1,000 個字，大段的資料放 `fixtures/`。
 - 擋錯了的軟規則，在程式檔的同一行寫 `leak-ok: 理由` 放行；Markdown、commit 訊息、分支名稱與 PR 文字不接受，改寫法。
 - CI 只在 push 跑；最後一關 `gate` 綠燈，`main` 才合得進去。
