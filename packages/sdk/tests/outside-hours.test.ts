@@ -3,7 +3,7 @@ import '../../../apps/server/src/markets.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { InstrumentId, Quote, StaleListener } from '@istock/sdk';
-import { closeBeforeLast, createBeforeLast, formatPointed, mainName, nameAndCode, shownDecimals, sideName } from '../src/index.ts';
+import { closeBeforeLast, createBeforeLast, formatPointed, mainName, nameAndCode, shownDecimals, sideName, titleName } from '../src/index.ts';
 
 const SPY = 'US:SPY' as InstrumentId;
 const bar = (tradingDay: string, close: number) => ({ tradingDay, close });
@@ -65,6 +65,11 @@ test('畫面上一個位置的價格：美股 1 美元以上 2 位、以下 4 �
   assert.deepEqual([shownDecimals(SPY, 4, 600.12), shownDecimals(SPY, 4, 1), shownDecimals(SPY, 4, 0.9999), shownDecimals(SPY, 4, undefined)], [2, 2, 4, 4]);
   assert.deepEqual([shownDecimals('SIM:A001', 2, 600), shownDecimals('TAIFEX:TXFR1', 0, 23_000)], [2, 0]);
   assert.deepEqual([formatPointed(SPY, 600.1267, 4), formatPointed(SPY, 0.51234, 4), formatPointed(SPY, -0.4567, 4, 600), formatPointed(SPY, -600.1234, 4), formatPointed('SIM:A001', 48.355, 2)], ['600.13', '0.5123', '-0.46', '-600.12', '48.36']);
+});
+
+test('列、標題上的主要名稱：美股還沒有報價、還沒查到商品資料也寫代號；台股照舊等報價', () => {
+  assert.deepEqual([titleName(SPY, undefined, undefined), titleName(SPY, undefined, { symbol: 'SPY' }), titleName(SPY, { name: SPY }, undefined)], ['SPY', 'SPY', 'SPY']);
+  assert.deepEqual([titleName('SIM:A001', undefined, { symbol: 'A001' }), titleName('SIM:A001', { name: '模擬一號' }, undefined)], ['', '模擬一號']);
 });
 
 test('名稱：美股主要寫代號、旁邊寫英文短名，還沒查到的不寫兩次；台股照舊', () => {

@@ -9,7 +9,7 @@
 // - 有兩張以上的 K 線時（第 5 段）：股名變成按鈕（旁邊 ▾），點了打開換股清單（pick.ts），挑了就固定看那一檔，股名後面標「固定」；
 //   週期列左邊出現連結圖示（打開時幾張同步，sync.ts）。只有一張時兩個都不出現（固定著的那一張股名照樣能點，才改得回來）。
 // 手機不用這個：手機個股頁的標題與價格是報價面板（modules/quote）。
-import { createBeforeLast, formatClock, formatPct, formatPrice, sideName, stockPrices } from '@istock/sdk';
+import { createBeforeLast, formatClock, formatPct, formatPrice, sideName, stockPrices, titleName } from '@istock/sdk';
 import type { Change, InstrumentId, PanelContext } from '@istock/sdk';
 
 /** 標題列比這個窄（像素）就把試撮、快照那段字移到下一行：放得下股名、價格與「固定」，再加那段字就放不下。 */
@@ -111,7 +111,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     if (!id) return;
     const q = context.data.quote(id);
     const d = q?.priceDecimals ?? 2;
-    put(name, q?.name ?? '');
+    put(name, titleName(id, q, context.data.info(id)));
     if (!name.disabled) { name.setAttribute('aria-label', `換股：${name.textContent ?? ''}`); name.title = name.textContent ?? ''; }
     put(code, sideName(id, context.data.info(id)));
     const prices = stockPrices(q, beforeLast.of(q));

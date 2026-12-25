@@ -17,7 +17,7 @@
 // 橫式是同一份表格由樣式轉成每檔一欄，換排列時請版面搬到那一種的位置（PanelContext.place），這裡不碰版面。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
-import { createLateAsk, marketTag, missedText, nameAndCode, parseCodes, pasteSummary, shownName, shownSymbol, sideName, splitCodes } from '@istock/sdk';
+import { createLateAsk, marketTag, missedText, nameAndCode, parseCodes, pasteSummary, shownName, shownSymbol, sideName, splitCodes, titleName } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { createAutoBar, isAuto, shownGroups } from './auto.ts';
 import { DESK_SPARK_W, deskHead, deskRow, updateDeskRow } from './desk.ts';
@@ -421,7 +421,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const symbol = shownSymbol(row.id, info);
     // 主要名稱是代號的市場（美股）：名稱的旁邊、下面寫英文短名
     const side = marketTag(row.id) ? sideName(row.id, info) : undefined;
-    if (row.phone) updatePhoneRow(row.phone, q, alerted.has(row.id), side ?? symbol, side !== undefined);
+    if (row.phone) updatePhoneRow(row.phone, q, alerted.has(row.id), side ?? symbol, side !== undefined, titleName(row.id, q, info));
     else updateDeskRow(row.desk!, q, alerted.has(row.id), symbol, roomy, side);
     // 跳價（手機與電腦一樣，第一批第 5 段、電腦版第 3 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、
     // 重新連上時重拿的整份，不是試撮）、成交價變了時；成交價底下一條細線、走勢簡圖的圓點加光環，過一下拿掉。

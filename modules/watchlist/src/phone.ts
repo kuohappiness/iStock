@@ -170,9 +170,9 @@ const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text
 
 /**
  * 把報價寫進一列（字、漲跌色、漲跌停時成交價那一格的底色、試撮）；圖交給 mini（最多一秒畫一次）。
- * symbol 是股名下面寫的那一個；side：它是英文短名、不是代號（主要名稱是代號的美股），太長時省略。
+ * symbol 是股名下面寫的那一個；side：它是英文短名、不是代號（主要名稱是代號的美股），太長時省略。name 是粗的那個股名。
  */
-export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean, symbol: string, side = false): void {
+export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean, symbol: string, side = false, name = q?.name ?? ''): void {
   const decimals = q?.priceDecimals ?? 2;
   const c = quoteChange(q);
   // 指數與期貨：股名下方寫漲跌點數（▲▼ 加點數，照漲跌上色），不寫代號（使用者 2026-12-17）；還沒有成交照樣寫代號
@@ -186,7 +186,7 @@ export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: bo
     codeBox.classList.toggle('up', points !== undefined && c?.direction === 'up');
     codeBox.classList.toggle('down', points !== undefined && c?.direction === 'down');
   }
-  setText(row.name, q?.name ?? '');
+  setText(row.name, name);
   setText(row.last, lastText(q));
   row.last.dataset.value = q?.last === undefined ? '' : String(q.last);
   row.lastCell.classList.toggle('ref', isReference(q));

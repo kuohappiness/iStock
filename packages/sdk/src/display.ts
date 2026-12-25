@@ -146,6 +146,10 @@ export const marketTag = (instrument: InstrumentId): string => serverListed(inst
 /** 畫面上的主要名稱（D-020 第 6 點）：清單留在伺服器的市場（美股，來源沒有中文名）是代號，其他是商品清單的名稱。 */
 export const mainName = (info: { instrument: InstrumentId; symbol: string; name: string }): string => (marketTag(info.instrument) ? info.symbol : info.name);
 
+/** 列、標題上的主要名稱：主要名稱是代號的市場不用等報價，剛加進來、來源還沒回時也認得出是哪一檔；其他的等報價帶名稱來，沒有就空著。 */
+export const titleName = (instrument: InstrumentId, q: { name: string } | undefined, info: { symbol: string } | undefined): string =>
+  (marketTag(instrument) ? shownSymbol(instrument, info) : q?.name ?? '');
+
 /** 主要名稱旁邊、下面寫的那一個：主要名稱是代號的寫名稱（英文短名，還沒查到是空的），其他寫代號。 */
 export const sideName = (instrument: InstrumentId, info: { symbol: string; name: string } | undefined): string =>
   (marketTag(instrument) ? shownName(info && { ...info, instrument }) : shownSymbol(instrument, info));
