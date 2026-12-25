@@ -15,6 +15,7 @@ import type { E2EServer } from './harness.ts';
 // 美東的 12-01（二）與 12-02（三）；台北的 12-02 早上 05:00 是 12-01 的收盤
 const D1 = '2026-12-01', D2 = '2026-12-02';
 const TW = `SIM:${symbols(1)[0]}`;
+const THIN = 'US:THIN';
 let server: E2EServer;
 let browser: Browser;
 let desk: { context: BrowserContext; page: Page; errors: string[] };
@@ -43,6 +44,9 @@ before(async () => {
   await wl.locator('.wl-add input').fill('NVDA');
   await wl.locator('.wl-add input').press('Enter');
   await row(desk.page).waitFor({ timeout: 15_000 });
+  await wl.locator('.wl-add input').fill('THIN');
+  await wl.locator('.wl-add input').press('Enter');
+  await row(desk.page, THIN).waitFor({ timeout: 15_000 });
   await deskDone(wl);
   await row(desk.page).locator('.wl-name').click();
   phone = await pairedPage(browser, server, { ...devices['iPhone 13'], viewport: { width: 390, height: 844 }, serviceWorkers: 'block', colorScheme: 'dark' });
@@ -255,6 +259,13 @@ test('收完之後標休市，盤後的價格與漲跌留著', async () => {
     assert.deepEqual([p.main[0], p.outside![0], p.outside!.at(-1)], [cents(close), '盤後', '休市']);
     assert.equal(p.list[1], pct(Number(p.list[0]) * 10_000, close));
   }
+  // 換到盤後完全沒有成交的：只寫休市，不留著上一檔的漲跌；換回來又寫得出來
+  await row(desk.page, THIN).locator('.wl-name').click();
+  await desk.page.waitForFunction((t) => document.querySelector('[data-testid="kline-last"]')?.textContent === t, cents(closeOf(THIN, D1)));
+  assert.deepEqual((await prices(desk.page)).outside, ['休市']);
+  await row(desk.page).locator('.wl-name').click();
+  await desk.page.waitForFunction((t) => document.querySelector('[data-testid="kline-last"]')?.textContent === t, cents(close));
+  assert.equal((await prices(desk.page)).outside![0], '盤後');
 });
 
 test('夜盤：換了一天，大字還是剛才那個正規盤的收盤與當天的漲跌，盤外那一行和它比', async () => {

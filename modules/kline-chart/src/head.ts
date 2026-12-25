@@ -121,8 +121,9 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     const extended = prices.outside !== undefined || prices.closed !== '';
     if (extended !== (outside.parentElement !== null)) { if (extended) flags.before(outside); else outside.remove(); }
     put(outsideLabel, prices.outside?.label ?? '');
-    if (prices.outside) paint(outsideLast, outsideDiff, outsidePct, prices.outside, d);
-    outsideLast.hidden = !prices.outside;
+    // 沒有的時候也重畫：換股之後不留著上一檔的漲跌
+    paint(outsideLast, outsideDiff, outsidePct, prices.outside ?? { price: undefined, change: undefined }, d);
+    if (!prices.outside) put(outsideLast, '');
     element.classList.toggle('stale', q !== undefined && !q.live);
     const notes: string[] = [];
     if (q?.trial) notes.push('試撮');
