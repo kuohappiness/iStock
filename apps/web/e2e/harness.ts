@@ -290,6 +290,42 @@ export async function toggleLines(kline: Locator): Promise<void> {
   await kline.locator('.kl-lines-toggle').click();
 }
 
+/**
+ * 在 K 線的右軸點現價標籤上面一點，打開設提醒的視窗，回傳先填好的價位（一定不是現價）。
+ * 先停住行情再呼叫，存好才恢復：現價剛好是那個價位的話，伺服器會問「還要設嗎」，按鈕不會變成「完成」。
+ */
+export async function openAlertAboveLast(page: Page, kline: Locator): Promise<string> {
+  const tag = kline.locator('.kl-tag-last');
+  const dialog = page.locator('dialog.alert-editor');
+  // 換股、換週期後圖會捲到最新，捲的時候價格軸一直重新貼合，標籤跟著上下跳約半秒、中間還會停一下：
+  // 太早量位置，點下去時標籤已經跳到別的高度，點到的可能剛好是現價。等它看得到，而且 0.5 秒（至少 10 個畫面）沒動
+  await tag.waitFor({ state: 'visible' });
+  await tag.evaluate((el) => new Promise<void>((resolve, reject) => {
+    const start = performance.now();
+    let last = '', since = 0, frames = 0;
+    const look = () => {
+      const box = el.getBoundingClientRect();
+      const now = `${box.x},${box.y},${box.width},${el.textContent}`;
+      if (now !== last) { last = now; since = performance.now(); frames = 0; } else frames++;
+      if (box.width && frames >= 10 && performance.now() - since >= 500) resolve();
+      else if (performance.now() - start > 15_000) reject(new Error(`現價標籤 15 秒都沒停下來（${now}）`));
+      else requestAnimationFrame(look);
+    };
+    look();
+  }));
+  // 離現價不遠，不會超過漲跌停；一檔比 30 點高時點到的還是現價，就再往上點
+  for (let up = 30; up <= 150; up += 30) {
+    const box = (await tag.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y - up);
+    await dialog.waitFor({ state: 'visible' });
+    const value = await dialog.locator('.ae-value').inputValue();
+    if (!(await dialog.locator('.ae-now').textContent())?.endsWith(` ${value}`)) return value;
+    await dialog.locator('button', { hasText: '取消' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  throw new Error(`現價標籤往上 150 點都還是現價（${await tag.textContent()}）`);
+}
+
 /** 設提醒的視窗：送出；伺服器回了提示（這台沒開通知）時按「完成」。 */
 async function submitAlert(page: Page): Promise<void> {
   const editor = page.locator('dialog.alert-editor');

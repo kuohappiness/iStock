@@ -248,6 +248,45 @@ test('DL-7-3 轉向：直放下方的高度、橫放左欄的寬度各自記住�
   assert.ok(near(await sideWidth(), 320, 3), `橫放打開是拖過的 320（${await sideWidth()}）`);
 });
 
+/** 接下來排的 requestAnimationFrame 都留到下一次轉向那個畫面才跑：轉向剛好接在別的重排後面、還差一個畫面沒做完。 */
+const holdFramesUntilResize = () => page.evaluate(() => {
+  const { requestAnimationFrame: request, cancelAnimationFrame: cancel } = window;
+  const held = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  window.requestAnimationFrame = (callback) => { held.set(--id, callback); return id; };
+  window.cancelAnimationFrame = (handle) => { if (!held.delete(handle)) cancel.call(window, handle); };
+  window.addEventListener('resize', () => {
+    window.requestAnimationFrame = request;
+    window.requestAnimationFrame((time) => {
+      window.cancelAnimationFrame = cancel;
+      for (const callback of held.values()) callback(time);
+    });
+  }, { once: true, capture: true });
+});
+
+test('收起左欄後馬上轉直放（上一次重排還差一個畫面）：下方還是拖過的高度，不會變成橫放那一份的大小', async () => {
+  // 直放那一份在重新整理之後才第一次排：組的代號會和橫放那一份重複，橫放的大小才套得到直放上面（沒重複的話，沒修也會過）
+  await page.evaluate((k) => { const { portrait: _drop, ...rest } = JSON.parse(localStorage.getItem(k)!) as Record<string, unknown>; localStorage.setItem(k, JSON.stringify(rest)); }, STORE);
+  await reload();
+  await rotate(PORTRAIT);
+  const start = await bottomHeight();
+  await dragGrip(0, -100);
+  await rotate(LANDSCAPE);
+  await holdFramesUntilResize();
+  await page.locator('.side-toggle').tap();
+  await page.locator('.kl-next').waitFor();
+  await page.waitForTimeout(100); // 看盤區變大了：版面的觀察器都看到、排好下一個畫面要做的事
+  await rotate(PORTRAIT);
+  assert.ok(near(await bottomHeight(), start + 100, 3), `直放還是拖過的高度（${start} + 100，看到 ${await bottomHeight()}）`);
+  await reload();
+  assert.ok(near(await bottomHeight(), start + 100, 3), `存的也是（${await bottomHeight()}）`);
+  // 還原：直放回預設、橫放打開
+  await doubleTapGrip();
+  await rotate(LANDSCAPE);
+  await page.locator('.side-toggle').tap();
+  await page.locator('.kl-next').waitFor({ state: 'hidden' });
+});
+
 test('直放收起下方：K 線佔滿、一樣用 ‹ ›；螢幕鍵盤（只有高度變小）不換排法', async () => {
   await rotate(PORTRAIT);
   await page.locator('.side-toggle').tap();
