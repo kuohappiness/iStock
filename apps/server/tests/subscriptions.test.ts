@@ -46,6 +46,33 @@ test('大盤指數第 1 段：轉接器說這一檔只有成交（liveKinds，�
   assert.deepEqual(m.units().map((u) => `${u.instrument}|${u.kind}`).sort(), ['SIM:A001|book', 'SIM:A001|trade', 'SIM:IX0001|trade'], '3 個額度剛好夠');
 });
 
+test('要的比額度多，沒分到的那一檔之前被要求晚一點再試：時間到了只重分一次，不是之後每一次 tick 都重分；有名額了照樣訂', async () => {
+  let asked = 0;
+  let busy = true;
+  const fake = fakeAdapter();
+  const adapter = {
+    ...fake,
+    liveKinds: (): readonly LiveKind[] => { asked++; return ['trade']; },
+    subscribe: async (instrument: string, kind: LiveKind): Promise<AdapterResult<void>> => (busy && instrument === W[1] ? { ok: false, error: { code: 'rateLimited', message: 'later', retryAfterMs: 1000 } } : fake.subscribe(instrument, kind)),
+  };
+  const { m, advance } = manager(2, adapter);
+  m.setWatchlistOrder(W.slice(0, 2));
+  m.setDemand('d1', 'watchlist', W.slice(0, 2));
+  await m.settled();
+  // 等的時候名額被正在看的那一檔拿走
+  m.setDemand('d1', 'viewing', ['SIM:V']);
+  await m.settled();
+  busy = false;
+  advance(2_000_000);
+  m.tick();
+  asked = 0;
+  for (let i = 0; i < 5; i++) m.tick();
+  assert.equal(asked, 0);
+  m.setLimit(3);
+  await m.settled();
+  assert.equal(m.mode(W[1]!), 'realtime');
+});
+
 test('3-7 三台裝置要同一檔，向來源只訂一次；都不要了，保留的時間到才退訂', async () => {
   const { m, adapter, advance } = manager(20);
   for (const device of ['d1', 'd2', 'd3']) m.setDemand(device, 'viewing', ['SIM:A001']);

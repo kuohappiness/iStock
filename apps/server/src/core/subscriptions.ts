@@ -306,6 +306,8 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       const key = unitKey(c.instrument, c.kind);
       if (keep.has(key) && !units.has(key)) subscribe(c.instrument, c.kind);
     }
+    // 等的時間到了、這次還是沒分到名額的：不用再記，有名額時照一般的排。留著的話 tick 每一次都會重分一遍。
+    for (const [key, retry] of retries) if (retry.at <= now && !units.has(key)) retries.delete(key);
     updateModes();
     const above = candidates.filter((c) => c.rank < RANK.watchlist);
     const quota = Math.max(0, limit - above.length);
