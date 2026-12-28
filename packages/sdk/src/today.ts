@@ -64,6 +64,12 @@ export interface TodaySlot<Element = object> {
   share?(): number | undefined;
   /** 改寬度：兩邊至少要多寬由主人夾住（夾過的看 share()），主人變大變小時照比例；undefined 是主人自己算。沒有這個的不能調。 */
   setShare?(share: number | undefined): void;
+  /** 主人現在要不要客人接著（K 線：這個週期有沒有勾）；沒有這個的一直要。不要的時候版面把客人放回原本的位置，要了再接回來。 */
+  fits?(): boolean;
+  /** fits() 變了就叫（K 線：新的週期畫好的那一刻，和客人同一格換）。 */
+  onFits?(listener: () => void): () => void;
+  /** 使用者在不要的時候把客人拖上來：主人記成現在這樣也要（K 線：勾起這個週期）。 */
+  allow?(): void;
   readonly scale: TodayScale;
 }
 

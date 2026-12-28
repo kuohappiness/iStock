@@ -5,6 +5,9 @@
 // - 有兩張 K 線時只接第一張（跟著連動群組的那一張）；已經接著時不再接第二個。
 // - 接著時拖兩塊中間那一條改寬度（和左欄一樣不用解鎖、每台裝置各記），點兩下回到自動算的；記的是佔 K 線面板的比例（snapShare），
 //   視窗變大變小照比例，拖離再接回來照舊。
+// - K 線換到不接的週期（TodaySlot.fits，使用者 2026-12-28）：今日走勢放回接上之前的位置，換回來再接上。K 線那個面板照樣記著 snap，
+//   另外記原本的位置（snapHome，home.ts）與放回去的那一塊的代號（snapAway，有這個就是現在放回去了）。放回去的那一塊被使用者關掉就不再接。
+//   在不接的週期把今日走勢拖上來：叫 K 線把這個週期也勾起來（allow）。
 // - 只認今日走勢這一種；別的面板拖到同一個地方照 dockview 原本的落點（並排、疊分頁）。
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-core';
 import type { PanelMenuItem, PanelTab, TodaySlot, TodayZone } from '@istock/sdk';
@@ -13,6 +16,8 @@ import type { MountedPanel } from './host.ts';
 import { createTabMenu } from './menu.ts';
 import { contains, dropDirection, dropRect } from './drop.ts';
 import type { DropDirection, Rect } from './drop.ts';
+import { readHome } from './home.ts';
+import type { SnapHome } from './home.ts';
 
 /** 可以接上去的面板種類。 */
 export const SNAP = 'intraday';
@@ -25,8 +30,10 @@ export interface SnapDeps {
   editing(): boolean;
   /** 把今日走勢掛進 target，照 slot 的座標畫。 */
   mount(target: HTMLElement, host: IDockviewPanel, slot: TodaySlot<HTMLElement>, tab: PanelTab): MountedPanel;
-  /** 拿掉 dockview 裡原本的那一塊（不算使用者關掉）。 */
-  remove(panel: IDockviewPanel): void;
+  /** 拿掉 dockview 裡原本的那一塊（不算使用者關掉），回傳它原本在哪裡。 */
+  remove(panel: IDockviewPanel): SnapHome;
+  /** 放回原本的位置（沒記、那裡已經沒有了就放進左下那組分頁），回傳那一塊的代號。 */
+  putBack(host: IDockviewPanel, home: SnapHome | undefined): string;
   /** 拖離後放回版面。 */
   place(host: IDockviewPanel, group: DockviewGroupPanel, direction: DropDirection): void;
   /** 版面變了：重畫鎖定的樣子、存檔。 */
@@ -36,6 +43,8 @@ export interface SnapDeps {
 export interface Snap {
   /** 一張 K 線交出它讓得出來的那一塊（PanelContext.today）；存的版面裡接著的，這時接回去。 */
   offer(hostId: string, slot: TodaySlot<HTMLElement>): () => void;
+  /** dockview 裡的一塊被使用者關掉了：是放回原位的那一塊的話，之後不再接上。 */
+  closed(panelId: string): void;
   /** 拖到一半的作廢、落點收掉（鎖定版面時）。 */
   cancel(): void;
   dispose(): void;
@@ -47,7 +56,10 @@ export function createSnap(deps: SnapDeps): Snap {
   const { api } = deps;
   const slots = new Map<string, TodaySlot<HTMLElement>>();
   const guests = new Map<string, Guest>();
-  const snapOf = (p: IDockviewPanel) => (p.params as { snap?: unknown } | undefined)?.snap;
+  const paramsOf = (p: IDockviewPanel) => (p.params ?? {}) as { snap?: unknown; snapHome?: unknown; snapAway?: unknown };
+  const snapOf = (p: IDockviewPanel) => paramsOf(p).snap;
+  const forget = (p: IDockviewPanel) => p.api.updateParameters({ snap: undefined, snapHome: undefined, snapAway: undefined });
+  const fits = (slot: TodaySlot<HTMLElement>) => slot.fits?.() ?? true;
   const shareOf = (p: IDockviewPanel) => {
     const share = (p.params as { snapShare?: unknown } | undefined)?.snapShare;
     return typeof share === 'number' && share > 0 && share < 1 ? share : undefined;
@@ -152,7 +164,27 @@ export function createSnap(deps: SnapDeps): Snap {
   };
   const release = (host: IDockviewPanel) => {
     detach(host.id);
-    host.api.updateParameters({ snap: undefined });
+    forget(host);
+  };
+  /** 接著今日走勢的那一張照它現在的週期接上，或放回原本的位置。 */
+  const settle = (hostId: string) => {
+    const host = api.getPanel(hostId);
+    const slot = slots.get(hostId);
+    if (!host || !slot || snapOf(host) !== SNAP) return;
+    const { snapHome, snapAway } = paramsOf(host);
+    const away = typeof snapAway === 'string' ? api.getPanel(snapAway) : undefined;
+    if (fits(slot)) {
+      if (guests.has(hostId)) return;
+      // 正拖著它的標籤時換了週期：那一次拖拉作廢
+      if (away && dragged === away) stopTab();
+      host.api.updateParameters({ snapHome: away ? deps.remove(away) : readHome(snapHome), snapAway: undefined });
+      attach(host, slot);
+    } else {
+      if (away) return;
+      detach(hostId);
+      host.api.updateParameters({ snapAway: deps.putBack(host, readHome(snapHome)) });
+    }
+    deps.changed();
   };
 
   // ── 拖上去：dockview 拖標籤時，游標在落點裡就換成自己的落點 ─────────────
@@ -189,9 +221,11 @@ export function createSnap(deps: SnapDeps): Snap {
     // dockview 先收完自己的拖拉（它的落點在 onWillShowOverlay 擋掉了），再把那一塊換過去
     setTimeout(() => {
       if (!api.getPanel(panel.id) || !api.getPanel(t.host.id) || guests.size || !deps.editing()) return;
-      deps.remove(panel);
-      t.host.api.updateParameters({ snap: SNAP });
-      attach(t.host, t.slot);
+      for (const p of api.panels) if (p !== t.host && snapOf(p) === SNAP) forget(p);
+      // 拖的是放回原位的那一塊：勾起這個週期就接回來（settle）；別的就換成接這一塊
+      if (paramsOf(t.host).snapAway !== panel.id) t.host.api.updateParameters({ snap: SNAP, snapHome: deps.remove(panel), snapAway: undefined });
+      if (!fits(t.slot)) t.slot.allow?.();
+      settle(t.host.id);
       deps.changed();
     }, 0);
   };
@@ -268,19 +302,24 @@ export function createSnap(deps: SnapDeps): Snap {
 
   return {
     offer(hostId, slot) {
-      slots.set(hostId, slot);
       const host = api.getPanel(hostId);
       if (host && snapOf(host) === SNAP) {
-        attach(host, slot);
         // 存檔裡不只一張記著接著：只接第一張，別張的記號拿掉（不然關掉它時會多補一份）
-        if (!guests.has(hostId)) host.api.updateParameters({ snap: undefined });
+        if ([...slots.keys()].some((id) => { const p = id === hostId ? undefined : api.getPanel(id); return p && snapOf(p) === SNAP; })) forget(host);
+        else if (fits(slot) && paramsOf(host).snapAway === undefined) attach(host, slot);
+        // 存的時候和現在的週期不一樣（例如另一個方向換過週期、更新前就接著）：等這一輪做完、版面讀好了再搬
+        else queueMicrotask(() => settle(hostId));
       }
+      slots.set(hostId, slot);
+      const offFits = slot.onFits?.(() => settle(hostId));
       return () => {
+        offFits?.();
         if (slots.get(hostId) !== slot) return;
         detach(hostId);
         slots.delete(hostId);
       };
     },
+    closed(panelId) { for (const p of api.panels) if (snapOf(p) === SNAP && paramsOf(p).snapAway === panelId) forget(p); },
     cancel() { stopTab(); stopDrag(); },
     dispose() {
       stopTab();
