@@ -73,6 +73,31 @@ test('要的比額度多，沒分到的那一檔之前被要求晚一點再試�
   assert.equal(m.mode(W[1]!), 'realtime');
 });
 
+test('失敗過幾次之後名額被別檔拿走：空出來時馬上再試，又失敗就照原來的間隔等，不從 1 秒重新算', async () => {
+  let down = true;
+  const adapter = { ...fakeAdapter({ failing: () => down }), liveKinds: (): readonly LiveKind[] => ['trade'] };
+  const { m, advance } = manager(1, adapter);
+  const asked = () => adapter.calls.filter((c) => c.startsWith(`+${W[0]}|`)).length;
+  const step = async (micros: number) => { advance(micros); m.tick(); await m.settled(); };
+  m.setDemand('d1', 'watchlist', [W[0]!]);
+  await m.settled();
+  for (const micros of [1_000_000, 2_000_000]) await step(micros);
+  assert.equal(asked(), 3, '馬上、1 秒、2 秒');
+  down = false;
+  m.setDemand('d1', 'viewing', ['SIM:V']);
+  await m.settled();
+  await step(4_000_000);
+  assert.equal(asked(), 3, '名額在正在看的那一檔手上');
+  down = true;
+  m.setDemand('d1', 'viewing', []);
+  await m.settled();
+  assert.equal(asked(), 4, '空出來馬上再試');
+  await step(4_000_000);
+  assert.equal(asked(), 4, '第 4 次失敗要等 8 秒');
+  await step(4_000_000);
+  assert.equal(asked(), 5);
+});
+
 test('3-7 三台裝置要同一檔，向來源只訂一次；都不要了，保留的時間到才退訂', async () => {
   const { m, adapter, advance } = manager(20);
   for (const device of ['d1', 'd2', 'd3']) m.setDemand(device, 'viewing', ['SIM:A001']);
