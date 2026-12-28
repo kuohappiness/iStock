@@ -5,6 +5,7 @@ import { createUsMarket, SSE_US_BIDASK, SSE_US_TICK, usTime } from '@istock/adap
 import type { ShioajiClient, WireUsBidAsk, WireUsInfo, WireUsSnapshot, WireUsTick } from '@istock/adapter-sinopac';
 import { localParts, MICROS_PER_MINUTE } from '@istock/model';
 import type { Bar, InstrumentId, MarketDays, Micros, Trade, TradingDay } from '@istock/sdk';
+import { createBarSynthesizer } from '../core/bars.ts';
 import { fieldsOf, probeQuotes } from './probe-kit.ts';
 import type { SseEvent, StreamSummary } from './probe-kit.ts';
 import { sessionLabel } from './us-probe.ts';
@@ -59,6 +60,9 @@ export function createUsTicks(days: MarketDays, now: () => Micros, live: (event:
   const cumulative = new Map<string, number>();
   const last = new Map<InstrumentId, Trade>();
   const minutes = new Map<InstrumentId, Map<Micros, Minute>>();
+  // 核心即時合成 1 分 K 的那一套：量用累計的差（零股不推）。
+  const nothing = () => {};
+  const bars = createBarSynthesizer({ priceDecimals: () => 4, partialTrades: true, days: () => days, events: { onBar: nothing, onLiveBar: nothing, onGap: nothing, onGapResolved: nothing } });
   const whole = (v: unknown) => (v === null || v === undefined ? '空' : typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e9 ? String(v) : '其他');
   const trade = (v: WireUsTick, value: unknown) => {
     facts.trades++;
@@ -86,6 +90,7 @@ export function createUsTicks(days: MarketDays, now: () => Micros, live: (event:
     const previous = last.get(got.instrument);
     if (previous && Math.abs(got.price - previous.price) > previous.price * JUMP) facts.jumps++;
     last.set(got.instrument, got);
+    bars.trade(got);
     const of = minutes.get(got.instrument) ?? minutes.set(got.instrument, new Map()).get(got.instrument)!;
     const start = got.ts - (got.ts % MICROS_PER_MINUTE);
     const m = of.get(start);
@@ -98,7 +103,9 @@ export function createUsTicks(days: MarketDays, now: () => Micros, live: (event:
     if (bid > 0 && ask > 0 && bid > ask) facts.crossed++;
   };
   return {
-    facts, conditions, sessions, steps, last, minutes, cumulative,
+    facts, conditions, sessions, steps, last, minutes, cumulative, bars,
+    /** 開始收：核心那一套要知道是哪個交易日的。 */
+    start(day: TradingDay, ids: readonly InstrumentId[]) { bars.reset(day); for (const id of ids) bars.liveStarted(id, now()); },
     lag: () => (lags.length ? `中位數 ${Math.round(median(lags) * 10) / 10}、最大 ${Math.round(lags.reduce((a, b) => Math.max(a, b)) * 10) / 10}` : '沒有資料'),
     add(event: SseEvent) {
       if (event.event !== SSE_US_TICK && event.event !== SSE_US_BIDASK) return;
@@ -249,6 +256,7 @@ export async function checkUs(
   const ticks = createUsTicks(days, now, market.live);
   const sub = (id: InstrumentId, kind: 'trade' | 'book') => ({ label: `${codeOf(id)}.${kind}`, body: market.subscribeBody(market.entry(id)!, kind) as Record<string, unknown> });
   const subs = [...(market.entry(MAIN) ? [sub(MAIN, 'trade'), sub(MAIN, 'book')] : []), ...(market.entry(OTHER) ? [sub(OTHER, 'trade')] : [])];
+  ticks.start(today, [MAIN, OTHER]);
   const from = now();
   const stream = await probeQuotes(client, (listener) => tap(listener && ((event) => { listener(event); ticks.add(event); })), subs, new Map(), seconds, sleep, subs.length ? skip() : '商品資料查不到');
   const until = now();
@@ -288,7 +296,8 @@ export async function checkUs(
   const mine = ticks.minutes.get(MAIN);
   const byStart = new Map(bars.map((b) => [b.start, b]));
   const same = { minutes: 0, missing: 0, high: 0, low: 0, close: 0 };
-  let [mineVolume, theirVolume] = [0, 0];
+  let [mineVolume, theirVolume, builtVolume] = [0, 0, 0];
+  const built = new Map(ticks.bars.bars(MAIN).map((b) => [b.start, b.volume]));
   for (const [start, m] of mine ?? []) {
     if (start < from || start + MICROS_PER_MINUTE > until) continue;
     const bar = byStart.get(start);
@@ -298,12 +307,14 @@ export async function checkUs(
     if (bar.low === m.low) same.low++;
     if (bar.close === m.close) same.close++;
     mineVolume += m.volume;
+    builtVolume += built.get(start) ?? 0;
     theirVolume += bar.volume;
   }
   say('整分鐘都收著、來源也有 1 分 K 的幾分鐘；來源還沒有的', `${same.minutes}；${same.missing}`);
   if (same.minutes) {
     say('其中最高、最低、收盤一樣的各幾分鐘', `${same.high}、${same.low}、${same.close}`);
     say('算價格的成交量合計是 1 分 K 的幾倍（零股不推，會少一點）', ratio(mineVolume, theirVolume));
+    say('核心用累計量相減合成的 1 分 K，量是來源的幾倍', ratio(builtVolume, theirVolume));
   }
   await compareCloses(market, symbols, days, now, say);
   return { lines, conditions: ticks.conditions.entries(), warnings: warnings.entries(), snapshotFields: fieldsOf(row).fields, stream: { ...(stream.skipped ? { skipped: stream.skipped } : {}), subscribed: stream.subscribed, unsubscribed: stream.unsubscribed } };

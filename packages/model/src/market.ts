@@ -89,6 +89,8 @@ export interface MarketRules {
   booksPerSecond?: number | undefined;
   /** 來源的買賣價有幾檔（1～5）；不寫是 5 檔。 */
   bookLevels?: number | undefined;
+  /** 即時的逐筆成交不是全部（美股不送零股），累計量與累計金額才是：1 分 K 的量與成交金額用累計的差算。不寫是每一筆都送。 */
+  partialTrades?: boolean | undefined;
 }
 
 /** 一段時段換成分鐘（從開盤那一天當地的 00:00 起算，超過 1440 是隔天）。 */

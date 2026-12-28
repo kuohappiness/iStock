@@ -254,6 +254,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   const bars = createBarSynthesizer({
     priceDecimals: (id) => known(id)?.priceDecimals ?? decimals,
     isIndex,
+    partialTrades: marketOf(venue).rules.partialTrades === true,
     graceMicros: grace,
     days: (v) => calendar.days(v),
     multiplier: (id) => kindOf(id)?.multiplier ?? 1,

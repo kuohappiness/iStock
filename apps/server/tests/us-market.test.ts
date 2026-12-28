@@ -47,6 +47,14 @@ test('一整天：盤外只改最新價，開高低與日 K 只算正規盤；16
   assert.deepEqual([h.snap()!.ref, h.snap()!.last, h.snap()!.volume], [usd(605), usd(700), 1], '來源沒有的照樣用手上的；換日途中的那一筆不重算');
 });
 
+test('1 分 K 的量用累計量相減：零股不推，照每一筆加起來會少', async (t) => {
+  const h = await startUs(t, '2026-12-01T20:30:00');
+  await h.deal('2026-12-02T09:29:50', 600, { size: 100, cumVolume: 5000 });
+  await h.deal('2026-12-02T09:30:01', 601, { size: 100, cumVolume: 5400, marketSession: 'regular' });
+  await h.deal('2026-12-02T09:30:30', 602, { size: 200, cumVolume: 6000, marketSession: 'regular' });
+  assert.deepEqual(h.core.bars.bars(US).map((b) => b.volume), [100, 1000], '盤前最後一筆之後的 400 股都算在 09:30');
+});
+
 test('提早收盤（2026-12-24 正規盤到 13:00、盤後到 17:00）：日 K 合得出來', async (t) => {
   const h = await startUs(t, '2026-12-23T20:30:00');
   await h.deal('2026-12-23T21:00:00', 590);

@@ -109,6 +109,7 @@ const market = z.strictObject({
   listing: z.enum(['search']).optional(),
   booksPerSecond: z.int().positive().max(50).optional(),
   bookLevels: z.int().positive().max(5).optional(),
+  partialTrades: z.boolean().optional(),
 });
 
 const quota = z.strictObject({ max: z.int().positive().optional(), scope: z.enum(['connection', 'login']).optional(), reported: z.boolean().optional() });

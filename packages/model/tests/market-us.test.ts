@@ -191,7 +191,7 @@ test('算進日 K 的只有正規盤：regular 那一段、日 K 的合併；沒
   assert.equal(mergeBars(bars, '60m').length, 5, '分鐘週期照樣有盤外的');
 });
 
-test('送裝置的量：整個市場的清單留在伺服器、買賣價每秒最多送 4 次、只有一檔；台股、台指期沒有這幾項', () => {
-  assert.deepEqual([marketOf(V).rules.listing, marketOf(V).rules.booksPerSecond, marketOf(V).rules.bookLevels], ['search', 4, 1]);
-  for (const venue of ['TWSE', 'TPEX', 'SIM', 'TAIFEX']) assert.deepEqual([marketOf(venue).rules.listing, marketOf(venue).rules.booksPerSecond, marketOf(venue).rules.bookLevels], [undefined, undefined, undefined], venue);
+test('送裝置的量：整個市場的清單留在伺服器、買賣價每秒最多送 4 次、只有一檔、逐筆不是全部；台股、台指期沒有這幾項', () => {
+  assert.deepEqual([marketOf(V).rules.listing, marketOf(V).rules.booksPerSecond, marketOf(V).rules.bookLevels, marketOf(V).rules.partialTrades], ['search', 4, 1, true]);
+  for (const venue of ['TWSE', 'TPEX', 'SIM', 'TAIFEX']) assert.deepEqual([marketOf(venue).rules.listing, marketOf(venue).rules.booksPerSecond, marketOf(venue).rules.bookLevels, marketOf(venue).rules.partialTrades], [undefined, undefined, undefined, undefined], venue);
 });

@@ -724,6 +724,7 @@ MACD（運算模組）的例子：
 | `listing` | 否 | 商品清單放哪裡：不寫就是整份送給裝置（台股、期貨）；`search` 是留在伺服器，裝置搜尋時才問，只有有人要的那幾檔才查商品資料與快照（美股一萬兩千多檔，[美股第 1 段](../tasks/us-stocks.md#第-1-段市場規則與核心)第 6 點）。要有 `stock` 這種商品：還沒查過的先照它的規則 |
 | `booksPerSecond` | 否 | 買賣價每檔每秒最多送裝置幾次（1～50），中間的只留最新一筆，停下來時最後一筆一定送到；不寫就每一筆都送。伺服器自己（快照、到價提醒）照樣用每一筆，逐筆成交不合併 |
 | `bookLevels` | 否 | 來源的買賣價有幾檔（1～5），不寫是 5。寫 1 的（美股），五檔那一格只留一列，不留其他四檔的空位 |
+| `partialTrades` | 否 | 即時的逐筆成交不是全部（美股不送零股），累計量與累計金額才是：伺服器即時合成的 1 分 K，量與成交金額用累計的差算。不寫是每一筆都送，照每一筆加起來 |
 
 | `sessions` 的欄位 | 意思 |
 |---|---|
@@ -778,7 +779,7 @@ MACD（運算模組）的例子：
 ```json
 {
   "timeZone": "America/New_York", "displayTimeZone": "Asia/Taipei",
-  "listing": "search", "booksPerSecond": 4, "bookLevels": 1,
+  "listing": "search", "booksPerSecond": 4, "bookLevels": 1, "partialTrades": true,
   "sessions": [
     { "id": "overnight", "title": "夜盤", "on": "dayBefore", "extended": true, "open": "21:00", "close": "28:00", "lateUntil": "28:00" },
     { "id": "pre", "title": "盤前", "extended": true, "open": "04:00", "close": "09:30", "lateUntil": "09:30" },
