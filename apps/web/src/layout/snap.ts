@@ -233,18 +233,22 @@ export function createSnap(deps: SnapDeps): Snap {
   /** dockview 自己的拖拉：按 Esc 只收掉上面的落點，它要到放開才結束。 */
   let pulling = false;
   const waiting = new Set<string>();
+  /** 拖著的那一根手指（或滑鼠）：別根手指點了又放開不算放開。 */
+  let finger: number | undefined;
+  const onRelease = (e: PointerEvent) => { if (finger === undefined || e.pointerId === finger) endPull(); };
   const endPull = () => {
-    window.removeEventListener('pointerup', endPull, true);
-    window.removeEventListener('pointercancel', endPull, true);
+    window.removeEventListener('pointerup', onRelease, true);
+    window.removeEventListener('pointercancel', onRelease, true);
     pulling = false;
     const ids = [...waiting];
     waiting.clear();
     if (ids.length) setTimeout(() => { for (const id of ids) settle(id); }, 0);
   };
-  const startPull = () => {
+  const startPull = (e: { nativeEvent: Event }) => {
     pulling = true;
-    window.addEventListener('pointerup', endPull, true);
-    window.addEventListener('pointercancel', endPull, true);
+    finger = (e.nativeEvent as Partial<PointerEvent>).pointerId;
+    window.addEventListener('pointerup', onRelease, true);
+    window.addEventListener('pointercancel', onRelease, true);
   };
   const offDragGroup = api.onWillDragGroup(startPull);
   /** 原本的那一組沒有了：把記的位置拿掉。重新整理後 dockview 會重新編號，留著會認成別組。 */
@@ -257,7 +261,7 @@ export function createSnap(deps: SnapDeps): Snap {
     }
   }));
   const offDrag = api.onWillDragPanel((e) => {
-    startPull();
+    startPull(e);
     if (e.panel.api.component !== SNAP) return;
     stopTab();
     dragged = e.panel;

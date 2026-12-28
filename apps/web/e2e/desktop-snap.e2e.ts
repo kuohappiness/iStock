@@ -950,6 +950,42 @@ test('原本是第三頁、原本自己佔最左邊一整欄（隔壁又分成�
   }
 });
 
+test('原本自己佔最右邊一整欄，隔壁是四張 K 線、寬度調過：來回換週期，每一塊都一樣大', async () => {
+  await fresh();
+  await rearrange((dock, id) => {
+    const [own, first] = [id('intraday'), id('kline')];
+    const tabs = tabsLeaf(dock, own).data;
+    tabs.views = tabs.views.filter((v) => v !== own);
+    tabs.activeView = tabs.views[0]!;
+    const cols = columns(dock);
+    const main = cols.pop() as Leaf;
+    const height = (cols[0]!.data as Leaf[]).reduce((sum, l) => sum + l.size, 0);
+    const chart = (n: number, size: number): Leaf => {
+      const key = n ? `kline-x${n}` : first;
+      if (n) dock.panels[key] = { ...dock.panels[first]!, id: key } as Dock['panels'][string];
+      return { type: 'leaf', size, data: { id: `9${n}`, views: [key], activeView: key } };
+    };
+    const row = (n: number): Branch => ({ type: 'branch', size: height / 2, data: [chart(n, 600), chart(n + 1, main.size - 880)] });
+    cols.push({ type: 'branch', size: main.size - 280, data: [row(0), row(2)] }, { type: 'leaf', size: 280, data: { id: '99', views: [own], activeView: own } });
+  });
+  assert.equal(await page.locator('[data-panel="kline"]').count(), 4);
+  near((await boxOf('[data-panel="intraday"]')).width, 280, 2, '最右邊一欄');
+  await snapTo(0, 100);
+  await setEditing(false);
+  assert.equal(await docked(), true);
+  const gone = await groupsAt();
+  await mode('5m');
+  near((await boxOf('[data-panel="intraday"]')).width, 280, 2, '一樣寬');
+  near((await kline(0).boundingBox())!.width, 600, 3, '第一張 K 線一樣寬');
+  const back = await groupsAt();
+  for (let i = 0; i < 3; i++) {
+    await mode('1d+adj');
+    assert.deepEqual(await groupsAt(), gone, `第 ${i + 1} 次接上`);
+    await mode('5m');
+    assert.deepEqual(await groupsAt(), back, `第 ${i + 1} 次放回去`);
+  }
+});
+
 test('不知道原本的位置：K 線也疊在那一組時不蓋住 K 線，沒有那一組時放最右邊、別塊大小不變；記的代號不是今日走勢就不理', async () => {
   // 只有自選股和 K 線，更新之前就接著，停在 5 分
   const bare = (dock: Dock, id: (type: string) => string) => {
@@ -1005,6 +1041,14 @@ test('原本的那一組關掉了：放進現有的那一組分頁，不會認�
     return Object.keys(Object.values(dock.panels).find((p) => p.contentComponent === 'kline')!.params.snapHome ?? {});
   }, STORE);
   assert.deepEqual(await home(), ['id'], '只留代號');
+  await reload();
+  await addDesktopPanel(page, 'kline');
+  await addDesktopPanel(page, 'book');
+  await page.waitForFunction(() => document.querySelectorAll('[data-panel="kline"] .kl-chart').length === 2);
+  await mode('5m');
+  assert.deepEqual((await stack()).sort(), ['五檔', '今日走勢'].sort(), '和五檔同一組');
+  assert.ok(await page.locator('[data-panel="intraday"]').isVisible());
+  assert.deepEqual(await stored(), { snapped: 1, loose: 1 });
 });
 
 test('拖著今日走勢的標籤時換週期：放開後才接上；畫面在新的 K 線畫好的同一格換', async () => {
@@ -1018,6 +1062,8 @@ test('拖著今日走勢的標籤時換週期：放開後才接上；畫面在�
     await page.mouse.down();
     await page.mouse.move(tab.x + tab.width / 2 + 20, tab.y + tab.height / 2 + 20, { steps: 5 });
     if (escape) await page.keyboard.press('Escape');
+    // 另一根手指點了一下：不算放開
+    await page.evaluate(() => { document.body.dispatchEvent(new PointerEvent('pointerup', { pointerId: 77, pointerType: 'touch', bubbles: true })); });
     await kline().locator('.kl-chart').focus();
     await page.keyboard.press('d');
     await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('data-shown-mode') === '1d');

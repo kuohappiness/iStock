@@ -71,10 +71,11 @@ export function placeOf(dock: unknown, group: string): Pick<SnapHome, 'beside' |
   return at === items.length - 1 ? { edge: { direction: vertical ? 'below' : 'right', size } } : {};
 }
 
-/** 照順序要設的大小；那一層的最後一塊吃剩下的，不列。底下沒有直接一塊的設不了，跳過。 */
+/** 照順序要設的大小；那一層的最後一塊吃剩下的，不列。底下沒有直接一塊的（例如 2×2）設不了，跳過，這時最後一塊也要設，那一欄才分得到對的大小。 */
 export interface SetSize { group: string; size: number; vertical: boolean }
 const setSizes = (items: GridNode[], vertical: boolean, sizeOf: (n: GridNode, i: number) => number): SetSize[] =>
-  items.slice(0, -1).flatMap((n, i) => { const group = directLeaf(n); return group === undefined ? [] : [{ group, size: sizeOf(n, i), vertical }]; });
+  (items.slice(0, -1).every((n) => directLeaf(n) !== undefined) ? items.slice(0, -1) : items)
+    .flatMap((n, i) => { const group = directLeaf(n); return group === undefined ? [] : [{ group, size: sizeOf(n, i), vertical }]; });
 
 /**
  * 拿走自己一塊的那一組（before 是拿走之前的版面）：它的位置給隔壁（和 placeOf 同一塊：先前面、再後面，單獨一塊的優先），別的不變。
@@ -104,4 +105,26 @@ export function sizesBack(before: unknown, after: unknown, group: string, { dire
   let k = 0;
   const sizes = now.items.map((_, i) => (i === now.at ? size : was[k++]! - (i === from ? size : 0)));
   return setSizes(now.items, now.vertical, (_, i) => sizes[i]!);
+}
+
+/**
+ * 拿走、放回去的途中 dockview 會把外層分成一樣大，裡面的那幾層可能被壓窄過，外層設回去時回不來：每一層照之前的比例設回去。
+ * before 是搬之前的版面，apply 設完一層要讓 now 讀到新的（從外層往裡，裡面那一層多大看外層）。多了、少了一塊的那一層由 sizesGone、sizesBack 設。
+ */
+export function restoreInner(before: unknown, now: () => unknown, apply: (sizes: SetSize[]) => void): void {
+  const walk = (node: GridNode) => {
+    if (node.type !== 'branch') return;
+    const was = kids(node);
+    const leaf = was.find((n) => n.type === 'leaf');
+    const layer = leaf && branchOf(now(), directLeaf(leaf)!);
+    if (layer?.items.length === was.length) {
+      const sum = (items: GridNode[]) => items.reduce((total, n) => total + n.size, 0);
+      const ratio = sum(layer.items) / sum(was);
+      // 差不到 1 點的不動：來回換不會越差越多
+      if (ratio > 0 && was.some((n, i) => Math.abs(layer.items[i]!.size - n.size * ratio) >= 1)) apply(setSizes(was, layer.vertical, (n) => n.size * ratio));
+    }
+    was.forEach(walk);
+  };
+  const root = (before as { grid?: { root?: GridNode } } | undefined)?.grid?.root;
+  if (root) walk(root);
 }

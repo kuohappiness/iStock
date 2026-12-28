@@ -1,7 +1,7 @@
 // 今日走勢接上之前在哪裡、放回去時每一塊多大（layout/home.ts）：版面的 JSON 與預期值都是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placeOf, readHome, sizesBack, sizesGone } from '../src/layout/home.ts';
+import { placeOf, readHome, restoreInner, sizesBack, sizesGone } from '../src/layout/home.ts';
 
 const leaf = (id: string, size: number) => ({ type: 'leaf', size, data: { id, views: [id] } });
 const branch = (size: number, ...data: object[]) => ({ type: 'branch', size, data });
@@ -88,4 +88,24 @@ test('放回整個版面的頭尾：佔原本那麼大，從隔壁那一欄扣�
   const one = dock(branch(1536, leaf('list', 400), leaf('kline', 400)), 'VERTICAL');
   assert.deepEqual(sizesBack(one, dock(branch(800, leaf('own', 768), branch(768, leaf('list', 400), leaf('kline', 400)))), 'own', { direction: 'left', size: 300 }), [{ group: 'own', size: 300, vertical: false }]);
   assert.deepEqual(sizesBack(one, right, 'own', { direction: 'right', size: 280 }), []);
+});
+
+const four = (size: number) => branch(size, branch(400, leaf('k1', size / 2), leaf('k2', size / 2)), branch(400, leaf('k3', size / 2), leaf('k4', size / 2)));
+
+test('隔壁是 2×2（底下沒有直接一塊，設不了它的大小）：最後一塊也設，不會停在一樣大', () => {
+  const side = (size: number) => branch(size, leaf('list', 400), leaf('tabs', 400));
+  const before = dock(branch(800, side(256), four(1280)));
+  const right = dock(branch(800, side(512), four(512), leaf('own', 512)));
+  assert.deepEqual(sizesBack(before, right, 'own', { direction: 'right', size: 280 }), [{ group: 'list', size: 256, vertical: false }, { group: 'own', size: 280, vertical: false }]);
+  assert.deepEqual(sizesGone(dock(branch(800, four(1000), side(256), leaf('own', 280))), 'own'), [{ group: 'list', size: 536, vertical: false }]);
+});
+
+test('裡面的每一層照之前的比例設回去：外層先、裡面後；差不到 1 點、多了一塊的那一層不動', () => {
+  const row = (size: number, a: number, b: number) => branch(size, leaf('k1', 400), branch(400, leaf('k2', a), leaf('k3', b)));
+  const before = dock(branch(800, leaf('list', 256), row(1280, 768, 512)));
+  const run = (after: object) => { const calls: object[] = []; restoreInner(before, () => after, (x) => calls.push(x)); return calls; };
+  // 放回一塊 280 之後：最外層多一塊、不管；上下那一層沒變；左右那一層被壓過，照 768：512 的比例分 1000
+  assert.deepEqual(run(dock(branch(800, leaf('list', 256), row(1000, 412, 588), leaf('own', 280)))), [[{ group: 'k2', size: 600, vertical: false }]]);
+  assert.deepEqual(run(dock(branch(800, leaf('list', 256), row(1000, 600.4, 399.6), leaf('own', 280)))), []);
+  assert.deepEqual(run({}), []);
 });
