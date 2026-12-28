@@ -237,6 +237,24 @@ test('訂閱：交易所照原樣、成交用精簡版；重開之後沒有來�
   assert.equal(code(await s.adapter.subscribe('US:FAKE', 'trade')), 'disconnected', '不能說成不認得：核心會整天不再訂');
 });
 
+test('買賣價同一次讀到好幾筆：每一檔只換算最後一筆；成交一筆都不少', async (t) => {
+  const s = await setup(t);
+  s.adapter.start();
+  await connected(s);
+  for (const id of [SPY, BRK]) assert.deepEqual([await s.adapter.subscribe(id, 'trade'), await s.adapter.subscribe(id, 'book')], [DONE, DONE]);
+  const now = s.fake.clock.now();
+  for (let i = 1; i <= 20; i++) {
+    s.fake.send('bidask_stk_us', quote(now, { bid_volume: [i] }));
+    s.fake.send('bidask_stk_us', quote(now, { code: 'BRK.A', bid_volume: [100 + i] }));
+    s.fake.send('tick_stk_us', tick(now, { volume: i }));
+  }
+  const last = (id: string) => s.books().filter((b) => b.instrument === id).at(-1)?.bids[0]?.size;
+  await until(() => last(SPY) === 20 && last(BRK) === 120 && s.trades().length === 20);
+  assert.deepEqual(s.trades().map((d) => d.size), Array.from({ length: 20 }, (_, i) => i + 1));
+  // 一次送出的 40 筆最多分兩三次讀到。
+  assert.ok(s.books().length <= 8, `換算了 ${s.books().length} 筆`);
+});
+
 test('斷線再接回：台股先重送、美股排最後；美股訂不到不擋台股連上，之後自己再試，訂到了說美股從那時起斷過', async (t) => {
   const s = await setup(t);
   s.adapter.start();
