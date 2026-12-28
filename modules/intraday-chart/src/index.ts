@@ -404,7 +404,10 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       minutes = [...fetched, ...later];
       day = bars.at(-1)?.tradingDay ?? day;
       loaded = true;
-      schedule();
+      // 換股、接上 K 線或放回來時先畫了一次空的：今天的走勢到了馬上畫，不等 0.25 秒（那是給盤中一直跳的報價用的）
+      clearTimeout(timer);
+      timer = undefined;
+      if (!frame) frame = requestAnimationFrame(draw);
     }, () => { if (mine === token) { loaded = true; schedule(); } });
   };
 

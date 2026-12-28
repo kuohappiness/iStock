@@ -30,6 +30,8 @@ import type { Side } from './side.ts';
 import { createTabMenu } from './menu.ts';
 import { createSnap, SNAP } from './snap.ts';
 import type { Snap } from './snap.ts';
+import { placeOf, restoreInner, sizesBack, sizesGone } from './home.ts';
+import type { SetSize, SnapHome } from './home.ts';
 import { onTradesPref, setShowTrades, showTrades } from '../trades-pref.ts';
 
 /** 💡 橫式那一套下面那一列的高度（像素）：自選股每檔一欄放得下股名、成交、幅度與群組清單，右邊那組分頁看得到五檔。 */
@@ -40,9 +42,10 @@ import type { HostDeps, MountedPanel } from './host.ts';
 /**
  * 面板在版面裡的參數：連動群組、固定看哪一檔（PanelContext.fixed，第 5 段；跟著群組時不寫），
  * 與接在這一張 K 線上的面板種類（snap，第 6 段；沒接時不寫。之前的版本不認得，讀了也不會壞，只是不接）、
- * 接著的那一塊手動調的寬度（snapShare，佔這一張 K 線的比例；沒調過不寫，之前的版本不認得，照自動算的）。
+ * 接著的那一塊手動調的寬度（snapShare，佔這一張 K 線的比例；沒調過不寫，之前的版本不認得，照自動算的）、
+ * 今日走勢接上之前的位置與放回去的那一塊（snapHome、snapAway，snap.ts；之前的版本不認得，放回去的那一塊留著、又多接一塊）。
  */
-interface Params { link: string | null; fixed?: string; snap?: string; snapShare?: number }
+interface Params { link: string | null; fixed?: string; snap?: string; snapShare?: number; snapHome?: SnapHome; snapAway?: string }
 
 /** 主要的那一種面板：收起左欄（直放是下方那一塊）時佔滿畫面的那一種（side.ts）。 */
 const MAIN = 'kline';
@@ -251,6 +254,9 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     },
   });
 
+  const applySizes = (sizes: readonly SetSize[]) => { for (const x of sizes) api.getGroup(x.group)?.api.setSize(x.vertical ? { height: x.size } : { width: x.size }); };
+  /** 今日走勢拿走、放回去之後，每一塊照搬之前的（before）大小。 */
+  const settleSizes = (before: unknown, sizes: readonly SetSize[]) => { applySizes(sizes); restoreInner(before, () => api.toJSON(), applySizes); };
   const snap: Snap = createSnap({
     api,
     title: titleOf(SNAP, 'A'),
@@ -261,8 +267,42 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
       const { group } = panel;
       const at = group.panels.indexOf(panel);
       const next = group.activePanel === panel ? [...group.panels.slice(at + 1), ...group.panels.slice(0, at).reverse()].find((p) => !skipped.has(p.id)) : undefined;
+      const before = api.toJSON();
+      const alone = group.panels.length === 1;
+      const home: SnapHome = { id: panel.id, ...(alone ? placeOf(before, group.id) : { group: group.id, index: at }), ...(next ? { shown: next.id } : {}) };
       internal(() => api.removePanel(panel));
       next?.api.setActive();
+      if (alone) settleSizes(before, sizesGone(before, group.id));
+      return home;
+    },
+    putBack: (host, home) => {
+      const link = (host.params as Partial<Params> | undefined)?.link ?? null;
+      const key = home && !api.getPanel(home.id) ? home.id : undefined;
+      const group = home?.group === undefined ? undefined : api.getGroup(home.group);
+      if (home && group) {
+        const back = home.shown !== undefined && group.activePanel?.id === home.shown;
+        const panel = add(SNAP, link, { referenceGroup: group.id, direction: 'within', index: Math.min(home.index ?? 0, group.panels.length) }, true, key);
+        if (back) panel.api.setActive();
+        return panel.id;
+      }
+      const before = api.toJSON();
+      const beside = home?.beside;
+      const next = beside && api.getGroup(beside.group);
+      if (beside && next) {
+        const panel = add(SNAP, link, { referenceGroup: next.id, direction: beside.direction }, false, key);
+        settleSizes(before, sizesBack(before, api.toJSON(), panel.group.id, beside, next.id));
+        return panel.id;
+      }
+      if (home?.edge) {
+        const panel = add(SNAP, link, { direction: home.edge.direction }, false, key);
+        settleSizes(before, sizesBack(before, api.toJSON(), panel.group.id, home.edge));
+        return panel.id;
+      }
+      // 不知道原本在哪（這一版之前接上的）、那裡沒有了：放進左下那組分頁、換看它（K 線也疊在那一組時不蓋住它）；沒有那一組就在最右邊
+      const panel = addToStack(SNAP, 0, key);
+      if (panel.group.panels.length === 1) settleSizes(before, sizesBack(before, api.toJSON(), panel.group.id, { direction: 'right', size: Math.min(sideWidth(api.width), api.width / 3) }));
+      if (panel.group !== host.group) panel.api.setActive();
+      return panel.id;
     },
     place: (host, group, direction) => {
       const link = (host.params as Partial<Params> | undefined)?.link ?? null;
@@ -298,15 +338,15 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     const same = Object.entries(dock?.panels ?? {}).find(([key, p]) => p?.contentComponent === type && !api.getPanel(key));
     return same?.[0] ?? `${type}-${Date.now().toString(36)}-${counter++}`;
   };
-  const add = (type: string, link: string | null, position?: Parameters<DockviewApi['addPanel']>[0]['position'], inactive = false) =>
-    api.addPanel({ id: id(type), component: type, title: titleOf(type, link), params: { link }, ...(position ? { position } : {}), ...(inactive ? { inactive } : {}) });
+  const add = (type: string, link: string | null, position?: Parameters<DockviewApi['addPanel']>[0]['position'], inactive = false, key = id(type)) =>
+    api.addPanel({ id: key, component: type, title: titleOf(type, link), params: { link }, ...(position ? { position } : {}), ...(inactive ? { inactive } : {}) });
 
   /** 左下那組分頁（今日走勢、五檔、分價、提醒）裡的一塊：補分價、逐筆時加在它旁邊（疊成分頁、不換掉正在看的那一頁）。 */
   const STACK = ['intraday', 'book', 'price-volume', 'stock-alerts'];
-  const addToStack = (type: string, index?: number) => {
+  const addToStack = (type: string, index?: number, key?: string) => {
     const ref = api.panels.find((p) => STACK.includes(p.api.component));
     const link = ref ? ((ref.params as Partial<Params> | undefined)?.link ?? 'A') : 'A';
-    add(type, link, ref ? { referencePanel: ref, direction: 'within', ...(index === undefined ? {} : { index }) } : { direction: 'right' }, !!ref);
+    return add(type, link, ref ? { referencePanel: ref, direction: 'within', ...(index === undefined ? {} : { index }) } : { direction: 'right' }, !!ref, key);
   };
   /**
    * 逐筆照設定頁的開關（trades-pref.ts，預設關；草稿 P10）：關著時拿掉、開著卻沒有時加進左下那組分頁。有改回 true。
@@ -325,8 +365,11 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
   // 編輯版面按 × 關掉逐筆：等於在設定頁關掉（不然重新整理又照設定加回來）
   const offRemove = api.onDidRemovePanel((p) => {
     if (editing && !quiet && p.api.component === 'trades' && showTrades() && !api.panels.some((x) => x.api.component === 'trades')) setShowTrades(false);
-    // 關掉接著今日走勢的 K 線：今日走勢不跟著不見，放回左下那組分頁
-    if (!quiet && (p.params as Partial<Params> | undefined)?.snap === SNAP) addToStack(SNAP, 0);
+    if (quiet) return;
+    snap.closed(p.id);
+    // 關掉接著今日走勢的 K 線：今日走勢不跟著不見，放回左下那組分頁（這個週期不接、已經放回原位的不用）
+    const { snap: docked, snapAway } = (p.params ?? {}) as Partial<Params>;
+    if (docked === SNAP && !(snapAway && api.getPanel(snapAway)?.api.component === SNAP)) addToStack(SNAP, 0);
   });
 
   const defaults = () => {

@@ -203,7 +203,7 @@ test('WL-1-5 電腦：Ctrl 點選、Shift 點選、Delete、右鍵選單各一�
   await deskRow('A020').click({ button: 'right' });
   const menu = page.locator('.wl-menu');
   await menu.waitFor({ state: 'visible' });
-  assert.deepEqual(await menu.locator('button').allTextContents(), ['設提醒', '備註…', '移除 2 檔', '移到…', '複製到…']);
+  assert.deepEqual(await menu.locator('button').allTextContents(), ['設提醒', '備註…', '移到…', '複製到…', '移除 2 檔']);
   await menu.getByRole('menuitem', { name: '複製到…' }).click();
   const picker = page.locator('dialog.wl-picker');
   await picker.waitFor({ state: 'visible' });

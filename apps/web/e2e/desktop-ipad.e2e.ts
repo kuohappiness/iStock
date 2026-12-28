@@ -485,6 +485,7 @@ test('第 2 版的存檔（還沒有分價），更新後第一次直著打開�
 
 test('接著今日走勢時，手指拖 K 線與今日走勢中間的把手改寬度，點兩下回到自動；不用解鎖', async () => {
   await rotate(LANDSCAPE);
+  await chooseMode(page.locator('[data-panel="kline"]'), '1d+adj'); // 預設只在日與還原日接著
   const before = JSON.stringify(await saved());
   const docked = JSON.parse(before) as { dock: { panels: Record<string, { contentComponent: string; params: Record<string, unknown> }> } };
   for (const p of Object.values(docked.dock.panels)) if (p.contentComponent === 'kline') p.params.snap = 'intraday';
@@ -538,6 +539,22 @@ test('接著今日走勢時，手指拖 K 線與今日走勢中間的把手改�
   for (let i = 0; i < 2; i++) { await touch('touchStart', [at]); await touch('touchEnd', []); }
   await afterLayout(page);
   assert.ok(near(await width(), auto), '點兩下回到自動');
+  // 直放時換了週期，轉回橫放：照現在的週期放回去，不會兩邊都有、也不會都沒有
+  const own = async () => {
+    await page.waitForTimeout(300);
+    const { dock } = JSON.parse(JSON.stringify(await saved())) as { dock: { panels: Record<string, { contentComponent: string }> } };
+    return Object.values(dock.panels).filter((p) => p.contentComponent === 'intraday').length;
+  };
+  const count = await own();
+  await rotate(PORTRAIT);
+  await chooseMode(page.locator('[data-panel="kline"]'), '5m');
+  await rotate(LANDSCAPE);
+  await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('data-shown-mode') === '5m');
+  await afterLayout(page);
+  assert.deepEqual([await page.locator('.kl-docked').count(), await own()], [0, count + 1]);
+  await chooseMode(page.locator('[data-panel="kline"]'), '1d+adj');
+  await page.locator('.kl-docked').waitFor();
+  assert.equal(await own(), count);
   await reopen(before);
   assert.equal(await page.locator('.dock-snap-edge').count(), 0);
 });

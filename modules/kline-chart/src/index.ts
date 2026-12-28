@@ -43,6 +43,7 @@ import type { RollMark } from './rolls.ts';
 import { createSurface } from './surface.ts';
 import { createToday } from './today.ts';
 import type { Today } from './today.ts';
+import { createDockBox, readDockModes } from './dock-modes.ts';
 
 export interface ChartMode { interval: ChartInterval; adjusted: boolean; label: string }
 
@@ -135,7 +136,10 @@ export function modeForKey(key: string, current: ChartMode): ChartMode | undefin
   return undefined;
 }
 
-interface DeviceSettings { chosen?: string; pinned?: string[]; lockRight?: boolean; sync?: boolean }
+/** docked：今日走勢接在右邊的週期（dock-modes.ts）。 */
+interface DeviceSettings { chosen?: string; pinned?: string[]; lockRight?: boolean; sync?: boolean; docked?: string[] }
+/** 今日走勢接在哪些週期是整台裝置一份：一個面板改了，開著的其他 K 線面板一起換。 */
+const dockListeners = new Set<() => void>();
 /** 「拖到最新一根就停住」是整台裝置一份：一個面板改了，開著的其他 K 線面板一起換。 */
 const lockListeners = new Set<(on: boolean) => void>();
 /** 停住時右邊不留空位；不停住時照原本留 4 根的空位，可以一直往右拖。 */
@@ -215,6 +219,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const readPinned = (d: DeviceSettings) => (Array.isArray(d.pinned) ? d.pinned.filter((k) => typeof k === 'string' && modeFromKey(k)) : [...DEFAULT_PINNED]);
   let pinned: string[] = readPinned(device);
   let lockRight = device.lockRight !== false;
+  const readDocked = () => readDockModes(readJson<DeviceSettings>(KEY, {}).docked, (k) => modeFromKey(k) !== undefined);
+  let docked = readDocked();
+  /** 照裝置上最新的清單改這一格。 */
+  const setDocked = (key: string, on: boolean) => {
+    const rest = readDocked().filter((k) => k !== key);
+    save({ docked: on ? [...rest, key] : rest });
+    for (const fn of [...dockListeners]) fn();
+  };
   /** 只寫這次改到的欄位：寫之前重讀一次，同一台裝置的其他 K 線面板也在寫這兩個鍵（不把別的面板剛改的釘選蓋回舊的）。 */
   const save = (patch: DeviceSettings) => {
     writeJson(KEY, { ...readJson<DeviceSettings>(KEY, {}), ...patch });
@@ -237,7 +249,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     offLines = settings.onChange(linesSetting(lineGroup(chosen)), onLinesChanged);
     if (!linesBox.hidden) renderLines();
     renderBar();
+    dockBox?.refresh();
     if (current && !fromSync) context.perf.begin(current, input);
+    today?.fitsChanged(); // 圖上還沒有東西時照選的週期（有的話等新的畫好，load）
     void load();
   };
 
@@ -415,10 +429,17 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     dotsButton.setAttribute('aria-expanded', String(!dotsMenu.hidden));
     if (!dotsMenu.hidden) closeMore();
   });
+  // 今日走勢接在哪些週期（版面有這個能力才有）：清單是固定的週期，加上自訂而且正在看或勾過的
+  const dockBox = context.today ? createDockBox(`kl-dock-${context.key}`, {
+    modes: () => [...MODES, ...[...new Set([modeKey(chosen), ...docked])].map(modeFromKey).filter((m): m is ChartMode => !!m && !MODES.includes(m))].map((m) => ({ key: modeKey(m), label: m.label })),
+    checked: () => docked,
+    change: setDocked,
+  }) : undefined;
   if (!phone) {
     linesButton.textContent = '均線設定';
-    dotsMenu.append(linesButton);
+    dotsMenu.append(linesButton, ...(dockBox ? [dockBox.button] : []));
   }
+  dockBox?.button.addEventListener('click', () => { closeDots(); closeMore(); closeLines(); dockBox.open(); dotsButton.focus({ preventScroll: true }); });
   linesButton.addEventListener('click', () => { closeDots(); toggleLines(); if (!phone) linesHome.focus({ preventScroll: true }); });
   // 手機：週期列放不下「均線」，收進「更多」的最下面（使用者 2026-12-12）；關掉均線面板時焦點回到「更多」（電腦版回到「⋯」）
   const linesHome = phone ? moreButton : dotsButton;
@@ -633,7 +654,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const shownModes = MODES.filter((m) => pinned.includes(modeKey(m)));
     if (!shownModes.some((m) => modeKey(m) === modeKey(chosen))) shownModes.push(chosen);
     // 連結圖示（第 5 段）放在週期列最前面：標題列太窄換行時跟著週期列一起換到下一行
-    bar.replaceChildren(...(head ? [head.link] : []), ...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, ...(phone ? [] : [dotsButton, dotsMenu]), linesBox);
+    bar.replaceChildren(...(head ? [head.link] : []), ...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, ...(phone ? [] : [dotsButton, dotsMenu]), linesBox, ...(dockBox ? [dockBox.element] : []));
     if (!more.hidden) renderMore();
     if (!was || document.activeElement === was) return;
     const sameAs = (attr: string, value: string | undefined) => (value === undefined ? null : bar.querySelector<HTMLElement>(`[${attr}="${value}"]`));
@@ -649,6 +670,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (!more.hidden && !more.contains(t) && !moreButton.contains(t)) closeMore();
     if (!linesBox.hidden && !linesBox.contains(t) && !linesButton.contains(t)) closeLines();
     if (!dotsMenu.hidden && !dotsMenu.contains(t) && !dotsButton.contains(t)) closeDots();
+    if (dockBox && !dockBox.element.contains(t)) dockBox.close();
   };
   document.addEventListener('pointerdown', onOutside);
 
@@ -667,6 +689,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     if (plain && e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
     if (plain && e.key === 'Escape' && !dotsMenu.hidden) { closeDots(); dotsButton.focus(); return; }
+    if (plain && e.key === 'Escape' && dockBox && !dockBox.element.hidden) { dockBox.close(); dotsButton.focus(); return; }
     if (plain && e.key === 'Escape' && !linesBox.hidden) {
       // 打到一半的根數不存：換回原本的值再移開焦點（值沒變就不會觸發 change）
       const typing = document.activeElement;
@@ -781,6 +804,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (pos < 0) ts.scrollToPosition(pos, false);
   };
   lockListeners.add(onLock);
+  const onDocked = () => { docked = readDocked(); dockBox?.refresh(); today?.fitsChanged(); };
+  if (dockBox) dockListeners.add(onDocked);
   // 最右邊、最左邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根、K 棒沒有擠成一條線
   /** 別張叫這張看的範圍，還沒套上（第 5 段）。 */
   let showing: { from: number; to: number } | undefined;
@@ -1421,6 +1446,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         warm = [];
         void drawAll();
         label();
+        today?.fitsChanged();
         // 剛好失敗的那一次（iPhone 從主畫面剛打開、私人網路還在接上時，第一個請求可能送不到）先自己再試，都不行才寫拿不到：
         // WebSocket 沒斷時沒有「連上之後」的重拿（onStale），不再試就要使用者自己再點一次。
         const wait = LOAD_RETRY_MS[attempt];
@@ -1458,6 +1484,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     label();
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
+    // 新的週期畫上去的同時，今日走勢接上來或放回去（在捲到最新之前：捲的是換好的寬度）
+    today?.fitsChanged();
     // 同步中（第 5 段）：重算對齊的時間、看的範圍跟著同一個週期的別張（就不捲到最新）
     // 換了週期時一律捲到最新：以誰為準的那一張的範圍是舊週期的格子，套過來會停在不相干的一段（例如整片空白的最左邊）；
     // 每一張換好都捲到最新，最後一起停在最新（捲動中別張跟著以誰為準的那一張）。只換股票時照以誰為準的那一張看同一段日期
@@ -1572,12 +1600,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   refreshHead();
   // 別的模組的圖層（說明書的 provides.layers）：主程式照說明書載入，交給它這張圖的圖面
   const layerHost: LayerHost | undefined = context.layers?.(surface.surface);
+  /** 今天那一塊照哪個週期：圖上畫著的；還沒畫過、拿不到時是選的那一個。 */
+  const dockMode = () => shown.split('|')[1] || modeKey(chosen);
   // 今天那一塊：圖都建好了才交給版面（版面可能當場就把今日走勢接上來）
   if (body) {
     today = createToday({
       body, chart, candles, current: () => current, formatChanged: applyPriceFormat,
       shown: () => (current && shown.startsWith(`${current}|`) ? { instrument: current, day: bars.at(-1)?.tradingDay } : undefined),
       changed: (view) => surface.todayChanged(view),
+      fits: () => docked.includes(dockMode()),
+      allow: () => setDocked(dockMode(), true),
       opened: () => { tags.update(); goLatest(); },
     });
   }
@@ -1634,6 +1666,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       themeWatcher.disconnect();
       offLines();
       lockListeners.delete(onLock);
+      dockListeners.delete(onDocked);
       document.removeEventListener('pointerdown', onOutside);
       offBar();
       offAction();
