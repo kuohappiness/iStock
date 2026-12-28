@@ -9,6 +9,8 @@ export const adapter: AdapterFactory = {
   },
 };
 
+export { ACCOUNTING_ALLOWED, ACCOUNTING_SECRETS, accountingDirs, cleanupAccounting, DEFAULT_ACCOUNTING_PORT, isAccountingAllowed, openAccountingSession } from './accounting.ts';
+export type { AccountingOpenFailure, AccountingOpenResult, AccountingSession, AccountingSessionOptions } from './accounting.ts';
 export { createSinopacAdapter, SNAPSHOT_MAX, UNHEALTHY_MAX } from './adapter.ts';
 export type { ModeCheck, SinopacAdapter, SinopacAdapterOptions } from './adapter.ts';
 export { ensureBinary, verifyBinary, zipMember } from './binary.ts';
@@ -23,7 +25,7 @@ export type { EnvReader, ListenerCheck, LogoutResult, SinopacSource, SinopacSour
 export { SHIOAJI_PINS, SHIOAJI_VERSION } from './pins.ts';
 export type { ShioajiPin, ShioajiTarget } from './pins.ts';
 export { buildEnv, createShioajiProcess, findDotEnv, SHIOAJI_ARGS } from './process.ts';
-export type { ShioajiProcess, ShioajiProcessOptions, ShioajiState } from './process.ts';
+export type { ExitInfo, ShioajiProcess, ShioajiProcessOptions, ShioajiState } from './process.ts';
 export { ALLOWED, FUTURES, futuresReference, INDEXES, isAllowed, wireTime } from './wire.ts';
 export type { FuturesEntry, IndexEntry } from './wire.ts';
 export { createUsMarket, SSE_US_BIDASK, SSE_US_TICK, US_BATCH_MS, usTime } from './us.ts';

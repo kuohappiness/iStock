@@ -1,13 +1,16 @@
 // 第 4 段 4b 第 3 點：帳密保管處。一個介面、三個實作：Windows 的（4-13，只在 Windows 的執行機跑）、測試用的假實作、
 // Linux 的一律拒絕。
+// Linux 部署用的加密檔（還沒接線）和 Windows 的跑同一組共用測試；只有它才有的在 vault-linux.test.ts。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { currentPlatform } from '../src/platform/index.ts';
+import { createFileVault } from '../src/platform/linux/vault.ts';
 import { powershellExe } from '../src/platform/windows/system.ts';
 import { createMemoryVault, isVaultName, isVaultValue } from '../src/vault/vault.ts';
+import type { Vault } from '../src/vault/vault.ts';
 import { tempDir } from './harness.ts';
 
 const platform = currentPlatform();
@@ -36,6 +39,60 @@ test('Linux 的保管處一律拒絕存真的帳密，也不留下檔', async (t
   await assert.rejects(vault.set('sinopac.api-key', FAKE), /不存真的帳密/);
   assert.deepEqual(vault.names(), []);
   assert.equal(existsSync(file), false);
+});
+
+/** 這個作業系統上真的會存檔的保管處（Windows 是正式用的那一份；Linux 是還沒接線的加密檔）。dir 底下的檔都是它寫的。 */
+function fileVault(dir: string): Vault {
+  if (platform.name === 'windows') return platform.createVault(join(dir, 'vault.json'));
+  for (const name of ['data', 'key']) mkdirSync(join(dir, name), { recursive: true, mode: 0o700 });
+  return createFileVault({ file: join(dir, 'data', 'vault.json'), keyFile: join(dir, 'key', 'vault.key'), log: { info() {}, warn() {} } });
+}
+
+test('存檔的保管處（Windows 與 Linux 同一組）：存了讀得回、重開讀得回、蓋掉舊的值；檔裡沒有明文、權限只有自己；values() 給 log 遮蔽', async (t) => {
+  const dir = tempDir(t);
+  const vault = fileVault(dir);
+  await vault.load();
+  assert.equal(vault.kind, 'protected');
+  assert.deepEqual([vault.names(), vault.values(), vault.get('a.key')], [[], [], undefined]);
+
+  const long = '長'.repeat(4096);
+  await vault.set('b.key', 'old-value-3Jq8');
+  await vault.set('b.key', FAKE);
+  await vault.set('a.key', long);
+  const same = (v: Vault) => {
+    assert.deepEqual(v.names(), ['a.key', 'b.key']);
+    assert.equal(v.get('a.key'), long);
+    assert.equal(v.get('b.key'), FAKE);
+    assert.deepEqual(new Set(v.values()), new Set([long, FAKE]));
+  };
+  same(vault);
+
+  // 名稱或值不對：拒絕，原本的不動。
+  await assert.rejects(vault.set('bad name', 'x'), /格式不對/);
+  await assert.rejects(vault.set('__proto__', 'x'), /格式不對/);
+  await assert.rejects(vault.set('b.key', 'a\nb'), /格式不對/);
+  same(vault);
+
+  const again = fileVault(dir);
+  await again.load();
+  same(again);
+  // 重開之後再存一個：原本的還在。
+  await again.set('c.key', 'three');
+  const third = fileVault(dir);
+  await third.load();
+  assert.deepEqual(third.names(), ['a.key', 'b.key', 'c.key']);
+  assert.equal(third.get('b.key'), FAKE);
+
+  const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
+  assert.ok(files.length >= 1);
+  for (const file of files) {
+    const raw = readFileSync(file);
+    for (const value of [FAKE, 'old-value-3Jq8', long]) {
+      for (const form of [Buffer.from(value, 'utf8'), Buffer.from(Buffer.from(value, 'utf8').toString('base64')), Buffer.from(value, 'utf16le')]) assert.equal(raw.indexOf(form), -1);
+    }
+    const check = platform.checkPrivate(file, 'file');
+    assert.equal(check.ok, true, check.detail);
+  }
 });
 
 test('4-13 Windows：用假的帳密加密再解開得回來；呼叫的當下所有程序的命令列裡找不到那組假帳密；檔裡沒有明文、權限只有自己', async (t) => {

@@ -604,10 +604,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   };
   const menuAlert = menuItem('設提醒', 'wl-menu-alert');
   const menuNote = menuItem('備註…', 'wl-menu-note');
-  // 電腦的右鍵選單多三項（照選了的那幾檔）；手機長按維持只有設提醒（✅ 使用者 2026-12-12）
-  const menuRemove = phone ? undefined : menuItem('移除', 'wl-menu-remove');
+  // 電腦的右鍵選單多三項（照選了的那幾檔）；手機長按維持只有設提醒（✅ 使用者 2026-12-12）；移除放最下面，不容易按錯（使用者 2026-12-28）
   const menuMove = phone ? undefined : menuItem('移到…', 'wl-menu-move');
   const menuCopy = phone ? undefined : menuItem('複製到…', 'wl-menu-copy');
+  const menuRemove = phone ? undefined : menuItem('移除', 'wl-menu-remove');
   document.body.append(menu);
   let menuFor: InstrumentId | undefined;
   /** 這一次按下去已經長按出選單了。 */

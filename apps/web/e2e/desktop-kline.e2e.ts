@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
-import { addDesktopPanel, addToWatchlist, deskPref, launchBrowser, pairedPage, showTab, startServer, symbols, tabLocator, toggleLines } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, deskPref, launchBrowser, openAlertAboveLast, pairedPage, showTab, startServer, symbols, tabLocator, toggleLines } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const, serviceWorkers: 'block' as const };
@@ -245,26 +245,15 @@ test('滾輪縮放（草稿 P10）：看得到最新那一根時游標在哪都�
   await pick(page, 'A002');
 });
 
-test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價位；存了右軸出現那一條的標籤，點標籤打開那一條', async () => {
+test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價位；存了右軸出現那一條的標籤，點標籤打開那一條', async (t) => {
   await pick(page, 'A002');
+  t.after(() => server.resume());
+  await server.pause();
   const k = kline();
   const chart = (await k.locator('.kl-chart').boundingBox())!;
   const before = await k.locator('.kl-tag-alert').count();
-  // 現價標籤上面一點（離現價不遠，不會超過漲跌停）。換股後標籤要等價格軸照新的那一檔貼合才放好（之前可能落在圖外、藏著）：
-  // 先等它看得到、位置停住（trial 只做點擊前的檢查，不真的點）
   const dialog = page.locator('dialog.alert-editor');
-  let value = '';
-  // CI 忙的時候，量完位置到點下去之間圖會動，點到的剛好是現價（視窗會問「現在已經是這個價位，還要設嗎」）：關掉、重新量一次
-  for (let i = 0; i < 5; i++) {
-    await k.locator('.kl-tag-last').click({ trial: true });
-    const lastTag = (await k.locator('.kl-tag-last').boundingBox())!;
-    await page.mouse.click(lastTag.x + lastTag.width / 2, lastTag.y - 30);
-    await dialog.waitFor({ state: 'visible' });
-    value = await dialog.locator('.ae-value').inputValue();
-    if (!(await dialog.locator('.ae-now').textContent())?.endsWith(` ${value}`)) break;
-    await dialog.locator('button', { hasText: '取消' }).click();
-    await dialog.waitFor({ state: 'hidden' });
-  }
+  const value = await openAlertAboveLast(page, k);
   assert.match(await dialog.locator('.ae-title').textContent() ?? '', /A002/);
   assert.match(value, /^\d+\.\d\d$/, '價位先填好');
   assert.equal(await dialog.locator('.ae-delete').isVisible(), false, '新的一條');

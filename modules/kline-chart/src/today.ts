@@ -55,6 +55,9 @@ export interface TodayDeps {
   changed(view: TodayView | undefined): void;
   /** 接上、拖離之後 K 線變窄變寬：捲到最新，今天那根 K 棒緊接著那一塊。 */
   opened(): void;
+  /** 現在的週期要不要接著（dock-modes.ts）；allow 是勾起現在的週期。 */
+  fits(): boolean;
+  allow(): void;
 }
 
 export interface Today {
@@ -62,6 +65,8 @@ export interface Today {
   view(): TodayView | undefined;
   /** 圖換股了：告訴接上來的面板換哪一檔。 */
   instrumentChanged(id: InstrumentId): void;
+  /** 週期換好了、勾選改了：要不要接著變了才告訴版面。 */
+  fitsChanged(): void;
   setLines(lines: readonly DockLine[]): void;
   /** 別張 K 線同步過來的十字線（這時圖表不回報移動）：橫線接在這個價位；undefined 是收掉。 */
   crosshairAt(price: number | undefined): void;
@@ -99,6 +104,8 @@ export function createToday(deps: TodayDeps): Today {
   const lineElements: HTMLElement[] = [];
   const viewListeners = new Set<(view: TodayView | undefined) => void>();
   const instrumentListeners = new Set<(id: InstrumentId) => void>();
+  const fitsListeners = new Set<() => void>();
+  let fitted = deps.fits();
 
   const placeLines = () => {
     while (lineElements.length < lines.length) lineElements.push(rule('kl-today-line'));
@@ -214,6 +221,9 @@ export function createToday(deps: TodayDeps): Today {
       share = next;
       if (open && body.clientWidth) { measure(); sync(); }
     },
+    fits: () => fitted,
+    onFits: (fn) => { fitsListeners.add(fn); return () => { fitsListeners.delete(fn); }; },
+    allow: () => deps.allow(),
     scale: {
       instrument: () => deps.current(),
       onInstrument: (fn) => { instrumentListeners.add(fn); return () => { instrumentListeners.delete(fn); }; },
@@ -233,6 +243,12 @@ export function createToday(deps: TodayDeps): Today {
       sync();
       for (const fn of [...instrumentListeners]) fn(id);
     },
+    fitsChanged() {
+      const next = deps.fits();
+      if (next === fitted) return;
+      fitted = next;
+      for (const fn of [...fitsListeners]) fn();
+    },
     priceFormat(decimals) {
       const minMove = 1 / 10 ** decimals;
       if (!open) return { type: 'price', precision: decimals, minMove };
@@ -250,6 +266,7 @@ export function createToday(deps: TodayDeps): Today {
       resize?.disconnect();
       viewListeners.clear();
       instrumentListeners.clear();
+      fitsListeners.clear();
       box.remove();
     },
   };

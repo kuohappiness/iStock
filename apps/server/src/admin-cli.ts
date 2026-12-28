@@ -6,6 +6,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { probeExit, probeLines } from './accounting/report.ts';
+import type { ProbeStatus } from './accounting/command.ts';
 import { SCAN_VERSION } from './admin/secret-scan.ts';
 import { scanUserSide, scanningLine } from './admin/user-scan.ts';
 import type { ScanCost } from './admin/user-scan.ts';
@@ -67,6 +69,10 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   watch-status         訂到幾個、收到逐筆與五檔的有幾檔（8-4）
   compare-bars         即時合成的 1 分 K 和永豐的歷史 1 分 K 逐根比對（收盤後；8-5）。第一次開始，之後再打一次看結果
   resources [日期]     資源取樣的摘要（伺服器要加 --measure；量測、8-8）
+帳務（docs/tasks/accounting.md；只印個數、日期、類別與欄位名稱，不印金額、股數、代號與帳號）：
+  accounting-probe <test|1|2|3|result>
+                       用帳務專用的金鑰另外開一支 shioaji，看券商查得到什麼，跑完就關（看盤的不動）。test 是試跑，隨時都能跑；
+                       1、2、3 在同一個交易日的 15:00 以後、20:30 以後、隔天 08:30 以前各跑一次；result 再印一次上一次的結果
 FinLab 的帳號（docs/tasks/finlab-adapter.md；不印憑證）：
   finlab-login         登入 FinLab：在瀏覽器打開登入頁，登入後憑證直接存進保管處（畫面上不顯示）
   finlab-status        有沒有憑證、正在不在登入、版本
@@ -164,6 +170,10 @@ async function main(): Promise<number> {
       if (rest.length > 1 || (rest[0] !== undefined && (!/^[1-9]\d{0,2}$/.test(rest[0]) || Number(rest[0]) > 300))) { console.error(USAGE); return 2; }
       request = { cmd: command, args: rest[0] ? { seconds: Number(rest[0]) } : {} };
       break;
+    case 'accounting-probe':
+      if (rest.length !== 1 || !['test', '1', '2', '3', 'result'].includes(rest[0]!)) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: rest[0] === 'result' ? { action: 'status' } : { action: 'start', run: rest[0] } };
+      break;
     case 'kbars-export':
       if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
       request = { cmd: command, args: { full: rest[0] === 'full' } };
@@ -248,6 +258,7 @@ async function main(): Promise<number> {
     if (command === 'set-host') request.args = { host: await readHidden('私人網路的網址（不顯示）：') };
     if (command === 'set-secret') request.args = { ...request.args, value: await readHidden('金鑰的值（不顯示）：') };
     if (command === 'finlab-login') return await finlabLogin(client, platform);
+    if (command === 'accounting-probe') return await accountingProbe(client, request.args ?? {});
     if (command === 'check-secrets') {
       // 服務那邊掃完才回結果，中間沒有東西可以印：先說在掃、上次花多久（舊版的伺服器沒有這個指令，就不說多久）。
       const last = await client.call('check-secrets-last').catch(() => null) as ScanCost | null;
@@ -290,6 +301,19 @@ async function finlabLogin(client: { call(cmd: string, args?: Record<string, unk
   const result = typeof done.result === 'string' ? done.result : 'other';
   console.log(LOGIN_RESULTS[result] ?? `沒有登入成功（${result}）`);
   return result === 'ok' ? 0 : 1;
+}
+
+/** 帳務探針在伺服器的背景跑：每 3 秒問一次，做到哪裡變了就印一行，跑完印結果。視窗關掉不影響它，之後用 result 看。 */
+async function accountingProbe(client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }, args: Record<string, unknown>): Promise<number> {
+  let status = await client.call('accounting-probe', args) as ProbeStatus;
+  if (status.running) console.log('開始了，可能要幾分鐘。不要關掉這個視窗；不小心關了，等一下跑 accounting-probe result 看結果。');
+  for (let shown = ''; status.running; status = await client.call('accounting-probe', { action: 'status' }) as ProbeStatus) {
+    if (status.progress && status.progress !== shown) { shown = status.progress; console.log(`${status.seconds ?? 0} 秒｜${shown}`); }
+    await new Promise((r) => setTimeout(r, 3_000));
+  }
+  if (!status.result) { console.error('沒有結果：這次伺服器啟動之後還沒跑過，或中途出錯了'); return 1; }
+  console.log(probeLines(status.result).join('\n'));
+  return probeExit(status.result);
 }
 
 function printChecks(checks: readonly Check[]): number {

@@ -204,32 +204,44 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
   assert.equal((workflow.match(/^\s*permissions:/gm) ?? []).length, 1);
   assert.doesNotMatch(workflow, /continue-on-error/);
-  // 「跳過」也是放寬：只准 check/web/node22/windows 依 scope.outputs.docs_only 跳過，以及 gate 的 if: always()；scope/docs/history 一律不能有 if:。
+  // 「跳過」也是放寬：只准明列的六個 job 依 scope.outputs.docs_only 跳過，以及 gate 的 if: always()；scope/docs/history 一律不能有 if:。
+  const codeJobs = ['check', 'test', 'web', 'node22', 'windows-test', 'windows'];
   const skipIf = "if: needs.scope.outputs.docs_only != 'true'";
-  assert.deepEqual(workflow.match(/^\s*(?:- )?if:.*$/gm)?.map((line) => line.trim()), [skipIf, skipIf, skipIf, skipIf, 'if: always()']);
+  assert.deepEqual(workflow.match(/^\s*(?:- )?if:.*$/gm)?.map((line) => line.trim()), [...codeJobs.map(() => skipIf), 'if: always()']);
   for (const alwaysJob of ['scope', 'docs', 'history']) assert.doesNotMatch(jobs[alwaysJob], /^\s*(?:- )?if:/m, alwaysJob);
-  for (const codeJob of ['check', 'web', 'node22', 'windows']) {
+  for (const codeJob of codeJobs) {
     assert.match(jobs[codeJob], /^ {4}needs: \[scope\]$/m, codeJob);
     assert.match(jobs[codeJob], /^ {4}if: needs\.scope\.outputs\.docs_only != 'true'$/m, codeJob);
   }
   for (const [name, block] of Object.entries(jobs)) assert.match(block, /^ {4}timeout-minutes: \d+$/m, name);
-  // check：型別檢查、pnpm check、三個時區的測試；迴圈沒有吞掉失敗的寫法。
+  // 每一步寫的指令，照順序；checkout 與快取以外的步驟都算，中間插一步也會被發現。
+  const runs = (block) => [...block.matchAll(/^ {6}- (.+)$/gm)].map((m) => m[1]).filter((line) => !/^uses: actions\/(?:checkout|cache)@/.test(line)).map((line) => line.replace(/^run: /, ''));
+  const install = ['node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"', 'pnpm install --frozen-lockfile'];
+  // 指令沒有吞掉失敗的寫法。
+  for (const name of codeJobs) assert.doesNotMatch(jobs[name], /\|\||; *true|set \+e/, name);
+  // check：型別檢查與 pnpm check。
   assert.match(jobs.check, /^ {6}- run: pnpm typecheck$/m);
   assert.match(jobs.check, /^ {6}- run: pnpm check$/m);
-  assert.match(jobs.check, /^ {10}for tz in UTC Asia\/Taipei America\/New_York; do\n {12}echo "TZ=\$tz"\n {12}TZ=\$tz pnpm test\n {10}done$/m);
-  assert.doesNotMatch(jobs.check, /\|\||; *true|set \+e/);
-  // windows：真的在 Windows 上、用 bash（pipefail）、測試與檢查、只裝正式套件的乾淨部署、自我檢查與探針。
-  assert.match(jobs.windows, /^ {4}runs-on: windows-latest$/m);
-  assert.match(jobs.windows, /^ {4}defaults:\n {6}run:\n {8}shell: bash$/m);
-  assert.equal((jobs.windows.match(/^\s+shell: /gm) ?? []).length, 1, '每一步都用 bash，沒有另外換 shell');
+  // 分成好幾台的只有 test 與 web，一台紅了別台照樣跑完；matrix 只有寫死的清單，沒有 include、exclude。
+  assert.equal((workflow.match(/^\s*strategy:/gm) ?? []).length, 2);
+  const matrix = (job) => /^ {4}strategy:\n(?: {6}#.*\n)?( {6}fail-fast: false\n {6}matrix:\n {8}\w+: \[.+\]\n) {4}\S/m.exec(jobs[job])?.[1].split('\n')[2].trim();
+  // test：三個時區各跑一次全部的測試。
+  assert.equal(matrix('test'), 'tz: [UTC, Asia/Taipei, America/New_York]');
+  assert.deepEqual(runs(jobs.test), [...install, 'pnpm test']);
+  assert.match(jobs.test, /^ {6}- run: pnpm test\n {8}env:\n {10}TZ: \$\{\{ matrix\.tz \}\}$/m);
+  // windows-test、windows：真的在 Windows 上、用 bash（pipefail）；一台跑測試，一台跑檢查、只裝正式套件的乾淨部署、自我檢查與探針。
+  for (const name of ['windows-test', 'windows']) {
+    assert.match(jobs[name], /^ {4}runs-on: windows-latest$/m, name);
+    assert.match(jobs[name], /^ {4}defaults:\n {6}run:\n {8}shell: bash$/m, name);
+    assert.equal((jobs[name].match(/^\s+shell: /gm) ?? []).length, 1, `${name}：每一步都用 bash，沒有另外換 shell`);
+  }
+  assert.deepEqual(runs(jobs['windows-test']), [...install, 'pnpm test']);
   for (const line of [
     /^ {6}- run: node tools\/toolchain\.mjs install node pnpm >> "\$GITHUB_PATH"$/m,
     /^ {6}- run: pnpm install --frozen-lockfile$/m,
-    /^ {6}- run: pnpm test$/m,
     /^ {6}- run: pnpm check$/m,
     /^ {8}run: node apps\/server\/src\/probe\.ts --snapshot$/m,
   ]) assert.match(jobs.windows, line);
-  assert.doesNotMatch(jobs.windows, /\|\||; *true|set \+e/);
   // 乾淨部署的腳本整段逐字比對：中間插一行 exit 0 也會被發現。
   // 部署與伺服器的資料夾在中文加空白的路徑（骨架回顧改善 6，R4-4）。
   const deploy = /^ {6}- name: 乾淨的部署與自我檢查（中文加空白的路徑）\n {8}run: \|\n((?: {10}.*\n)+)/m.exec(jobs.windows)?.[1].split('\n').filter(Boolean).map((line) => line.slice(10));
@@ -244,26 +256,21 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
     '# 伺服器用中文加空白的資料夾跑幾秒、正常關機（開資料庫、寫 log、關機時刪管理通道的通行碼）。',
     'node apps/server/src/main.ts --data-dir "$RUNNER_TEMP/伺服器 資料/istock" --port 0 --vault memory --clock fast --speed 60 --run-for 3',
   ]);
-  // gate：一定會跑；scope/docs/history 必到且 success，只有明列的四個 job 在 docs_only==='true' 時允許 skipped。
+  // gate：一定會跑；scope/docs/history 必到且 success，只有明列的六個 job 在 docs_only==='true' 時允許 skipped。
   assert.match(jobs.gate, /^ {4}if: always\(\)$/m);
   assert.match(jobs.gate, /DOCS_ONLY: \$\{\{ needs\.scope\.outputs\.docs_only \}\}/);
-  assert.match(jobs.gate, /const docsOnly=process\.env\.DOCS_ONLY==='true';const always=\['scope','docs','history'\];const skippable=new Set\(\['check','web','node22','windows'\]\);const n=JSON\.parse\(process\.env\.NEEDS\);const missing=always\.filter\(\(k\)=>!n\[k\]\);const bad=Object\.entries\(n\)\.filter\(\(\[k,j\]\)=>docsOnly&&skippable\.has\(k\)\?j\.result!=='skipped'&&j\.result!=='success':j\.result!=='success'\);if\(missing\.length\|\|bad\.length\)\{[^}]*process\.exit\(1\)\}/);
+  assert.match(jobs.gate, /const docsOnly=process\.env\.DOCS_ONLY==='true';const always=\['scope','docs','history'\];const skippable=new Set\(\['check','test','web','node22','windows-test','windows'\]\);const n=JSON\.parse\(process\.env\.NEEDS\);const missing=always\.filter\(\(k\)=>!n\[k\]\);const bad=Object\.entries\(n\)\.filter\(\(\[k,j\]\)=>docsOnly&&skippable\.has\(k\)\?j\.result!=='skipped'&&j\.result!=='success':j\.result!=='success'\);if\(missing\.length\|\|bad\.length\)\{[^}]*process\.exit\(1\)\}/);
   // pnpm 的指令就是 CI 以為的那幾支。
   const scripts = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).scripts;
   assert.equal(scripts.test, 'node tools/run-tests.mjs');
   assert.equal(scripts.check, 'node tools/workspace-check.mjs');
   assert.equal(scripts.typecheck, 'tsc -p tsconfig.json && tsc -p apps/web/tsconfig.json && tsc -p apps/web/e2e/tsconfig.json');
-  const e2e = [
-    'app', 'lifecycle', 'kline-live', 'kline-gap', 'kline-intervals', 'styles', 'update', 'search', 'groups', 'alerts',
-    'ma-lines', 'phone-watchlist', 'phone-stock', 'watchlist-edit', 'watchlist-live', 'watchlist-star', 'watchlist-notes',
-    'watchlist-auto', 'desktop-layout', 'desktop-watchlist', 'desktop-kline', 'desktop-compare', 'desktop-snap', 'desktop-ipad', 'fast-open',
-    'market-index', 'futures', 'us-search', 'us-hours', 'drawing-store', 'surface', 'drawing', 'drawing-tools', 'drawing-touch', 'drawing-app',
-  ];
-  assert.equal(scripts.e2e, `node --test --test-concurrency=1 ${e2e.map((name) => `apps/web/e2e/${name}.e2e.ts`).join(' ')}`);
+  assert.equal(scripts.e2e, 'node tools/run-tests.mjs --e2e');
   // web（骨架第 5 段）：打包、掃打包的輸出、瀏覽器測試都在，順序不能換。
-  const web = [...jobs.web.matchAll(/^ {6}- run: (.+)$/gm)].map((m) => m[1]);
-  assert.deepEqual(web, ['node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"', 'pnpm install --frozen-lockfile', 'pnpm exec playwright install --with-deps chromium', 'pnpm build:web', 'node tools/scan-build.mjs apps/web/dist', 'pnpm e2e']);
-  assert.doesNotMatch(jobs.web, /\|\||; *true|set \+e/);
+  assert.deepEqual(runs(jobs.web), [...install, 'pnpm exec playwright install --with-deps chromium', 'pnpm build:web', 'node tools/scan-build.mjs apps/web/dist', 'pnpm e2e --shard ${{ matrix.shard }}/${{ strategy.job-total }}']);
+  // 每一份都有一台在跑：從 1 連續寫下去；共幾份由 GitHub 算（strategy.job-total），不會對不上。
+  const shards = /^shard: \[(.+)\]$/.exec(matrix('web'))?.[1].split(', ').map(Number);
+  assert.deepEqual(shards, shards.map((_, i) => i + 1));
 });
 
 test('現在的 repo 通過 --check', () => {

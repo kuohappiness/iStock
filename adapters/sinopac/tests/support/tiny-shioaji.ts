@@ -1,4 +1,5 @@
-// 測試用的「shioaji」：聽 SJ_HTTP_ADDR，/api/v1/info 回模擬模式與下單鎖的狀態，其他路徑回空的 JSON；
+// 測試用的「shioaji」：聽 SJ_HTTP_ADDR，/api/v1/info 回模式（照 SJ_PRODUCTION）與下單鎖的狀態，其他路徑回空的 JSON；
+// 參數 --simulation、--unlocked：不管環境變數，說自己是模擬模式、下單鎖沒開（帳務那支要認得出來就停）。
 // 每個請求有沒有帶認證的標頭，一行一筆附加到最後一個參數指的檔（只記路徑與有沒有，不記值）。
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -33,7 +34,7 @@ createServer((req, res) => {
   appendFileSync(file, `${JSON.stringify({ path: req.url, auth: req.headers.authorization !== undefined })}\n`);
   res.setHeader('Content-Type', 'application/json');
   if (req.url === '/api/v1/info') {
-    res.end(JSON.stringify({ simulation: true, agent_harness: { enabled: enforced, mode: harness ?? 'off', ...(bootstrap ? { bootstrap } : {}) } }));
+    res.end(JSON.stringify({ simulation: process.env['SJ_PRODUCTION'] !== 'true' || process.argv.includes('--simulation'), agent_harness: { enabled: enforced && !process.argv.includes('--unlocked'), mode: harness ?? 'off', ...(bootstrap ? { bootstrap } : {}) } }));
     return;
   }
   if (req.url === '/api/v1/auth/usage') { res.end(JSON.stringify({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 })); return; }

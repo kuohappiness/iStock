@@ -29,16 +29,56 @@ docs/decisions/D-xxx.md ……… 一條決定一個檔，寫「來自」；索�
 - 可以跳站：小事談定後直接做，不必寫成決定（〈什麼才寫成決定〉）。
 - 做完的文件不刪不搬，只改狀態；舊連結才不會壞。2026-12-11 把規格的〈結果〉搬到 `docs/tasks/results/` 那一次，連到那幾節的連結一起改了。
 
+## 資料夾總表
+
+新的檔放哪裡，只看這張表；資料夾的用途只寫在這裡，別的文件連過來。最上層多一個資料夾，就在同一個 commit 加一列，資料夾拿掉也把那一列刪掉；第一格寫成 `` `名稱/` `` 才算數。沒做到 `node tools/check.mjs` 會擋（提交前與 CI 都跑）。不進 git 的（`node_modules/`、`dist/`、`.local/`）不列，見 `.gitignore`。
+
+**程式**（為什麼這樣分：[D-004](decisions/D-004.md) 第 8 點）
+
+| 資料夾 | 用途 | 什麼放得進去 | 細節 |
+|---|---|---|---|
+| [`apps/`](../apps/) | 跑起來的程式：`server/` 是核心服務（事件匯流排、K 棒合成、訂閱額度、儲存、連線、推播），`web/` 是網頁 App 的外殼（版面、模組載入） | 每個模組都要用到的核心與外殼；單一功能做成模組，不放這裡 | [藍圖第 4 節](plans/product-vision.md#4-原子化模組架構) |
+| [`packages/`](../packages/) | 前後端共用的套件：`model/` 是標準資料模型、編碼與解碼、模組說明書的格式，`sdk/` 是模組唯一可以引用的介面 | 兩邊都要用的定義與工具；改公開的格式要先看相不相容 | [核心格式](plans/core-formats.md) |
+| [`modules/`](../modules/) | 功能模組：畫面、運算、市場規則、主題，一個模組一個資料夾 | 一份說明書（`manifest.json`）加它的程式；只能引用自己的檔、`packages/sdk` 與自己的 `package.json` 列出的外部套件，測試另外可以用 Node 的內建模組，`pnpm check` 會擋 | [核心格式第 6 節](plans/core-formats.md#6-寫法) |
+| [`adapters/`](../adapters/) | 資料來源的轉接器，一個來源一個資料夾 | 把一個來源換成標準資料的程式與說明書；引用的限制和模組一樣，但程式也可以用 Node 的內建模組 | [quality.md〈接新的外部來源〉](agents/quality.md#接新的外部來源) |
+| [`installer/`](../installer/) | 安裝、啟動、更新伺服器的腳本與說明 | 使用者在自己的電腦上會點、會照著做的 | [安裝說明](../installer/README.md) |
+| [`assets/`](../assets/) | 圖示與字型 | `icons/`、`fonts/` 裡一個 300 KB 以下的圖示、字型檔；其他資料夾不收二進位檔，截圖一律不收 | [D-002](decisions/D-002.md) |
+
+**工具與設定**
+
+| 資料夾 | 用途 | 什麼放得進去 | 細節 |
+|---|---|---|---|
+| [`tools/`](../tools/) | 檢查、產生文件、管理伺服器的指令；`probes/` 是試平台行為的探針 | 開發與維運用的程式；產品執行時只引用 `leak-scan.mjs`（log 遮蔽金鑰） | [hooks-and-tools.md](agents/hooks-and-tools.md) |
+| [`tests/`](../tests/) | `tools/` 與 hook 的測試 | 只放 repo 工具的測試；產品程式的測試放各套件自己的 `tests/`，網頁的端對端測試放 `apps/web/e2e/`。每一個 `tests/`（含各套件的）都只放測試程式、`README.md` 與 `fixtures/`（產生器做的假資料） | [quality.md〈檢查指令〉](agents/quality.md#檢查指令) |
+| [`.githooks/`](../.githooks/) | 提交與推送前的檢查 | git 會執行的 hook，本身只叫 `tools/` 的程式 | [hooks-and-tools.md〈檢查工具的細節〉](agents/hooks-and-tools.md#檢查工具的細節) |
+| [`.github/`](../.github/) | CI 的 workflow、PR 範本、`main` 的保護規則 | GitHub 會讀的設定 | [hooks-and-tools.md〈檢查工具的細節〉](agents/hooks-and-tools.md#檢查工具的細節) |
+| [`.claude/`](../.claude/) | Claude 的設定、hook 與 skill | 只有某類工作才用到的做法寫成 skill | [hooks-and-tools.md〈Claude 的 hook〉](agents/hooks-and-tools.md#claude-的-hook)、[〈改 AGENTS.md 的五關〉](#改-agentsmd-的五關) |
+| [`.agents/`](../.agents/) | Gemini 雲端開場要跑的安裝 | 只有 `environment.json` | [hooks-and-tools.md〈Gemini 雲端的外層腳本〉](agents/hooks-and-tools.md#gemini-雲端的外層腳本) |
+
+**文件**（什麼時候新增、做完怎麼辦：[〈每類文件〉](#每類文件)）
+
+| 資料夾 | 用途 | 什麼放得進去 | 細節 |
+|---|---|---|---|
+| [`docs/`](../docs/) | 全部的文件 | 這一層只放整個專案共用的四份：`workflow.md`、`roadmap.md`、`feature-map.md`、`backlog.md`；其他放下面的資料夾 | [〈每類文件〉](#每類文件) |
+| [`docs/tasks/`](tasks/) | 要做的工作的規格，一件一份 | 只寫要做什麼 | [〈每類文件〉](#每類文件) |
+| [`docs/tasks/results/`](tasks/results/) | 做完之後的結果、量測與審查紀錄 | 和規格同名的檔，含〈對照〉表 | [〈一段做完時〉](#一段做完時) |
+| [`docs/plans/`](plans/) | 要談好幾輪的規劃與設計，例如藍圖、核心格式、AI 協作流程 | 我們自己的設計 | [〈每類文件〉](#每類文件) |
+| [`docs/decisions/`](decisions/) | 決定，一條一個檔，只記為什麼 | 使用者明確同意，又是〈什麼才寫成決定〉那幾類 | [寫法與索引](decisions/README.md) |
+| [`docs/references/`](references/) | 外部來源的事實、量到的數字、評估與比較，每個來源一個資料夾 | 只放自己寫的，不複製別人的程式與原文（[D-007](decisions/D-007.md)） | [寫法與索引](references/README.md) |
+| [`docs/agents/`](agents/) | AI 寫程式、改檢查工具時照著做的設定 | 只有某類工作才要讀的做法；每次都要守的放 `AGENTS.md` | [〈改 AGENTS.md 的五關〉](#改-agentsmd-的五關) |
+
 ## 每類文件
 
-| 文件 | 用途 | 什麼時候進來 | 終點 |
+放哪個資料夾、裡面放什麼見[〈資料夾總表〉](#資料夾總表)；這裡寫每一類怎麼寫、什麼時候進來、怎麼結束。
+
+| 文件 | 用途與寫法 | 什麼時候進來 | 終點 |
 |---|---|---|---|
 | `docs/roadmap.md` | 狀態板：〈現在在哪裡〉正在做的事、〈等觸發點〉條件到了才做的事、〈已完成〉。三節由 `node tools/status-board.mjs` 從入口的狀態行整份產生，不手改；pre-commit 與 CI 跑 `--check`，忘了重跑就擋 | 開工時在 `docs/tasks/` 或 `docs/plans/` 寫入口，標題下一行是狀態行，再跑工具 | 做完把入口的狀態行改成已合併或已結案、跑工具；〈已完成〉的日期是第一次產生那天 |
-| `docs/tasks/`、`docs/plans/` 的入口 | 一件工作一份；標題下第一個非空行是狀態行：`狀態：<值>｜下一步：<一句>｜等誰：<值>`，結束時第二欄寫 `完成：<一句>`。分好幾段的規格，每一段的標題下第一個非空行也寫 `狀態：<值>`（後面可以接 `｜<補充>`），給功能地圖連過來。狀態值：規劃中、討論中、實作中、待審、等觸發點、已合併、已結案、`已結案 → <下一站>`、`暫停（<原因>）`；結束與等觸發點的「等誰」寫「—」。規格只寫要做什麼；做完之後的結果、量測與審查紀錄寫在 `docs/tasks/results/<同名>.md`（不是入口，狀態板與功能地圖不讀），規格的〈結果〉只留一行連過去 | 規格寫超過一段、要交給另一個 session，或一個主題要談好幾輪 | 狀態行改成結束的值；檔不刪 |
+| `docs/tasks/`、`docs/plans/` 的入口 | 一件工作一份；標題下第一個非空行是狀態行：`狀態：<值>｜下一步：<一句>｜等誰：<值>`，結束時第二欄寫 `完成：<一句>`。分好幾段的規格，每一段的標題下第一個非空行也寫 `狀態：<值>`（後面可以接 `｜<補充>`），給功能地圖連過來。狀態值：規劃中、討論中、實作中、待審、等觸發點、已合併、已結案、`已結案 → <下一站>`、`暫停（<原因>）`；結束與等觸發點的「等誰」寫「—」。結果檔（`docs/tasks/results/<同名>.md`）不是入口，狀態板與功能地圖不讀，規格的〈結果〉只留一行連過去 | 規格寫超過一段、要交給另一個 session，或一個主題要談好幾輪 | 狀態行改成結束的值；檔不刪 |
 | `docs/feature-map.md` | 功能地圖：全部的功能、狀態、排進哪個里程碑，和里程碑的定義；[專案總覽網頁](tasks/project-dashboard.md)唯一的原始資料（[D-006](decisions/D-006.md)） | 談定一個功能或里程碑時加一列 | 不結束；功能做完、開工、談定時在同一個 PR 改那一列。排進里程碑、進行中或已完成的列，說明欄以連到管它的規格（入口或入口裡的一節）的連結開頭，CI 跑 `node tools/feature-map-sync.mjs` 比對兩邊的狀態 |
 | `docs/backlog.md` | 〈待處理〉放點子、待決問題、實機問題、技術債、已知的限制；〈已轉出〉放已經往下走的項目 | 有新點子、發現問題、測試延後時 | 往下走時搬到〈已轉出〉，加「→」；技術債、實機問題處理完刪掉那一列 |
-| `docs/references/` | 外部來源的事實、量到的數字、評估與比較，每個來源一個資料夾；只放自己寫的，不複製別人的程式與原文（[D-007](decisions/D-007.md)） | 查了外部資料、之後的工作會用到時 | 不結束；重讀來源時更新那個資料夾 `README.md` 的版本與日期 |
-| `docs/decisions/` | 一條決定一個檔，`README.md` 是索引與寫法 | 使用者明確同意，又是〈什麼才寫成決定〉那幾類 | 不刪；被新的決定修改或取代時，在新的那條寫明 |
+| `docs/references/` | 寫法見 [references/README.md](references/README.md) | 查了外部資料、之後的工作會用到時 | 不結束；重讀來源時更新那個資料夾 `README.md` 的版本與日期 |
+| `docs/decisions/` | 寫法見 [decisions/README.md](decisions/README.md) | 使用者明確同意，又是〈什麼才寫成決定〉那幾類 | 不刪；被新的決定修改或取代時，在新的那條寫明 |
 | `docs/agents/quality.md`、`docs/agents/hooks-and-tools.md` | 前一份寫程式必讀：角色、送審與合併、檢查指令、高風險範圍、測試分兩類；後一份只在改檢查工具與 hook、或檢查出問題時讀 | 專案的做法或工具改了 | 不結束，跟著改 |
 | `docs/plans/ai-collab.md` | 三家 AI 的分工、換手、審查與合併，和現在做到第幾步（[D-017](decisions/D-017.md)） | 流程改了、或一步做完 | 不結束，跟著改 |
 

@@ -229,6 +229,9 @@ test('3-4 斷線 3 分鐘、在一分鐘的中間恢復：回補之後一樣；�
   await h.settle();
   await h.advance(at('10:00:00'), 2_000_000);
   const before = generation();
+  // 盤中的回補送出前要先存帳（寫磁碟），花的是真的時間；手動時鐘不會等它，直接走到 11:00 的話機器一慢就還沒補完。
+  await h.advance(at('10:05:00'), 2_000_000);
+  assert.ok(await h.waitFor(() => !h.core.bars.pending(ids[0]!)), '正在看的那一檔盤中補好');
   await h.advance(at('11:00:00'), 2_000_000);
   await h.settle();
   assert.notEqual(generation(), before, '重連換世代');

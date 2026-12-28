@@ -358,6 +358,7 @@ export function createPalette(deps: PaletteDeps): Palette {
   function open(): void {
     if (dialog.open) { input.select(); return; }
     openCount++;
+    forget();
     input.value = '';
     note.textContent = '';
     keys.textContent = `Enter 切到連動群組 ${deps.activeLink()}・Shift+Enter 加進自選股・貼一串代號一次加・Esc 關閉`;
@@ -370,7 +371,10 @@ export function createPalette(deps: PaletteDeps): Palette {
   function close(): void {
     if (dialog.open) dialog.close();
   }
-  dialog.addEventListener('close', () => { late.cancel(); more = []; });
+  /** 收掉還在問伺服器的與上一次問到的。 */
+  const forget = () => { late.cancel(); more = []; };
+  // 瀏覽器排到下一個畫面才送 close：畫面忙時，重新打開、打了字它才到，那時不能把這一次問的取消掉（打開時已經收過了）
+  dialog.addEventListener('close', () => { if (!dialog.open) forget(); });
 
   const onKey = (e: KeyboardEvent) => {
     if (!isPaletteShortcut(e)) return;
