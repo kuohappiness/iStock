@@ -30,7 +30,7 @@ import type { Side } from './side.ts';
 import { createTabMenu } from './menu.ts';
 import { createSnap, SNAP } from './snap.ts';
 import type { Snap } from './snap.ts';
-import { besideOf, sizesBack, sizesGone } from './home.ts';
+import { placeOf, sizesBack, sizesGone } from './home.ts';
 import type { SetSize, SnapHome } from './home.ts';
 import { onTradesPref, setShowTrades, showTrades } from '../trades-pref.ts';
 
@@ -266,11 +266,11 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
       const at = group.panels.indexOf(panel);
       const next = group.activePanel === panel ? [...group.panels.slice(at + 1), ...group.panels.slice(0, at).reverse()].find((p) => !skipped.has(p.id)) : undefined;
       const before = api.toJSON();
-      const beside = group.panels.length > 1 ? undefined : besideOf(before, group.id);
-      const home: SnapHome = { id: panel.id, ...(group.panels.length > 1 ? { group: group.id, index: at } : {}), ...(next ? { shown: next.id } : {}), ...(beside ? { beside } : {}) };
+      const alone = group.panels.length === 1;
+      const home: SnapHome = { id: panel.id, ...(alone ? placeOf(before, group.id) : { group: group.id, index: at }), ...(next ? { shown: next.id } : {}) };
       internal(() => api.removePanel(panel));
       next?.api.setActive();
-      if (beside) applySizes(sizesGone(before, group.id, beside));
+      if (alone) applySizes(sizesGone(before, group.id));
       return home;
     },
     putBack: (host, home) => {
@@ -283,17 +283,23 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
         if (back) panel.api.setActive();
         return panel.id;
       }
+      const before = api.toJSON();
       const beside = home?.beside;
       const next = beside && api.getGroup(beside.group);
       if (beside && next) {
-        const before = api.toJSON();
         const panel = add(SNAP, link, { referenceGroup: next.id, direction: beside.direction }, false, key);
-        applySizes(sizesBack(before, api.toJSON(), panel.group.id, beside));
+        applySizes(sizesBack(before, api.toJSON(), panel.group.id, beside, next.id));
         return panel.id;
       }
-      // 不知道原本在哪（這一版之前接上的）、那裡沒有了：放進左下那組分頁、換看它
+      if (home?.edge) {
+        const panel = add(SNAP, link, { direction: home.edge.direction }, false, key);
+        applySizes(sizesBack(before, api.toJSON(), panel.group.id, home.edge));
+        return panel.id;
+      }
+      // 不知道原本在哪（這一版之前接上的）、那裡沒有了：放進左下那組分頁、換看它（K 線也疊在那一組時不蓋住它）；沒有那一組就在最右邊
       const panel = addToStack(SNAP, 0, key);
-      panel.api.setActive();
+      if (panel.group.panels.length === 1) applySizes(sizesBack(before, api.toJSON(), panel.group.id, { direction: 'right', size: Math.min(sideWidth(api.width), api.width / 3) }));
+      if (panel.group !== host.group) panel.api.setActive();
       return panel.id;
     },
     place: (host, group, direction) => {
@@ -361,7 +367,7 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     snap.closed(p.id);
     // 關掉接著今日走勢的 K 線：今日走勢不跟著不見，放回左下那組分頁（這個週期不接、已經放回原位的不用）
     const { snap: docked, snapAway } = (p.params ?? {}) as Partial<Params>;
-    if (docked === SNAP && !(snapAway && api.getPanel(snapAway))) addToStack(SNAP, 0);
+    if (docked === SNAP && !(snapAway && api.getPanel(snapAway)?.api.component === SNAP)) addToStack(SNAP, 0);
   });
 
   const defaults = () => {

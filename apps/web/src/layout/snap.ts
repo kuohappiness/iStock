@@ -168,15 +168,16 @@ export function createSnap(deps: SnapDeps): Snap {
   };
   /** 接著今日走勢的那一張照它現在的週期接上，或放回原本的位置。 */
   const settle = (hostId: string) => {
+    // dockview 正拖著標籤：這時拿走一塊，它放開時會找不到而丟錯。等放開再搬
+    if (pulling) { waiting.add(hostId); return; }
     const host = api.getPanel(hostId);
     const slot = slots.get(hostId);
     if (!host || !slot || snapOf(host) !== SNAP) return;
     const { snapHome, snapAway } = paramsOf(host);
-    const away = typeof snapAway === 'string' ? api.getPanel(snapAway) : undefined;
+    const found = typeof snapAway === 'string' ? api.getPanel(snapAway) : undefined;
+    const away = found?.api.component === SNAP ? found : undefined;
     if (fits(slot)) {
       if (guests.has(hostId)) return;
-      // 正拖著它的標籤時換了週期：那一次拖拉作廢
-      if (away && dragged === away) stopTab();
       host.api.updateParameters({ snapHome: away ? deps.remove(away) : readHome(snapHome), snapAway: undefined });
       attach(host, slot);
     } else {
@@ -229,7 +230,34 @@ export function createSnap(deps: SnapDeps): Snap {
       deps.changed();
     }, 0);
   };
+  /** dockview 自己的拖拉：按 Esc 只收掉上面的落點，它要到放開才結束。 */
+  let pulling = false;
+  const waiting = new Set<string>();
+  const endPull = () => {
+    window.removeEventListener('pointerup', endPull, true);
+    window.removeEventListener('pointercancel', endPull, true);
+    pulling = false;
+    const ids = [...waiting];
+    waiting.clear();
+    if (ids.length) setTimeout(() => { for (const id of ids) settle(id); }, 0);
+  };
+  const startPull = () => {
+    pulling = true;
+    window.addEventListener('pointerup', endPull, true);
+    window.addEventListener('pointercancel', endPull, true);
+  };
+  const offDragGroup = api.onWillDragGroup(startPull);
+  /** 原本的那一組沒有了：把記的位置拿掉。重新整理後 dockview 會重新編號，留著會認成別組。 */
+  const offRemoveGroup = api.onDidRemoveGroup(() => queueMicrotask(() => {
+    for (const p of api.panels) {
+      if (snapOf(p) !== SNAP) continue;
+      const home = readHome(paramsOf(p).snapHome);
+      const group = home?.group ?? home?.beside?.group;
+      if (home && group !== undefined && !api.getGroup(group)) { p.api.updateParameters({ snapHome: { id: home.id } }); deps.changed(); }
+    }
+  }));
   const offDrag = api.onWillDragPanel((e) => {
+    startPull();
     if (e.panel.api.component !== SNAP) return;
     stopTab();
     dragged = e.panel;
@@ -324,7 +352,10 @@ export function createSnap(deps: SnapDeps): Snap {
     dispose() {
       stopTab();
       stopDrag();
+      endPull();
       offDrag.dispose();
+      offDragGroup.dispose();
+      offRemoveGroup.dispose();
       offOverlay.dispose();
       for (const id of [...guests.keys()]) detach(id);
       mark.remove();

@@ -25,7 +25,7 @@
 .kl-dock-list { display: grid; grid-template-columns: repeat(2, auto); gap: var(--space-xs) var(--space-lg, 16px); }
 .kl-dock-list label { display: flex; gap: var(--space-xs); align-items: center; padding: var(--space-3xs) 0; }
 .kl-dock-note { max-width: 16em; color: var(--muted); }
-.kl-lines-title { color: var(--muted); }
+.kl-lines-title, .kl-dock-title { color: var(--muted); }
 .kl-lines-list { display: flex; flex-direction: column; gap: var(--space-xs); }
 .kl-line-row { display: flex; gap: var(--space-xs); align-items: center; }
 /* 一小段線：照這條的顏色與粗細；按了打開下面那一塊（顏色一排、粗細一排） */

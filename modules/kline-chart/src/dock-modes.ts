@@ -32,7 +32,7 @@ export function createDockBox(id: string, deps: { modes(): readonly DockMode[]; 
   element.hidden = true;
   element.setAttribute('role', 'group');
   const title = document.createElement('div');
-  title.className = 'kl-lines-title';
+  title.className = 'kl-dock-title';
   title.id = `${id}-title`;
   title.textContent = '今日走勢接在 K 線右邊的週期';
   element.setAttribute('aria-labelledby', title.id);

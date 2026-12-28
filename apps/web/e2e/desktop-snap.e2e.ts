@@ -880,4 +880,194 @@ test('原本自己一塊：來回換週期，每一塊的大小都不變；放�
   assert.deepEqual(await stored(), { snapped: 0, loose: 1 });
 });
 
+interface Leaf { type: 'leaf'; size: number; data: { id: string; views: string[]; activeView: string } }
+interface Branch { type: 'branch'; size: number; data: (Leaf | Branch)[] }
+interface Dock { grid: { root: Branch }; panels: Record<string, { contentComponent: string; params: Record<string, unknown> }> }
+/** 改存檔裡的版面再重新整理。 */
+async function rearrange(change: (dock: Dock, id: (type: string) => string) => void, seen = true): Promise<void> {
+  await page.waitForTimeout(300);
+  const saved = JSON.parse((await page.evaluate((k) => localStorage.getItem(k), STORE))!) as { dock: Dock };
+  change(saved.dock, (type) => Object.entries(saved.dock.panels).find(([, x]) => x.contentComponent === type)![0]);
+  await page.evaluate(([k, v]) => localStorage.setItem(k!, v!), [STORE, JSON.stringify(saved)]);
+  await reload(seen);
+  await afterLayout(page);
+}
+/** 回到預設版面，停在還原日。 */
+async function fresh(): Promise<void> {
+  await setEditing(true);
+  await page.getByRole('button', { name: '預設版面' }).click();
+  await afterLayout(page);
+  await setEditing(false);
+  await mode('1d+adj');
+}
+const groupsAt = () => page.evaluate(() => [...document.querySelectorAll('.dv-groupview')].map((g) => { const r = g.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); }).sort());
+/** 左右排的那一層：關過面板再回到預設時，外面會多包一層。 */
+const columns = (dock: Dock): Branch['data'] => {
+  let { root } = dock.grid;
+  for (let only = root.data[0]; root.data.length === 1 && only?.type === 'branch'; only = root.data[0]) root = only;
+  return root.data;
+};
+/** 左欄（自選股上、分頁下）的兩塊。 */
+const leftColumn = (dock: Dock) => columns(dock)[0] as { data: Leaf[] };
+const tabsLeaf = (dock: Dock, id: string) => leftColumn(dock).data.find((l) => l.data.views.includes(id))!;
+
+test('原本是第三頁、原本自己佔最左邊一整欄（隔壁又分成兩塊）：都回到原本的位置，別塊大小不變', async () => {
+  await fresh();
+  await rearrange((dock, id) => { tabsLeaf(dock, id('intraday')).data.views = [id('book'), id('price-volume'), id('intraday'), id('stock-alerts')]; });
+  assert.deepEqual(await stack(), ['五檔', '分價', '今日走勢', '到價提醒']);
+  await snapTo();
+  await setEditing(false);
+  assert.equal(await docked(), true);
+  await mode('5m');
+  assert.deepEqual(await stack(), ['五檔', '分價', '今日走勢', '到價提醒']);
+
+  await fresh();
+  await rearrange((dock, id) => {
+    const own = id('intraday');
+    const tabs = tabsLeaf(dock, own).data;
+    tabs.views = tabs.views.filter((v) => v !== own);
+    tabs.activeView = tabs.views[0]!;
+    columns(dock).at(-1)!.size -= 280;
+    columns(dock).unshift({ type: 'leaf', size: 280, data: { id: '99', views: [own], activeView: own } });
+  });
+  const own = await boxOf('[data-panel="intraday"]');
+  near(own.x, 0, 1, '最左邊');
+  near(own.width, 280, 2, '一整欄');
+  await snapTo();
+  await setEditing(false);
+  const gone = await groupsAt();
+  assert.equal(gone.length, 3);
+  await mode('5m');
+  const back = await groupsAt();
+  assert.equal(back.length, 4);
+  const again = await boxOf('[data-panel="intraday"]');
+  assert.deepEqual([again.x, Math.round(again.width)], [own.x, Math.round(own.width)], '回到最左邊、一樣寬');
+  for (let i = 0; i < 2; i++) {
+    await mode('1d+adj');
+    assert.deepEqual(await groupsAt(), gone);
+    await mode('5m');
+    assert.deepEqual(await groupsAt(), back);
+  }
+});
+
+test('不知道原本的位置：K 線也疊在那一組時不蓋住 K 線，沒有那一組時放最右邊、別塊大小不變；記的代號不是今日走勢就不理', async () => {
+  // 只有自選股和 K 線，更新之前就接著，停在 5 分
+  const bare = (dock: Dock, id: (type: string) => string) => {
+    const kl = dock.panels[id('kline')]!;
+    kl.params = { link: kl.params.link, snap: 'intraday' };
+    return id('watchlist');
+  };
+  await fresh();
+  await mode('5m');
+  await rearrange((dock, id) => {
+    const keep = [bare(dock, id), id('kline')];
+    const side = leftColumn(dock);
+    side.data = side.data.filter((l) => l.data.views.includes(keep[0]!));
+    for (const key of Object.keys(dock.panels)) if (!keep.includes(key)) delete dock.panels[key];
+  });
+  assert.deepEqual(await stored(), { snapped: 1, loose: 1 });
+  const [list, own] = [await boxOf('[data-panel="watchlist"]'), await boxOf('[data-panel="intraday"]')];
+  near(list.width, 256, 2, '左欄一樣寬');
+  near(own.x + own.width, 1536, 2, '最右邊');
+  assert.ok(own.width < 400, `不佔掉一半（${own.width}）`);
+
+  // K 線和五檔那幾頁疊在一起
+  await fresh();
+  await mode('5m');
+  await rearrange((dock, id) => {
+    bare(dock, id);
+    const [own2, kl] = [id('intraday'), id('kline')];
+    const tabs = tabsLeaf(dock, own2).data;
+    const main = (columns(dock).at(-1) as Leaf).data;
+    main.views = [kl, ...tabs.views.filter((v) => v !== own2)];
+    main.activeView = kl;
+    leftColumn(dock).data = leftColumn(dock).data.filter((l) => l.data !== tabs);
+    delete dock.panels[own2];
+  }, false);
+  assert.deepEqual(await stored(), { snapped: 1, loose: 1 });
+  assert.equal(await kline().locator('.kl-chart').isVisible(), true, 'K 線還看得到');
+
+  // 放回去的那一塊的代號寫成自選股：不能把自選股拿掉
+  await fresh();
+  await rearrange((dock, id) => { dock.panels[id('kline')]!.params.snap = 'intraday'; dock.panels[id('kline')]!.params.snapAway = id('watchlist'); });
+  assert.equal(await page.locator('[data-panel="watchlist"]').count(), 1);
+  assert.equal(await docked(), true);
+});
+
+test('原本的那一組關掉了：放進現有的那一組分頁，不會認成重新整理後拿到同一個編號的別組', async () => {
+  await fresh();
+  await snapTo();
+  await setEditing(false);
+  for (const title of ['五檔', '分價', '到價提醒']) await closeTab(page, title);
+  await page.waitForTimeout(300);
+  const home = () => page.evaluate((k) => {
+    const { dock } = JSON.parse(localStorage.getItem(k)!) as { dock: { panels: Record<string, { contentComponent: string; params: { snapHome?: object } }> } };
+    return Object.keys(Object.values(dock.panels).find((p) => p.contentComponent === 'kline')!.params.snapHome ?? {});
+  }, STORE);
+  assert.deepEqual(await home(), ['id'], '只留代號');
+});
+
+test('拖著今日走勢的標籤時換週期：放開後才接上；畫面在新的 K 線畫好的同一格換', async () => {
+  await fresh();
+  await snapTo();
+  await mode('5m');
+  await setEditing(true);
+  const tab = (await tabLocator(page, '今日走勢').boundingBox())!;
+  for (const escape of [false, true]) {
+    await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(tab.x + tab.width / 2 + 20, tab.y + tab.height / 2 + 20, { steps: 5 });
+    if (escape) await page.keyboard.press('Escape');
+    await kline().locator('.kl-chart').focus();
+    await page.keyboard.press('d');
+    await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('data-shown-mode') === '1d');
+    await afterLayout(page);
+    assert.equal(await docked(), false, '還拖著');
+    // 放在自己的標籤上：版面不變
+    await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await afterLayout(page);
+    await page.waitForTimeout(100);
+    assert.equal(await docked(), true, '放開就接上');
+    assert.equal(await mark().isVisible(), false);
+    assert.deepEqual(await stored(), { snapped: 1, loose: 0 });
+    await mode('5m');
+  }
+  await setEditing(false);
+  // 每一格都看：圖上是日就接著、是 5 分就沒接著
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { seen: string[] }).seen = seen;
+    const step = () => {
+      const shown = document.querySelector('[data-panel="kline"] .kl-chart')!.getAttribute('data-shown-mode');
+      seen.push(`${shown} ${document.querySelector('.kl-docked') ? '接著' : '沒接'}`);
+      requestAnimationFrame(step);
+    };
+    step();
+  });
+  for (const m of ['1d', '5m', '1d', '5m']) await mode(m);
+  assert.deepEqual(await page.evaluate(() => [...new Set((window as unknown as { seen: string[] }).seen)].sort()), ['1d 接著', '5m 沒接']);
+});
+
+test('接著的那張改成固定看一檔、停在沒勾的週期：把今日走勢拖到另一張，換成只接那一張', async () => {
+  await fresh();
+  await snapTo();
+  await setEditing(false);
+  await addDesktopPanel(page, 'kline');
+  await page.waitForFunction(() => document.querySelectorAll('[data-panel="kline"] .kl-chart').length === 2);
+  await mode('5m');
+  await kline().locator('.kl-name').click();
+  const input = kline().locator('.kl-pick:not([hidden]) .kl-pick-input');
+  await input.fill('A002');
+  await input.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('data-instrument') === 'SIM:A002');
+  await page.waitForTimeout(500);
+  assert.equal((await snapTo(1, 100)).shown, true);
+  await setEditing(false);
+  assert.deepEqual([await slot(0).isVisible(), await slot(1).isVisible()], [false, true]);
+  assert.deepEqual(await stored(), { snapped: 1, loose: 0 });
+  await mode('1d+adj');
+  assert.deepEqual([await slot(0).isVisible(), await slot(1).isVisible()], [false, true], '第一張不再接');
+});
+
 test('畫面上沒有錯誤', () => { assert.deepEqual(errors, []); });
