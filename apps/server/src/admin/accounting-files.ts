@@ -5,9 +5,9 @@
 // - 電腦：鑰匙在使用者自己帳號的保管處；伺服器用另一個帳號跑，兩邊讀不到對方的檔，所以經過管理通道一段一段傳，伺服器要開著。
 // - accounting-check、accounting-export --from 只要有檔和鑰匙，不用伺服器、不用主機。
 // 印出來的只有個數、代稱、日子與原因，不印路徑、代號、金額與鑰匙（復原碼除外）。
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { exportCsv, exportDatabase, isSealed, lastGoodOf, openCopy, reseal, SealError, summarize } from '@istock/accounting';
+import { exportCsv, exportDatabase, isSealed, lastGoodOf, moveFile, openCopy, reseal, SealError, summarize } from '@istock/accounting';
 import type { Bytes, Summary } from '@istock/accounting';
 import { DB_ERRORS, importedLines, summaryLines } from '../accounting/collect-report.ts';
 import { AccountingDbError, openAccountingDb } from '../accounting/db.ts';
@@ -64,7 +64,7 @@ export function hostFiles(dataDir: string, platform: Platform, now = Date.now) {
       const part = partOf(to);
       rmSync(part, { force: true });
       try { reseal(dbFile, (await fileKey(vault, dir, dbFile, true))!, part, key); } catch (error) { throw explainOwn(error); }
-      renameSync(part, to);
+      moveFile(part, to);
       return { bytes: statSync(to).size };
     },
     /** 電腦收到、打開核對過了：這時才算備份過。 */
@@ -116,7 +116,7 @@ export function pcFiles(client: Pick<AdminClient, 'call'>) {
         } finally { closeSync(fd); }
         // 真的打開過才算備份好了。
         checkBackup(file, key);
-        renameSync(file, to);
+        moveFile(file, to);
       } catch (error) { rmSync(file, { force: true }); throw error; }
       await client.call('accounting-out-done');
       return { bytes };

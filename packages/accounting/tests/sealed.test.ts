@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
@@ -158,6 +159,22 @@ describe('AC-E-5 檔壞了、前一晚的', () => {
     const got = await openSealed(path);
     assert.deepEqual([got.recovered, rowsIn(got.db)], ['damaged', 2]);
     got.db.close();
+  });
+  test('換名一時被別的程式擋住（Windows 的防毒）：等一下再試；一直不行才算失敗，硬碟上還是原本的', async (t) => {
+    const path = newPath();
+    await grow(path, 1);
+    const real = fs.renameSync;
+    let refuse = 0;
+    let calls = 0;
+    t.mock.method(fs, 'renameSync', (from: string, to: string) => { calls++; if (refuse-- > 0) throw Object.assign(new Error('占住'), { code: 'EPERM' }); real(from, to); });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    refuse = 2;
+    await grow(path, 1);
+    assert.deepEqual([calls, rowsAt(path)], [4, 2], '前一晚的與正式的各換一次，多試兩次');
+    refuse = Infinity;
+    await assert.rejects(grow(path, 1), (e: { code?: string }) => e.code === 'EPERM');
+    assert.equal(rowsAt(path), 2);
   });
   test('匯入完再存一次：前一晚的也換成匯入以後的，和正在用的不是同一份；平常的存檔不換', async () => {
     const path = newPath();

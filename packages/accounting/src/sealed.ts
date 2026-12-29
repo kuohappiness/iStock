@@ -43,6 +43,15 @@ const codeOf = (error: unknown) => (error as { code?: unknown }).code;
 function removeFile(path: string): void {
   try { unlinkSync(path); } catch (error) { if (codeOf(error) !== 'ENOENT') throw error; }
 }
+/** Windows 上剛寫好的檔常被防毒或索引占住一下，換名就被拒絕：等一下再試，總共不到一秒；還是不行才丟。 */
+export function moveFile(from: string, to: string): void {
+  for (let wait = 20; ; wait *= 2) {
+    try { renameSync(from, to); return; } catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(String(codeOf(error))) || wait > 320) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
+  }
+}
 function checkKey(key: Bytes): void {
   if (key.length !== KEY_BYTES) throw new TypeError('帳務檔的鑰匙要 32 個位元組');
 }
@@ -249,7 +258,7 @@ export function openSealed(path: string, key: Bytes, options: { supported: numbe
     try { kept = readSealed(lastGood, key); } catch (error) { throw failed ?? error; }
     if (kept.format > options.supported) throw failed ?? new SealError('tooNew');
     [content, source, recovered] = [kept, lastGood, onDisk ? 'damaged' : 'missing'];
-    if (onDisk && !options.readOnly) { renameSync(path, damagedOf(path)); flushFolder(path); onDisk = undefined; }
+    if (onDisk && !options.readOnly) { moveFile(path, damagedOf(path)); flushFolder(path); onDisk = undefined; }
   }
   if (failed && !content) throw failed;
 
@@ -272,12 +281,12 @@ export function openSealed(path: string, key: Bytes, options: { supported: numbe
         removeFile(link);
         linkSync(path, link);
         step('linked');
-        renameSync(link, lastGood);
+        moveFile(link, lastGood);
         removeFile(link); // 兩個名稱本來就是同一份時（上次剛好死在這裡），rename 什麼都不做、名稱還在
         keptLast = true;
         step('kept');
       }
-      renameSync(temporary, path);
+      moveFile(temporary, path);
     } catch (error) { removeFile(temporary); throw error; }
     onDisk = head;
     step('renamed');

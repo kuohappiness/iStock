@@ -3,7 +3,7 @@
 // 預期的數字是照虛構帳務手算的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -534,9 +534,9 @@ test('AC-0-1：登入前就結束、還不知道帳號時，輸出裡長得像�
 test('掃它留下的檔：字剛好切在兩段中間也找得到，UTF-16 的也算；金鑰只比開頭', async (t) => {
   const s = await setup(t);
   const script = `const fs = require('fs'); const d = process.env.SJ_LOG_DIR; const pad = 'x'.repeat(1048576 - 3);
-    fs.writeFileSync(d + '/a.log', pad + '7654321'); fs.writeFileSync(d + '/b.log', Buffer.from('${FAKE_PERSON.username}', 'utf16le')); fs.writeFileSync(d + '/c.log', '${s.fake.key.slice(0, 10)}'); setInterval(() => {}, 1000)`;
+    fs.writeFileSync(d + '/a.log', pad + '7654321'); fs.writeFileSync(d + '/b.log', Buffer.from('${FAKE_PERSON.username}', 'utf16le')); fs.writeFileSync(d + '/c.log', '${s.fake.key.slice(0, 10)}')`;
   const spawn = s.options.session.spawn;
-  s.options.session.spawn = (file, args, o) => { if (args[0] === 'utils') return spawn(file, args, o); const c = nodeSpawn(process.execPath, ['-e', script], o); s.children.push(c); return c; };
+  s.options.session.spawn = (file, args, o) => { if (args[0] === 'utils') return spawn(file, args, o); spawnSync(process.execPath, ['-e', script], o); /* 先寫完：忙的時候，三個檔還沒寫完就查完了 */ const c = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], o); s.children.push(c); return c; };
   assert.deepEqual((await s.run('test')).left, { compared: true, files: 3, unread: 0, account: 1, person: 0, name: 1, key: 1, removed: true });
 });
 
