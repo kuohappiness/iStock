@@ -2,12 +2,11 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { SERVE_STATUS_FILE } from '../../shared.ts';
-import { askServer } from './ask-server.ts';
+import { pairDevice } from './ask-server.ts';
 import { askManager, CONTROL_SOCKET } from './control.ts';
-import { parseObject, readUntrusted } from './files.ts';
 import { parseLayout, versionDir } from './layout.ts';
 import type { Layout } from './layout.ts';
+import type { PanelInfo } from './panel-keys.ts';
 
 const USAGE = `用法：./istock <指令>
   status          現在怎麼樣
@@ -17,22 +16,17 @@ const USAGE = `用法：./istock <指令>
   summary         每天的摘要：記憶體、CPU、K 線多快、有沒有自己結束
   update          換成最新的版本；盤中會先問，加 --yes 不問
   pair            產生配對碼，用手機或電腦的瀏覽器打開印出來的網址輸入
+  panel           產生控制面板的配對碼，在電腦的控制面板輸入
+  panels          配對過的控制面板
+  revoke-panel <代號>  撤銷一個控制面板；寫 all 全部撤銷（電腦弄丟時用）
   admin <指令>    伺服器的其他管理指令，不寫指令會列出全部`;
 
 const STATES: Record<string, string> = { off: '關著', starting: '正在啟動', running: '開著', stopping: '正在停止', waiting: '自己結束了，等一下再開' };
 
 const WANTS: Record<string, string> = { on: '自己開起來', off: '維持關著', standby: '維持待命（關著）' };
 
-/** Tailscale 容器寫的狀態檔裡，轉給伺服器（443）的那個網址；還沒設好是 undefined。伺服器存的時候還會再查一次格式。 */
-export function privateHostFrom(text: string | undefined): string | undefined {
-  const web = parseObject(text)?.Web;
-  if (typeof web !== 'object' || web === null) return undefined;
-  const hosts = Object.keys(web).filter((key) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)+:443$/.test(key));
-  return hosts.length === 1 ? hosts[0]!.slice(0, -':443'.length) : undefined;
-}
-
 async function status(): Promise<void> {
-  const now = await askManager(CONTROL_SOCKET, 'status') as { version: string; ready: boolean; want: string; server: string; since: number | null; crashes: number; hold: string | null; updating: string | null; problem: string | null; unproven: boolean; failed: string | null };
+  const now = await askManager(CONTROL_SOCKET, 'status') as { version: string; ready: boolean; want: string; server: string; since: number | null; crashes: number; hold: string | null; updating: string | null; problem: string | null; unproven: boolean; failed: string | null; failedWhy: string | null; inUse: boolean; supportEnds: string | null; supportEndsSoon: boolean };
   console.log(`版本：${now.version.slice(0, 7)}${now.ready ? '' : '（還在安裝，看 istock 與 istock-builder 的記錄）'}`);
   console.log(`伺服器：${STATES[now.server] ?? now.server}${now.since ? `，從 ${new Date(now.since).toLocaleString('sv-SE')}` : ''}${now.crashes ? `；自己結束過 ${now.crashes} 次` : ''}`);
   if (now.hold) console.log(now.hold === 'boot' ? '剛開機，等一下就開伺服器（要馬上開：./istock start）' : '等主機的時鐘校正好才開伺服器，原因看 istock 的記錄');
@@ -40,18 +34,29 @@ async function status(): Promise<void> {
   if (now.problem) console.log(now.problem);
   if (now.updating) console.log(`更新：正在${now.updating}`);
   if (now.unproven) console.log('更新：剛換成新版，開好幾分鐘後才算數；開不好會自己換回上一版');
-  if (now.failed) console.log(`更新：上一次換成 ${now.failed.slice(0, 7)} 沒有開好，已經換回這一版`);
+  if (now.failed) console.log(`更新：上一次換成 ${now.failed.slice(0, 7)} 沒有開好，已經換回這一版${now.failedWhy ? `：${now.failedWhy}` : ''}`);
+  if (now.inUse) console.log('另一台說它在用：這一台先不開');
+  if (now.supportEndsSoon) console.log(`注意：這台主機的作業系統 ${now.supportEnds} 起沒有安全更新`);
 }
 
+const FIVE_MINUTES = '（5 分鐘內有效，只能用一次）';
+
 async function pair(layout: Layout): Promise<void> {
-  const host = privateHostFrom(readUntrusted(join(layout.serveStatus, SERVE_STATUS_FILE), 256 * 1024));
-  if (!host) throw new Error('Tailscale 還沒登入或轉送還沒設好：看 istock-tailscale 的記錄');
-  await askServer(layout.data, async (call) => {
-    await call('set-host', { host });
-    const { code } = await call('pair') as { code: string };
-    console.log(`網址：https://${host}`);
-    console.log(`配對碼：${code}（5 分鐘內有效，只能用一次）`);
-  });
+  const { host, code } = await pairDevice(layout.data, layout.serveStatus);
+  console.log(`網址：https://${host}`);
+  console.log(`配對碼：${code}${FIVE_MINUTES}`);
+}
+
+async function pairPanel(): Promise<void> {
+  const { address, code } = await askManager(CONTROL_SOCKET, 'pair-panel') as { address: string; code: string };
+  console.log(`在電腦的控制面板「主機」頁輸入：\n網址：${address}\n配對碼：${code}${FIVE_MINUTES}`);
+}
+
+async function panels(): Promise<void> {
+  const list = await askManager(CONTROL_SOCKET, 'panels') as PanelInfo[];
+  if (!list.length) console.log('還沒有配對過控制面板');
+  const day = (at: number) => new Date(at).toLocaleDateString('sv-SE');
+  for (const { id, createdAt, lastSeenAt } of list) console.log(`${id}：${day(createdAt)} 配對，最近用過 ${day(lastSeenAt)}`);
 }
 
 /** 盤中先問：換版時伺服器會停一兩分鐘。算不出現在是不是盤中時當成是。 */
@@ -75,6 +80,12 @@ async function main(): Promise<number> {
   const { layout, rest } = parseLayout(process.argv.slice(2));
   const [command, ...args] = rest;
   if (command === 'admin') return spawnSync(process.execPath, [join(versionDir(layout), 'apps/server/src/admin-cli.ts'), '--data-dir', layout.data, ...args], { stdio: 'inherit' }).status ?? 1;
+  if (command === 'revoke-panel') {
+    if (args.length !== 1 || !/^(?:all|[0-9a-f]+)$/.test(args[0]!)) { console.error(USAGE); return 2; }
+    const count = await askManager(CONTROL_SOCKET, `revoke-panel ${args[0]}`) as number;
+    console.log(count ? `撤銷了 ${count} 個` : '沒有這個面板，或已經撤銷了');
+    return count ? 0 : 1;
+  }
   if (args.length && !(command === 'update' && args.length === 1 && args[0] === '--yes')) { console.error(USAGE); return 2; }
   switch (command) {
     case 'status': await status(); return 0;
@@ -88,6 +99,8 @@ async function main(): Promise<number> {
     case 'standby': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'standby'); console.log('停好了，待命中；要再開用 ./istock start'); return 0;
     case 'update': return update(args.length > 0);
     case 'pair': await pair(layout); return 0;
+    case 'panel': await pairPanel(); return 0;
+    case 'panels': await panels(); return 0;
     default: console.error(USAGE); return 2;
   }
 }

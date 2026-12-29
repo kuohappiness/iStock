@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { privateHostFrom } from '../src/platform/linux/manager/cli.ts';
+import { privateHostFrom } from '../src/platform/linux/manager/serve-host.ts';
+import { answering } from '../src/platform/linux/manager/ask-server.ts';
 import { askManager, listenControl } from '../src/platform/linux/manager/control.ts';
 import { parseObject, readUntrusted, writeAtomic } from '../src/platform/linux/manager/files.ts';
 import { BUILD_LIMIT_MS, externalPackages, isReady, parseWeb, prepareVersion, WEB_MAX_BYTES } from '../src/platform/linux/manager/install.ts';
@@ -269,7 +270,7 @@ function supervised(t: TestContext, program: string, change: Partial<SupervisorO
   let stuck = 0;
   const supervisor = createSupervisor({
     file: process.execPath, args: ['-e', program], cwd: tempDir(t), healthy: () => Promise.resolve(true), strays: () => [],
-    log: (text) => { log.push(text); }, onStuck: () => { stuck++; }, stopMs: 3000, strayMs: 100, backoffMs: [30, 90], steadyMs: 60_000, pollMs: 5, ...change,
+    log: (text) => { log.push(text); }, onStuck: () => { stuck++; }, stopMs: 3000, strayMs: 100, backoffMs: [30, 90], steadyMs: 60_000, pollMs: 5, watchMs: 60_000, silentMax: 5, ...change,
   });
   t.after(async () => { await supervisor.stop(); });
   return { supervisor, log, stuck: () => stuck };
@@ -376,12 +377,49 @@ test('伺服器留下的程序：先請它結束、再強制結束；清不掉�
   left = [];
 });
 
+test('開著但一直不回答：連續幾次才當成卡住，結束它再開；偶爾沒回答的不動；不理會結束的也收得掉', linux, async (t) => {
+  let answers: (() => boolean) = () => true;
+  const { supervisor, log } = supervised(t, "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)", { healthy: () => Promise.resolve(answers()), watchMs: 10, silentMax: 3, stopMs: 50 });
+  supervisor.start();
+  assert.ok(await until(() => supervisor.state === 'running'));
+  const { pid } = supervisor;
+  let asked = 0;
+  answers = () => ++asked % 3 === 0;
+  assert.ok(await until(() => asked >= 12));
+  assert.deepEqual([supervisor.pid, supervisor.crashes], [pid, 0], '連兩次沒回答又好了：不動');
+  answers = () => false;
+  assert.ok(await until(() => supervisor.crashes === 1));
+  answers = () => true;
+  assert.ok(await until(() => supervisor.state === 'running' && supervisor.pid !== pid));
+  assert.ok(log.some((text) => /連續 3 次沒有回答/.test(text)));
+  assert.throws(() => process.kill(pid!, 0));
+  // 卡住、正在結束它的時候按停止：停得好，不會又自己開起來。
+  answers = () => false;
+  assert.ok(await until(() => log.filter((text) => /連續 3 次/.test(text)).length === 2));
+  assert.equal(await supervisor.stop(), 'stopped');
+  await new Promise((resolve) => { setTimeout(resolve, 100); });
+  assert.deepEqual([supervisor.state, supervisor.crashes], ['off', 1]);
+});
+
+test('真的問伺服器：回什麼都算；程式停住時 socket 連得上也不算；繼續跑就又算', linux, async (t) => {
+  const path = join(tempDir(t), 'server.sock');
+  assert.equal(await answering(path, 200), false, '沒有人在聽');
+  const child = spawn(process.execPath, ['-e', `require('http').createServer((q, r) => { r.statusCode = 421; r.end(); }).listen(${JSON.stringify(path)}, () => console.log('ok'))`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => { child.kill('SIGKILL'); });
+  await new Promise((resolve) => { child.stdout.once('data', resolve); });
+  assert.equal(await answering(path, 5000), true);
+  child.kill('SIGSTOP');
+  assert.equal(await answering(path, 200), false);
+  child.kill('SIGCONT');
+  assert.equal(await answering(path, 5000), true);
+});
+
 /** 開關那一層：真的子程序，exit 只記下來。 */
 function switching(t: TestContext, change: Partial<Parameters<typeof createSwitch>[0]> = {}, wantFile = join(tempDir(t), 'desired.json')) {
   const exits: number[] = [];
   const power = createSwitch({
     file: process.execPath, args: ['-e', LONG], cwd: tempDir(t), healthy: () => Promise.resolve(true), strays: () => [], log() {},
-    stopMs: 3000, strayMs: 20, backoffMs: [20], steadyMs: 60_000, pollMs: 5, wantFile, ready: () => true, exit: (code) => { exits.push(code); }, ...change,
+    stopMs: 3000, strayMs: 20, backoffMs: [20], steadyMs: 60_000, pollMs: 5, watchMs: 60_000, silentMax: 5, wantFile, ready: () => true, exit: (code) => { exits.push(code); }, ...change,
   });
   t.after(async () => { await power.server.stop(); });
   return { power, exits, wantFile, saved: () => (fs.existsSync(wantFile) ? fs.readFileSync(wantFile, 'utf8') : undefined) };
@@ -447,6 +485,7 @@ test('時限對得起來：停伺服器加清孤兒在容器的停止時限內�
   assert.ok(stopMs >= 60_000 && stopMs + 2 * strayMs < grace, `${stopMs} + 2 × ${strayMs} < ${grace}`);
   const builder = /LIMIT_MS = (\d+) \* 60_000/.exec(fs.readFileSync(join(REPO, 'installer/linux/start/builder.mjs'), 'utf8'))!;
   assert.ok(BUILD_LIMIT_MS >= (Number(builder[1]) + 10) * 60_000);
+  assert.ok(TIMES.watchMs * TIMES.silentMax >= 2 * 60_000, '盤中忙一陣子不能當成卡住');
   assert.ok(backoffMs[0]! >= 2000 && backoffMs.every((ms, i) => i === 0 || ms > backoffMs[i - 1]!));
 });
 
@@ -455,12 +494,14 @@ test('控制通道：只認列出來的動作；資料夾只有自己進得去',
   // 上次留下的：資料夾太寬、同名的檔還在。
   write(path, '');
   fs.chmodSync(join(path, '..'), 0o755);
-  const server = await listenControl(path, { status: () => ({ a: 1 }), broken: () => { throw new Error('壞了'); } });
+  const server = await listenControl(path, { status: () => ({ a: 1 }), broken: () => { throw new Error('壞了'); }, echo: (word) => word });
   t.after(() => { server.close(); });
   assert.deepEqual([fs.statSync(join(path, '..')).mode & 0o777, fs.statSync(path).mode & 0o777], [0o700, 0o600]);
   assert.deepEqual(await askManager(path, 'status'), { a: 1 });
   await assert.rejects(askManager(path, 'broken'), /壞了/);
   for (const name of ['none', 'toString', '__proto__', '']) await assert.rejects(askManager(path, name), /沒有這個動作/, name);
+  assert.equal(await askManager(path, 'echo a1'), 'a1');
+  for (const name of ['echo', 'echo a b', 'status x', 'status ']) await assert.rejects(askManager(path, name), /沒有這個動作/, `參數多或少：${name}`);
   const twice = connect(path);
   let answers = '';
   twice.on('data', (d) => { answers += d.toString(); });
@@ -499,6 +540,8 @@ test('配對要印的網址：從 Tailscale 的狀態讀 443 那一個，讀不�
   const host = 'example-host.example.ts.net'; // leak-ok: 自編的測試主機名稱
   const status = (...names: string[]) => JSON.stringify({ Web: Object.fromEntries(names.map((name) => [name, {}])) });
   assert.equal(privateHostFrom(status(`${host}:443`, `${host}:8443`)), host);
+  assert.equal(privateHostFrom(status(`${host}:443`, `${host}:8443`), 8443), host);
+  assert.equal(privateHostFrom(status(`${host}:443`), 8443), undefined);
   for (const text of [undefined, '{}', '{"Web":1}', status(), status(`${host}:8443`), status(`${host}:443`, `b.${host}:443`), status(`x y.${host}:443`), status('localhost:443')]) assert.equal(privateHostFrom(text), undefined, String(text));
 });
 

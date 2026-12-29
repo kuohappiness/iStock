@@ -2,23 +2,30 @@
 // 由 compose 檔裡寫死的啟動程式（installer/linux/start/pid1.sh）開起來，不能自己單獨跑。
 // 結束代碼：0 是照停止的訊號停好了；1 是有清不掉的程序或出錯，讓整個容器重開。
 import { mkdirSync, rmSync } from 'node:fs';
-import { request } from 'node:http';
 import module from 'node:module';
 import { join } from 'node:path';
-import { askBarTimes } from './ask-server.ts';
+import { answering, askBarTimes, askServer, pairDevice } from './ask-server.ts';
 import { waitForClock } from './clock.ts';
 import { CONTROL_SOCKET, listenControl } from './control.ts';
+import { createHostDevices } from './devices.ts';
 import { createDiary, keepDiary } from './diary.ts';
 import { writeAtomic } from './files.ts';
+import { createInUse } from './in-use.ts';
 import { BUILD_LIMIT_MS, isReady, prepareVersion } from './install.ts';
-import { bootId, readLaunch, writeLaunch } from './launch.ts';
+import { bootId, readLaunch, writeGaveUp, writeLaunch } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { layoutArgs, parseLayout, versionDir } from './layout.ts';
 import type { Layout } from './layout.ts';
 import { NODE_FLAGS } from '../../../memory-settings.ts';
+import { panelActions } from './panel-actions.ts';
+import { createPanelKeys } from './panel-keys.ts';
+import { listenPanel } from './panel-server.ts';
 import { prepareUntilReady } from './prepare.ts';
 import { strayProcesses } from './processes.ts';
+import { NOT_SERVING, PANEL_PORT, privateHost } from './serve-host.ts';
+import { sharedFiles } from './shared-files.ts';
 import { TIMES } from './supervisor.ts';
+import { readSupportEnds, saveSupportEnds, supportEndsSoon } from '../host-facts.ts';
 import { linuxMeasure } from '../measure.ts';
 import { createSwitch } from './switch.ts';
 import { beforeTrial, notCounted, PROVE, watchTrial } from './trial.ts';
@@ -46,15 +53,11 @@ export function serverArgs(layout: Layout, source: string | undefined): string[]
   ];
 }
 
-/** 真的問伺服器一次；回什麼都算有在服務（沒帶對的網址是 421）。只連上不算：程式停住時 socket 也連得上。 */
-function answering(path: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const asked = request({ socketPath: path, path: '/', timeout: 3000 }, (response) => { response.destroy(); resolve(true); });
-    asked.once('error', () => resolve(false));
-    asked.once('timeout', () => { asked.destroy(); resolve(false); });
-    asked.end();
-  });
-}
+/**
+ * 現在為什麼不收真的金鑰：永豐程式在這種主機上的下單鎖還沒做好、驗過（docs/tasks/linux-host.md 2.4、第 4 段）。
+ * 第 4 段做好之後由它的閘決定，這裡換成問它；打開只能在主機的終端機，面板不行。
+ */
+const secretRefusal = (_name: string): string | undefined => '主機現在還不收金鑰：要等永豐的下單鎖在主機上做好、驗過';
 
 /** 終端機用的短指令：`./istock status`。每次啟動重寫，指到現在這一版。 */
 function writeCommand(layout: Layout): void {
@@ -104,6 +107,8 @@ async function main(): Promise<void> {
     beforeStart: () => { const next = launch && beforeTrial(launch, bootId()); if (next) save(next); },
   });
 
+  const giveUp = (why: string) => { writeGaveUp(layout.app, layout.version, why); return power.giveUp(); };
+
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.on(signal, () => {
       if (ending.signal.aborted) return;
@@ -118,14 +123,15 @@ async function main(): Promise<void> {
   process.on('SIGUSR2', () => {
     if (ending.signal.aborted) return;
     ending.abort(new Error('太久沒有開好'));
-    void power.giveUp();
+    void giveUp('管家 10 分鐘內沒有說開好');
   });
 
   const install = (at: string, commit: string) => prepareVersion({ dir: at, commit, ask: layout.ask, build: layout.build, log, signal: ending.signal, pollMs: 2000, buildLimitMs: BUILD_LIMIT_MS });
+  // 要用才載入：平常不多佔記憶體。算不出來時當成盤中。
+  const marketOpen = () => import('./hours.ts').then((hours) => hours.marketOpen(Date.now()), () => true);
   const updater = createUpdater({
     version: layout.version, app: layout.app, data: layout.data, source: github, launch: launchState, ready: () => ready && !restoring, install,
-    // 只有這時候要：平常不多佔記憶體。算不出來時當成盤中。
-    marketOpen: () => import('./hours.ts').then(({ marketOpen }) => marketOpen(Date.now()), () => true),
+    marketOpen,
     swap: (work) => power.swap(work), log, signal: ending.signal, answerMs: 500,
   });
 
@@ -134,18 +140,44 @@ async function main(): Promise<void> {
   // 不管怎麼結束都先存：清不掉程序而重開容器的時候，正是要看得到次數的時候。
   process.once('exit', () => { keeper.stop(); });
 
-  await listenControl(CONTROL_SOCKET, {
-    status: () => ({
+  const inUse = createInUse({ power, log });
+  const keys = createPanelKeys({ file: join(layout.app, 'panels.json'), log });
+  const status = () => {
+    const supportEnds = readSupportEnds(layout.data);
+    return {
       version: layout.version, ready, want: power.want, server: power.server.state, since: power.server.since ?? null, crashes: power.server.crashes,
-      hold: power.hold ?? null, updating: updater.doing ?? null, problem: problem ?? null, unproven: launch?.unproven ?? false, failed: launch?.failed ?? null,
-    }),
-    start: async () => { await power.start(); return { ready: ready && !restoring }; },
+      hold: power.hold ?? null, updating: updater.doing ?? null, lastUpdate: updater.last ?? null, problem: problem ?? null,
+      unproven: launch?.unproven ?? false, failed: launch?.failed ?? null, failedWhy: launch?.failedWhy ?? null, inUse: inUse.now,
+      supportEnds: supportEnds ?? null, supportEndsSoon: supportEnds !== undefined && supportEndsSoon(supportEnds, Date.now()),
+    };
+  };
+
+  await listenControl(CONTROL_SOCKET, {
+    status,
+    start: async () => { inUse.check(); await power.start(); return { ready: ready && !restoring }; },
     stop: async () => { await power.stop(); return {}; },
     standby: async () => { await power.standby(); return {}; },
     summary: async () => { await keeper.refresh(); return diary.summary(); },
     update: () => updater.update(false),
     'update-anytime': () => updater.update(true),
+    'pair-panel': () => {
+      const host = privateHost(layout.serveStatus, PANEL_PORT);
+      if (!host) throw new Error(NOT_SERVING);
+      return { address: `https://${host}:${PANEL_PORT}`, code: keys.newCode() };
+    },
+    panels: () => keys.list(),
+    'revoke-panel': (id) => keys.revoke(id),
   });
+  // 開不起來不影響伺服器，終端機的指令照用。
+  await listenPanel({
+    socketDir: layout.sockets, serveStatusDir: layout.serveStatus, keys, log,
+    actions: panelActions({
+      status, power, inUse, updater, marketOpen, secretRefusal, keys,
+      devices: createHostDevices({ dataDir: layout.data, stopped: () => power.server.pid === undefined, ask: (work) => askServer(layout.data, work) }),
+      pairDevice: () => pairDevice(layout.data, layout.serveStatus), ask: (work) => askServer(layout.data, work),
+      files: sharedFiles(layout.data), setSupportEnds: (day) => { saveSupportEnds(layout.data, day); },
+    }),
+  }).catch((error: unknown) => { log(`給控制面板的連線開不起來：${error instanceof Error ? error.message : '不明的錯誤'}`); });
   try { makingRoom(() => { writeCommand(layout); }); } catch { log('寫不進程式區，可能空間滿了：./istock 可能是舊的'); }
   log(`開始，版本 ${layout.version.slice(0, 7)}，上次是${{ on: '開著', off: '關著', standby: '待命' }[power.want]}的`);
 
@@ -165,9 +197,9 @@ async function main(): Promise<void> {
   // 管家平常不結束，等不到 Node 在結束時自己存。
   module.flushCompileCache();
   await power.resume(justSwapped ? { trusted: true } : { waitMs: bootWait * 1000 });
-  await watchTrial({ ...launchState, server: power.server, healthy, giveUp: () => power.giveUp(), log, signal: ending.signal, ...PROVE }).catch((error: unknown) => {
+  await watchTrial({ ...launchState, server: power.server, healthy, giveUp, log, signal: ending.signal, ...PROVE }).catch((error: unknown) => {
     log(`記不住新版開得好不好：${error instanceof Error ? error.message : '不明的錯誤'}`);
-    return power.giveUp();
+    return giveUp('記不住新版開得好不好');
   });
 }
 

@@ -9,10 +9,11 @@ import type { ServeQuery } from '../../net/funnel.ts';
 import { judgeServeFiles, SERVE_ERROR_FILE, SERVE_STATUS_FILE } from '../shared.ts';
 import type { ServeFile } from '../shared.ts';
 import type { DeviceSocket, Platform } from '../types.ts';
+import { readSupportEnds, supportEndsSoon } from './host-facts.ts';
 import { linux } from './index.ts';
 import { createFileVault } from './vault.ts';
 
-/** 對裝置的 socket、管家的 socket（第 2 段才有管家）：`tailscale serve` 只准轉到這兩個。 */
+/** 對裝置的 socket、管家給控制面板的 socket：`tailscale serve` 只准轉到這兩個。 */
 export const SERVER_SOCKET = 'server.sock';
 export const MANAGER_SOCKET = 'manager.sock';
 export const VAULT_DIR = 'vault';
@@ -49,6 +50,8 @@ export interface ContainerPaths {
 export interface ContainerDeployment {
   platform: Platform;
   deviceSocket: DeviceSocket;
+  /** 作業系統停止安全更新的那一天，快到（或過了）才有。 */
+  supportEnds(): string | undefined;
 }
 
 const octal = (mode: number) => mode.toString(8).padStart(4, '0');
@@ -93,26 +96,37 @@ export function noTcpPorts(proc?: string): { ok: boolean; detail: string } {
   return { ok: count === 0, detail: count === undefined ? '讀不到這個程序開了哪些埠' : count === 0 ? '一個都沒有' : `有 ${count} 個` };
 }
 
-function deviceSocket(dir: string): DeviceSocket {
-  const path = posix.join(dir, SERVER_SOCKET);
-  const manager = posix.join(dir, MANAGER_SOCKET);
+/** `tailscale serve` 只准轉到這兩個（狀態裡的寫法）。 */
+export const forwardsOf = (dir: string): readonly string[] => [SERVER_SOCKET, MANAGER_SOCKET].map((name) => `unix:${posix.join(dir, name)}`);
+
+/** 共用的資料夾裡的一個 socket：伺服器與管家（控制面板）各一個，檢查與權限一樣。 */
+export function sharedSocket(dir: string, name: typeof SERVER_SOCKET | typeof MANAGER_SOCKET): Pick<DeviceSocket, 'path' | 'prepare' | 'secure'> {
+  const path = posix.join(dir, name);
   return {
     path,
-    forwards: [`unix:${path}`, `unix:${manager}`],
     async prepare() {
-      if (Buffer.byteLength(manager) > SOCKET_PATH_MAX) throw new DeviceSocketError('SOCKET_PATH_TOO_LONG', '放 socket 的資料夾路徑太長');
+      if (Buffer.byteLength(posix.join(dir, MANAGER_SOCKET)) > SOCKET_PATH_MAX) throw new DeviceSocketError('SOCKET_PATH_TOO_LONG', '放 socket 的資料夾路徑太長');
       const problem = folderProblem(dir);
       if (problem) throw new DeviceSocketError('SOCKET_FOLDER', problem);
       // 不在共用的群組裡，開好之後就換不了 socket 的群組：先說，不要等來源都登入了才失敗。
       const { gid } = lstatSync(dir);
       if (process.geteuid!() !== 0 && gid !== process.getegid!() && !process.getgroups!().includes(gid)) throw new DeviceSocketError('SOCKET_FOLDER', '伺服器的帳號不在放 socket 的資料夾的群組裡');
-      if ((await linux.clearStaleEndpoint(path)) === 'busy') throw new DeviceSocketError('SOCKET_BUSY', '對裝置的 socket 已經有人在聽，或那裡放著別的檔');
+      if ((await linux.clearStaleEndpoint(path)) === 'busy') throw new DeviceSocketError('SOCKET_BUSY', 'socket 已經有人在聽，或那裡放著別的檔');
     },
     secure() {
       // 群組跟著資料夾的（和轉接的容器共用的那一個）。先改群組、再開放給群組：不讓原本的群組連得到。
       lchownSync(path, process.geteuid!(), lstatSync(dir).gid);
       chmodSync(path, SOCKET_MODE);
     },
+  };
+}
+
+function deviceSocket(dir: string): DeviceSocket {
+  const socket = sharedSocket(dir, SERVER_SOCKET);
+  const { path } = socket;
+  return {
+    ...socket,
+    forwards: forwardsOf(dir),
     check() {
       const problem = folderProblem(dir);
       if (problem) return { ok: false, detail: problem };
@@ -177,6 +191,10 @@ const vaultFile = (dataDir: string) => posix.join(dataDir, VAULT_DIR, VAULT_FILE
 export function createContainerDeployment(paths: ContainerPaths): ContainerDeployment {
   return {
     deviceSocket: deviceSocket(paths.socketDir),
+    supportEnds() {
+      const day = readSupportEnds(paths.dataDir);
+      return day !== undefined && supportEndsSoon(day, Date.now()) ? day : undefined;
+    },
     platform: {
       ...linux,
       vaultFile,

@@ -3,6 +3,7 @@
 // 伺服器→裝置：
 //   {type:'hello', protocol, tradingDay, now, source, market}  連上時第一則；now 是行情時鐘（裝置用它算資料多舊）；source、market 是來源與市場的狀態
 //     sourceBlocked: 沒有啟動來源的原因（代碼，例如 VAULT_KEY_MISSING；Linux 部署打不開保管處時）；照常啟動時沒有
+//     hostSupportEnds: 主機的作業系統哪一天（YYYY-MM-DD）停止安全更新；Linux 部署、快到或過了才有
 //     others:[{market, tradingDay, from, to, revision}]        主要市場以外的市場（期貨）現在的交易日；只跑主要市場時沒有。tradingDay 那一則一樣
 //   {type:'source', state}                                      來源的狀態變了（connected、reconnecting、down）
 //   {type:'subscribed', streams:[{stream, generation, seq}]}    新訂的資料流目前的世代與流水號（在那個世代的第一筆資料之前）
@@ -117,6 +118,7 @@ export interface SessionOptions {
   ws: WebSocketConnection;
   core: SessionCore;
   marketNow: () => Micros;
+  hostSupportEnds?: (() => string | undefined) | undefined;
   /** 系統時鐘（毫秒）：ping 用。 */
   now?: () => number;
   timers?: Timers;
@@ -473,7 +475,8 @@ export function createSession(options: SessionOptions): DeviceSession {
 
   const state = core.status?.();
   const others = core.marketDays?.();
-  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.announcedDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null, ...(state?.sourceBlocked ? { sourceBlocked: state.sourceBlocked } : {}), ...(others?.length ? { others } : {}) });
+  const hostSupportEnds = options.hostSupportEnds?.();
+  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.announcedDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null, ...(state?.sourceBlocked ? { sourceBlocked: state.sourceBlocked } : {}), ...(hostSupportEnds ? { hostSupportEnds } : {}), ...(others?.length ? { others } : {}) });
   if (core.watchlistLive) send({ type: 'watchlist.live', ...core.watchlistLive() });
 
   return {
