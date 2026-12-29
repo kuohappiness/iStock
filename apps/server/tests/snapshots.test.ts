@@ -490,6 +490,32 @@ test('用 1 分 K 補成交價：還沒走完的那一根（時間寫在未來�
   assert.equal(s.get(ID)!.last, 10200);
 });
 
+test('用 1 分 K 補成交價：價格剛好一樣，量與時間照樣跟上；量不變少、時間不往回退', () => {
+  const saved = (ts: number, volume: number): Snapshot => ({ type: 'snapshot', v: 0, instrument: ID, source: 'core', ts, tradingDay: DAY, referencePrice: 10000, last: 10000, open: 10000, high: 10100, low: 9900, volume });
+  const s = store();
+  s.restore([saved(at('09:05:10'), 500)]);
+  s.fillFromMinutes(ID, [minute('09:04:00', 10000, 10000, 10000, 10000), minute('13:29:00', 10000, 10000, 10000, 10000)]);
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.volume, s.get(ID)!.ts], [10000, 2000, at('13:29:00')]);
+
+  const partial = store();
+  partial.restore([saved(at('09:05:10'), 90_000)]);
+  partial.applyBook(book(at('13:29:40'), 9990, 10010));
+  assert.equal(partial.get(ID)!.ts, at('13:29:40'));
+  partial.fillFromMinutes(ID, [minute('13:29:00', 10000, 10050, 10000, 10050)]);
+  assert.deepEqual([partial.get(ID)!.last, partial.get(ID)!.volume, partial.get(ID)!.ts], [10050, 90_000, at('13:29:40')]);
+});
+
+test('用 1 分 K 補成交價：試撮之後真的成交過，試撮價拿掉；那一根比試撮早的，試撮價留著', () => {
+  const s = store();
+  s.applyTrade(trade(at('13:20:00'), 10000, 1000, 1000));
+  s.applyTrade({ ...trade(at('13:28:05'), 10400, 1000, 1000), trial: true });
+  assert.equal(s.get(ID)!.trialPrice, 10400);
+  s.fillFromMinutes(ID, [minute('13:24:00', 10000, 10010, 10000, 10010)]);
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.trialPrice], [10010, 10400]);
+  s.fillFromMinutes(ID, [minute('13:29:00', 10350, 10350, 10350, 10350)]);
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.trialPrice], [10350, undefined]);
+});
+
 test('用 1 分 K 補開高低：從第一筆成交當成的開盤價，刷新回來之後就是來源的，更早的 1 分 K 不再換掉它', async () => {
   const s = store([{ type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000, last: 10100, open: 9950, high: 10100, low: 9940, volume: 5000 }]);
   s.applyTrade(trade(at('10:00:05'), 10100, 1000, 6000));

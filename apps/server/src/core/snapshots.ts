@@ -476,8 +476,13 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         next.volume = Math.max(current.volume, bars.reduce((sum, b) => sum + b.volume, 0));
         next.ts = Math.max(current.ts, last.start);
         tradeTs.set(instrument, Math.max(tradeTs.get(instrument) ?? -Infinity, last.start));
+        // 試撮之後真的成交過了：試撮價拿掉。
+        if (last.start >= (trialTs.get(instrument) ?? Infinity)) {
+          delete next.trialPrice;
+          trialTs.delete(instrument);
+        }
       }
-      if (next.open === current.open && next.high === current.high && next.low === current.low && next.last === current.last) return;
+      if (next.open === current.open && next.high === current.high && next.low === current.low && next.last === current.last && next.volume === current.volume && next.ts === current.ts && next.trialPrice === current.trialPrice) return;
       set(next);
     },
     applyTrade(trade) {
