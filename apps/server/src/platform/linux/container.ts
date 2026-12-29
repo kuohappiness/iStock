@@ -3,10 +3,11 @@
 // - 對裝置的連線開在 Unix socket 上，不聽任何 TCP 埠。轉接的 Tailscale 在另一個容器、用另一個帳號，和伺服器共用一個群組：
 //   資料夾 0750、socket 0660，擁有者都是伺服器，所以轉接的那邊連得到、放不了自己的 socket 進去；別的帳號連資料夾都進不去。
 // - Tailscale 的轉送狀態讀那個容器寫的檔。伺服器碰不到 Tailscale 的控制通道，所以檔不見就是查詢失敗，不會自己跑指令。
-import { chmodSync, lchownSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from 'node:fs';
 import { posix } from 'node:path';
 import type { ServeQuery } from '../../net/funnel.ts';
-import { readServeStatusFiles, SERVE_ERROR_FILE, SERVE_FILE_MAX_AGE_MS, SERVE_STATUS_FILE } from '../shared.ts';
+import { judgeServeFiles, SERVE_ERROR_FILE, SERVE_STATUS_FILE } from '../shared.ts';
+import type { ServeFile } from '../shared.ts';
 import type { DeviceSocket, Platform } from '../types.ts';
 import { linux } from './index.ts';
 import { createFileVault } from './vault.ts';
@@ -23,6 +24,8 @@ const SOCKET_MODE = 0o660;
 const SOCKET_PATH_MAX = 107;
 /** 狀態檔正常不到 1 KB。 */
 const STATUS_FILE_MAX = 256 * 1024;
+/** 兩個容器用同一台主機的時鐘，差幾秒就夠；放寬的話，時鐘往回跳時停止更新會更晚才看出來。 */
+const STATUS_FUTURE_MAX_MS = 5_000;
 
 export class DeviceSocketError extends Error {
   readonly code: 'SOCKET_PATH_TOO_LONG' | 'SOCKET_FOLDER' | 'SOCKET_BUSY';
@@ -84,6 +87,12 @@ export function listeningTcpPorts(proc = '/proc'): number | undefined {
   }
 }
 
+/** 一個 TCP 埠都沒有在聽才算對；讀不到不算。 */
+export function noTcpPorts(proc?: string): { ok: boolean; detail: string } {
+  const count = listeningTcpPorts(proc);
+  return { ok: count === 0, detail: count === undefined ? '讀不到這個程序開了哪些埠' : count === 0 ? '一個都沒有' : `有 ${count} 個` };
+}
+
 function deviceSocket(dir: string): DeviceSocket {
   const path = posix.join(dir, SERVER_SOCKET);
   const manager = posix.join(dir, MANAGER_SOCKET);
@@ -94,6 +103,9 @@ function deviceSocket(dir: string): DeviceSocket {
       if (Buffer.byteLength(manager) > SOCKET_PATH_MAX) throw new DeviceSocketError('SOCKET_PATH_TOO_LONG', '放 socket 的資料夾路徑太長');
       const problem = folderProblem(dir);
       if (problem) throw new DeviceSocketError('SOCKET_FOLDER', problem);
+      // 不在共用的群組裡，開好之後就換不了 socket 的群組：先說，不要等來源都登入了才失敗。
+      const { gid } = lstatSync(dir);
+      if (process.geteuid!() !== 0 && gid !== process.getegid!() && !process.getgroups!().includes(gid)) throw new DeviceSocketError('SOCKET_FOLDER', '伺服器的帳號不在放 socket 的資料夾的群組裡');
       if ((await linux.clearStaleEndpoint(path)) === 'busy') throw new DeviceSocketError('SOCKET_BUSY', '對裝置的 socket 已經有人在聽，或那裡放著別的檔');
     },
     secure() {
@@ -114,11 +126,37 @@ function deviceSocket(dir: string): DeviceSocket {
         return { ok: false, detail: `讀不到 socket（${(error as NodeJS.ErrnoException).code ?? '不明的錯誤'}）` };
       }
     },
-    noTcp() {
-      const count = listeningTcpPorts();
-      return { ok: count === 0, detail: count === undefined ? '讀不到這個程序開了哪些埠' : count === 0 ? '一個都沒有' : `有 ${count} 個` };
-    },
+    noTcp: () => noTcpPorts(),
   };
+}
+
+/** 狀態檔不能用的原因（固定的幾句，不帶路徑）。 */
+class StatusFileError extends Error {}
+
+/**
+ * 開一個狀態檔、從同一個開好的檔看與讀，中間被換掉也不會讀到別的檔；不跟著捷徑走，具名管道不會讓開的人一直等。不在是 undefined。
+ */
+function openStatusFile(path: string, nowMs: number): ServeFile | undefined {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT') return undefined;
+    throw new StatusFileError(code === 'ELOOP' ? '狀態檔不是一般的檔，或太大' : '讀不到狀態檔');
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > STATUS_FILE_MAX) throw new StatusFileError('狀態檔不是一般的檔，或太大');
+    if (stat.mtimeMs - nowMs > STATUS_FUTURE_MAX_MS) throw new StatusFileError('狀態檔的時間在未來');
+    // 只讀剛才看到的長度：之後再長大的不讀（讀到一半的 JSON 看不懂，照樣擋）。
+    const buffer = Buffer.alloc(stat.size);
+    const length = readSync(fd, buffer, 0, stat.size, 0);
+    const text = buffer.toString('utf8', 0, length);
+    return { mtimeMs: stat.mtimeMs, text: () => text };
+  } catch (error) {
+    throw error instanceof StatusFileError ? error : new StatusFileError('讀不到狀態檔');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -126,26 +164,25 @@ function deviceSocket(dir: string): DeviceSocket {
  * 具名管道會讓讀的人一直等）、太大的不讀；時間在未來的（時鐘被往回調）不算新，不然停止更新也看不出來。
  */
 export function readContainerServeStatus(dir: string, nowMs: number): ServeQuery {
-  for (const name of [SERVE_STATUS_FILE, SERVE_ERROR_FILE]) {
-    let stat;
-    try { stat = lstatSync(posix.join(dir, name)); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      return { kind: 'failed', detail: '讀不到狀態檔' };
-    }
-    if (!stat.isFile() || stat.size > STATUS_FILE_MAX) return { kind: 'failed', detail: '狀態檔不是一般的檔，或太大' };
-    if (stat.mtimeMs - nowMs > SERVE_FILE_MAX_AGE_MS) return { kind: 'failed', detail: '狀態檔的時間在未來' };
+  try {
+    const [ok, err] = [SERVE_STATUS_FILE, SERVE_ERROR_FILE].map((name) => openStatusFile(posix.join(dir, name), nowMs));
+    return judgeServeFiles(ok, err, nowMs, '狀態檔') ?? { kind: 'failed', detail: '狀態檔不見了' };
+  } catch (error) {
+    return { kind: 'failed', detail: error instanceof StatusFileError ? error.message : '讀不到狀態檔' };
   }
-  return readServeStatusFiles(dir, nowMs) ?? { kind: 'failed', detail: '狀態檔不見了' };
 }
+
+const vaultFile = (dataDir: string) => posix.join(dataDir, VAULT_DIR, VAULT_FILE);
 
 export function createContainerDeployment(paths: ContainerPaths): ContainerDeployment {
   return {
     deviceSocket: deviceSocket(paths.socketDir),
     platform: {
       ...linux,
-      createVault(_file, log) {
-        const folder = posix.join(paths.dataDir, VAULT_DIR);
-        const vault = createFileVault({ file: posix.join(folder, VAULT_FILE), keyFile: posix.join(paths.keyDir, VAULT_KEY_FILE), log });
+      vaultFile,
+      createVault(file, log) {
+        const folder = posix.dirname(file);
+        const vault = createFileVault({ file, keyFile: posix.join(paths.keyDir, VAULT_KEY_FILE), log });
         return {
           ...vault,
           load() {

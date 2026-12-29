@@ -71,6 +71,9 @@ const BLOCKED: Record<FunnelReason, string> = {
   'no-tailscale': '有真的來源開著，但這台電腦找不到 Tailscale',
 };
 
+/** 另外加的管理指令裡，沒有保管處就做不了的。 */
+const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'finlab-login-start', 'kbars-publish']);
+
 /** 保管處的錯誤的代碼（固定的幾個字，不含值與路徑）。 */
 function vaultCode(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | undefined)?.code;
@@ -251,7 +254,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       if (realSource) throw new Error('有真的來源開著時不能用只放在記憶體的保管處');
       vault = createMemoryVault();
     } else {
-      vault = options.platform.createVault(join(options.dataDir, 'vault.json'), log);
+      vault = options.platform.createVault(options.platform.vaultFile(options.dataDir), log);
     }
     await vault.load();
   } catch (error) {
@@ -325,7 +328,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     return {
       mode: realSource ? '有真的來源' : '只開模擬行情',
       serving: f.serving,
-      funnel: f.serving ? (f.mode === 'serve' ? '有 HTTPS 轉送、沒有 Funnel' : f.mode === 'none' ? '沒有轉送（只有本機連得到）' : '沒有 Tailscale') : `擋下：${BLOCKED[f.reason ?? 'checking']}${f.detail ? `（${f.detail}）` : ''}`,
+      funnel: f.serving ? (f.mode === 'serve' ? '有 HTTPS 轉送、沒有 Funnel' : f.mode === 'none' ? (options.deviceSocket ? '沒有轉送（裝置連不進來）' : '沒有轉送（只有本機連得到）') : '沒有 Tailscale') : `擋下：${BLOCKED[f.reason ?? 'checking']}${f.detail ? `（${f.detail}）` : ''}`,
       privateHost: privateHost ? '已設定' : '還沒設定：用 istock-admin set-host 輸入私人網路的網址，裝置才連得進來',
       devices: devices!.list().filter((d) => d.revokedAt === undefined).length,
       connections: http?.sessions().length ?? 0,
@@ -494,7 +497,11 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   };
   for (const [name, fn] of Object.entries(options.commands?.({ core, vault: () => vault!, log, connections: () => http?.sessions().length ?? 0, storage, dataDir: options.dataDir, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } }) ?? {})) {
     if (name in commands) throw new Error(`管理指令的名稱重複：${name}`);
-    commands[name] = fn;
+    // 要用保管處的指令：打不開時一開始就說原因，不叫人去存一把現在存不了的金鑰，也不讓人登入到最後才失敗。
+    commands[name] = NEEDS_VAULT.has(name) ? (args) => {
+      if (vaultFailure !== undefined) throw new AdminError(`保管處打不開（${vaultFailure}）：先弄好、重新啟動，再跑一次`);
+      return fn(args);
+    } : fn;
   }
 
   /** mark-closed、unmark-closed 的參數。沒寫市場就是在跑的每一個：臺北市停止上班，台股和期貨同一天休市。 */
@@ -560,6 +567,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
 
 
   try {
+    // 放 socket 的地方不對就不要啟動來源：登入有次數的上限，每次重開都登入一次才失敗會用完。
+    await options.deviceSocket?.prepare();
     await funnel.start();
     await core.start();
   } catch (error) {
@@ -620,8 +629,16 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   } catch (error) {
     log.error('server.listen-failed', error);
     exitCode = 1;
+    // 開了一半才失敗的（改不了 socket 的權限）也要關：關機時 http 還沒指定，還在聽的話程序不會結束。
+    await deviceServer.close();
     await shutdown('listen-failed');
     return { ok: false, code: 1 };
+  }
+  // 開的途中收到結束的訊號：那時 http 還沒指定，關機沒關到它。
+  if (stopping) {
+    await deviceServer.close();
+    await stopping;
+    return { ok: false, code: exitCode, stoppedEarly: true };
   }
   http = deviceServer;
   // 自選股改了（任何一台的指令、或伺服器自己）：推給所有連著的裝置（3b）。

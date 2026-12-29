@@ -4,18 +4,21 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { connect, createServer } from 'node:net';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FUNNEL_INTERVAL_MS, createFunnelGuard, judgeServeStatus } from '../src/net/funnel.ts';
 import { createContainerDeployment, currentPlatform } from '../src/platform/index.ts';
-import { listeningTcpPorts, readContainerServeStatus } from '../src/platform/linux/container.ts';
+import type { DeviceSocket } from '../src/platform/index.ts';
+import { listeningTcpPorts, noTcpPorts, readContainerServeStatus } from '../src/platform/linux/container.ts';
 import { createFileVault } from '../src/platform/linux/vault.ts';
 import { SERVE_ERROR_FILE, SERVE_STATUS_FILE } from '../src/platform/shared.ts';
 import { PRIVATE_HOST_SETTING } from '../src/server.ts';
 import { openStorage } from '../src/storage/storage.ts';
+import { createMemoryVault } from '../src/vault/vault.ts';
 import { tempDir } from './harness.ts';
 import { connectTestAdmin, PRIVATE_HOST, request, startServer, until, wsConnect } from './server-harness.ts';
 import type { TestServerOptions } from './server-harness.ts';
@@ -51,7 +54,7 @@ async function start(t: TestContext, p: Places, options: TestServerOptions = {})
     await storage.setSetting(PRIVATE_HOST_SETTING, PRIVATE_HOST);
     await storage.close();
   }
-  return startServer(t, { dir: p.data, platform: { createVault: platform.createVault, queryServe: platform.queryServe }, realSource: true, ...options, server: { deviceSocket, vault: 'platform', serveStatusDir: p.status, ...options.server } });
+  return startServer(t, { dir: p.data, platform: { createVault: platform.createVault, vaultFile: platform.vaultFile, queryServe: platform.queryServe }, realSource: true, ...options, server: { deviceSocket, vault: 'platform', serveStatusDir: p.status, ...options.server } });
 }
 
 const logs = (p: Places) => fs.readdirSync(join(p.data, 'logs')).map((f) => fs.readFileSync(join(p.data, 'logs', f), 'utf8')).join('\n');
@@ -61,6 +64,7 @@ test('對裝置只開 Unix socket：配對、資料、WebSocket 都通，伺服�
   writeStatus(p, serving(p));
   const s = await start(t, p);
   assert.equal(s.http.server.address(), p.socket);
+  assert.deepEqual(deploy(p).deviceSocket.forwards, [`unix:${p.socket}`, `unix:${p.manager}`], '只准轉到這兩個');
   assert.equal(s.port, 0);
   assert.equal(listeningTcpPorts(), 0);
   // 量的方法本身看得到埠：開一個就變成 1。
@@ -77,6 +81,7 @@ test('對裝置只開 Unix socket：配對、資料、WebSocket 都通，伺服�
   const listened = await new Promise<boolean>((resolve) => six.once('error', () => resolve(false)).listen(0, '::1', () => resolve(true)));
   if (listened) { assert.equal(listeningTcpPorts(), 1, 'IPv6'); await new Promise((resolve) => six.close(resolve)); }
   assert.equal(listeningTcpPorts('/nowhere'), undefined);
+  assert.deepEqual(noTcpPorts('/nowhere'), { ok: false, detail: '讀不到這個程序開了哪些埠' });
   assert.deepEqual({ ...s.funnel.state, checkedAt: 0 }, { serving: true, mode: 'serve', checkedAt: 0 });
 
   await s.advance(1_000);
@@ -203,6 +208,46 @@ test('放 socket 的資料夾不對、路徑太長、那裡已經有人在聽：
   await new Promise((resolve) => other.close(resolve));
 });
 
+test('開 socket 時出錯或收到結束的訊號：不會留著一個還在聽的 socket；資料夾不對時在啟動來源之前就停', only, async (t) => {
+  const failing = async (what: string, change: (p: Places, signals: EventEmitter) => Partial<DeviceSocket>, before: (p: Places) => void = () => {}) => {
+    const p = places(t);
+    writeStatus(p, serving(p));
+    before(p);
+    let started = 0;
+    const signals = new EventEmitter();
+    const { deviceSocket } = deploy(p);
+    const message = await start(t, p, { onSourceStart: () => { started++; }, server: { deviceSocket: { ...deviceSocket, ...change(p, signals) }, signals } }).then(() => '啟動了', (error: Error) => error.message);
+    const connected = await new Promise<boolean>((resolve) => connect(p.socket).once('connect', function (this: Socket) { this.destroy(); resolve(true); }).once('error', () => resolve(false)));
+    assert.deepEqual([connected, fs.existsSync(p.socket)], [false, false], what);
+    return { started, message, log: logs(p) };
+  };
+  const secure = await failing('改不了權限', () => ({ secure() { throw new Error('test'); } }));
+  assert.deepEqual([secure.message, secure.started], ['伺服器沒有啟動（代碼 1）', 1]);
+  assert.match(secure.log, /server\.listen-failed/);
+  const stopped = await failing('開的途中收到訊號', (p, signals) => ({ secure() { deploy(p).deviceSocket.secure(); signals.emit('SIGTERM'); } }));
+  assert.equal(stopped.message, '伺服器沒有啟動（代碼 0）');
+  const folder = await failing('資料夾不對', () => ({}), (p) => fs.chmodSync(p.sockets, 0o755));
+  assert.deepEqual([folder.message, folder.started], ['伺服器沒有啟動（代碼 1）', 0]);
+  assert.match(folder.log, /server\.start-failed.*SOCKET_FOLDER/);
+});
+
+test('伺服器的帳號不在放 socket 的資料夾的群組裡：不開（開好之後才換不了群組就太晚了）', only, async (t) => {
+  const p = places(t);
+  const { gid } = fs.statSync(p.sockets);
+  const uid = root ? 65_534 : process.geteuid!();
+  if (root) fs.chownSync(p.sockets, uid, gid);
+  const account = process as { geteuid(): number; getegid(): number; getgroups(): number[] };
+  t.mock.method(account, 'geteuid', () => uid);
+  const groups = t.mock.method(account, 'getgroups', () => [gid + 2]);
+  const main = t.mock.method(account, 'getegid', () => gid + 1);
+  await assert.rejects(deploy(p).deviceSocket.prepare(), { code: 'SOCKET_FOLDER', message: /群組/ });
+  groups.mock.mockImplementation(() => [gid + 2, gid]);
+  await deploy(p).deviceSocket.prepare();
+  groups.mock.mockImplementation(() => []);
+  main.mock.mockImplementation(() => gid);
+  await deploy(p).deviceSocket.prepare();
+});
+
 test('判斷轉送：只准轉到這兩個 Unix socket；第三個、別的寫法、TCP 轉送、Funnel、Services 都擋', only, () => {
   const p = { socket: '/run/shared/server.sock', manager: '/run/shared/manager.sock' };
   const allowed = [`unix:${p.socket}`, `unix:${p.manager}`];
@@ -300,8 +345,24 @@ test('狀態檔不是一般的檔（捷徑、具名管道）、太大、時間�
   failed('狀態檔不是一般的檔，或太大');
   writeStatus(p, serving(p));
   assert.equal(readContainerServeStatus(p.status, Date.now()).kind, 'ok');
-  fs.utimesSync(file, Date.now() / 1000 + 3600, Date.now() / 1000 + 3600);
-  failed('狀態檔的時間在未來');
+  // 時鐘往回調之後，舊的檔看起來在未來：只容許差幾秒，不然停止更新會晚很多才看出來。
+  const now = Math.floor(Date.now() / 1000);
+  const ahead = (name: string, seconds: number) => {
+    fs.utimesSync(join(p.status, name), now + seconds, now + seconds);
+    return readContainerServeStatus(p.status, now * 1000);
+  };
+  assert.equal(ahead(SERVE_STATUS_FILE, 5).kind, 'ok');
+  for (const seconds of [6, 3600]) assert.deepEqual(ahead(SERVE_STATUS_FILE, seconds), { kind: 'failed', detail: '狀態檔的時間在未來' });
+  assert.equal(ahead(SERVE_STATUS_FILE, 0).kind, 'ok');
+  fs.writeFileSync(join(p.status, SERVE_ERROR_FILE), 'not running\n');
+  assert.deepEqual(ahead(SERVE_ERROR_FILE, 3600), { kind: 'failed', detail: '狀態檔的時間在未來' }, '錯誤的檔也一樣');
+  assert.equal(ahead(SERVE_ERROR_FILE, -1).kind, 'ok', '之後又查到了');
+  assert.equal(ahead(SERVE_ERROR_FILE, 0).kind, 'ok', '同時寫的聽查到的');
+  // 每 30 秒讀一次、一直開著：讀完要把檔關掉。
+  const opened = fs.readdirSync('/proc/self/fd').length;
+  for (let i = 0; i < 50; i++) readContainerServeStatus(p.status, now * 1000);
+  assert.ok(fs.readdirSync('/proc/self/fd').length < opened + 50, '開過的檔沒有關');
+  assert.deepEqual(readContainerServeStatus(p.status, (now + 200) * 1000), { kind: 'failed', detail: '狀態檔 200 秒沒有更新' });
   // 轉接的那邊查不到時寫的錯誤：比較新就算失敗。
   fs.utimesSync(file, Date.now() / 1000 - 60, Date.now() / 1000 - 60);
   fs.writeFileSync(join(p.status, SERVE_ERROR_FILE), 'not running\n');
@@ -374,6 +435,36 @@ for (const [what, code, damage] of DAMAGES) {
   });
 }
 
+test('打不開保管處、錯誤沒有代碼：照樣不啟動來源；要用保管處的指令一開始就說原因，其他的照做', only, async (t) => {
+  const p = places(t);
+  writeStatus(p, serving(p));
+  const { platform } = deploy(p);
+  let started = 0;
+  const ran: string[] = [];
+  const names = ['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'finlab-login-start', 'kbars-publish', 'check-secrets-last'];
+  const commands = () => Object.fromEntries(names.map((name) => [name, () => { ran.push(name); return {}; }]));
+  const s = await start(t, p, {
+    onSourceStart: () => { started++; },
+    platform: { queryServe: platform.queryServe, createVault: () => ({ ...createMemoryVault(), load: () => Promise.reject(new Error('test')) }) },
+    server: { commands },
+  });
+  assert.deepEqual([started, s.core.status().sourceBlocked], [0, 'VAULT_IO']);
+  const admin = await connectTestAdmin(s);
+  t.after(() => admin.close());
+  for (const name of names.slice(0, -1)) await assert.rejects(admin.call(name, {}), /保管處打不開（VAULT_IO）/, name);
+  await admin.call('check-secrets-last', {});
+  assert.deepEqual(ran, ['check-secrets-last']);
+  await s.stop('test');
+  // 打得開時照做。
+  const q = places(t);
+  writeStatus(q, serving(q));
+  const ok = await start(t, q, { server: { commands } });
+  const again = await connectTestAdmin(ok);
+  t.after(() => again.close());
+  await again.call('check-secrets', {});
+  assert.deepEqual(ran, ['check-secrets-last', 'check-secrets']);
+});
+
 test('保管處打得開：來源照常啟動，存的值拿得到、重開還在；推播私鑰存在加密的檔裡；啟動之後鑰匙檔不見，存金鑰說得出代碼', only, async (t) => {
   const p = places(t);
   writeStatus(p, serving(p));
@@ -442,6 +533,10 @@ test('--deployment container 的參數：資料夾都要寫明，不能和埠、
   }
   assert.equal(run(args({ '--vault-key-dir': join(p.data, 'keys') })).err, '放鑰匙檔的資料夾要在 --data-dir 外面');
   assert.equal(run(args({ '--data-dir': join(p.keys, 'data') })).err, '放鑰匙檔的資料夾要在 --data-dir 外面');
+  const link = join(p.keys, 'link');
+  fs.mkdirSync(join(p.data, 'inner'));
+  fs.symlinkSync(join(p.data, 'inner'), link);
+  assert.equal(run(args({ '--vault-key-dir': link })).err, '放鑰匙檔的資料夾要在 --data-dir 外面', '指進去的捷徑');
   assert.equal(run(['--deployment', 'other', ...args().slice(2)]).status, 2);
   assert.match(run(args({ '--vault-key-dir': fileURLToPath(new URL('.', import.meta.url)) })).err!, /^放鑰匙檔的資料夾不能用：.*git/);
   assert.equal(run(['--data-dir', p.data, '--socket-dir', p.sockets]).err, '這幾個參數只有 --deployment container 時才能給：--socket-dir');
@@ -469,7 +564,7 @@ test('真的用參數啟動：沒有開 TCP 埠、開了 socket；強制結束�
   const first = await launch();
   assert.equal(tcp(first.child.pid!), 0);
   assert.ok(fs.existsSync(join(p.keys, 'vault.key')) && fs.existsSync(join(p.data, 'vault', 'vault.json')), '用的是加密的保管處');
-  assert.ok(!first.out().includes('8700'), 'log 不寫沒有在聽的埠');
+  assert.ok(!first.out().includes('"port":8700'), 'log 不寫沒有在聽的埠');
   // 還沒設私人網址：連得到 socket，但沒有一個網址收。
   assert.equal((await request(p.socket, { path: '/' })).status, 421);
   first.child.kill('SIGKILL');

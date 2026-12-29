@@ -51,7 +51,9 @@ export interface Platform {
   queryServe(options: { command?: string | readonly string[] | undefined; timeoutMs: number; dataDir?: string | undefined }): Promise<ServeQuery>;
 
   // ── 帳密保管處（4b 第 3 點）──
-  /** 這個平台的保管處：Windows 是 DPAPI，Linux 一律拒絕存真的帳密（Linux 部署除外，它的檔在自己的位置）。file 是保管處的檔。 */
+  /** 這個平台的保管處：Windows 是 DPAPI，Linux 一律拒絕存真的帳密（Linux 部署除外）。file 是保管處的檔（vaultFile 給的）。 */
+  /** 保管處的檔放在資料夾的哪裡。 */
+  vaultFile(dataDir: string): string;
   createVault(file: string, log: Pick<Logger, 'info' | 'warn'>): Vault;
 
   // ── 保持清醒（6b；D-004 第 1 點）──

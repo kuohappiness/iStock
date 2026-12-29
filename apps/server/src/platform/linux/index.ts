@@ -56,6 +56,7 @@ export const linux: Platform = {
 
   queryServe: ({ command, timeoutMs }) => runServeStatus(command ?? 'tailscale', timeoutMs),
 
+  vaultFile: (dataDir) => posix.join(dataDir, 'vault.json'),
   createVault: () => createRefusingVault(),
   openUrl(url) {
     if (!/^https:\/\/[^\s"]+$/.test(url) || !process.env.DISPLAY) return false;
