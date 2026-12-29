@@ -14,6 +14,7 @@ import { group } from './manager-harness.ts';
 import { until } from './server-harness.ts';
 
 const load = (name: string) => import(new URL(`../../../tools/${name}`, import.meta.url).href) as Promise<any>;
+const { createBackups } = await load('panel-host/backups.mjs');
 const { createClient } = await load('panel-host/client.mjs');
 const { perform } = await load('panel-host/elevated.mjs');
 const { createLocal, serviceState } = await load('panel-host/local.mjs');
@@ -39,7 +40,8 @@ test('服務的狀態：照 sc.exe 印的代號看，和 Windows 的語言無關
 });
 
 test('提高權限的那一步：放、用自己的、做資料包、撤銷；撤銷沒做成就不開，資料夾不對就不做', async (t) => {
-  const [here, there] = [tempDir(t), tempDir(t)];
+  // 同一個程序裡的鎖認路徑：Windows 的暫存資料夾可能是縮短的寫法。
+  const [here, there] = [fs.realpathSync.native(tempDir(t)), tempDir(t)];
   const id = 'c'.repeat(18); // leak-ok: 自編的裝置代號
   await data(here, '這裡', id);
   await data(there, '那裡');
@@ -66,7 +68,8 @@ test('提高權限的那一步：放、用自己的、做資料包、撤銷；�
   await open.close();
   assert.deepEqual(moves, []);
   // 還沒有資料的電腦：沒有裝置要撤銷。
-  assert.deepEqual((await run({ do: 'start', dataDir: tempDir(t), revoke: [id] })).result, { revoked: true, started: true });
+  const empty = tempDir(t);
+  assert.deepEqual([(await run({ do: 'start', dataDir: empty, revoke: [id] })).result, fs.readdirSync(empty)], [{ revoked: true, started: true }, []]);
   for (const job of [{ dataDir: 'relative' }, { service: "x'; calc" }, { do: 'format' }]) assert.equal((await run({ do: 'info', ...job })).ok, false);
   const broken = await run({ do: 'take', file: join(here, 'none.sqlite') });
   assert.ok(!broken.ok && !broken.error.includes(here), broken.error);
@@ -88,6 +91,19 @@ test('記在電腦的：檔壞了、欄位不對都打得開；換了主機的�
   fs.writeFileSync(file, 'half');
   assert.equal(openStore({ file, protection }).data.host, undefined);
   assert.throws(() => placesFor('istock', {}), /找不到/);
+});
+
+test('備份：拿最新的一代、同一代拿最晚的；壞的跳過；上次做到一半的清掉', async (t) => {
+  const [here, folder] = [tempDir(t), tempDir(t)];
+  await data(here, '這裡');
+  fs.writeFileSync(join(folder, 'part-1.sqlite'), 'half');
+  const backups = createBackups(folder);
+  assert.deepEqual([fs.readdirSync(folder), backups.latest()], [[], undefined]);
+  const T = 1_796_000_000_000;
+  for (const at of [T + 2, T + 5, T + 3]) { const part = backups.part(); await exportPackage(here, part, at); backups.keep(part, 'host'); }
+  assert.equal(backups.latest().at, T + 5);
+  fs.writeFileSync(join(folder, `host-g8-${'9'.repeat(13)}.sqlite`), 'broken');
+  assert.equal(backups.latest().at, T + 5);
 });
 
 test('和面板說話：一行一個，看不懂的跳過；樣子沒變不重送；面板關掉時手上的先做完', async () => {

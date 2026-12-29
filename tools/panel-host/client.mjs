@@ -96,7 +96,6 @@ export function createClient({ address, key, tls = {}, quietMs }) {
         made = true;
         // 長度不到時 Node 會丟 ECONNRESET（aborted）。
         await pipeline(res, createWriteStream(target, { fd }));
-        if (statSync(target).size !== size) throw Object.assign(new Error('short'), { code: 'ECONNRESET' });
         return { ok: true, result: { bytes: size } };
       } catch (error) {
         if (made) try { unlinkSync(target); } catch { /* 已經不在 */ }

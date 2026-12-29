@@ -14,14 +14,18 @@ const max = (...generations) => Math.max(0, ...generations.filter((one) => Numbe
 export function createFlows({ store, host, local, backups, progress = () => {}, settled = async () => {}, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
   let doing;
   let running = Promise.resolve();
+  /** 停了一邊之後、換好之前：做不成就把它開回去。 */
+  let undo;
+  const back = async (answer) => { await undo?.(); return answer; };
   const attempt = async (work) => {
     try {
       await settled();
       return await work();
     } catch (error) {
       // 作業系統與 SQLite 的錯誤只說代碼：文字裡有路徑。
-      return error instanceof UserDataError ? no(error.code, error.message) : no('failed', `沒有做成（${error?.code ?? error?.name ?? '不明'}）`);
+      return back(error instanceof UserDataError ? no(error.code, error.message) : no('failed', `沒有做成（${error?.code ?? error?.name ?? '不明'}）`));
     } finally {
+      undo = undefined;
       doing = undefined;
       progress(undefined);
     }
@@ -57,9 +61,6 @@ export function createFlows({ store, host, local, backups, progress = () => {}, 
   /** 停主機、待命以外的平常動作：別的事在做的時候不插隊。 */
   const plain = (name, args) => one(name, () => host().call(name, args));
 
-  /** 主機本來開著：做不成的時候開回去。 */
-  const hostBack = async (wasOn) => { if (wasOn) await host().call('start'); };
-
   /** 換到這台電腦。choice：'host' 留主機（備份）的、'pc' 留這台電腦的。 */
   const takeOver = ({ sure = false, choice } = {}) => one('take-over', async () => {
     const state = await local.state();
@@ -68,16 +69,16 @@ export function createFlows({ store, host, local, backups, progress = () => {}, 
     step('ask-host');
     const asked = await ask();
     let file;
-    let wasOn = false;
     if (asked.ok) {
       if (isTrial(asked.result)) return TRIAL;
-      wasOn = asked.result.want === 'on';
+      // 那一步沒有回話時，這台電腦可能已經開了：關著才把主機開回去。
+      if (asked.result.want === 'on') undo = async () => { if (await local.state() === 'off') await host().call('start'); };
       step('stop-host');
       const stopped = await host().call('standby');
-      if (!stopped.ok) return stopped;
+      if (!stopped.ok) return back(stopped);
       step('pack');
       const pulled = await pull();
-      if (!pulled.ok && pulled.code !== 'no-data') { await hostBack(wasOn); return pulled; }
+      if (!pulled.ok && pulled.code !== 'no-data') return back(pulled);
       file = pulled.ok ? pulled.result.file : undefined;
     } else {
       const latest = backups.latest();
@@ -91,16 +92,16 @@ export function createFlows({ store, host, local, backups, progress = () => {}, 
     const job = file && choice !== 'pc' ? { do: 'take', file, discard: choice === 'host', ...known } : { do: 'keep', ...known };
     const done = await local.elevate(job);
     if (!done.ok) {
-      await hostBack(wasOn);
-      return REFUSED.has(done.code) ? no(done.code, done.error, { compare: { host: done.package, pc: done.pc } }) : done;
+      return back(REFUSED.has(done.code) ? no(done.code, done.error, { compare: { host: done.package, pc: done.pc } }) : done);
     }
-    const { generation, revoked, started } = done.result;
+    undo = undefined;
+    const { generation, revoked } = done.result;
     store.save({ holder: 'pc', pcGeneration: generation, newest: max(store.data.newest, generation), ...(revoked ? { revoke: { ...store.data.revoke, pc: [] } } : {}) });
     if (asked.ok) await host().call('in-use', { using: true, generation });
     if (!revoked) return no('not-revoked', '資料換過來了，但弄丟的裝置還沒撤銷成，先不開：再按一次開始');
     step('start-pc');
     // 服務在跑不算好了：等伺服器回應。
-    if (!started || !await local.start()) return no('not-started', '資料換過來了，但這台電腦的伺服器沒有開好：按開始再試一次');
+    if (!await local.start()) return no('not-started', '資料換過來了，但這台電腦的伺服器沒有開好：按開始再試一次');
     return { ok: true, result: { generation } };
   });
 
@@ -124,20 +125,20 @@ export function createFlows({ store, host, local, backups, progress = () => {}, 
     if (before === 'missing') return no('no-service', '這台電腦還沒有裝 iStock 的服務');
     const wasOn = before !== 'off';
     if (!wasOn && asked.result.want === 'on') return no('host-on', '主機本來就開著');
-    const pcBack = async () => { if (wasOn) await local.start(); };
     // 主機可能不知道這台電腦在用而開著。
     step('stop-host');
     const stopped = await host().call('standby');
     if (!stopped.ok) return stopped;
     step('stop-pc');
+    if (wasOn) undo = () => local.start();
     const part = backups.part();
     const packed = await local.elevate({ do: 'give', file: part });
-    if (!packed.ok) { backups.drop(part); await pcBack(); return packed; }
+    if (!packed.ok) { backups.drop(part); return back(packed); }
     const { file, info } = backups.keep(part, 'pc');
     store.save({ pcGeneration: info.generation, newest: max(store.data.newest, info.generation) });
     // 說停好了，主機才肯換資料。
     const said = await host().call('in-use', { using: false, generation: info.generation });
-    if (!said.ok) { await pcBack(); return said; }
+    if (!said.ok) return back(said);
 
     step('put');
     const known = max(asked.result.generation, asked.result.newest, info.generation);
@@ -150,9 +151,9 @@ export function createFlows({ store, host, local, backups, progress = () => {}, 
     }
     if (!put.ok) {
       const theirs = REFUSED.has(put.code) ? await host().call('user-data') : undefined;
-      await pcBack();
-      return theirs ? no(put.code, put.error, { compare: { host: theirs.ok ? theirs.result : null, pc: info } }) : put;
+      return back(theirs ? no(put.code, put.error, { compare: { host: theirs.ok ? theirs.result : null, pc: info } }) : put);
     }
+    undo = undefined;
     store.save({ holder: 'host', newest: max(store.data.newest, put.result.generation) });
     step('start-host');
     const started = await host().call('start');
@@ -189,6 +190,9 @@ export function createFlows({ store, host, local, backups, progress = () => {}, 
   const stopPc = () => one('stop-pc', async () => {
     step('stop-pc');
     if (!await local.stop()) return no('not-stopped', '這台電腦的伺服器停不下來');
+    // 主機不用等 90 秒才知道。連不到就算了：不說的話它自己會等。
+    const asked = await ask();
+    if (asked.ok && !isTrial(asked.result)) await host().call('in-use', { using: false, generation: store.data.pcGeneration ?? 0 });
     return { ok: true, result: {} };
   });
 
