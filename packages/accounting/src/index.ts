@@ -1,0 +1,11 @@
+// 帳務資料庫（docs/tasks/accounting.md、D-022）：原始層只增不改，整理層從它算出來，檢視表給外面讀。格式說明在 ../FORMAT.md。
+// 這個套件不引用 iStock 的其他套件，之後可以整個搬成獨立的專案；tools/boundary.mjs 會擋。
+export { AccountingFormatError, FORMAT_NAME, FORMAT_VERSION, openAccounting, openReadOnly, VIEW_NAMES } from './schema.ts';
+export type { OpenedAccounting, OpenOptions } from './schema.ts';
+export { QUERIES, recordFetch, recordSymbol, setCheckState } from './raw.ts';
+export type { AccountType, FetchInput, Purpose, Query, Recorded, SymbolFact } from './raw.ts';
+export { parseExact } from './redact.ts';
+export type { Identity, Json } from './redact.ts';
+export { CONFIRM_AFTER, rebuild } from './derive.ts';
+export { exportCsv, exportDatabase, importDatabase, ImportError } from './transfer.ts';
+export type { Imported } from './transfer.ts';
