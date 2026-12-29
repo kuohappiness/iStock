@@ -1086,6 +1086,43 @@ test('資料換過來了但沒有回話、或面板在那一步被關掉：開�
   assert.deepEqual([(await o.run('start-host')).ok, o.store.data.unsure], [true, undefined]);
 });
 
+test('換過來沒有回話、再按一次又沒做成：不管是按「否」、電腦說比較舊還是出錯，主機都不用舊的開', linux, async (t) => {
+  const done = (o: Office) => (job: any) => perform({ ...job, service: 'istock', dataDir: o.laptop }, { power: () => false });
+  const silent = (o: Office) => async (job: any) => { await done(o)(job); return { ok: false, code: 'no-answer', error: '不知道做了沒' }; };
+  const no = (code: string, more = {}) => () => ({ ok: false, code, error: '沒有做', ...more });
+  // 說比較舊的是真的電腦那一步自己回的。
+  for (const [code, second] of [['declined', no('declined')], ['old-generation', undefined], ['failed', no('failed')], ['running', no('running')], ['failed', no('failed', { pc: { generation: 1 } })], ['no-answer', no('no-answer')]] as const) {
+    const o = await office(t);
+    await group(o.data, '主機的');
+    await hostOn(o);
+    o.pc.instead = silent(o);
+    assert.equal((await o.run('take-over')).code, 'no-answer');
+    assert.deepEqual([o.store.data.unsure, generationOf(o.laptop), both(o)], [0, 1, ['standby', 'off']]);
+    // 這中間聽到更新的世代：還是照第一次不確定的那時候比。
+    if (code === 'no-answer') o.store.save({ newest: 1 });
+    o.pc.instead = second as never;
+    assert.equal((await o.run('take-over')).code, code);
+    o.pc.instead = undefined;
+    assert.equal((await o.run('start-host')).code, 'hand-back-first', code);
+    assert.deepEqual([both(o), o.state().holder], [['standby', 'off'], 'pc'], code);
+  }
+  // 放好了才出錯：第一次就說得出兩邊都關著，不把主機用舊的開回去。
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await hostOn(o);
+  o.pc.instead = async (job) => { await done(o)(job); return { ok: false, code: 'failed', error: '沒有做成', pc: { generation: 1 } }; };
+  const answer = await o.run('take-over');
+  assert.deepEqual([answer.code, answer.bothOff, both(o), o.state().holder, o.store.data.unsure], ['failed', true, ['standby', 'off'], 'pc', undefined]);
+  // 上一次確定的，這一次說沒做：照舊開回去，也不把電腦那一份當成比較新的。
+  const p = await office(t);
+  await group(p.data, '主機的');
+  await group(p.laptop, '以前的');
+  await perform({ do: 'keep', newest: 4, service: 'istock', dataDir: p.laptop }, { power: () => true });
+  await hostOn(p);
+  assert.equal((await p.run('take-over')).code, 'old-generation');
+  assert.deepEqual([both(p), p.state().holder, p.store.data.pcGeneration], [['on', 'off'], 'host', undefined]);
+});
+
 test('做到一半被關掉的提醒：每天的備份、比較兩邊都不能把它清掉', linux, async (t) => {
   const o = await office(t);
   await group(o.data, '主機的');

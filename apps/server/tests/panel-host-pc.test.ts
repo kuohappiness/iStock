@@ -68,7 +68,8 @@ test('提高權限的那一步：放、用自己的、做資料包、撤銷；�
   moves.length = 0;
   const open = await openStorage({ dir: here });
   assert.deepEqual((await run({ do: 'start', revoke: [id] })).result, { revoked: false, started: false });
-  assert.equal((await run({ do: 'keep' })).code, 'running');
+  const busy = await run({ do: 'keep' });
+  assert.deepEqual([busy.code, busy.pc.generation], ['running', 7], '沒做成也說這台電腦現在是第幾代');
   await open.close();
   assert.deepEqual(moves, []);
   // 還沒有資料的電腦：沒有裝置要撤銷。
@@ -77,6 +78,8 @@ test('提高權限的那一步：放、用自己的、做資料包、撤銷；�
   for (const job of [{ dataDir: 'relative' }, { service: "x'; calc" }, { do: 'format' }]) assert.equal((await run({ do: 'info', ...job })).ok, false);
   const broken = await run({ do: 'take', file: join(here, 'none.sqlite') });
   assert.ok(!broken.ok && !broken.error.includes(here), broken.error);
+  assert.equal(broken.pc.generation, 7);
+  assert.equal((await run({ do: 'take', file: join(here, 'none.sqlite'), dataDir: empty })).pc, null);
 });
 
 test('記在電腦的：檔壞了、欄位不對都打得開；換了主機的網址不收', async (t) => {

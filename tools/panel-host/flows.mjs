@@ -140,7 +140,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
       if (others(asked.result)) return OTHERS;
       moving();
       // 那一步沒有回話時，資料可能已經換過來、這台電腦也可能開了：主機不能用舊的開回去。
-      if (asked.result.want === 'on') undo = async () => !isOff(await local.state()) || (store.data.unsure === undefined && (await openHost()).ok);
+      if (asked.result.want === 'on') undo = async () => !isOff(await local.state()) || (store.data.unsure === undefined && !pcHolds() && (await openHost()).ok);
       step('stop-host');
       const stopped = await host().call('standby');
       if (!stopped.ok) return back(stopped);
@@ -160,11 +160,16 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     const known = { newest: store.data.newest, revoke: store.data.revoke.pc };
     // 沒有東西可以放：就用這台電腦原本的。留主機的時，電腦那一份先存下來。
     const left = choice === 'host' ? backups.part() : undefined;
-    // 面板在這一步被關掉、或它沒有回話時，之後才知道要先看清楚。
-    store.save({ unsure: known.newest });
+    // 面板在這一步被關掉、或它沒有回話時，之後才知道要先看清楚。上一次就不確定的還是照那一次的。
+    const before = store.data.unsure;
+    store.save({ unsure: before ?? known.newest });
     const done = await local.elevate(file && choice !== 'pc' ? { do: 'take', file, discard: choice === 'host', left, ...known } : { do: 'keep', ...known });
     if (!done.ok) {
-      if (done.code !== 'no-answer') store.save({ unsure: undefined });
+      if (done.code !== 'no-answer') {
+        // 說了沒做的，回到這一次之前知道的；做到一半出錯的可能已經放好了，看電腦現在是第幾代。
+        if (REFUSED.has(done.code) || !done.pc) store.save({ unsure: before });
+        if (done.pc && store.data.unsure !== undefined) learn(done.pc.generation);
+      }
       if (left) backups.drop(left);
       return back(REFUSED.has(done.code) ? no(done.code, done.error, { compare: { host: done.package, pc: done.pc } }) : done);
     }

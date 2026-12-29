@@ -1,7 +1,7 @@
 // 用系統管理員身分做的那一步（local.mjs 的 elevate 開的）：看、做、放使用者資料包，停著時撤銷裝置，開關服務。
 // 參數是一個 base64url 的 JSON：{ do, service, dataDir, out, file, left, newest, discard, revoke }。結果寫進 out（{ ok, … }），畫面上什麼都不印。
 //   info  看這台電腦的資料（有 file 的話連資料包一起看）
-//   take  放 file 進來、開伺服器；沒放成時兩邊各有什麼一起回。有 left 時先把這台電腦原本的存成 left，存不下就不放
+//   take  放 file 進來、開伺服器；沒放成時兩邊各有什麼一起回（keep 也回這台電腦的：出錯時可能已經放好了）。有 left 時先把這台電腦原本的存成 left，存不下就不放
 //   keep  用這台電腦自己的（比 newest 新一代）、開伺服器
 //   give  停伺服器、做一個資料包存成 file
 //   start 開伺服器
@@ -64,7 +64,9 @@ export async function perform(job, { power = control, now = Date.now(), platform
     }
   } catch (error) {
     // 作業系統與 SQLite 的錯誤只說代碼：文字裡有路徑。
-    return error instanceof UserDataError ? no(error.code, error.message) : no('failed', `沒有做成（${error?.code ?? error?.name ?? '不明'}）`);
+    const answer = error instanceof UserDataError ? no(error.code, error.message) : no('failed', `沒有做成（${error?.code ?? error?.name ?? '不明'}）`);
+    if (job.do === 'take' || job.do === 'keep') try { answer.pc = ownUserData(dataDir) ?? null; } catch { /* 讀不到就不說 */ }
+    return answer;
   }
 }
 
