@@ -253,6 +253,35 @@ test('買賣價同一次讀到好幾筆：每一檔只換算最後一筆；成�
   assert.deepEqual(s.trades().map((d) => d.size), Array.from({ length: 20 }, (_, i) => i + 1));
   // 一次送出的 40 筆最多分兩三次讀到。
   assert.ok(s.books().length <= 8, `換算了 ${s.books().length} 筆`);
+  s.fake.send('bidask_stk_us', quote(now, { bid_volume: [21] }));
+  await until(() => last(SPY) === 21, '下一次讀到的照樣換算');
+});
+
+test('買賣價送出去時出錯：只丟那一筆，別檔與之後的照送，連線不斷；停掉之後不再送', async (t) => {
+  const got: string[] = [];
+  let bad = true;
+  let stopped = false;
+  const s = await setup(t, undefined, { emit: (d) => { s.received.push(d); if (d.type === 'trade') { s.adapter.stop(); stopped = true; } if (d.type !== 'book') return; assert.ok(!stopped, '停掉之後又送'); if (bad && d.instrument === SPY) throw new Error('測試'); got.push(`${d.instrument}|${d.bids[0]!.size}`); } });
+  s.adapter.start();
+  await connected(s);
+  for (const id of [SPY, BRK]) await s.adapter.subscribe(id, 'book');
+  await s.adapter.subscribe(SPY, 'trade');
+  const connects = s.statuses().length;
+  const now = s.fake.clock.now();
+  s.fake.send('bidask_stk_us', quote(now, { bid_volume: [1] }));
+  s.fake.send('bidask_stk_us', quote(now, { code: 'BRK.A', bid_volume: [2] }));
+  await until(() => got.length === 1 && s.warned('us.book-failed') === 1);
+  bad = false;
+  s.fake.send('bidask_stk_us', quote(now, { bid_volume: [3] }));
+  await until(() => got.length === 2);
+  assert.deepEqual(got, [`${BRK}|2`, `${SPY}|3`]);
+  assert.equal(s.statuses().length, connects, '沒有重連');
+  // 這三筆多半同一次讀到：成交先送出去，買賣價還在等換算時就停了。
+  for (const n of [4, 5]) s.fake.send('bidask_stk_us', quote(now, { code: 'BRK.A', bid_volume: [n] }));
+  s.fake.send('tick_stk_us', tick(now));
+  await until(() => stopped);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(s.warned('us.book-failed') === 1, '停掉之後沒有再換算');
 });
 
 test('斷線再接回：台股先重送、美股排最後；美股訂不到不擋台股連上，之後自己再試，訂到了說美股從那時起斷過', async (t) => {

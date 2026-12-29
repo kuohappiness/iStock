@@ -576,7 +576,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const flushUsBooks = () => {
     const list = [...usBooks.values()];
     usBooks.clear();
-    for (const data of list) onEvent({ event: SSE_US_BIDASK, data }, true);
+    // 這裡已經不在讀推播的那一層：丟出去沒有人接，伺服器會整個停掉。
+    if (running) for (const data of list) try { onEvent({ event: SSE_US_BIDASK, data }, true); } catch { note([{ code: 'us.book-failed', message: '' }]); }
   };
 
   const onEvent = (event: { event: string; data: string }, latest = false) => {
