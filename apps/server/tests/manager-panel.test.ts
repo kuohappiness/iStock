@@ -30,10 +30,13 @@ const FAKE = 'fake-credential-3a-Qm4Zt8Vx1Kp6'; // leak-ok: 自編的假金鑰
 const WRONG_KEY = 'A'.repeat(43);
 const REFUSED = '主機現在還不收金鑰';
 
+/** 還開著這個資料夾裡的哪些檔。 */
+const leftOpen = (dir: string) => fs.readdirSync('/proc/self/fd').flatMap((fd) => { try { const path = fs.readlinkSync(`/proc/self/fd/${fd}`); return path.startsWith(dir) ? [path] : []; } catch { return []; } });
+
 interface Reply { status: number; body: any; raw: Buffer; headers: IncomingMessage['headers'] }
 interface Sending { key?: string; method?: string; headers?: Record<string, string | undefined>; raw?: string }
 
-async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}) {
+async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, now?: () => number) {
   const make = (mode: number) => { const dir = tempDir(t); fs.chmodSync(dir, mode); return dir; };
   const [app, data, sockets, serve] = [make(0o700), make(0o700), make(0o750), make(0o755)];
   const socketPath = join(sockets, 'manager.sock');
@@ -49,7 +52,7 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}) {
   const clock = { tick: 0 };
   const file = join(app, 'panels.json');
   const say = (text: string) => { log.push(text); };
-  const keys = createPanelKeys({ file, log: say, tick: () => clock.tick });
+  const keys = createPanelKeys({ file, log: say, tick: () => clock.tick, ...(now ? { now } : {}) });
   const power = {
     want: 'on' as Want,
     start: async () => { did.push('start'); power.want = 'on'; }, stop: async () => { did.push('stop'); power.want = 'off'; }, standby: async () => { did.push('standby'); power.want = 'standby'; },
@@ -131,6 +134,7 @@ test('每一道檢查：Funnel、轉送的狀態、網址、像瀏覽器送的�
     assert.equal(reply.status, 404, method);
     assert.ok(!Object.keys(reply.headers).some((name) => name.startsWith('access-control-') || name === 'set-cookie'), method);
   }
+  assert.equal((await p.send('/status', undefined, { key, raw: `{}${' '.repeat(200_000)}` })).status, 400, '太長的回得了原因，不是斷線');
   for (const raw of ['[]', '"x"', '{', JSON.stringify({ code: 'x'.repeat(40_000) })]) assert.equal((await p.send('/status', undefined, { key, raw })).status, 400, raw.slice(0, 9));
 
   // 轉送的狀態：開了 Funnel、多了別的轉送、檔不見，馬上就擋。
@@ -138,6 +142,8 @@ test('每一道檢查：Funnel、轉送的狀態、網址、像瀏覽器送的�
   assert.equal((await p.send('/status', {}, { key })).status, 503);
   p.serving({ TCP: { 22: { TCPForward: '127.0.0.1:22' } } });
   assert.equal((await p.send('/pair', { code: 'x' })).status, 503);
+  p.serving({ Web: { [`${HOST}:443`]: { Handlers: { '/': { Proxy: `unix:${join(p.sockets, 'server.sock')}` } } } } });
+  assert.equal((await p.send('/status', {}, { key, headers: { 'X-Forwarded-Host': 'undefined:8443' } })).status, 421, '還沒有自己的網址');
   p.serving();
   assert.equal((await p.send('/status', {}, { key })).status, 200);
 });
@@ -172,6 +178,11 @@ test('配對：碼只能用一次、5 分鐘、輸錯 5 次作廢；鑰匙只給
   const everything = fs.readFileSync(p.file, 'utf8') + p.log.join('\n');
   for (const secret of [key, code, late, guessed]) assert.equal(everything.includes(secret), false);
   assert.ok(p.log.some((text) => text.includes(id)));
+  // 存不進去就不算配對好。
+  fs.mkdirSync(`${p.file}.tmp`);
+  assert.equal((await p.send('/pair', { code: p.keys.newCode() })).status, 500);
+  fs.rmdirSync(`${p.file}.tmp`);
+  assert.deepEqual(p.keys.list().map((one) => one.id), [id]);
   // 重開之後照樣認得。
   const again = createPanelKeys({ file: p.file, log() {} });
   assert.deepEqual([again.find(key)?.id, again.find(WRONG_KEY)], [id, undefined]);
@@ -220,6 +231,35 @@ test('撤銷：當下就失效，重開也是；全部撤銷連還沒用的配�
   assert.deepEqual([createPanelKeys({ file: p.file, log: (text) => { said.push(text); } }).list(), said.length], [[], 1]);
 });
 
+test('最近用過：一天記一次，記不進去也照用', linux, async (t) => {
+  let now = 1_800_000_000_000;
+  const p = await panel(t, {}, () => now);
+  const { key } = await p.pair();
+  const seen = () => createPanelKeys({ file: p.file, log() {} }).list()[0]!.lastSeenAt;
+  const first = now;
+  now += 24 * 3_600_000 - 1;
+  await p.send('/status', {}, { key });
+  assert.equal(seen(), first);
+  now += 1;
+  fs.mkdirSync(`${p.file}.tmp`);
+  assert.equal((await p.send('/status', {}, { key })).status, 200);
+  fs.rmdirSync(`${p.file}.tmp`);
+  now += 24 * 3_600_000;
+  await p.send('/status', {}, { key });
+  assert.equal(seen(), now);
+});
+
+test('要求送到一半，那個面板被撤銷：不做', linux, async (t) => {
+  const p = await panel(t);
+  const { id, key } = await p.pair();
+  const status = await new Promise((resolve) => {
+    const asked = request({ socketPath: p.socketPath, path: '/stop', method: 'POST', agent: false, headers: { Host: 'localhost', 'X-Forwarded-Host': `${HOST}:8443`, 'Content-Type': 'application/json', Authorization: `Bearer ${key}`, 'Content-Length': '2' } }, (response) => { response.resume(); resolve(response.statusCode); });
+    asked.write('{');
+    setTimeout(() => { p.keys.revoke(id); asked.end('}'); }, 100);
+  });
+  assert.deepEqual([status, p.did], [401, []]);
+});
+
 test('一直用錯的鑰匙：那個位址先擋一段時間，別的位址照用；重新配對就好', linux, async (t) => {
   const p = await panel(t);
   const { key } = await p.pair();
@@ -233,6 +273,13 @@ test('一直用錯的鑰匙：那個位址先擋一段時間，別的位址照�
   assert.equal((await from('device-a')).status, 429);
   await p.pair();
   assert.equal((await from('device-a')).status, 200);
+  // 從第一次錯算起，不是一直往後延。
+  for (let i = 0; i < WRONG_MAX - 1; i++) await from('device-c', WRONG_KEY);
+  p.clock.tick += WRONG_WINDOW_MS - 1;
+  await from('device-c', WRONG_KEY);
+  assert.equal((await from('device-c')).status, 429);
+  p.clock.tick += 1;
+  assert.equal((await from('device-c')).status, 200);
   // 換很多位址：記不下的算在一起，不會一直長大，也不會因此放行。
   for (let i = 0; i < 100 + WRONG_MAX; i++) await from(`address-${i}`, WRONG_KEY);
   assert.equal((await from('address-new')).status, 429);
@@ -273,7 +320,7 @@ test('開始、停止、待命、狀態：伺服器停著也照樣回答；每�
   const { key: other } = await broken.pair();
   assert.deepEqual((await broken.send('/start', {}, { key: other })).body, { ok: false, code: 'failed', error: '沒有做成（ENOENT）' });
   assert.deepEqual((await broken.send('/stop', {}, { key: other })).body, { ok: false, code: 'failed', error: '有程序清不掉' });
-  assert.ok(!broken.log.join().includes('private-path'));
+  assert.deepEqual(broken.log.slice(-2), ['面板：開始：沒有做（ENOENT）', '面板：停止：沒有做（失敗）']);
 });
 
 test('另一台說在用：開著的就待命、關著的不動；說在用的期間不開；太久沒說或說不用了就可以開', linux, async (t) => {
@@ -285,6 +332,8 @@ test('另一台說在用：開著的就待命、關著的不動；說在用的�
   await say(true);
   assert.deepEqual([p.did, p.inUse.now], [['standby'], true]);
   assert.equal(await start(), 'in-use');
+  p.clock.tick += IN_USE_MS - 1;
+  await say(true);
   p.clock.tick += IN_USE_MS - 1;
   assert.equal(await start(), 'in-use');
   p.clock.tick += 1;
@@ -346,7 +395,8 @@ test('log 與 K 棒的檔：只給清單上的名稱，不給路徑、捷徑、�
   fs.writeFileSync(join(logs, 'other.log'), FAKE);
   fs.symlinkSync(outside, join(logs, 'istock-2026-12-30.log'));
   execFileSync('mkfifo', [join(logs, 'istock-2026-12-31.log')]);
-  assert.deepEqual((await p.send('/log', { name: 'istock-2026-12-29.log' }, { key })).raw.toString(), '一行\n');
+  const whole = await p.send('/log', { name: 'istock-2026-12-29.log' }, { key });
+  assert.deepEqual([whole.raw.toString(), whole.headers['content-length']], ['一行\n', '7'], '先說多長，斷在一半看得出來');
   assert.deepEqual((({ status, raw }) => [status, raw.length])(await p.send('/log', { name: 'istock-2026-12-28.log' }, { key })), [200, 0]);
   for (const name of ['istock-2026-12-30.log', 'istock-2026-12-31.log', 'other.log', '../private.txt', 'istock-2020-01-01.log', '', `${logs}/istock-2026-12-29.log`]) {
     const { status, body } = await p.send('/log', { name }, { key });
@@ -363,6 +413,7 @@ test('log 與 K 棒的檔：只給清單上的名稱，不給路徑、捷徑、�
   assert.ok((await p.send('/kbar', { name: 'kbars-full.sqlite' }, { key })).raw.equals(big));
   assert.equal((await p.send('/kbar', { name: 'kbars-1m-2026-12.sqlite' }, { key })).raw.toString(), 'x');
   for (const name of ['../private.txt', 'kbars-old.sqlite', 'kbars-2026-12-28.sqlite', 'manifest.json']) assert.equal((await p.send('/kbar', { name }, { key })).body.code, 'no-file', name);
+  assert.ok(await until(() => leftOpen(p.data).length === 0), `檔案都有關掉：${leftOpen(p.data).join()}`);
 });
 
 test('拿檔案拿到一半，那個面板被撤銷：當下就斷；別的面板照拿', linux, async (t) => {
@@ -388,8 +439,7 @@ test('拿檔案拿到一半，那個面板被撤銷：當下就斷；別的面�
   const [one, two] = [await slow(a.key), await slow(b.key)];
   p.keys.revoke(a.id);
   assert.deepEqual([await one.go(), await two.go()], ['cut', size]);
-  const open = () => fs.readdirSync('/proc/self/fd').filter((fd) => { try { return fs.readlinkSync(`/proc/self/fd/${fd}`).endsWith('istock-2026-12-29.log'); } catch { return false; } }).length;
-  assert.ok(await until(() => open() === 0), '檔案都有關掉');
+  assert.ok(await until(() => leftOpen(p.data).length === 0), '檔案都有關掉');
 });
 
 test('裝置：伺服器停著也列得出來、撤銷得了，下次開伺服器就不能用；資料的格式不一樣不動；開著就問伺服器', linux, async (t) => {
@@ -404,9 +454,12 @@ test('裝置：伺服器停著也列得出來、撤銷得了，下次開伺服�
   assert.deepEqual(result.map((d: { id: string; revoked: boolean }) => [d.id, d.revoked]), [['aa', false], ['bb', false]]);
   assert.deepEqual(Object.keys(result[0]).sort(), ['createdAt', 'id', 'label', 'lastSeenAt', 'revoked'], '不說鑰匙的雜湊');
   assert.equal((await p.send('/revoke-device', { id: 'aa' }, { key })).status, 200);
+  assert.deepEqual((await p.send('/devices', {}, { key })).body.result.map((d: { revoked: boolean }) => d.revoked), [true, false]);
   for (const id of ['aa', 'cc']) assert.equal((await p.send('/revoke-device', { id }, { key })).body.code, 'no-device', id);
+  assert.deepEqual(leftOpen(p.data), [], '資料庫有關掉');
   const again = await openStorage({ dir: p.data });
   assert.deepEqual((await again.listDevices()).map((d) => [d.id, d.revokedAt !== undefined]), [['aa', true], ['bb', false]]);
+  assert.ok(Math.abs((await again.listDevices())[0]!.revokedAt! / 1000 - Date.now()) < 60_000, '時間的單位和伺服器自己撤銷的一樣');
   await again.close();
 
   const { DatabaseSync } = await import('node:sqlite');

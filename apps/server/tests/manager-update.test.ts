@@ -570,6 +570,7 @@ test('更新：裝好先回答，再停伺服器、備份、記下要用新的�
   const u = await updating(t);
   assert.deepEqual(await u.updater.update(false), { to: NEW });
   assert.deepEqual(u.swaps, ['install true'], '還沒換');
+  assert.equal((u.updater.last as { to: string }).to, NEW);
   await assert.rejects(u.updater.update(false), /已經在更新了/);
   assert.ok(await until(() => u.swaps.length === 2));
   assert.deepEqual(u.launch(), { current: NEW, previous: OLD, backup: NEW, boot: bootId(), trial: 0, unproven: true });

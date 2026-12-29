@@ -136,7 +136,7 @@ export function createPanelServer({ socketDir, serveStatusDir, keys, actions, lo
     const say = (result: string) => { log(`面板：${action.title}：${result}`); };
     const args = await readArgs(req);
     const names = Object.keys(action.args ?? {});
-    if (!args || Object.keys(args).length !== names.length || !names.every((one) => Object.hasOwn(args, one) && action.args![one]!(args[one]))) {
+    if (!args || Object.keys(args).length !== names.length || !names.every((one) => action.args![one]!(args[one]))) {
       say('內容不對，沒有做');
       answer(res, 400, { ...no, code: 'bad-args', error: '內容不對' });
       return;

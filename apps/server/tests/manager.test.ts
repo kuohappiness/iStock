@@ -379,7 +379,9 @@ test('伺服器留下的程序：先請它結束、再強制結束；清不掉�
 
 test('開著但一直不回答：連續幾次才當成卡住，結束它再開；偶爾沒回答的不動；不理會結束的也收得掉', linux, async (t) => {
   let answers: (() => boolean) = () => true;
-  const { supervisor, log } = supervised(t, "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)", { healthy: () => Promise.resolve(answers()), watchMs: 10, silentMax: 3, stopMs: 50 });
+  const up = join(tempDir(t), 'up');
+  // 不理會結束的訊號之後才算開好。
+  const { supervisor, log } = supervised(t, `process.on('SIGTERM', () => {}); require('fs').writeFileSync(${JSON.stringify(up)} + process.pid, ''); setInterval(() => {}, 1000)`, { healthy: () => Promise.resolve(fs.existsSync(`${up}${supervisor.pid}`) && answers()), watchMs: 10, silentMax: 3, stopMs: 100 });
   supervisor.start();
   assert.ok(await until(() => supervisor.state === 'running'));
   const { pid } = supervisor;
@@ -389,16 +391,28 @@ test('開著但一直不回答：連續幾次才當成卡住，結束它再開�
   assert.deepEqual([supervisor.pid, supervisor.crashes], [pid, 0], '連兩次沒回答又好了：不動');
   answers = () => false;
   assert.ok(await until(() => supervisor.crashes === 1));
+  // 重開的那一份還沒好：不能當成卡住。
+  assert.ok(await until(() => supervisor.state === 'starting'));
+  await new Promise((resolve) => { setTimeout(resolve, 100); });
   answers = () => true;
   assert.ok(await until(() => supervisor.state === 'running' && supervisor.pid !== pid));
-  assert.ok(log.some((text) => /連續 3 次沒有回答/.test(text)));
+  assert.equal(log.filter((text) => /當成卡住/.test(text)).length, 1);
   assert.throws(() => process.kill(pid!, 0));
   // 卡住、正在結束它的時候按停止：停得好，不會又自己開起來。
   answers = () => false;
-  assert.ok(await until(() => log.filter((text) => /連續 3 次/.test(text)).length === 2));
+  assert.ok(await until(() => log.filter((text) => /當成卡住/.test(text)).length === 2));
   assert.equal(await supervisor.stop(), 'stopped');
   await new Promise((resolve) => { setTimeout(resolve, 100); });
   assert.deepEqual([supervisor.state, supervisor.crashes], ['off', 1]);
+  // 停掉又重新開：看上一份的不再看。
+  answers = () => true;
+  supervisor.start();
+  assert.ok(await until(() => supervisor.state === 'running'));
+  await supervisor.stop();
+  answers = () => false;
+  supervisor.start();
+  await new Promise((resolve) => { setTimeout(resolve, 100); });
+  assert.deepEqual([supervisor.state, log.filter((text) => /當成卡住/.test(text)).length], ['starting', 2]);
 });
 
 test('真的問伺服器：回什麼都算；程式停住時 socket 連得上也不算；繼續跑就又算', linux, async (t) => {
