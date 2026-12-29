@@ -29,7 +29,7 @@ const REASONS: Readonly<Record<string, string>> = {
   ...OPEN_FAILURES, ok: '成功', some: '有的沒查到', cancelled: '中途停下來（伺服器停了或開關關掉）', limited: '券商說查太快了，今天不再查', ended: 'shioaji 自己結束了', timeout: '券商太久沒回應',
   otherAccounts: '登入後看到的帳戶都不認得', noAccounts: '登入後沒有看到帳戶', accounts: '帳戶清單查不到', vault: '帳戶的對照存不進保管處', identity: '回應裡的帳號換不乾淨，沒有存', db: '帳務資料庫打不開或寫不進去',
   notRun: '沒有查（伺服器沒開，或開關關著）', suspicious: '可疑，沒有採用', lots_missing: '有的明細沒查到', details: '有的明細沒查到', tooLate: '太晚查到，已經不是那一天的', errmsg: '券商回錯誤訊息', shape: '回應的格式看不懂', format: '回應的格式看不懂',
-  marketDropped: '看盤那邊斷線，先停下來登出', notListed: '登入後沒看到這個帳戶', connections: '券商那邊的連線一直很滿，先讓給看盤', market: '等看盤那邊接好', probe: 'accounting-probe 一直在跑', marketLimited: '看盤那邊被券商限流，兩邊都停',
+  marketDropped: '看盤那邊斷線，先停下來登出', refresh: '中途按了「更新」，券商沒回或太快，先停下來，晚一點再補', notListed: '登入後沒看到這個帳戶', connections: '券商那邊的連線一直很滿，先讓給看盤', market: '等看盤那邊接好', probe: 'accounting-probe 一直在跑', marketLimited: '看盤那邊被券商限流，兩邊都停',
   later: '今晚的時間到了，下一個晚上接著補', done: '補完了', prices: '價格寫法不一樣，停著',
 };
 export const reasonText = (reason: string): string => (Object.hasOwn(REASONS, reason) ? REASONS[reason]! : /^http-\d{3}$/.test(reason) ? `券商回 HTTP ${reason.slice(5)}` : '其他錯誤');

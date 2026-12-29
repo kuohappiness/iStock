@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Instrument } from '@istock/sdk';
 import { localToMicros } from '@istock/sdk';
-import { exchangeCommands } from '../src/sources/exchange.ts';
+import { eventsSeen, exchangeCommands } from '../src/sources/exchange.ts';
 import type { CommandHost } from '../src/server.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 
@@ -12,7 +12,7 @@ const ID = 'TWSE:000055';
 const inst = { type: 'instrument', v: 0, ts: 0, instrument: ID, symbol: '000055', venue: 'TWSE', name: '000055', kind: 'stock', currency: 'TWD', priceDecimals: 2, lotSize: 1000, tickRule: 'TW' } as Instrument;
 const fields = ['證券代號', '證券名稱', '成交股數', '成交筆數', '成交金額', '開盤價', '最高價', '最低價', '收盤價'];
 
-async function setup(t: TestContext, clock: { now: number }, list: Instrument[] = [inst], events: [string, string][] = [['115/12/01', '000055']], down = { tpex: false }) {
+async function setup(t: TestContext, clock: { now: number }, list: Instrument[] = [inst], events: [string, string, string?][] = [['115/12/01', '000055']], down = { tpex: false }) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   const stopHooks: (() => Promise<void> | void)[] = [];
@@ -29,7 +29,7 @@ async function setup(t: TestContext, clock: { now: number }, list: Instrument[] 
         // 只回這次查的日期範圍裡的（民國年的日期換成 8 位數比）。
         const q = new URL(url, 'https://x').searchParams;
         const ad = (d: string) => { const [y, m, dd] = d.split('/'); return `${Number(y) + 1911}${m}${dd}`; };
-        const rows = events.filter(([d]) => ad(d) >= q.get('startDate')! && ad(d) <= q.get('endDate')!).map(([d, code]) => [d, code, '甲', '100.00', '95.00']);
+        const rows = events.filter(([d]) => ad(d) >= q.get('startDate')! && ad(d) <= q.get('endDate')!).map(([d, code, price]) => [d, code, '甲', '100.00', price ?? '95.00']);
         if (rows.length) body = { stat: 'OK', data: rows };
       }
       if (url.includes('MI_INDEX') && url.includes('date=20261204')) body = { stat: 'OK', tables: [{ fields, data: [['000055', '甲', '1000', '1', '96000', '96.00', '97.00', '95.00', '96.50']] }] };
@@ -53,6 +53,7 @@ test('exchange-sync：官方的事件與日 K 寫進去（來源 exchange）；�
   assert.deepEqual(bars.bars.map((b) => [b.tradingDay, b.close, b.source]), [['2026-12-04', 9_650, 'exchange']]);
   const status = await s.commands['exchange-status']!({}) as { last: { lastResult: string; eventsThrough: string } };
   assert.deepEqual([status.last.lastResult, status.last.eventsThrough], ['ok', '2026-12-04']);
+  assert.equal((await eventsSeen(s.storage)).through, '2026-12-04');
   assert.ok(s.urls.some((u) => u.includes('TWT49U') && u.includes('startDate=20030505')), '第一次從最早抓');
 
   s.urls.length = 0;
@@ -181,4 +182,47 @@ test('清單外代號的表：還沒有這張表的舊資料庫先從最早抓�
   await s.commands['exchange-sync']!({});
   await s.settle();
   assert.deepEqual(eventStarts(), ['20261107'], '補到了之後回到往前 30 天');
+});
+
+test('事件表看過哪一天：當天 18:00 以前抓的不算看過當天（還沒公布），舊的紀錄沒寫幾點抓的也一樣；沒抓過、讀不懂的是沒有', async (t) => {
+  const s = await setup(t, { now: localToMicros('TWSE', '2026-12-04', 10, 0) });
+  assert.equal((await eventsSeen(s.storage)).through, undefined);
+  for (const [value, want] of [
+    [{ eventsThrough: '2026-12-04', eventsAt: localToMicros('TWSE', '2026-12-04', 17, 59) }, '2026-12-03'],
+    [{ eventsThrough: '2026-12-04', eventsAt: localToMicros('TWSE', '2026-12-04', 18, 0) }, '2026-12-04'],
+    [{ eventsThrough: '2026-12-04' }, '2026-12-03'],
+  ] as const) {
+    await s.storage.setSetting('exchange.status', JSON.stringify(value));
+    assert.equal((await eventsSeen(s.storage)).through, want);
+  }
+  await s.storage.setSetting('exchange.status', '{');
+  assert.equal((await eventsSeen(s.storage)).through, undefined);
+});
+
+test('價格看不懂、清單還沒有的那一檔：那幾天不能當成沒有公司行動；之後看得懂、清單有了就劃掉，沒抓完時留著', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 19, 0) };
+  const events: [string, string, string?][] = [['115/12/01', '000055', '95.005'], ['115/12/02', '000066'], ['115/12/03', '000077', '--']];
+  const down = { tpex: false };
+  const s = await setup(t, clock, [inst], events, down);
+  const sync = async () => { await s.commands['exchange-sync']!({}); await s.settle(); const { through, missed } = await eventsSeen(s.storage); return [through, missed(ID, '2026-12-01'), missed(ID, '2026-12-02'), missed('TWSE:000066', '2026-12-01'), missed('TWSE:000066', '2026-12-02'), missed('TWSE:000066', '2026-12-03')]; };
+  assert.deepEqual(await sync(), ['2026-12-04', true, false, false, true, true]);
+  assert.equal((await eventsSeen(s.storage)).missed('TWSE:000077', '2026-12-03'), true);
+  // 沒寫價格的一樣，不管清單有沒有這一檔
+  for (const price of ['--', '0.00', '']) {
+    events[0]![2] = events[1]![2] = price;
+    assert.deepEqual(await sync(), ['2026-12-04', true, false, false, true, true], price);
+  }
+  events[0]![2] = '95.00';
+  down.tpex = true;
+  assert.deepEqual((await sync())[1], true, '沒抓完');
+  down.tpex = false;
+  assert.deepEqual((await sync())[1], false);
+  // 30 天以前的不會再抓：留著
+  events[0]![2] = '95.005';
+  assert.deepEqual((await sync())[1], true);
+  clock.now = localToMicros('TWSE', '2027-02-01', 19, 0);
+  await sync();
+  events.length = 0;
+  clock.now = localToMicros('TWSE', '2027-03-10', 19, 0);
+  assert.deepEqual((await sync())[1], true);
 });

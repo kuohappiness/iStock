@@ -160,7 +160,7 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
   /** 電腦與橫放的那一份已經換過 iPad 的左欄預設寬度。 */
   let touched = false;
   const switchListeners = new Set<() => void>();
-  const switcher: PanelSwitcher = { active: () => foldedNow, onChange: (fn) => { switchListeners.add(fn); return () => { switchListeners.delete(fn); }; } };
+  const switcher: Pick<PanelSwitcher, 'active' | 'onChange'> = { active: () => foldedNow, onChange: (fn) => { switchListeners.add(fn); return () => { switchListeners.delete(fn); }; } };
   /** 面板要的形狀：讀完存檔（或排好預設版面）、這一輪事件做完之後才換（面板在 dockview 加入它的途中就會說自己的形狀）。 */
   let ready = false;
   let wanted: PanelShape | undefined;

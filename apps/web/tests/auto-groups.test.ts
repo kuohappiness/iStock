@@ -80,3 +80,26 @@ test('WL-5-3 自選股模組的程式不認得提供群組的模組：不提「�
   assert.deepEqual(manifest.provides.groups, [{ id: 'recent', title: '最近看過' }]);
   assert.ok(manifest.activation.includes('group:recent'));
 });
+
+test('AC-3-1 private 的群組：views() 只有名稱與自己的面板，看不到裡面有哪幾檔；full() 給主程式訂行情；setShown 藏起來就兩邊都沒有', async () => {
+  let changes = 0;
+  const store = new AutoGroups(() => { changes++; });
+  let held!: GroupContext;
+  const types = [{ module: 'test.held', id: 'held', title: '測試甲', panel: 'held', private: true }, { module: 'test.recent', id: 'recent', title: '測試乙' }];
+  await store.start(types, async (t) => (ctx) => { if (t.id === 'held') held = ctx; ctx.setItems([S(1), S(2)]); return { dispose() {} }; }, context);
+  const id = 'auto:test.held/held';
+  assert.deepEqual(store.views()[0], { id, name: '測試甲', revision: 0, live: 'auto', items: [], auto: 'test.held', panel: 'held', private: true });
+  assert.ok(!JSON.stringify(store.views()[0]).includes('SIM:'));
+  assert.deepEqual(store.full()[0], { id, items: [S(1), S(2)], private: true });
+  // 沒寫的和以前一樣：多的欄位一個都沒有
+  assert.deepEqual(store.views()[1], { id: 'auto:test.recent/recent', name: '測試乙', revision: 0, live: 'auto', items: [S(1), S(2)], auto: 'test.recent' });
+  const before = changes;
+  held.setItems([S(3)]);
+  assert.deepEqual([store.full()[0]!.items, changes], [[S(3)], before + 1]);
+  held.setShown(false);
+  assert.deepEqual([store.views().map((g) => g.id), store.full().map((g) => g.id), store.has(id)], [['auto:test.recent/recent'], ['auto:test.recent/recent'], false]);
+  held.setShown(true);
+  assert.equal(store.has(id), true);
+  store.dispose();
+  assert.deepEqual(store.full(), []);
+});

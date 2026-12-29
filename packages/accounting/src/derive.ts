@@ -39,7 +39,7 @@ const id = (...parts: (string | number)[]): string => createHash('sha256').updat
 const flag = (value: boolean): number => (value ? 1 : 0);
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 /** 哪一檔、哪一種部位。用代號不用商品代碼：中間轉了市場還是同一批股票。 */
-const itemKey = (r: { symbol: string; kind: Kind; direction: Direction }): string => `${r.symbol}|${r.kind}|${r.direction}`;
+export const itemKey = (r: { symbol: string; kind: Kind; direction: Direction }): string => `${r.symbol}|${r.kind}|${r.direction}`;
 function groupBy<T>(list: Iterable<T>, key: (item: T) => string): Map<string, T[]> {
   const out = new Map<string, T[]>();
   for (const item of list) { const k = key(item); const group = out.get(k); if (group) group.push(item); else out.set(k, [item]); }

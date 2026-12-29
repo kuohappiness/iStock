@@ -1,7 +1,10 @@
 // 掛上一個面板（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：用 Svelte 的 mount() 掛外框，照說明書載入模組，
 // 交給模組一塊畫面與 PanelContext；關掉時 unmount()，模組的 dispose() 放掉訂閱與畫面。
 import { mount, unmount } from 'svelte';
+import { neighbours } from '@istock/sdk';
 import type { ChartSurface, InstrumentId, LayerHost, Panel, PanelContext, PanelFixed, PanelPlace, PanelSwitcher, PanelTab, TodayHost, TodayScale, WidgetHost } from '@istock/sdk';
+import type { AccountHub } from '../data/account.ts';
+import { hostOf } from '../data/center.ts';
 import type { DataCenter } from '../data/center.ts';
 import type { Links } from '../links.ts';
 import { showLoadError } from '../load-error.ts';
@@ -14,6 +17,8 @@ import { appliesTo } from './applies.ts';
 
 export interface HostDeps {
   center: DataCenter;
+  /** 帳務照模組各給一份（data/account.ts）。 */
+  accountFor: AccountHub['accountFor'];
   links: Links;
   recorder: PerfRecorder;
   /** 外殼的代號搜尋（PanelContext.search）。 */
@@ -38,7 +43,7 @@ export interface DockHooks {
   readonly today?: TodayHost<HTMLElement>;
   readonly scale?: TodayScale;
   /** 自選股收起來時面板自己換檔（PanelContext.switcher，第 7 段）。 */
-  readonly switcher?: PanelSwitcher;
+  readonly switcher?: Pick<PanelSwitcher, 'active' | 'onChange'>;
 }
 
 /**
@@ -94,13 +99,16 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
         },
       };
       try {
+        const module = panelType?.module ?? type;
+        const account = deps.accountFor(module);
         const context: PanelContext<HTMLElement> = {
           element,
           phase: () => undefined,
           data: deps.center,
           watchlist: deps.center.watchlist,
           alerts: deps.center.alerts,
-          settings: deps.center.settingsFor(panelTypes.find((p) => p.id === type)?.module ?? type),
+          settings: deps.center.settingsFor(module),
+          ...(account ? { account } : {}),
           link,
           layout,
           key,
@@ -110,7 +118,25 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           ...(fixed ? { fixed } : {}),
           ...(dock?.today ? { today: dock.today } : {}),
           ...(dock?.scale ? { scale: dock.scale } : {}),
-          ...(dock?.switcher ? { switcher: dock.switcher } : {}),
+          ...(dock?.switcher ? { switcher: {
+            ...dock.switcher,
+            position: (now) => {
+              const { ids, secret } = hostOf(deps.center).switchOrder();
+              const n = neighbours(ids, now);
+              return n && (secret ? {} : { index: n.index, total: n.total });
+            },
+            // 按下去那一刻再算一次：排序中的清單隨時在變
+            step: (now, by, input) => {
+              const n = neighbours(hostOf(deps.center).switchOrder().ids, now);
+              if (n && link) deps.links.select(link, by === 1 ? n.next : n.prev, input);
+            },
+          } } : {}),
+          mountGroup: (groupId, target) => {
+            const group = hostOf(deps.center).autoGroups.views().find((g) => g.id === groupId);
+            // 只放得進提供這一組的模組自己的面板（說明書檢查過，這裡再看一次）
+            const own = panelTypes.find((p) => p.id === group?.panel && p.module === group.auto);
+            return own && mountPanel(target, own.id, link, `${key}/${own.id}`, deps, layout);
+          },
           perf: {
             begin: (instrument, input) => { void deps.recorder.begin(instrument, input); },
             priceWritten: (instrument, ts, at) => deps.recorder.priceWritten(instrument, ts, at),
@@ -122,7 +148,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           select: (instrument, input) => { if (link) deps.links.select(link, instrument, input); },
           preload: (instrument) => deps.center.preload(instrument),
           widgets: (slot, target) => {
-            const h = mountWidgets(slot, target, { data: deps.center, watchlist: deps.center.watchlist, alerts: deps.center.alerts, layout });
+            const h = mountWidgets(slot, target, { data: deps.center, watchlist: deps.center.watchlist, alerts: deps.center.alerts, accountFor: deps.accountFor, layout });
             widgetHosts.push(h);
             return h;
           },

@@ -34,7 +34,7 @@ export function knownAccounts(vault: AccountVault): KnownAccount[] {
 export const saveAccount = (vault: AccountVault, alias: string, selector: Selector | undefined): Promise<void> => vault.set(vaultName(alias), selector ? `${selector.broker_id}|${selector.account_id}` : NONE);
 
 /** 資料庫裡還沒確認過對到誰的代稱。first：這份資料庫最早一次查詢的編號；和保管處記的不一樣，就全部要確認。 */
-export const unconfirmed = (vault: AccountVault, progress: readonly AccountProgress[], first: string | undefined): string[] => {
+export const unconfirmed = (vault: AccountVault, progress: readonly Pick<AccountProgress, 'account'>[], first: string | undefined): string[] => {
   const names = new Set(vault.names());
   const known = first !== undefined && vault.get(DATABASE_NAME) === first;
   return progress.map((p) => p.account).filter((alias) => !known || !names.has(vaultName(alias)));

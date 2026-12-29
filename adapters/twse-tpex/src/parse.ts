@@ -110,8 +110,11 @@ function tableOf(report: Report, body: unknown): { rows: unknown[][]; fields?: u
   return { rows: data as unknown[][], ...(Array.isArray(table.fields) ? { fields: table.fields } : {}) };
 }
 
-/** 一份回應換成事件；offTick 是價格看不懂而沒收的列數。 */
-export function parseReport(report: Report, body: unknown): { rows: OfficialRow[]; skipped: number } {
+/** 表上有、價格看不懂（`--`、0、空白）而沒收的一列：那天有事，只是不知道價格。 */
+export interface UnreadRow { venue: Venue; code: string; tradingDay: string }
+
+/** 一份回應換成事件；skipped 是價格看不懂而沒收的。 */
+export function parseReport(report: Report, body: unknown): { rows: OfficialRow[]; skipped: UnreadRow[] } {
   const { rows, fields } = tableOf(report, body);
   if (fields) {
     const prev = String(fields[report.prevCol] ?? '');
@@ -119,7 +122,7 @@ export function parseReport(report: Report, body: unknown): { rows: OfficialRow[
     if (!prev.includes('收盤') || !ref.includes('參考價')) throw new FormatError(`${report.id}：欄位名稱和讀法對不上`);
   }
   const out: OfficialRow[] = [];
-  let skipped = 0;
+  const skipped: UnreadRow[] = [];
   for (const row of rows) {
     if (row.length <= report.refCol) throw new FormatError(`${report.id}：一列少於 ${report.refCol + 1} 欄`);
     const tradingDay = parseDate(row[0]);
@@ -127,7 +130,7 @@ export function parseReport(report: Report, body: unknown): { rows: OfficialRow[
     if (!tradingDay || !/^[0-9A-Z]{4,6}$/.test(code)) throw new FormatError(`${report.id}：日期或代號看不懂`);
     const prevClose = String(row[report.prevCol] ?? '').replaceAll(',', '').trim();
     const referencePrice = String(row[report.refCol] ?? '').replaceAll(',', '').trim();
-    if (parsePrice(prevClose, 4) === undefined || parsePrice(referencePrice, 4) === undefined) { skipped++; continue; }
+    if (parsePrice(prevClose, 4) === undefined || parsePrice(referencePrice, 4) === undefined) { skipped.push({ venue: report.venue, code, tradingDay }); continue; }
     out.push({ report: report.id, venue: report.venue, code, tradingDay, prevClose, referencePrice, ...(report.kind ? { kind: report.kind } : {}) });
   }
   return { rows: out, skipped };

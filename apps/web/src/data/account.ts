@@ -1,0 +1,56 @@
+// 帳務的入口（docs/tasks/accounting.md 第 3 段 3a 第 7 點）：伺服器送來的庫存只在這裡，只放在記憶體；損益隨價格跳動在這裡算好，模組拿現成的。
+// 資料中心（每個模組都拿得到的 data）沒有帳務：庫存一到就交給這裡，只有說明書寫了 account.read 的模組，主程式才從 accountFor 給它一份入口。
+import { holdingTotal, holdingValue } from '@istock/sdk';
+import type { AccountAccess, AccountView, DeviceMessage, HoldingQuote, HoldingsState, InstrumentId } from '@istock/sdk';
+
+/** 資料中心給這裡用的。 */
+export interface AccountSource {
+  /** 庫存交給誰（只能登記一次，之後的登記會丟錯：別的程式搶不走）；回傳送訊息給伺服器的函式。 */
+  takeHoldings(listener: (state: HoldingsState | null) => void): (message: DeviceMessage) => boolean;
+  /** 算損益用的報價：真的成交價，不用試撮價。 */
+  tradedQuote(id: InstrumentId): HoldingQuote | undefined;
+  watch(ids: readonly InstrumentId[], fn: () => void): () => void;
+}
+export interface AccountHub {
+  /** 這個模組的帳務入口；說明書沒寫 account.read 的是 undefined。 */
+  accountFor(module: string): AccountAccess | undefined;
+}
+
+/** 說明書的 permissions 寫了 account.read 的那幾個模組；沒有這一份說明書的也不算。 */
+export function accountReaders(manifests: readonly { id: string; permissions?: readonly string[] }[]): (module: string) => boolean {
+  const allowed = new Set(manifests.filter((m) => (m.permissions ?? []).includes('account.read')).map((m) => m.id));
+  return (module) => allowed.has(module);
+}
+
+export function createAccountHub(source: AccountSource, allowed: (module: string) => boolean): AccountHub {
+  let state: HoldingsState | null = null;
+  let view: AccountView | null | undefined = null;
+  let unwatch = () => {};
+  const listeners = new Set<() => void>();
+  const changed = () => {
+    view = undefined;
+    for (const fn of [...listeners]) try { fn(); } catch (error) { console.error('帳務的通知丟錯', error instanceof Error ? error.name : ''); }
+  };
+  const send = source.takeHoldings((next) => {
+    state = next;
+    unwatch();
+    const ids = [...new Set((next?.positions ?? []).flatMap((p) => (p.instrument === null ? [] : [p.instrument])))];
+    unwatch = ids.length ? source.watch(ids, changed) : () => {};
+    changed();
+  });
+  const compute = (): AccountView | null => {
+    if (!state) return null;
+    const { positions, ...rest } = state;
+    const rows = positions.map((position) => ({ position, value: holdingValue(position, position.instrument === null ? undefined : source.tradedQuote(position.instrument)) }));
+    const total = holdingTotal(rows);
+    return { ...rest, rows, ...(total ? { total } : {}) };
+  };
+  // 每個模組一份：各自取消登記，也改不到別人的。
+  const access = (): AccountAccess => ({
+    view: () => (view === undefined ? (view = compute()) : view),
+    onChange(listener) { const fn = () => listener(); listeners.add(fn); return () => { listeners.delete(fn); }; },
+    refresh: () => { send({ type: 'holdings.refresh' }); },
+    cancelRefresh: () => { send({ type: 'holdings.cancel' }); },
+  });
+  return { accountFor: (module) => (allowed(module) ? access() : undefined) };
+}

@@ -13,6 +13,9 @@ const COPY_SUFFIX = '（複製）';
 
 export const isAuto = (group: WatchlistGroupView | undefined): boolean => group?.auto !== undefined;
 
+/** 有「自動更新，不能編輯」與「複製成一般群組」那一行的：不給看內容的（private）沒有東西可以複製，有自己面板的由那個面板寫。 */
+export const canCopy = (group: WatchlistGroupView | undefined): boolean => isAuto(group) && !group!.private && group!.panel === undefined;
+
 /** 畫面上列出的群組：一般群組在前、自動群組在後。 */
 export const shownGroups = (access: WatchlistAccess): WatchlistGroupView[] => [...access.groups(), ...access.autoGroups()];
 
@@ -30,6 +33,7 @@ export interface CopyResult { ok: boolean; groupId?: string | undefined; added: 
  * 沒等到回應的（伺服器沒有回應）不知道做了沒，寫「不確定」，不寫成沒有複製。
  */
 export async function copyAutoGroup(access: WatchlistAccess, group: WatchlistGroupView): Promise<CopyResult> {
+  if (group.private) return { ok: false, added: 0, total: 0, reason: 'autoGroup' };
   const items = [...group.items];
   const created = await access.createGroup(copyName(group.name));
   if (!created.ok || !created.groupId) return { ok: false, added: 0, total: items.length, reason: created.reason };
@@ -46,6 +50,26 @@ export function copyText(r: CopyResult, name: string): string {
   if (r.reason === NO_REPLY) return r.groupId ? `建好了「${name}」，不確定股票加進去了沒（伺服器沒有回應），請看一下那個群組` : `不確定有沒有複製（伺服器沒有回應），請看一下群組清單`;
   if (!r.groupId) return `沒有複製：${reasonText(r.reason)}`;
   return `建好了「${name}」，但股票沒加進去：${itemReason(r.reason)}`;
+}
+
+/** 清單那一塊讓給群組自己的面板：同一組再畫一次不重建；換到別的群組、關掉時收掉。放不進去的（那個模組載不到）照平常的清單。 */
+export function createOwnPanel(mount: (groupId: string, element: HTMLElement) => { dispose(): void } | undefined): { element: HTMLElement; show(group: WatchlistGroupView | undefined): boolean; dispose(): void } {
+  const element = document.createElement('div');
+  element.className = 'wl-own';
+  let shown: { id: string; panel: { dispose(): void } } | undefined;
+  const drop = () => { shown?.panel.dispose(); shown = undefined; element.replaceChildren(); };
+  return {
+    element,
+    show(group) {
+      const id = group?.panel === undefined ? undefined : group.id;
+      if (id === shown?.id) return shown !== undefined;
+      drop();
+      const panel = id === undefined ? undefined : mount(id, element);
+      if (id !== undefined && panel) shown = { id, panel };
+      return shown !== undefined;
+    },
+    dispose: drop,
+  };
 }
 
 export interface AutoBar {

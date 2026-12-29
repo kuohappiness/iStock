@@ -15,10 +15,15 @@
 // - 訂閱與退訂各等來源回應最多 💡 10 秒（系統時鐘）。轉接器沒有取消，原本的呼叫照樣跑到底：
 //   退訂沒回就當成退了（之後的訂閱不再等它）；訂閱沒回就當成失敗：馬上送一次退訂（來源那邊可能已經訂上了），再照上面的退避再試。
 //   這要來源照送出的順序處理請求（第 6 段的平台事實表待驗）；晚到的「訂到了」在沒人要時另外再退一次，當成保險。
+// - log 不寫是哪一檔，只寫市場：「庫存」群組也會讓這裡去訂，寫了代號就等於寫了持有哪幾檔（docs/tasks/accounting.md AC-3-4）。
+import { parseInstrumentId } from '@istock/model';
 import type { Adapter, AdapterResult, InstrumentId, LiveKind, Micros } from '@istock/sdk';
 import type { Logger } from './log.ts';
 import { realTimers } from './scheduler.ts';
 import type { Timers } from './scheduler.ts';
+
+/** 錯誤只記名稱：訊息可能帶著是哪一檔。 */
+const nameOf = (error: unknown): string => (error instanceof Error ? error.name : 'unknown');
 
 export type Purpose = 'viewing' | 'alert' | 'watchlist' | 'recent' | 'preload';
 export const PURPOSES: readonly Purpose[] = ['viewing', 'alert', 'watchlist', 'recent', 'preload'];
@@ -190,8 +195,8 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
 
   /** 向來源退訂：之後送的訂閱先等它有回應。退訂沒回就當成退了，之後的訂閱不再等它（關機也不會一直等）。 */
   const sendUnsubscribe = (instrument: InstrumentId, kind: LiveKind) => {
-    const call = options.adapter.unsubscribe(instrument, kind).catch((error: unknown) => options.log?.error('subscriptions.unsubscribe-failed', error, { instrument, kind }));
-    const done = track(within(call, () => { options.log?.warn('subscriptions.unsubscribe-timeout', { instrument, kind }); }));
+    const call = options.adapter.unsubscribe(instrument, kind).catch((error: unknown) => options.log?.error('subscriptions.unsubscribe-failed', nameOf(error), { venue: parseInstrumentId(instrument).venue, kind }));
+    const done = track(within(call, () => { options.log?.warn('subscriptions.unsubscribe-timeout', { venue: parseInstrumentId(instrument).venue, kind }); }));
     unsubscribing.add(done);
     void done.finally(() => unsubscribing.delete(done));
   };
@@ -225,7 +230,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       }, () => {});
       return within(call, () => {
         timedOut = true;
-        options.log?.warn('subscriptions.subscribe-timeout', { instrument, kind });
+        options.log?.warn('subscriptions.subscribe-timeout', { venue: parseInstrumentId(instrument).venue, kind });
         // 來源那邊可能已經訂上了：當成失敗之前先退掉（已經不要了的話，拿掉單位的時候已經送過退訂）。
         if (units.get(key) === unit) sendUnsubscribe(instrument, kind);
         return { ok: false, error: { code: 'disconnected', message: 'no answer' } };
@@ -263,7 +268,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
           retries.set(key, { at: options.systemNow() + Math.max(0, result.error.retryAfterMs) * 1000, failures: retries.get(key)?.failures ?? 0 });
         } else {
           backOff();
-          options.log?.warn('subscriptions.subscribe-failed', { instrument, kind, code: result.error.code, retryInMs: Math.round((retries.get(key)!.at - options.systemNow()) / 1000) });
+          options.log?.warn('subscriptions.subscribe-failed', { venue: parseInstrumentId(instrument).venue, kind, code: result.error.code, retryInMs: Math.round((retries.get(key)!.at - options.systemNow()) / 1000) });
         }
       }
       recompute();
@@ -271,7 +276,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       if (units.get(key) !== unit) return;
       units.delete(key);
       backOff();
-      options.log?.error('subscriptions.subscribe-threw', error, { instrument, kind });
+      options.log?.error('subscriptions.subscribe-threw', nameOf(error), { venue: parseInstrumentId(instrument).venue, kind });
       recompute();
     });
   };

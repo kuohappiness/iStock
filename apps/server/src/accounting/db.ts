@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { AccountProgress, Bytes, FetchInput, Identity, Imported, OpenedAccounting, Recorded, Summary, SymbolFact, Unrelated } from '@istock/accounting';
+import type { AccountProgress, Bytes, CurrentHoldings, FetchInput, Identity, Imported, OpenedAccounting, Recorded, Summary, SymbolFact, Unrelated } from '@istock/accounting';
 
 /** 加密的檔要給它的鑰匙（file-key.ts），沒有就是一般的檔。 */
 export interface DbInit { path: string; key?: Bytes | undefined }
@@ -21,6 +21,8 @@ export interface DbCalls {
   rebuild: { args: undefined; result: void };
   /** first：最早那一次查詢的編號（空的資料庫沒有）。 */
   progress: { args: undefined; result: { accounts: AccountProgress[]; first: string | undefined } };
+  /** 每個帳戶現在的庫存（證券帳戶的）。 */
+  holdings: { args: undefined; result: CurrentHoldings };
   prices: { args: undefined; result: { same: number; near: number; other: number } };
   /** 匯出到剛建好的空資料夾：完整的副本，csv 時再加每個檢視表一個 CSV。回寫了哪幾個檔。 */
   export: { args: { dir: string; csv: boolean }; result: string[] };

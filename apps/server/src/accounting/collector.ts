@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { ACCOUNTING_SECRETS, cleanupAccounting, openAccountingSession } from '@istock/adapter-sinopac';
 import type { AccountingOpenFailure, AccountingSession, AccountingSessionOptions } from '@istock/adapter-sinopac';
 import { isSealed, lastGoodOf } from '@istock/accounting';
-import type { AccountProgress } from '@istock/accounting';
-import type { Instrument } from '@istock/model';
+import type { AccountHoldings, AccountProgress, CurrentHoldings } from '@istock/accounting';
+import type { HoldingsRefresh, HoldingsState, Instrument, RefreshReason } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { Logger } from '../core/log.ts';
@@ -20,7 +20,7 @@ import type { Platform } from '../platform/index.ts';
 import { DATABASE_NAME, identitiesOf, knownAccounts, matchAccounts, readAccounts, sameAccount, saveAccount, SOURCE, typeOf, unconfirmed } from './accounts.ts';
 import type { AccountVault, BrokerAccounts, KnownAccount, Selector } from './accounts.ts';
 import { createCollect, isRefused, parseReply, PERISHABLE, runBackfill, Stop } from './collect.ts';
-import type { Account, BackfillResult, FieldChange, StopReason } from './collect.ts';
+import type { Account, BackfillResult, Collect, FieldChange, StopReason } from './collect.ts';
 import { accountingPlace, removeLeft, wait } from './command.ts';
 import type { AccountingGate, MarketState } from './command.ts';
 import { AccountingDbError, openAccountingDb } from './db.ts';
@@ -56,6 +56,10 @@ interface Saved {
   limited?: string;
   /** 收集時看盤斷線：哪一晚、幾次、幾點以前不再登入。每天的、往回補、可疑再查都看它。 */
   dropped?: { night: string; n: number; until: number };
+  /** 按「更新」弄斷的：幾點以前按「更新」與收集都不再登入。 */
+  quietUntil?: number;
+  /** 按「更新」：哪一天、登入了幾次、看盤斷了幾次、被限流了沒。和收集的分開算。 */
+  refresh?: { day: string; n: number; drops: number; limited?: boolean };
   /** 登入後一個認得的帳戶都沒有。 */
   other?: boolean;
   /** 加密的帳務檔不見或壞了，什麼時候改用前一晚的。 */
@@ -92,7 +96,19 @@ export interface CollectorServerOptions {
   sleep?: ((ms: number, signal: AbortSignal) => Promise<void>) | undefined;
   tickMs?: number | undefined;
 }
+/** 給庫存的服務（holdings.ts）看的。 */
+export interface HoldingsView extends Pick<HoldingsState, 'notCovered' | 'collecting' | 'problem' | 'refresh'> { accounts: readonly AccountHoldings[] }
+export interface HoldingsSource {
+  /** 這台真的對得到帳戶的那幾個代稱的庫存；代稱要先確認、資料刪掉了是空的。沒有帳務資料也沒有金鑰是 undefined。 */
+  view(): HoldingsView | undefined;
+  /** 有新的、清掉了、「更新」的狀態變了。 */
+  onChange(fn: () => void): void;
+  /** 按「更新」、取消排著的。不能按的時候什麼都不做，原因在 view() 的 refresh。 */
+  refresh(): void;
+  cancel(): void;
+}
 export interface AccountingCollector {
+  holdings: HoldingsSource;
   commands: Record<string, AdminCommand>;
   /** 伺服器起來了：開始看時間。 */
   begin(): void;
@@ -113,6 +129,14 @@ const MARKET_START_MS = 5 * MINUTE;
 /** 💡 收集時看盤那支斷線了：至少隔多久才再登入；同一晚斷了幾次就不再試（可能是我們每次登入都把它擠掉）。 */
 const MARKET_DROPPED_MS = 15 * MINUTE;
 const MARKET_DROPPED_MAX = 3;
+/** 💡 按「更新」：隔多久才能再按、一天最多幾次、看盤斷了幾次當天就不能再按、收集正在跑時最多排多久、多久看一次看盤斷了沒。 */
+const REFRESH_EVERY_MS = MINUTE;
+const REFRESH_MAX = 20;
+const REFRESH_DROPS = 2;
+const REFRESH_WAIT_MS = 2 * MINUTE;
+const REFRESH_WATCH_MS = 500;
+/** 整理層還沒做的帳戶種類：合計裡沒有它們。 */
+const NOT_COVERED = [{ type: 'F', name: 'futures' }, { type: 'H', name: 'foreign' }] as const;
 const DB_RETRY_MS = 5 * MINUTE;
 /** 登出後多久看連線退回去了沒。 */
 const CONNECTIONS_AFTER_MS = 30_000;
@@ -236,11 +260,20 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   let asides: Aside[] = [];
   let pending: { at: number; selectors: Selector[] } | undefined;
   let confirmError: string | undefined;
+  /** 每個帳戶現在的庫存；和 progress 一起讀。 */
+  let current: CurrentHoldings | undefined;
+  const listeners = new Set<() => void>();
+  const changed = () => { for (const fn of listeners) fn(); };
 
   const hasKey = () => !!options.vault().get(ACCOUNTING_SECRETS.apiKey) && !!options.vault().get(ACCOUNTING_SECRETS.secretKey);
   const mapped = () => knownAccounts(options.vault()).filter((k) => k.selector);
   const toConfirm = () => unconfirmed(options.vault(), progress ?? [], first);
-  const readProgress = async (db: AccountingDb) => { ({ accounts: progress, first } = await db.call('progress', undefined)); };
+  const readCurrent = async (db: AccountingDb) => {
+    // 讀不出來只是畫面沒有庫存，不影響收集。
+    try { current = await db.call('holdings', undefined); } catch (error) { current = undefined; log.warn('accounting.holdings-failed', { code: codeOf(error) }); }
+    changed();
+  };
+  const readProgress = async (db: AccountingDb) => { ({ accounts: progress, first } = await db.call('progress', undefined)); await readCurrent(db); };
   const progressOf = (alias: string) => progress?.find((p) => p.account === alias);
   const codeOf = (error: unknown): string => (error instanceof AccountingDbError ? error.code : 'error');
 
@@ -261,11 +294,12 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const readDb = () => (reading ??= (async () => {
     let db: AccountingDb | undefined;
     try {
-      if (existsSync(dbFile) || existsSync(lastGoodOf(dbFile))) { db = await openDb(); await readProgress(db); asides = await db.call('aside', undefined); } else { progress = []; first = undefined; asides = []; }
+      if (existsSync(dbFile) || existsSync(lastGoodOf(dbFile))) { db = await openDb(); await readProgress(db); asides = await db.call('aside', undefined); } else { progress = []; first = undefined; asides = []; current = undefined; changed(); }
       dbError = undefined;
     } catch (error) {
       dbError = codeOf(error);
       dbRetryAt = nowMs() + DB_RETRY_MS;
+      changed();
       log.warn('accounting.db-failed', { code: dbError });
     } finally { await db?.close(); reading = undefined; }
   })());
@@ -332,29 +366,17 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (opened.reason === 'unlocked') options.onUnlocked?.();
     return { ok: false, reason: opened.reason, ...(opened.exit?.kinds.length ? { detail: opened.exit.kinds.join('、') } : {}) };
   };
-  const accountList = async (session: AccountingSession): Promise<BrokerAccounts | undefined> => {
+  /** 查不到是 undefined；limited 是券商說太快了：當天不能再登入。 */
+  const accountList = async (session: AccountingSession): Promise<BrokerAccounts | 'limited' | undefined> => {
     const got = await session.client.get<unknown>('/api/v1/auth/accounts');
-    return got.ok ? readAccounts(got.value) : undefined;
+    if (got.ok) return readAccounts(got.value);
+    return got.error.kind === 'http' && got.error.status === 429 ? 'limited' : undefined;
   };
 
-  interface Outcome { reason: RunReason; detail?: string; requests: number; failed: Record<string, string>; /** 登入後看得到的帳戶、查成功的「代稱/哪一種」。 */ listed?: readonly string[]; fine?: ReadonlySet<string>; backfill?: BackfillResult | undefined }
-  const work = async ({ slot, what }: Plan, session: AccountingSession, db: AccountingDb, signal: AbortSignal, marketDropped: () => boolean, say: (text: string) => void): Promise<Outcome> => {
-    const none = { requests: 0, failed: {} };
-    say('查帳戶');
-    const list = await accountList(session);
-    if (!list) return { ...none, reason: signal.aborted ? 'cancelled' : 'accounts' };
-    let matched;
-    try { matched = await matchAccounts(options.vault(), list.selectors, (progress ?? []).map((p) => p.account)); } catch { return { ...none, reason: 'vault' }; }
-    if (!matched.ok) { if (matched.reason === 'otherAccounts') saved.other = true; return { ...none, reason: matched.reason }; }
-    const { accounts } = matched;
-    const stalled = new Set(saved.stalled);
-    // 庫存平常隔天早上還補得到；期貨那一段沒有下一次，同一晚第二次斷線時也不能再指望下一次。
-    const lastChance = slot.kind === 'close' || saved.dropped?.night === nightOf(slot);
-    const keep = (kind: string) => PERISHABLE.has(kind) || (kind === 'positions' && lastChance);
+  const collectFor = (session: AccountingSession, db: AccountingDb, accounts: readonly Account[], people: BrokerAccounts['people'], signal: AbortSignal, rest: { marketDropped(): boolean; keep(kind: string): boolean; stalled: ReadonlySet<string>; between?: () => Promise<void> }): Collect => {
     const seen = new Set<string>();
-    const collect = createCollect({
-      client: session.client, db, identities: identitiesOf(accounts, list.people), alive: session.alive, marketDropped, keep, signal, now: nowMs, sleep,
-      stalled,
+    return createCollect({
+      client: session.client, db, identities: identitiesOf(accounts, people), alive: session.alive, signal, now: nowMs, sleep, ...rest,
       firstId: async () => {
         if (first !== undefined) return undefined;
         const id = randomUUID();
@@ -372,6 +394,23 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
         if (facts.length) await db.call('symbols', { facts });
       },
     });
+  };
+
+  interface Outcome { reason: RunReason; detail?: string; requests: number; failed: Record<string, string>; /** 登入後看得到的帳戶、查成功的「代稱/哪一種」。 */ listed?: readonly string[]; fine?: ReadonlySet<string>; backfill?: BackfillResult | undefined }
+  const work = async ({ slot, what }: Plan, session: AccountingSession, db: AccountingDb, signal: AbortSignal, marketDropped: () => boolean, say: (text: string) => void): Promise<Outcome> => {
+    const none = { requests: 0, failed: {} };
+    say('查帳戶');
+    const list = await accountList(session);
+    if (!list || list === 'limited') return { ...none, reason: signal.aborted ? 'cancelled' : list ?? 'accounts' };
+    let matched;
+    try { matched = await matchAccounts(options.vault(), list.selectors, (progress ?? []).map((p) => p.account)); } catch { return { ...none, reason: 'vault' }; }
+    if (!matched.ok) { if (matched.reason === 'otherAccounts') saved.other = true; return { ...none, reason: matched.reason }; }
+    const { accounts } = matched;
+    const stalled = new Set(saved.stalled);
+    // 庫存平常隔天早上還補得到；期貨那一段沒有下一次，同一晚第二次斷線時也不能再指望下一次。
+    const lastChance = slot.kind === 'close' || saved.dropped?.night === nightOf(slot);
+    const keep = (kind: string) => PERISHABLE.has(kind) || (kind === 'positions' && lastChance);
+    const collect: Collect = collectFor(session, db, accounts, list.people, signal, { marketDropped, keep, stalled, between: () => refreshBetween(collect, accounts, db) });
     const now = nowMs();
     for (const { alias, type } of what === 'collect' ? mapped() : []) {
       if (!accounts.some((a) => a.alias === alias)) for (const kind of openKinds(slot, alias, type, now)) collect.out.failed.set(`${alias}/${kind}`, 'notListed');
@@ -379,8 +418,9 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const outcome = (reason: RunReason, backfill?: BackfillResult): Outcome => {
       const { done, again, current, failed } = collect.out;
       const hung = (backfill?.stopped ?? reason) === 'timeout';
-      // 看盤斷線停在這裡的，不是它查好了：卡住過的記號留著。
-      const passed = (backfill?.stopped ?? reason) === 'marketDropped' ? undefined : current;
+      // 看盤斷線、被「更新」弄停在這裡的，不是它查好了：卡住過的記號留著。
+      const ended = backfill?.stopped ?? reason;
+      const passed = ended === 'marketDropped' || ended === 'refresh' ? undefined : current;
       saved.stalled = [...saved.stalled.filter((k) => !done.has(k) && !again.has(k) && k !== passed), ...[...again].filter((k) => k !== current), ...(hung ? [current] : [])];
       if (hung && !backfill) failed.set(current, 'timeout');
       // 這次看過的種類以這次為準：修好了、券商改回來了就不再列。
@@ -447,13 +487,14 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (kept) for (const key of fine ?? []) delete kept[key];
     if (what === 'collect') {
       const before = saved.tried[slot.id];
-      const rechecks = (before?.rechecks ?? 0) + (recheck && reason !== 'marketDropped' ? 1 : 0);
+      const rechecks = (before?.rechecks ?? 0) + (recheck && reason !== 'marketDropped' && reason !== 'refresh' ? 1 : 0);
       // 這次沒查成功的原因都留著：再試也一樣的，這一段才不會又去試；過了時間不再問的，狀態才寫得出來。
       const all = { ...Object.fromEntries(Object.entries(before?.failed ?? {}).filter(([key, error]) => !(error === 'notListed' && listed?.includes(key.slice(0, key.indexOf('/')))))), ...failed };
       saved.tried[slot.id] = { n: 0, nextAt: now + MINUTE, reason, rechecks, ...(Object.keys(all).length ? { failed: all } : {}) };
       if (anyOpen(slot, now)) {
-        const n = (before?.n ?? 0) + 1;
-        Object.assign(saved.tried[slot.id]!, { n, nextAt: retryAt(slot.kind, n, now), reason: reason === 'ok' ? 'some' : reason });
+        // 被「更新」弄停的，不算這一段失敗：晚一點照樣補。
+        const n = (before?.n ?? 0) + (reason === 'refresh' ? 0 : 1);
+        Object.assign(saved.tried[slot.id]!, { n, nextAt: retryAt(slot.kind, Math.max(n, 1), now), reason: reason === 'ok' ? 'some' : reason });
       }
     }
     if (backfill) {
@@ -467,9 +508,9 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     }
     if (backfill || what === 'backfill') {
       const id = `${slot.day}/backfill`;
-      const n = (saved.tried[id]?.n ?? 0) + 1;
+      const n = (saved.tried[id]?.n ?? 0) + ((backfill?.stopped ?? reason) === 'refresh' ? 0 : 1);
       // 時間到了的，今晚就到這裡。
-      saved.tried[id] = { n: backfill?.end === 'later' ? BACKFILL_TRIES : n, nextAt: now + BACKFILL_WAIT_MS, reason: backfill ? backfill.failed[0]?.error ?? backfill.end : reason };
+      saved.tried[id] = { n: backfill?.end === 'later' ? BACKFILL_TRIES : n, nextAt: now + BACKFILL_WAIT_MS, reason: backfill?.stopped === 'refresh' ? 'refresh' : backfill ? backfill.failed[0]?.error ?? backfill.end : reason };
     }
   };
 
@@ -540,16 +581,175 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
         if (!stop.signal.aborted) await fn(stop.signal, (text) => { mine.progress = text; });
       } catch (error) {
         log.warn('accounting.collect-error', { name: error instanceof Error ? error.name : 'unknown' });
-      } finally { job = undefined; options.gate.holder = undefined; }
+      } finally { job = undefined; options.gate.holder = undefined; afterJob(); }
     })();
     return mine.done;
   };
 
+  // ---- 按「更新」（第 3 段 3a 第 6 點）----
+  // 沒有別的在跑：自己開一支帳務的 shioaji，只查庫存清單。收集正在跑：排隊，在兩份清單中間插進去（refreshBetween）。
+  // 結果記在這裡，不碰收集的成功、失敗與次數；次數、斷線、限流也各算各的，只有「斷線之後多久不再登入」兩邊共用。
+  let wanted: { at: number } | undefined;
+  let refreshing = false;
+  let pressedAt: number | undefined;
+  let lastRefresh: HoldingsRefresh['last'] = null;
+  /** 正在刪除，或好幾步的匯入做到一半：每一步之間也不能插進「更新」。 */
+  let reserved = false;
+  const reserve = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (reserved) throw new AdminError('正在刪除或匯入帳務：等它做完再試');
+    reserved = true;
+    changed();
+    try { return await fn(); } finally { reserved = false; changed(); }
+  };
+  const quietUntil = () => Math.max(saved.quietUntil ?? 0, saved.dropped?.until ?? 0);
+  const refreshToday = (): NonNullable<Saved['refresh']> => { const day = dayOf(nowMs()); return saved.refresh?.day === day ? saved.refresh : (saved.refresh = { day, n: 0, drops: 0 }); };
+  const refreshed = (reason?: RefreshReason) => {
+    wanted = undefined;
+    refreshing = false;
+    lastRefresh = { at: Math.round(nowMs() * 1000), ok: reason === undefined, ...(reason ? { reason } : {}) };
+    // 馬上存：重開之後當天也不能再按。存不進去的，下一次存時一起。
+    if (reason === 'limited') { refreshToday().limited = true; try { save(); } catch { log.warn('accounting.state-failed'); } }
+    log.info('accounting.refresh', { reason: reason ?? 'ok' });
+    changed();
+  };
+  /** 排太久還沒輪到：算沒查成，不佔著。 */
+  const expireWanted = () => { if (wanted && nowMs() - wanted.at >= REFRESH_WAIT_MS) refreshed('busy'); };
+  /** 要先確認才知道是誰的：不送、也不能更新。 */
+  const hidden = () => saved.other === true || unconfirmed(options.vault(), progress ?? current?.accounts ?? [], first).length > 0;
+  const refreshBlocked = (): HoldingsRefresh['blocked'] => {
+    const now = nowMs();
+    const today = refreshToday();
+    const until = (reason: RefreshReason, ms: number) => ({ reason, until: Math.round(ms * 1000) });
+    if (!options.supported) return { reason: 'unsupported' };
+    if (!hasKey()) return { reason: 'noKey' };
+    if (hidden()) return { reason: 'confirm' };
+    if (today.limited || saved.limited === today.day || options.marketLimited()) return { reason: 'limited' };
+    if (today.drops >= REFRESH_DROPS) return { reason: 'dropped' };
+    if (now < quietUntil()) return until('dropped', quietUntil());
+    if (today.n >= REFRESH_MAX) return { reason: 'daily' };
+    if (!options.market().connected) return { reason: 'market' };
+    if (reserved || (options.gate.holder && !job)) return { reason: 'busy' };
+    if (pressedAt !== undefined && now < pressedAt + REFRESH_EVERY_MS) return until('recent', pressedAt + REFRESH_EVERY_MS);
+    return null;
+  };
+  /** 查每個證券帳戶的庫存清單。一個帳戶沒查成，別的照樣換新的。 */
+  const queryHoldings = async (collect: Collect, accounts: readonly Account[], db: AccountingDb): Promise<RefreshReason | undefined> => {
+    const own = accounts.filter((a) => a.type === 'S');
+    let reason: RefreshReason | undefined = own.length ? undefined : 'failed';
+    for (const account of own) if (!(await collect.holdings(account)).ok) reason = 'failed';
+    // 第一次看到的帳戶，整理過才讀得到。
+    if (own.some((a) => !progressOf(a.alias))) { await db.call('rebuild', undefined); await readProgress(db); } else await readCurrent(db);
+    return reason;
+  };
+  const stopped = (error: Stop): RefreshReason => (error.reason === 'limited' || error.reason === 'timeout' || error.reason === 'cancelled' ? error.reason : error.reason === 'marketDropped' ? 'dropped' : 'failed');
+  const refreshBetween = async (collect: Collect, accounts: readonly Account[], db: AccountingDb) => {
+    expireWanted();
+    if (!wanted) return;
+    wanted = undefined;
+    refreshing = true;
+    refreshToday().n++;
+    changed();
+    try { refreshed(await queryHoldings(collect, accounts, db)); } catch (error) {
+      if (!(error instanceof Stop)) { refreshed('failed'); throw error; }
+      refreshed(stopped(error));
+      // 看盤斷了：這一次收集自己會停，要先查完補不回來的。
+      if (error.reason === 'marketDropped') return;
+      // 逾時、被限流：這一支不能再用了。收集晚一點再補，不算它失敗。
+      throw error.reason === 'timeout' || error.reason === 'limited' ? new Stop('refresh') : error;
+    }
+  };
+  const refreshAlone = async (signal: AbortSignal, say: (text: string) => void): Promise<RefreshReason | undefined> => {
+    say('按「更新」查庫存');
+    const { drops } = options.market();
+    const dropped = () => options.market().drops > drops;
+    const before = await links(signal);
+    if (signal.aborted) return 'cancelled';
+    if (!options.market().connected) return 'market';
+    if (before === undefined || before >= MAX_CONNECTIONS) return 'connections';
+    const today = refreshToday();
+    today.n++;
+    save();
+    // 盤中登入：看盤一斷線就停，不等它登入完。
+    const stop = new AbortController();
+    const abort = () => stop.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    const watch = setInterval(() => { if (dropped()) abort(); }, REFRESH_WATCH_MS);
+    let db: AccountingDb | undefined;
+    let session: AccountingSession | undefined;
+    const because = (reason: RefreshReason): RefreshReason => (dropped() ? 'dropped' : signal.aborted ? 'cancelled' : reason);
+    try {
+      db = await openDb();
+      dbError = undefined;
+      await readProgress(db);
+      if (hidden()) return 'confirm';
+      const opened = await open(stop.signal);
+      if (!opened.ok) return because('failed');
+      session = opened.session;
+      const list = await accountList(session);
+      if (!list || list === 'limited') return because(list ?? 'failed');
+      const matched = await matchAccounts(options.vault(), list.selectors, (progress ?? []).map((p) => p.account));
+      if (!matched.ok) { if (matched.reason === 'otherAccounts') saved.other = true; return matched.reason === 'otherAccounts' ? 'confirm' : 'failed'; }
+      const collect = collectFor(session, db, matched.accounts, list.people, stop.signal, { marketDropped: dropped, keep: () => false, stalled: new Set() });
+      return await queryHoldings(collect, matched.accounts, db);
+    } catch (error) {
+      if (error instanceof Stop) return because(stopped(error));
+      if (error instanceof AccountingDbError) dbError = error.code;
+      else log.warn('accounting.refresh-error', { name: error instanceof Error ? error.name : 'unknown' });
+      return because('failed');
+    } finally {
+      clearInterval(watch);
+      signal.removeEventListener('abort', abort);
+      await session?.close();
+      if (!(await removeLeft(shioajiDir, scratchDir))) log.warn('accounting.remove-failed');
+      await db?.close();
+      if (dropped()) { today.drops++; saved.quietUntil = nowMs() + MARKET_DROPPED_MS; log.warn('accounting.market-dropped', { times: today.drops, refresh: true }); }
+      save();
+    }
+  };
+  const startRefresh = () => {
+    wanted = undefined;
+    refreshing = true;
+    changed();
+    // 中途丟錯的（例如設定存不進去）也算沒查成，不會一直寫「查詢中」。
+    void start(async (signal, say) => { const reason = await refreshAlone(signal, say); refreshed(reason); }).finally(() => { if (refreshing) refreshed('failed'); });
+  };
+  /** 一件工作做完：還排著的自己開一支。 */
+  const afterJob = () => {
+    expireWanted();
+    if (!wanted || closed) return;
+    // 剛按過的 60 秒是這一次自己，不算。
+    const blocked = refreshBlocked();
+    if (blocked && blocked.reason !== 'recent') refreshed(blocked.reason); else startRefresh();
+  };
+  const holdings: HoldingsSource = {
+    view() {
+      if (!hasKey() && !current?.accounts.length) return undefined;
+      expireWanted();
+      const known = new Set(hidden() ? [] : mapped().map((k) => k.alias));
+      return {
+        accounts: (current?.accounts ?? []).filter((a) => known.has(a.account)), collecting: saved.on, ...(dbError === undefined ? {} : { problem: 'database' as const }),
+        // 照登入時看到的帳戶：每天的收集沒打開時，期貨與複委託不會進資料庫，照樣要說合計裡沒有它們。
+        notCovered: NOT_COVERED.filter(({ type }) => known.size && mapped().some((k) => k.type === type)).map(({ name }) => name),
+        refresh: { state: refreshing ? 'running' : wanted ? 'queued' : 'idle', last: lastRefresh, blocked: refreshBlocked() },
+      };
+    },
+    onChange(fn) { listeners.add(fn); },
+    refresh() {
+      if (closed || wanted || refreshing) return;
+      if (refreshBlocked()) { changed(); return; }
+      pressedAt = nowMs();
+      if (job) { wanted = { at: pressedAt }; changed(); } else startRefresh();
+    },
+    cancel() { if (wanted) { wanted = undefined; pressedAt = undefined; changed(); } },
+  };
+
   const tick = async (): Promise<void> => {
+    // 庫存的畫面不管每天的收集開了沒都看得到以前的。
+    if (!closed && !job && !progress && nowMs() >= dbRetryAt) await readDb();
     if (closed || !saved.on || !options.supported || job || !hasKey()) return;
     const now = nowMs();
     const slot = slotAt(now, tw, futures);
-    if (!slot || droppedOut(slot) || now < (saved.dropped?.until ?? 0) || saved.limited === dayOf(now) || saved.other) return;
+    if (!slot || droppedOut(slot) || now < quietUntil() || saved.limited === dayOf(now) || saved.other) return;
     if (waiting && now < waiting.until) return;
     if (!progress && now >= dbRetryAt) await readDb();
     if (!progress || job || closed || !saved.on || toConfirm().length) return;
@@ -579,8 +779,9 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const have = kinds.map((kind) => ({ kind, days: new Set(p.days[kind] ?? []) }));
     const days = type === 'F' ? futures : tw;
     // 從第一次查這個帳戶的那天起算，不管查不查得到：一天都沒存到的也看得到缺。期貨帳戶晚上才第一次看到的，從下一個交易日起。
-    const firstMs = p.firstFetchedAt / 1000;
-    const firstDay = type === 'F' && futures && firstMs >= at(dayOf(firstMs), '15:00') ? futures.next(dayOf(firstMs)) : dayOf(firstMs);
+    const firstMs = (p.firstFetchedAt ?? 0) / 1000;
+    // 只按過「更新」的，還沒有哪一天該有。
+    const firstDay = p.firstFetchedAt === undefined ? '9999-12-31' : type === 'F' && futures && firstMs >= at(dayOf(firstMs), '15:00') ? futures.next(dayOf(firstMs)) : dayOf(firstMs);
     const all = [...have.flatMap((h) => [...h.days]), ...p.unsettled.map((u) => u.day), firstDay].sort();
     // 晚上沒查到、隔天早上不再問的（複委託的餘額）也列：同一天的兩段一起看，後來查到了的不列。
     const lastDay = Object.keys(saved.tried).filter((id) => /\/(daily|late)$/.test(id)).sort().at(-1)?.slice(0, 10);
@@ -616,7 +817,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const slot = slotAt(now, tw, futures);
     if (slot && slot.kind !== 'close' && !droppedOut(slot)) {
       const next = anyOpen(slot, now) ? nextTry(slot, saved.tried[slot.id]) : undefined;
-      if (next !== undefined) return Math.max(next, now, saved.dropped?.until ?? 0);
+      if (next !== undefined) return Math.max(next, now, quietUntil());
     }
     const today = dayOf(now);
     const day = tw.isOpen(today) && now < at(today, DAILY_FROM) ? today : tw.next(today);
@@ -625,7 +826,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const backfillError = () => {
     const last = Object.keys(saved.tried).filter((id) => id.endsWith('/backfill')).sort().at(-1);
     const reason = last && saved.tried[last]!.reason;
-    return reason && !['done', 'later', 'prices', 'ok'].includes(reason) ? reason : undefined;
+    return reason && !['done', 'later', 'prices', 'ok', 'refresh'].includes(reason) ? reason : undefined;
   };
   const droppedOutAt = (now: number) => { const slot = slotAt(now, tw, futures); return slot !== undefined && droppedOut(slot); };
   const status = async (): Promise<CollectStatus> => {
@@ -667,7 +868,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       if (!opened.ok) { confirmError = opened.reason; return; }
       session = opened.session;
       const list = await accountList(session);
-      if (list?.selectors.length) pending = { at: nowMs(), selectors: list.selectors }; else confirmError = 'accounts';
+      if (list !== 'limited' && list?.selectors.length) pending = { at: nowMs(), selectors: list.selectors }; else confirmError = 'accounts';
     } finally {
       await session?.close();
       if (!(await removeLeft(shioajiDir, scratchDir))) log.warn('accounting.remove-failed');
@@ -701,6 +902,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     pending = undefined;
     delete saved.other;
     save();
+    changed();
   };
 
   const need = (what: string) => {
@@ -727,7 +929,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     return got.value;
   };
   const transfer = createTransfer({
-    dataDir: options.dataDir, dir, dbFile, platform: options.platform, vault: options.vault, log, nowMs, withDb,
+    dataDir: options.dataDir, dir, dbFile, platform: options.platform, vault: options.vault, log, nowMs, withDb, reserve,
     asides: () => asides.filter((a) => !a.why).map((a) => a.file), sealedOnly: options.platform.accountingHost !== undefined,
     imported: async (db) => { pending = undefined; await readProgress(db); asides = await db.call('aside', undefined); return toConfirm(); },
   });
@@ -735,6 +937,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   return {
     tick,
     halt: stopJob,
+    holdings,
     begin() { beganAt ??= nowMs(); timer ??= setInterval(() => { void safeTick(); }, options.tickMs ?? TICK_MS); timer.unref?.(); void safeTick(); },
     async close() { closed = true; clearInterval(timer); await stopJob(); await reading; },
     commands: {
@@ -776,28 +979,37 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
         if (args.sure !== true) throw new AdminError('要再輸入一次確認');
         if (options.gate.holder === 'probe') throw new AdminError('accounting-probe 還在跑：等它跑完');
         if (options.gate.holder === 'confirm') throw new AdminError('正在存帳戶的對照：等一下再試');
-        if (saved.on) { saved.on = false; save(); }
-        await stopJob();
-        await reading;
-        if (job) throw new AdminError('收集還沒停下來：等一下再試');
-        try { cleanupAccounting(shioajiDir, log, options.session?.platform); } catch { log.warn('accounting.cleanup-failed'); }
-        let removed = true;
-        for (const path of [dir, shioajiDir, join(options.dataDir, TRANSFER_FOLDER), ...(scratchDir ? [scratchDir] : [])]) {
-          try { await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { removed = false; }
-          if (existsSync(path)) removed = false;
-        }
-        saved = fresh();
-        broken = false;
-        progress = undefined;
-        first = undefined;
-        dbError = undefined;
-        dbRetryAt = 0;
-        pending = undefined;
-        for (const { alias, selector } of knownAccounts(options.vault())) if (selector) await saveAccount(options.vault(), alias, undefined);
-        if (options.vault().get(DATABASE_NAME)) await options.vault().set(DATABASE_NAME, '-');
-        await dropFileKey(options.vault());
-        log.info('accounting.deleted', { removed });
-        return { removed };
+        // 從停下收集到鑰匙清掉，都不能插進「更新」：會留下剛查到的庫存，鑰匙卻沒了。
+        return reserve(async () => {
+          if (saved.on) { saved.on = false; save(); }
+          await stopJob();
+          await reading;
+          if (job) throw new AdminError('收集還沒停下來：等一下再試');
+          options.gate.holder = 'delete';
+          try {
+            try { cleanupAccounting(shioajiDir, log, options.session?.platform); } catch { log.warn('accounting.cleanup-failed'); }
+            let removed = true;
+            for (const path of [dir, shioajiDir, join(options.dataDir, TRANSFER_FOLDER), ...(scratchDir ? [scratchDir] : [])]) {
+              try { await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { removed = false; }
+              if (existsSync(path)) removed = false;
+            }
+            saved = fresh();
+            broken = false;
+            progress = undefined;
+            current = undefined;
+            lastRefresh = null;
+            changed();
+            first = undefined;
+            dbError = undefined;
+            dbRetryAt = 0;
+            pending = undefined;
+            for (const { alias, selector } of knownAccounts(options.vault())) if (selector) await saveAccount(options.vault(), alias, undefined);
+            if (options.vault().get(DATABASE_NAME)) await options.vault().set(DATABASE_NAME, '-');
+            await dropFileKey(options.vault());
+            log.info('accounting.deleted', { removed });
+            return { removed };
+          } finally { options.gate.holder = undefined; }
+        });
       },
     },
   };

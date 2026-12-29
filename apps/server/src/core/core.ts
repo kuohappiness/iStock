@@ -32,7 +32,7 @@ import type { Bus } from './bus.ts';
 import type { TradingCalendar } from './calendar.ts';
 import type { Logger } from './log.ts';
 import { createMarketDay } from './market-day.ts';
-import type { MarketDay, MarketDayStatus } from './market-day.ts';
+import type { ActionCheck, MarketDay, MarketDayStatus } from './market-day.ts';
 import { createScheduler, realTimers } from './scheduler.ts';
 import type { QueryOutcome, QueryRequest, Scheduler, SchedulerLimits, SchedulerStatus, Timers } from './scheduler.ts';
 import type { SnapshotStore } from './snapshots.ts';
@@ -176,6 +176,9 @@ export interface Core {
   /** 自選股的即時狀態（watchlist.live）：每一組幾檔不是即時、一直即時的群組比名額多幾檔。 */
   watchlistLive(): { notRealtime: Record<string, number>; always: WatchlistAlways };
   instrument(id: InstrumentId): Instrument | undefined;
+  /** 這一天用參考價看過這一檔有沒有公司行動沒（market-day.ts）；revision 變了就是又看過了一次。庫存的損益用。 */
+  actionCheck(id: InstrumentId, day: TradingDay): ActionCheck | undefined;
+  readonly actionChecksRevision: number;
   /** 這個交易日的商品清單（GET /api/instruments）；清單留在伺服器的市場只有查過商品資料的那幾檔。 */
   instrumentList(): Instrument[];
   /** 照打的字找清單留在伺服器的市場的商品（GET /api/search）。 */
@@ -863,6 +866,8 @@ export function createCore(options: CoreOptions): Core {
     instrument,
     marketDays,
     historyChanged: (market) => allDays.slice(1).find((day) => marketOf(day.venue).rules.id === market)?.historyChanged(),
+    actionCheck: (id, day) => dayOf(id).actionCheck(id, day),
+    get actionChecksRevision() { return allDays.reduce((n, day) => n + day.actionChecksRevision, 0); },
     instrumentList: () => allDays.flatMap((day) => [...day.instruments.values()]),
     search: (text) => allDays.flatMap((day) => day.search(text)),
     findCodes: (codes) => allDays.flatMap((day) => day.find(codes)),

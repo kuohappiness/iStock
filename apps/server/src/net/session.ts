@@ -18,6 +18,7 @@
 //   {type:'alert.mode', snapshotMode}   改用快照判斷的那幾檔（4b）
 //   {type:'setting.result', opId, result}、{type:'setting.change', change}   跟著人走的設定（docs/tasks/ma-lines.md 3.8）
 //   {type:'drawing.result', opId, result}、{type:'drawing.change', change}   畫的線（docs/tasks/drawing.md 第 2 段）
+//   {type:'holdings', state}   庫存（docs/tasks/accounting.md 第 3 段）：連上時送一次，變了再送，整份換掉；state 是 null 就清掉畫面。不寫進 log
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
 //   {type:'watchlist.live', notRealtime:{群組 id: 檔數}, always:{count, over}}   每一組有幾檔不是即時（只要快照的組不列）、
 //     一直即時的群組比名額多幾檔（自選股第 2 段）：連上時送一次，之後變了用匯流排推
@@ -36,6 +37,7 @@
 //   {type:'watchlist.command', opId, command}、{type:'alert.command', opId, command}、{type:'ping', t}、{type:'pong', t}
 //   {type:'alert.received', now, rtt, receipts:[{eventId, at}]}   手機收到推播的時間（4b，B1-4-10）
 //   {type:'setting.put', opId, key, value}   存一筆跟著人走的設定（value 是 null 是刪掉）
+//   {type:'holdings.refresh'}、{type:'holdings.cancel'}   按「更新」庫存、取消排著的：沒有回應，結果看下一則 holdings
 //   {type:'drawing.command', opId, command}   改一條畫的線（同一條連線送來的照順序做；線的內容不寫進 log）
 //
 // 先後順序：同一條資料流，subscribed 或 reset 一定在那個世代的第一筆資料之前；補的那一段一定在之後的新資料之前。做法是
@@ -55,6 +57,7 @@ import type { WatchlistService } from '../core/watchlist.ts';
 import type { AlertService } from '../core/alerts.ts';
 import type { AlertResult, MarketDayInfo, UserSettingResult, WatchlistAlways } from '@istock/model';
 import type { UserSettingsService } from '../core/user-settings.ts';
+import type { HoldingsService } from '../accounting/holdings.ts';
 import type { DrawingService } from '../core/drawings.ts';
 import type { DrawingResult } from '@istock/model';
 import type { CommandResult, WatchlistChange } from '../storage/userdata-db.ts';
@@ -119,6 +122,8 @@ export interface SessionOptions {
   core: SessionCore;
   marketNow: () => Micros;
   hostSupportEnds?: (() => string | undefined) | undefined;
+  /** 庫存（../accounting/holdings.ts）；沒有接帳務的伺服器沒有。 */
+  holdings?: Pick<HoldingsService, 'state' | 'refresh' | 'cancel'> | undefined;
   /** 系統時鐘（毫秒）：ping 用。 */
   now?: () => number;
   timers?: Timers;
@@ -435,6 +440,8 @@ export function createSession(options: SessionOptions): DeviceSession {
       case 'setting.put': void onSetting(m); return;
       case 'drawing.command': void onDrawing(m); return;
       case 'alert.received': onReceived(m); return;
+      case 'holdings.refresh': options.holdings?.refresh(); return;
+      case 'holdings.cancel': options.holdings?.cancel(); return;
       case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null, now: options.marketNow() }); return;
       case 'pong': return;
       default: error('badMessage', '不認得的訊息類型');
@@ -478,6 +485,8 @@ export function createSession(options: SessionOptions): DeviceSession {
   const hostSupportEnds = options.hostSupportEnds?.();
   send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.announcedDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null, ...(state?.sourceBlocked ? { sourceBlocked: state.sourceBlocked } : {}), ...(hostSupportEnds ? { hostSupportEnds } : {}), ...(others?.length ? { others } : {}) });
   if (core.watchlistLive) send({ type: 'watchlist.live', ...core.watchlistLive() });
+  // 沒有的也送：離線時清掉了，重新連上先清畫面。
+  send({ type: 'holdings', state: options.holdings?.state() ?? null });
 
   return {
     id: options.id,

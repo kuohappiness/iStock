@@ -32,6 +32,14 @@ test('說明書：自選股模組把備註開關與 ☆ 交給個股的標題列
   assert.ok(manifest.activation.includes('widget:note'));
 });
 
+test('個股頁留一塊位置寫這一檔持有多少（帳務第 3 段）：手機是報價面板、電腦是 K 線的標題列，都不認得庫存', () => {
+  for (const dir of ['modules/quote/src/', 'modules/kline-chart/src/']) {
+    const panel = read(dir);
+    assert.match(panel, /context\.widgets\('instrumentHolding', /, dir);
+    assert.doesNotMatch(panel, /context\.account|HoldingRow|AccountView|holdingValue|庫存/, dir);
+  }
+});
+
 test('報價面板在標題下面留一整行給小元件（自選股第 4 段的備註），一樣不認得自選股的規則', () => {
   const quote = read('modules/quote/src/');
   assert.match(quote, /context\.widgets\('instrumentNote', /);

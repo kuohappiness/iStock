@@ -25,7 +25,7 @@ const CLOSE_START_BY = '14:57';
 const NIGHT_OPEN = '15:00';
 export const DAILY_FROM = '20:00';
 const LATE_START_BY = '08:45';
-const MARKET_OPEN = '09:00';
+export const MARKET_OPEN = '09:00';
 /** 隔天早上的第 2、3 次最早幾點：半夜失敗的，開盤前再試。 */
 const LATE_RETRY_FROM = '07:00';
 /** 已實現那天的帳幾點起算數（packages/accounting 的 finalAt 同一個時間）。 */
