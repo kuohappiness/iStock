@@ -211,7 +211,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   let collector: AccountingCollector | undefined;
   const measureDir = join(options.dataDir, 'measure');
   const { keyGate } = options.platform;
-  const shutGate = (log: Pick<AdapterHost['log'], 'warn'>) => { log.warn('sinopac.key-gate-closed'); keyGate?.close(); };
+  const shutGate = (log: Pick<AdapterHost['log'], 'warn'>) => { log.warn('sinopac.key-gate-closed'); keyGate?.close(true); };
   const history = createHistoryKeeper({ dir: measureDir, enabled: options.measure === true });
   const prepare = () => {
     if (!existsSync(dir)) { mkdirSync(dir, { recursive: true }); options.platform.preparePrivateDir(dir); }
@@ -242,7 +242,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         emit: track, systemNow, secret: host.secret, programDir: dir, privateDir: dir, production: options.production,
         today: () => taipeiDay(), log: host.log, futures: options.futures, us: options.us,
         ...(keyGate ? { allowed: () => {
-          if (source?.adapter.mode === 'unlocked' && keyGate.state().kind !== 'closed') shutGate(host.log);
+          if (source?.adapter.unlocked && keyGate.state().kind !== 'closed') shutGate(host.log);
           return keyGate.state().kind !== 'closed';
         } } : {}),
         ...(options.port === undefined ? {} : { port: options.port }),
@@ -321,11 +321,13 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       const gate: AccountingGate = {};
       /** 帳務那支的下單鎖在這裡驗過了沒：Linux 部署看閘，其他看平台。 */
       const accountingReady = () => (keyGate ? keyGate.state().kind === 'open' : sinopacPlatform().accountingVerified);
+      /** 帳務那支看到下單鎖沒開：同一個程式，看盤那支也不能再用。 */
+      const onUnlocked = () => { if (keyGate) shutGate(host.log); };
       const connections = async () => { const got = await source?.usage(); return got?.ok ? got.value.connections : undefined; };
       const probe = accounting = createAccountingProbe({
         gate, dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), store: (name, value) => host.vault().set(name, value), log: host.log,
         market: () => ({ pid: source?.state.kind === 'process' && source.state.process.kind === 'running' ? source.state.process.pid : undefined, connected: downSince === undefined, drops }),
-        connections, ...options.accounting,
+        connections, onUnlocked, ...options.accounting,
       });
       host.onStop(() => probe.close());
       // 每天自動收集帳務（../accounting/collector.ts）：和探針共用一把鎖；行情那邊只看它是不是被券商限流。
@@ -333,7 +335,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         dataDir: options.dataDir, platform: options.platform, get supported() { return accountingReady(); }, vault: () => host.vault(), log: host.log, gate, ready: () => probe.begin(), connections,
         marketLimited: () => host.core.status().scheduler?.halted?.reason === 'rateLimited',
         days: { tw: options.tw?.days ?? marketDays('TWSE'), futures: options.futures?.days ?? marketDays('TAIFEX'), us: options.us?.days ?? marketDays('US') },
-        instruments: () => host.core.instrumentList(), ...options.accounting,
+        instruments: () => host.core.instrumentList(), onUnlocked, ...options.accounting,
       });
       host.onStop(() => daily.close());
       if (keyGate) {
@@ -852,7 +854,8 @@ export function readScanCost(file: string): { files: number; seconds: number } |
  */
 export async function judgeKeyGate(gate: KeyGate, harness: () => Promise<'locked' | 'unlocked' | 'unknown'>, passed: boolean, shut: () => void): Promise<{ name: string; ok: boolean; detail: string }> {
   const name = '這台主機准許用真的金鑰（下單鎖驗過了）';
-  if (gate.state().kind === 'closed') return { name, ok: false, detail: '還沒准許：在主機的終端機跑 ./istock keys allow' };
+  const before = gate.state();
+  if (before.kind === 'closed') return { name, ok: false, detail: before.unlocked ? '上次看到下單鎖沒開，已經關上：到券商網站作廢放在這台主機的金鑰，先不要再准許' : '還沒准許：在主機的終端機跑 ./istock keys allow' };
   const lock = await harness();
   if (lock === 'unlocked') {
     shut();

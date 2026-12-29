@@ -66,6 +66,8 @@ export interface CollectorServerOptions {
   vault(): AccountVault;
   log: Logger;
   gate: AccountingGate;
+  /** 帳務那支說下單鎖沒開（它自己已經關掉、登出）。 */
+  onUnlocked?: (() => void) | undefined;
   /** 上次留下的帳務 shioaji 清完了（探針的 begin）。 */
   ready(): Promise<void>;
   /** 看盤那支問到的：這個人現在在永豐那邊有幾條連線；問不到是 undefined。 */
@@ -282,6 +284,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       signal.addEventListener('abort', () => { void opened.session.close(); }, { once: true });
       return opened;
     }
+    if (opened.reason === 'unlocked') options.onUnlocked?.();
     return { ok: false, reason: opened.reason, ...(opened.exit?.kinds.length ? { detail: opened.exit.kinds.join('、') } : {}) };
   };
   const accountList = async (session: AccountingSession): Promise<BrokerAccounts | undefined> => {

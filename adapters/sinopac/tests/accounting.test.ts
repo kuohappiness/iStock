@@ -140,8 +140,9 @@ test('沒有帳務的金鑰、和看盤那把一樣、有代理設定、埠被�
 });
 
 test('AC-0-2：說自己是模擬模式、或下單鎖沒開：馬上關掉、登出，一個帶金鑰的請求都沒送', async (t) => {
-  for (const [flag, reason] of [['--simulation', 'simulation'], ['--unlocked', 'unlocked']] as const) {
-    const s = await setup(t, { flags: [flag] });
+  // 兩個都不對時說的是鎖：伺服器看到它才會把閘關上。
+  for (const [flags, reason] of [[['--simulation'], 'simulation'], [['--unlocked'], 'unlocked'], [['--simulation', '--unlocked'], 'unlocked']] as const) {
+    const s = await setup(t, { flags: [...flags] });
     assert.deepEqual(await openAccountingSession(s.options), { ok: false, reason });
     assert.deepEqual(s.readRequests().filter((r) => r.auth), []);
     assert.ok(!alive(s.mains[0]!));

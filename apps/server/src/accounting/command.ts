@@ -86,6 +86,8 @@ export interface AccountingGate { holder?: 'probe' | 'collect' | 'confirm' | und
 export interface AccountingProbeOptions {
   dataDir: string;
   gate?: AccountingGate | undefined;
+  /** 帳務那支說下單鎖沒開（它自己已經關掉、登出）。 */
+  onUnlocked?: (() => void) | undefined;
   platform: Pick<Platform, 'preparePrivateDir' | 'measure'>;
   /** 伺服器的保管處：讀、存。 */
   secret(name: string): string | undefined;
@@ -265,6 +267,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
       const opened = await openAccountingSession({ secret: options.secret, dir, today: () => taipei(nowMs()).slice(0, 10), log: options.log, signal, ...options.session });
       result.startSeconds = seconds();
       if (!opened.ok) {
+        if (opened.reason === 'unlocked') options.onUnlocked?.();
         result.failure = { reason: opened.reason, ...(opened.detail ? { detail: opened.detail } : {}), ...(opened.exit ? { exit: opened.exit } : {}) };
       } else {
         const { session } = opened;

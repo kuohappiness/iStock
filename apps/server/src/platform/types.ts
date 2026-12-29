@@ -11,13 +11,14 @@ export interface PrivateCheck {
   detail: string;
 }
 
-/** 真的券商金鑰現在准不准用：closed 不准；trial 准許驗一次（看盤的），到 until 為止；open 下單鎖驗過了，帳務的也准。 */
-export type KeyGateState = { kind: 'closed' } | { kind: 'trial'; until: number } | { kind: 'open' };
+/** 真的券商金鑰現在准不准用：closed 不准（unlocked：是因為看到下單鎖沒開才關上的，到下次准許為止，只拿來告訴使用者）；trial 准許驗一次（看盤的），到 until 為止；open 下單鎖驗過了，帳務的也准。 */
+export type KeyGateState = { kind: 'closed'; unlocked?: true } | { kind: 'trial'; until: number } | { kind: 'open' };
 export interface KeyGate {
   state(): KeyGateState;
   /** check-source 全部通過：正在驗的變成准許。回現在是不是准許了。 */
   pass(): boolean;
-  close(): void;
+  /** unlocked：因為看到下單鎖沒開。 */
+  close(unlocked?: boolean): void;
 }
 
 export interface Platform {

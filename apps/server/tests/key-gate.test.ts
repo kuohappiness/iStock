@@ -78,6 +78,37 @@ test('看不懂、權限不對、不是一般的檔、時間在未來：都當�
   }
 });
 
+test('驗過的那一刻有人關上：關了就是關著；過期的清掉，時鐘往回調也不會又准', only, (t) => {
+  const dir = tempDir(t);
+  allowKeyTrial(dir);
+  const real = fs.fsyncSync;
+  let closed = 0;
+  t.mock.method(fs, 'fsyncSync', (fd: number) => { if (!closed++) closeKeyGate(dir); real(fd); });
+  syncBuiltinESMExports();
+  try { assert.equal(createKeyGate(dir).pass(), false); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.deepEqual([readKeyGate(dir).kind, fs.readdirSync(dir)], ['closed', []]);
+
+  const started = Date.now() - TRIAL_MS - 1_000;
+  allowKeyTrial(dir, started);
+  assert.equal(readKeyGate(dir, started + 1).kind, 'trial', '對照：只是讀不會清掉');
+  assert.equal(createKeyGate(dir).state().kind, 'closed');
+  assert.equal(readKeyGate(dir, started + 1).kind, 'closed');
+});
+
+test('因為下單鎖沒開關上的：留著原因到下次准許；記不下來也照樣關上', only, (t) => {
+  const dir = tempDir(t);
+  const gate = createKeyGate(dir);
+  allowKeyTrial(dir);
+  gate.close(true);
+  assert.deepEqual([gate.state(), gate.pass(), createKeyGate(dir).state()], [{ kind: 'closed', unlocked: true }, false, { kind: 'closed', unlocked: true }]);
+  allowKeyTrial(dir);
+  assert.equal(gate.state().kind, 'trial');
+  t.mock.method(fs, 'writeFileSync', () => { throw new Error('ENOSPC'); });
+  syncBuiltinESMExports();
+  try { gate.close(true); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.deepEqual(gate.state(), { kind: 'closed' });
+});
+
 test('給伺服器的那一份打不開它；檔刪不掉時這次啟動之內照樣算關上了', only, (t) => {
   const dir = tempDir(t);
   const gate = createKeyGate(dir);
@@ -93,9 +124,9 @@ test('給伺服器的那一份打不開它；檔刪不掉時這次啟動之內�
   allowKeyTrial(stuck);
   t.mock.method(fs, 'rmSync', () => { throw new Error('EROFS'); });
   syncBuiltinESMExports();
-  try { other.close(); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  try { other.close(true); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
   assert.equal(readKeyGate(stuck).kind, 'trial', '檔還在');
-  assert.deepEqual([other.state().kind, other.pass(), readKeyGate(stuck).kind], ['closed', false, 'trial']);
+  assert.deepEqual([other.state(), other.pass(), readKeyGate(stuck).kind], [{ kind: 'closed', unlocked: true }, false, 'trial']);
 });
 
 test('存金鑰：沒准許時券商的都不收；准許驗一次只收看盤的；驗過都收。別家的、沒有這個閘的照舊', () => {
@@ -133,6 +164,7 @@ test('保管處的三個權限：資料夾 0700、鑰匙檔 0600，不見了、�
   const { platform } = createContainerDeployment(p);
   const rows = () => platform.vaultChecks!().map((c) => c.ok);
   assert.deepEqual(rows(), [false, true, false], '還沒建');
+  assert.match(platform.outsideLog!, /^沒掃完：容器的記錄/);
   await platform.createVault(platform.vaultFile(p.dataDir), { info() {}, warn() {} }).load();
   assert.deepEqual(rows(), [true, true, true]);
   const paths: [string, number, number][] = [[join(p.dataDir, 'vault'), 0o750, 0o700], [p.keyDir, 0o755, 0o700], [join(p.keyDir, 'vault.key'), 0o640, 0o600]];
@@ -162,12 +194,14 @@ test('./istock keys：看得到現在是哪一種、關得上；allow 不在終�
   assert.match(keys()[1], /驗過了/);
   assert.match(keys('close')[1], /不准用/);
   assert.equal(readKeyGate(p.dataDir).kind, 'closed');
+  createKeyGate(p.dataDir).close(true);
+  for (const text of [keys()[1], keys('close')[1], keys()[1]]) assert.match(text, /不准用。上次看到下單鎖沒開.*作廢/);
   assert.equal(keys('open')[0], 2);
   assert.equal(keys('allow', '--yes')[0], 2);
   // 真的終端機：打錯不開，打對才開。
   const typed = (answer: string) => spawnSync('script', ['-qec', [process.execPath, CLI, ...args, '--', 'keys', 'allow'].join(' '), '/dev/null'], { encoding: 'utf8', input: `${answer}\n`, timeout: 20_000 }).stdout;
   if (spawnSync('script', ['--version']).status !== 0) return;
-  assert.match(typed('yes'), /沒有改/);
+  assert.match(typed('yes'), /上次看到下單鎖沒開[\s\S]*沒有改/);
   assert.equal(readKeyGate(p.dataDir).kind, 'closed');
   assert.match(typed('allow'), /只勾了行情[\s\S]*check-source/);
   assert.equal(readKeyGate(p.dataDir).kind, 'trial');

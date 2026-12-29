@@ -49,14 +49,18 @@ async function status(layout: Layout): Promise<void> {
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('sv-SE').slice(0, 5);
 function keysText(layout: Layout): string {
   const state = readKeyGate(layout.data);
+  if (state.kind === 'closed' && state.unlocked) return '真的券商金鑰：不准用。上次看到下單鎖沒開，已經自己關上：到券商網站作廢放在這台主機的金鑰，先不要再准許';
   return `真的券商金鑰：${{ closed: '不准用（平常就是這樣）', trial: `准許驗一次，到 ${state.kind === 'trial' ? clock(state.until) : ''} 為止`, open: '准許，下單鎖驗過了' }[state.kind]}`;
 }
 
 /** 准不准用真的金鑰。打開只在這裡（../key-gate.ts）：要真的終端機、要輸入確認，管家與面板都叫不到。 */
 async function keys(layout: Layout, action: string | undefined): Promise<number> {
-  if (action === 'close') closeKeyGate(layout.data);
-  if (action === 'allow' && readKeyGate(layout.data).kind !== 'open') {
+  const before = readKeyGate(layout.data);
+  // 因為下單鎖沒開而關上的留著：不把那句說明清掉。
+  if (action === 'close' && !(before.kind === 'closed' && before.unlocked)) closeKeyGate(layout.data);
+  if (action === 'allow' && before.kind !== 'open') {
     if (!process.stdin.isTTY) { console.error('keys allow 要在主機的終端機裡自己輸入確認'); return 1; }
+    if (before.kind === 'closed' && before.unlocked) console.log('⚠ 上次看到下單鎖沒開：那把金鑰要先作廢，原因查清楚之前不要再准許');
     console.log(`只准許驗一次下單鎖：${TRIAL_MS / 60_000} 分鐘內沒有全部通過就自己關上、停掉來源。先確認：`);
     console.log('  1. 另一台電腦的 iStock 已經停了，現在也不是交易時間');
     console.log('  2. 這把金鑰是另外給這台主機的，在券商網站只勾了行情，沒有勾交易');

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
@@ -1013,9 +1014,10 @@ function memoryGate(kind: KeyGateState['kind']) {
   const gate = {
     now: kind,
     calls,
-    state: (): KeyGateState => (gate.now === 'trial' ? { kind: 'trial', until: 1 } : { kind: gate.now }),
+    unlocked: false,
+    state: (): KeyGateState => (gate.now === 'trial' ? { kind: 'trial', until: 1 } : gate.now === 'closed' && gate.unlocked ? { kind: 'closed', unlocked: true } : { kind: gate.now }),
     pass() { calls.push('pass'); if (gate.now === 'trial') gate.now = 'open'; return gate.now === 'open'; },
-    close() { calls.push('close'); gate.now = 'closed'; },
+    close(unlocked = false) { calls.push('close'); gate.now = 'closed'; gate.unlocked = unlocked; },
   };
   return gate;
 }
@@ -1065,17 +1067,57 @@ test('閘：沒准許時不啟動 shioaji、帳務也不收；准許後自己啟
 test('閘：看到下單鎖沒開就關回去、停掉來源、登出，不用等人跑 check-source；之後重新准許、鎖好了照樣能用', async (t) => {
   for (const kind of ['trial', 'open'] as const) {
     const keyGate = memoryGate(kind);
-    const { fake, server, childPid, logouts, commands } = await setup(t, { keyGate, production: true });
+    const { fake, server, childPid, logouts, commands, emitted } = await setup(t, { keyGate, production: true });
+    // 行情的串流接上之後才重開：重開時還沒接上的話不會斷，也就不會再問一次。
+    await until(() => emitted.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
     const first = childPid();
     fake.harness = { enabled: true, mode: 'production', bootstrap: 'one_shot_ipc' };
     fake.restart();
     await until(() => server.source?.state.kind === 'notAllowed' && !alive(first) && logouts() === 1);
     assert.deepEqual([keyGate.now, keyGate.calls], ['closed', ['close']]);
-    assert.match((await commands['check-source']!({}) as Checks).at(-1)!.detail, /還沒准許/);
+    assert.match((await commands['check-source']!({}) as Checks).at(-1)!.detail, /下單鎖沒開.*作廢.*不要再准許/);
     fake.harness = { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' };
     keyGate.now = 'trial';
     await until(() => server.source?.adapter.mode === 'ok');
     assert.equal(keyGate.now, 'trial', '上一次的結果不算在這一次');
+  }
+});
+
+test('閘：模式也不對時照樣看得到鎖沒開；帳務那支（探針、每天的收集）說鎖沒開，看盤那支也停', async (t) => {
+  const keyGate = memoryGate('trial');
+  const { fake, server, emitted } = await setup(t, { keyGate, production: true });
+  await until(() => emitted.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  fake.harness = null;
+  fake.simulation = true;
+  fake.restart();
+  await until(() => server.source?.state.kind === 'notAllowed');
+  assert.deepEqual([keyGate.now, keyGate.unlocked], ['closed', true]);
+
+  const reply = `require('node:http').createServer((q, s) => s.end('{"simulation":false,"agent_harness":{"enabled":false}}')).listen(+process.env.SJ_HTTP_ADDR.split(':')[1], '127.0.0.1')`;
+  for (const what of ['probe', 'collect'] as const) {
+    const gate = memoryGate('open');
+    let pid: number | undefined;
+    const free = createServer().listen(0, '127.0.0.1');
+    await new Promise((r) => free.once('listening', r));
+    const { port } = free.address() as { port: number };
+    await new Promise((r) => free.close(r));
+    const s = await setup(t, {
+      keyGate: gate, production: true, core: { status: () => ({}), instrumentList: () => [] } as unknown as Core,
+      accounting: { tickMs: 3_600_000, nowMs: () => Date.parse('2026-12-28T20:30:00+08:00'), session: {
+        port, pollMs: 30, readEnv: () => undefined, execArgv: [], platform: { ...sinopacPlatform(), listeners: async () => (pid ? [{ pid, address: '127.0.0.1' }] : []) },
+        pin: { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(Buffer.from('not really a program')) },
+        spawn: (_file, args, options) => { const c = nodeSpawn(process.execPath, ['-e', args[0] === 'utils' ? '' : reply], options); if (args[0] !== 'utils') pid = c.pid; return c; },
+      } },
+    });
+    await s.vault.set(ACCOUNTING_SECRETS.apiKey, 'fake-accounting-key');
+    await s.vault.set(ACCOUNTING_SECRETS.secretKey, 'fake-accounting-secret');
+    const { bin } = accountingDirs(join(s.dir, 'accounting-shioaji'));
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'shioaji-fake'), 'not really a program');
+    await s.commands[what === 'probe' ? 'accounting-probe' : 'accounting-auto']!(what === 'probe' ? { action: 'start', run: 'test' } : { on: true });
+    await until(() => s.server.source?.state.kind === 'notAllowed');
+    assert.deepEqual([gate.now, gate.unlocked, gate.calls, alive(pid)], ['closed', true, ['close'], false], what);
+    for (const stop of s.stopHooks) await stop();
   }
 });
 
@@ -1085,6 +1127,9 @@ test('閘的判斷：下單鎖當場再問；沒開關回去，問不到不准�
   assert.deepEqual(await judge(memoryGate('trial'), 'locked', true), [true, 'open', '全部通過，從現在起准許']);
   assert.deepEqual(await judge(memoryGate('trial'), 'locked', false), [false, 'trial', '下單鎖開著，但上面有沒通過的']);
   assert.deepEqual(await judge(memoryGate('trial'), 'unknown', true), [false, 'trial', '還問不到下單鎖（可能還在登入）']);
+  const seen = memoryGate('closed');
+  seen.unlocked = true;
+  assert.deepEqual(await judge(seen, 'locked', true), [false, 'closed', '上次看到下單鎖沒開，已經關上']);
   for (const kind of ['trial', 'open'] as const) assert.deepEqual(await judge(memoryGate(kind), 'unlocked', true), [false, 'closed', '下單鎖沒開']);
   for (const lock of ['locked', 'unknown'] as const) assert.deepEqual(await judge(memoryGate('open'), lock, false), [true, 'open', '']);
   const expired = memoryGate('trial');
