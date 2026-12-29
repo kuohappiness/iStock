@@ -6,7 +6,7 @@ import type { AccountProgress, Bytes, FetchInput, Identity, Imported, OpenedAcco
 
 /** 加密的檔要給它的鑰匙（file-key.ts），沒有就是一般的檔。 */
 export interface DbInit { path: string; key?: Bytes | undefined }
-/** 退回上一版時換下來的那幾份（.replaced）裡，現在的資料庫沒有的：幾次查詢、哪幾天。why：讀不了的原因（tooNew 是要更新之後才讀得了）。 */
+/** 退回上一版時換下來的（.replaced）、壞掉收起來而現在讀得到的（.damaged）裡，現在的資料庫沒有的：幾次查詢、哪幾天。why：讀不了的原因（tooNew 是要更新之後才讀得了）。 */
 export interface Aside { file: string; fetches: number; days: string[]; why?: string }
 /** 匯入之後和來源比：來源有幾次查詢現在還找不到；兩份的內容是不是完全一樣；現在這一份的個數與日子。 */
 export interface Checked { missing: number; same: boolean; summary: Summary }
@@ -25,7 +25,7 @@ export interface DbCalls {
   /** 匯出到剛建好的空資料夾：完整的副本，csv 時再加每個檢視表一個 CSV。回寫了哪幾個檔。 */
   export: { args: { dir: string; csv: boolean }; result: string[] };
   /** 合併另一份進來。ask：這幾個代稱不知道是不是同一個帳戶，什麼都還沒動；使用者說是的寫在 sure 再叫一次。 */
-  import: { args: { path: string; sure: string[]; /** 是這台自己換下來的（.replaced），用同一把鑰匙。 */ own?: boolean; /** 那個檔是用這把加密的（別台傳來的）。 */ key?: Bytes | undefined }; result: { done: Imported } | { ask: Unrelated[] } };
+  import: { args: { path: string; sure: string[]; /** 是這台自己換下來、收起來的，用同一把鑰匙。 */ own?: boolean; /** 那個檔是用這把加密的（別台傳來的）。 */ key?: Bytes | undefined }; result: { done: Imported } | { ask: Unrelated[] } };
   /** 從硬碟重新讀這一份，和加密的檔比。 */
   check: { args: { path: string; key: Bytes }; result: Checked };
   /** 另外做一份給別台：用 key 加密。 */

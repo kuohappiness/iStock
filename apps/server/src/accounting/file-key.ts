@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { isSealed, lastGoodOf } from '@istock/accounting';
+import { isPlain, isSealed, lastGoodOf } from '@istock/accounting';
 import type { Bytes } from '@istock/accounting';
 import { AccountingDbError } from './db.ts';
 import type { AccountVault } from './accounts.ts';
@@ -19,10 +19,11 @@ const anySealed = (dir: string): boolean => existsSync(dir)
 
 /** 打開 file 要用的鑰匙；undefined 是照一般的檔開。沒有鑰匙也不能產生時丟出錯誤，什麼都不動。 */
 export async function fileKey(vault: AccountVault, dir: string, file: string, sealedOnly: boolean): Promise<Bytes | undefined> {
-  // 旁邊有前一晚的那一份，就是加密的檔壞到認不出來。
-  if (!sealedOnly && existsSync(file) && !isSealed(file) && !existsSync(lastGoodOf(file))) return undefined;
   const saved = vault.get(FILE_KEY);
-  if (saved !== undefined && saved !== NONE) {
+  const has = saved !== undefined && saved !== NONE;
+  // 旁邊有前一晚的那一份，或有鑰匙、檔卻也不是一般的 SQLite：是加密的檔壞到認不出來。
+  if (!sealedOnly && existsSync(file) && !isSealed(file) && !existsSync(lastGoodOf(file)) && (!has || isPlain(file))) return undefined;
+  if (has) {
     const key = Buffer.from(saved, 'base64');
     if (key.length !== 32 || key.toString('base64') !== saved) throw new AccountingDbError('fileKeyInvalid');
     return key;

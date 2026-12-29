@@ -330,8 +330,9 @@ export interface OpenedAccounting {
   db: DatabaseSync;
   /** 升級之前備份到哪裡；沒有升級就沒有。 */
   backupPath: string | undefined;
-  /** 把記憶體裡的存到硬碟，回來了才算存好。丟出錯誤的話，記憶體裡的就不能再用：關掉、重新打開。一般的檔本來就寫在硬碟，什麼都不做。 */
-  save(): void;
+  /** 把記憶體裡的存到硬碟，回來了才算存好。丟出錯誤的話，記憶體裡的就不能再用：關掉、重新打開。一般的檔本來就寫在硬碟，什麼都不做。
+   * lastGood：剛存好的這一份也留成前一晚的（匯入之後用）。 */
+  save(lastGood?: boolean): void;
   /** 加密的檔不見或壞了，改用前一晚留的那一份。 */
   recovered: SealedFile['recovered'];
 }
@@ -389,9 +390,9 @@ function openInMemory(path: string, key: Bytes, migrations: readonly Migration[]
   // 打開之後就用資料庫的那一份，原本的內容不用一直佔著記憶體。
   file.content = undefined;
   try {
-    const save = () => {
+    const save = (lastGood?: boolean) => {
       if (db.isTransaction) throw new TypeError('交易還沒結束，不能存');
-      file.save(imageOf(db));
+      file.save(imageOf(db), lastGood);
     };
     const version = readFormatVersion(db, migrations.length);
     let backupPath: string | undefined;

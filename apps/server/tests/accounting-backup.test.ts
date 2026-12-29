@@ -16,7 +16,7 @@ import { SEALED_MAX } from '../src/accounting/files.ts';
 import { accountingFiles, checkBackup, newest, pcFiles } from '../src/admin/accounting-files.ts';
 import type { FileDeps, FileFlags } from '../src/admin/accounting-files.ts';
 import { createAdminChannel } from '../src/admin/channel.ts';
-import { keyOfCode, recoveryCode } from '../src/admin/backup-key.ts';
+import { keyOfCode, openUserVault, recoveryCode } from '../src/admin/backup-key.ts';
 import { createContainerDeployment, currentPlatform } from '../src/platform/index.ts';
 import { lockDir } from '../src/storage/lock.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
@@ -78,6 +78,8 @@ test('AC-E-8、AC-E-8b 主機的備份：伺服器開著、停著、正在收集
   let got = cli(['accounting-backup', join(to, 'on')]);
   lock.release();
   assert.deepEqual([got.ok, got.result.bytes], [true, readFileSync(join(to, 'on')).length], got.err);
+  assert.match(statusLines(await s.status()).join('\n'), /還沒備份到電腦/, '電腦核對過才算');
+  assert.ok(cli(['accounting-backup-done']).ok);
   assert.match(statusLines(await s.status()).join('\n'), /上次備份到另一台：2\d{3}-/);
   assert.ok(cli(['accounting-backup', join(to, 'off')]).ok);
   let during: ReturnType<typeof cli> | undefined;
@@ -93,6 +95,7 @@ test('AC-E-8、AC-E-8b 主機的備份：伺服器開著、停著、正在收集
   utimesSync(join(to, 'during'), 1, 1);
   utimesSync(join(to, 'off'), 2, 2);
   writeFileSync(join(to, 'other.txt'), 'x');
+  copyFileSync(join(to, 'on'), join(to, 'half.part'));
   assert.equal(newest(to), join(to, 'on'));
   const alone = (args: string[], input = KEY.toString('base64')) => {
     const r = spawnSync(process.execPath, [CLI, ...args, '--json', '--key-stdin', '--data-dir', folder(t)], { input, encoding: 'utf8' });
@@ -116,6 +119,9 @@ test('AC-E-8、AC-E-8b 主機的備份：伺服器開著、停著、正在收集
   writeFileSync(join(to, 'bad'), bad);
   assert.equal(alone(['accounting-export', out, '--from', join(to, 'bad')]).code, 'damaged');
   assert.deepEqual(readdirSync(out), [done.result.folder], '沒做成的不留東西');
+  assert.equal(cli(['accounting-export', out, '--from', to]).code, 'host');
+  const inServer = await run('accounting-export', [s.dataDir], { from: to, 'key-stdin': true }, { dataDir: s.dataDir, hidden: async () => KEY.toString('base64') });
+  assert.deepEqual([inServer.code, /伺服器自己的資料夾/.test(inServer.text)], [1, true]);
   copyFileSync(join(to, 'on'), join(to, 'big'));
   truncateSync(join(to, 'big'), SEALED_MAX + 1);
   assert.equal(alone(['accounting-check', join(to, 'big')]).code, 'tooBig');
@@ -146,6 +152,8 @@ test('AC-E-7 第一次搬進主機：電腦做一份、主機放進來；兩份�
   assert.ok(got.ok, JSON.stringify(got));
   assert.deepEqual([got.result.checked.missing, got.result.checked.same, got.result.checked.summary], [0, true, JSON.parse(JSON.stringify(before))]);
   assert.ok(isSealed(s.dbFile));
+  // 剛搬完主機的檔就壞了：前一晚的那一份也是搬進來的，不是空的。
+  assert.equal(query(`${s.dbFile}.last-good`, Buffer.from((await openVault()).get(FILE_KEY)!, 'base64'), 'SELECT id FROM fetch').length, before.fetches);
   for (const word of ['SQLite format', 'CREATE TABLE', '8801']) assert.ok(!s.files(join(s.dataDir, 'accounting')).includes(word), word);
   got = cli(['accounting-import', file]);
   assert.deepEqual([got.result.fetches, got.result.checked.same], [0, true]);
@@ -206,6 +214,29 @@ test('主機上還沒有帳務、或帳務檔沒有加密：不備份，也不�
   assert.deepEqual([(await openVault()).get(FILE_KEY), existsSync(to)], [undefined, false]);
 });
 
+test('主機自己的檔或鑰匙不行：說是主機的，不說成電腦的鑰匙不對；不留半份、不算備份過', onLinux, async (t) => {
+  const { s, cli, openVault } = await host(t, '2026-12-28');
+  const dir = folder(t);
+  // 上一次做到一半被關掉的。
+  writeFileSync(join(dir, 'x.part'), 'iStock-acct-seal');
+  const vault = await openVault();
+  const own = vault.get(FILE_KEY)!;
+  const why = async (key: string) => { await vault.set(FILE_KEY, key); const got = cli(['accounting-backup', join(dir, 'x')]); return [got.code, (got as { error?: string }).error]; };
+  const texts = [await why(Buffer.alloc(32, 7).toString('base64')), await why('-'), await why('abc')];
+  for (const [i, text] of [/保管處裡的不是這個帳務檔的鑰匙/, /保管處裡卻沒有它的鑰匙/, /鑰匙看不懂/].entries()) { assert.equal(texts[i]![0], 'database'); assert.match(texts[i]![1]!, text); }
+  const good = readFileSync(s.dbFile);
+  writeFileSync(s.dbFile, Buffer.concat([good, Buffer.from('x')]));
+  const broken = await why(own);
+  assert.equal(broken[0], 'database');
+  assert.match(broken[1]!, /主機上的帳務檔壞了/);
+  assert.deepEqual(readdirSync(dir), []);
+  writeFileSync(s.dbFile, good);
+  assert.ok(cli(['accounting-backup', join(dir, 'x')]).ok);
+  assert.deepEqual(readdirSync(dir), ['x']);
+  const empty = await host(t);
+  assert.equal(empty.cli(['accounting-backup-done']).code, 'no-data');
+});
+
 test('經過管理通道傳：要照順序、斷了從頭來、太大的不收、錯的鑰匙不動資料；傳完、刪掉帳務、重開之後都不留', async (t) => {
   const s = await collected(await plainKit(t), '2026-12-28');
   const passing = join(s.dataDir, 'accounting-transfer');
@@ -215,13 +246,17 @@ test('經過管理通道傳：要照順序、斷了從頭來、太大的不收�
   await pc(s).backup(file, KEY);
   assert.equal(existsSync(passing), false);
   assert.match(statusLines(await s.status()).join('\n'), /上次備份到另一台：2026-12-28 20:00/);
-  await assert.rejects(pc(s).backup(file, KEY), /EEXIST/);
 
   // 收到壞的：不算備份好了，也不留。
   const cut = pcFiles({ call: async (name, args) => { const r = await s.call<{ data?: string }>(name, args); return name === 'accounting-out-part' && args!.at === 0 ? { data: Buffer.from(r.data!, 'base64').fill(0, 200, 300).toString('base64') } : r; } });
   const broken = join(folder(t), 'c');
   await assert.rejects(cut.backup(broken, KEY), (e: { code?: string }) => e.code === 'damaged');
-  assert.equal(existsSync(broken), false);
+  assert.deepEqual(readdirSync(join(broken, '..')), []);
+  // 視窗被關掉的那一次留下的半份：不擋下一次，也不會被當成最新的備份。
+  writeFileSync(`${broken}.part`, readFileSync(file).subarray(0, 100));
+  await assert.rejects(async () => newest(join(broken, '..')), (e: { code?: string }) => e.code === 'no-data');
+  await pc(s).backup(broken, KEY);
+  assert.deepEqual(readdirSync(join(broken, '..')), ['c']);
 
   await s.call('accounting-out', { key });
   assert.ok(isSealed(join(passing, 'out')));
@@ -301,7 +336,7 @@ async function run(command: string, rest: string[], flags: FileFlags, over: Part
   console.log = console.error = (text: string) => { said.push(text); };
   try {
     const refuse = async () => { throw new Error('不該用到'); };
-    const code = await accountingFiles(command, rest, flags, { dataDir: tmpdir(), host: undefined, userVault: refuse, hidden: refuse, question: refuse, connect: refuse, sameQuestion: yes, ...over });
+    const code = await accountingFiles(command, rest, flags, { dataDir: tmpdir(), host: undefined, platform: currentPlatform(), userVault: refuse, hidden: refuse, question: refuse, connect: refuse, sameQuestion: yes, ...over });
     return { code, text: said.join('\n') };
   } finally { [console.log, console.error] = [log, error]; }
 }
@@ -335,6 +370,24 @@ test('備份的鑰匙：產生一次、復原碼放得回去；抄錯看得出�
   assert.equal(keyOfCode('U'.repeat(56)), undefined);
   await fresh.set(name!, 'abc');
   assert.match((await run('accounting-check', [tmpdir()], {}, { userVault: async () => fresh })).text, /用復原碼放回去/);
+  assert.equal((await restore(code)).code, 0, '看不懂的直接換掉');
+  assert.equal(fresh.get(name!), saved);
+});
+
+test('存備份鑰匙的檔解不開（重裝後複製回來的）：平常說用復原碼，放回去時舊檔改名留著；復原碼抄錯就不動', async (t) => {
+  const file = join(folder(t), 'backup.json');
+  const good = createMemoryVault();
+  const create = (): Vault => ({ ...good, async load() { if (existsSync(file) && readFileSync(file, 'utf8') !== 'new') throw new Error('解不開'); }, async set(name, value) { await good.set(name, value); writeFileSync(file, 'new'); } });
+  const userVault = (restoring = false) => openUserVault(file, create, restoring);
+  for (const [old, names] of [['old', ['backup.json', 'backup.json.unreadable']], ['old2', ['backup.json', 'backup.json.unreadable', 'backup.json.unreadable.2']]] as const) {
+    writeFileSync(file, old);
+    for (const command of ['accounting-backup-key', 'accounting-check']) assert.match((await run(command, command === 'accounting-check' ? [tmpdir()] : [], {}, { userVault })).text, /--restore/);
+    assert.equal((await run('accounting-backup-key', [], { restore: true }, { userVault, hidden: async () => 'x' })).code, 1);
+    assert.equal(readFileSync(file, 'utf8'), old);
+    assert.equal((await run('accounting-backup-key', [], { restore: true }, { userVault, hidden: async () => recoveryCode(KEY) })).code, 0);
+    assert.deepEqual(readdirSync(join(file, '..')).sort(), names);
+    assert.equal(readFileSync(join(file, '..', names.at(-1)!), 'utf8'), old);
+  }
 });
 
 test('指令歸不歸這裡管：沒加密的檔照舊經過伺服器匯入；用法不對是 2；主機上一定要從標準輸入給鑰匙', async (t) => {
@@ -345,6 +398,7 @@ test('指令歸不歸這裡管：沒加密的檔照舊經過伺服器匯入；�
   assert.equal((await run('accounting-status', [], {})).code, undefined);
   for (const [command, rest] of [['accounting-backup', []], ['accounting-check', ['a', 'b']], ['accounting-backup-key', ['x']]] as const) assert.equal((await run(command, [...rest], {})).code, 2, command);
   assert.equal((await run('accounting-backup', ['x'], {}, { host: currentPlatform() })).code, 2);
+  assert.equal((await run('accounting-backup-done', [], {})).code, 2, '電腦上不用');
   assert.match((await run('accounting-backup-key', [], {}, { host: currentPlatform() })).text, /不放主機/);
   for (const args of [['status', '--key-stdin'], ['accounting-status', '--same', 'x'], ['accounting-status', '--from', 'x'], ['accounting-check', 'x', '--restore']]) {
     assert.equal(spawnSync(process.execPath, [CLI, ...args, '--data-dir', dir]).status, 2, args.join(' '));
@@ -357,8 +411,9 @@ test('AC-E-9b 真的 Windows 帳號保管處：產生鑰匙、經過管理通道
   await channel.listen();
   t.after(() => channel.close());
   const [home, to] = [folder(t), folder(t)];
-  const cli = (args: string[]) => new Promise<{ code: number | null; text: string }>((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args, '--data-dir', s.dataDir], { env: { ...process.env, APPDATA: home }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const cli = (args: string[], input = '') => new Promise<{ code: number | null; text: string }>((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...args, '--data-dir', s.dataDir], { env: { ...process.env, APPDATA: home }, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stdin.end(input);
     let text = '';
     for (const out of [child.stdout, child.stderr]) out.on('data', (d: Buffer) => { text += d.toString(); });
     child.on('close', (code) => resolve({ code, text }));
@@ -372,5 +427,10 @@ test('AC-E-9b 真的 Windows 帳號保管處：產生鑰匙、經過管理通道
   assert.match((await cli(['accounting-backup', to])).text, /^備份好了/);
   const [name] = readdirSync(to);
   assert.match(name!, /^istock-accounting-\d{8}-\d{6}\.sealed$/);
+  assert.match((await cli(['accounting-check', to])).text, /^打得開，內容完整/);
+  // 重裝系統後把舊的複製回來：DPAPI 解不開。
+  writeFileSync(join(home, 'iStock', 'accounting-backup.json'), stored.replace(/[A-Za-z0-9+/=]{40,}/, (text) => Buffer.from(text, 'base64').fill(0, 40, 60).toString('base64')));
+  assert.match((await cli(['accounting-check', to])).text, /用復原碼放回去/);
+  assert.match((await cli(['accounting-backup-key', '--restore'], `${code}\n`)).text, /放回去了/);
   assert.match((await cli(['accounting-check', to])).text, /^打得開，內容完整/);
 });

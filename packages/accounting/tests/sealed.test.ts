@@ -140,12 +140,25 @@ describe('AC-E-5 檔壞了、前一晚的', () => {
       assert.deepEqual(snapshot(dirname(path)), files, '唯讀的不動檔');
       const got = await openSealed(path);
       assert.deepEqual([got.recovered, rowsIn(got.db)], ['damaged', 2], name);
-      assert.ok(readFileSync(damagedOf(path)).equals(bytes), name);
+      assert.ok(readFileSync(`${path}.damaged`).equals(bytes), name);
+      assert.equal(damagedOf(path), `${path}.damaged.2`, '再壞一次不蓋掉它');
       record(got.db, { query: 'balance', fetchedAt: at('2026-05-02'), rows: [{ a: 1 }] });
       got.save();
       got.db.close();
       assert.deepEqual([rowsAt(path), rowsAt(lastGoodOf(path))], [3, 2], '存了之後，前一晚的還是原來那一份');
     }
+  });
+  test('匯入完再存一次：前一晚的也換成匯入以後的，和正在用的不是同一份；平常的存檔不換', async () => {
+    const path = newPath();
+    const { db, save } = await openSealed(path);
+    record(db, { query: 'balance', fetchedAt: at('2026-05-02'), rows: [{ a: 1 }] });
+    save();
+    save();
+    assert.equal(existsSync(lastGoodOf(path)) && rowsAt(lastGoodOf(path)), 0);
+    save(true);
+    db.close();
+    assert.deepEqual([rowsAt(path), rowsAt(lastGoodOf(path))], [1, 1]);
+    assert.notEqual(statSync(path).ino, statSync(lastGoodOf(path)).ino);
   });
   test('原本的檔沒有加密：不拿前一晚的來用、不動它', async () => {
     const path = newPath();

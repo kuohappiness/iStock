@@ -78,6 +78,8 @@ export function isSealed(path: string): boolean {
   const head = readHead(path);
   return head !== undefined && isSealedHead(head);
 }
+/** 看開頭是不是一般的 SQLite。檔不在、空的都是 false。 */
+export const isPlain = (path: string): boolean => readHead(path)?.subarray(0, SQLITE.length).equals(SQLITE) ?? false;
 /** 不用鑰匙，從檔頭讀裡面資料庫的格式版本（沒有驗證過，只能拿來比一不一樣）。不是加密的帳務檔是 undefined。 */
 export function sealedFormat(path: string): number | undefined {
   const head = readHead(path);
@@ -199,7 +201,12 @@ export function reseal(from: string, key: Bytes, to: string, newKey: Bytes): voi
 }
 
 export const lastGoodOf = (path: string) => `${path}.last-good`;
-export const damagedOf = (path: string) => `${path}.damaged`;
+/** 壞的收在哪裡：已經有就用下一個名稱。硬碟一時讀不到也算壞了，收起來的可能其實是好的，不蓋掉。 */
+export function damagedOf(path: string): string {
+  let name = `${path}.damaged`;
+  for (let n = 2; existsSync(name); n++) name = `${path}.damaged.${n}`;
+  return name;
+}
 
 export interface SealedFile {
   /** 打開時的內容；全新的沒有。 */
@@ -208,7 +215,8 @@ export interface SealedFile {
   source: string;
   /** 原本的檔不見（missing）或壞了（damaged），改用前一晚的。 */
   recovered: 'missing' | 'damaged' | undefined;
-  save(content: Unsealed): void;
+  /** lastGood：現在硬碟上那一份也留成前一晚的（剛匯入完：原本留的是匯入以前的，可能是空的）。 */
+  save(content: Unsealed, lastGood?: boolean): void;
 }
 
 /**
@@ -244,7 +252,8 @@ export function openSealed(path: string, key: Bytes, options: { supported: numbe
   let keptLast = false;
   let broken = false;
   const temporary = `${path}.tmp`;
-  const save = (next: Unsealed): void => {
+  const save = (next: Unsealed, again = false): void => {
+    if (again) keptLast = false;
     if (options.readOnly) throw new TypeError('唯讀的不能存');
     if (broken) throw new SealError('broken');
     // 沒存成功的，記憶體和硬碟就不一樣了：之後都不存，重新打開才會從硬碟上那一份接起。

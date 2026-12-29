@@ -14,7 +14,7 @@ export type { AccountProgress } from './progress.ts';
 export { sinopacKind } from './sinopac.ts';
 export { clearImportLeftovers, exportCsv, exportDatabase, exportSealed, importDatabase, ImportError, openCopy } from './transfer.ts';
 export type { Imported, Unrelated } from './transfer.ts';
-export { isSealed, lastGoodOf, reseal, sealedFormat, SealError } from './sealed.ts';
+export { isPlain, isSealed, lastGoodOf, reseal, sealedFormat, SealError } from './sealed.ts';
 export type { Bytes, SealCode } from './sealed.ts';
 export { summarize } from './summary.ts';
 export type { Summary } from './summary.ts';

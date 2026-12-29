@@ -57,7 +57,7 @@ export interface TransferOptions {
   dataDir: string;
   /** Linux 部署：那裡沒有使用者的資料夾，不匯出。 */
   sealedOnly: boolean;
-  /** 退回上一版時換下來的那幾份的檔名。 */
+  /** 這台自己換下來、收起來的那幾份的檔名。 */
   asides(): string[];
   /** 帳務的資料夾與資料庫的檔。 */
   dir: string; dbFile: string;
@@ -114,7 +114,7 @@ export function createTransfer(options: TransferOptions): Record<'accounting-exp
       }
     });
   };
-  /** 換下來的那幾份（.replaced）一份一份合併回來；本來就是這台的，對照不用重新確認。 */
+  /** 換下來的（.replaced）、壞掉收起來又讀得到的（.damaged）一份一份合併回來；本來就是這台的，對照不用重新確認。 */
   const importAsides = async (sure: unknown): Promise<ImportStatus> => {
     const files = options.asides();
     if (!files.length) throw new AdminError('沒有換下來的帳務檔');

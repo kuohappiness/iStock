@@ -166,9 +166,13 @@
 
 | 指令 | 伺服器 | `result` | 常見的 `code` |
 |---|---|---|---|
-| `accounting-backup <新的檔>` | 開著、停著、正在收集都可以 | `{bytes}` | `no-data`（還沒有帳務）、`exists`、`database`（帳務檔打不開或沒加密） |
+| `accounting-backup <新的檔>` | 開著、停著、正在收集都可以 | `{bytes}` | `no-data`（還沒有帳務）、`exists`、`database`（主機自己的帳務檔或鑰匙不行，不是電腦的鑰匙不對） |
+| `accounting-backup-done` | 都可以；不用 `--key-stdin` | `{}`：記下時間，狀態的「上次備份」看這個 | `no-data` |
 | `accounting-import <檔> [--same <代稱,代稱>]` | 要停著，自己拿資料夾的鎖；管家在 `whileOff` 裡叫 | `{fetches, rows, confirm, checked: {missing, same, summary}}`；或 `{ask: [{account, type, same, differ}]}`：什麼都沒動，問過使用者是同一個帳戶，再加 `--same` 叫一次 | `running`、`wrongKey`、`damaged`、`tooBig`、`tooNew`、`different`、`conflict`、`unsaved` |
 
+- 備份的順序：主機做一份 → 送到電腦 → 電腦 `accounting-check` 過了 → 主機 `accounting-backup-done` → 電腦才刪舊的。
+- 新的一份 `fetches` 比上一份少時，不刪舊的、要提醒使用者：帳務只會增加，變少就是主機改用過舊的檔。
+- 做到一半的檔叫 `<檔名>.part`，做好才換名；被強制結束會留下它，下次做同一個檔名時蓋掉，不會被當成備份。
 - `checked.missing` 是 0 才算搬成：來源的每一次查詢現在都找得到。第一次整份搬的 `checked.same` 要是真的。
 - 檔最多 200 MB（`SEALED_MAX`，`apps/server/src/accounting/files.ts`）；管家收檔時自己先擋，放在硬碟上的是加密的。
 - 匯入之後要使用者跑 `accounting-confirm` 才會收集。
@@ -178,7 +182,7 @@
 | 指令 | 做什麼 | `result` |
 |---|---|---|
 | `accounting-backup-key` | 產生鑰匙、印復原碼；已經有的不換。**第一次一定要讓使用者看到、收好** | `{code, fresh}` |
-| `accounting-backup-key --restore` | 輸入復原碼放回去；已經有另一把時要輸入 `replace` | `{}` |
+| `accounting-backup-key --restore` | 輸入復原碼放回去；已經有另一把時要輸入 `replace`。原本存的解不開時，舊的檔改名留著、換成這一把 | `{}` |
 | `accounting-backup <資料夾或新的檔>` | 這台的帳務做一份加密的；給資料夾就取名 `istock-accounting-<日期>-<時間>.sealed`。接手期間每天跑一次 | `{bytes}` |
 | `accounting-check <檔或資料夾>` | 真的打開、整份驗過。主機送來的備份過了這一關才算數、才刪舊的 | 個數、每種查詢的日子、`digest` |
 | `accounting-import <檔>` | 接手：放進電腦這一份 | 和主機的一樣 |
@@ -191,11 +195,13 @@
 - **主機上直接做，電腦上經過伺服器**：主機的管家和伺服器是同一個帳號，讀得到保管處；電腦上伺服器用另一個帳號跑，兩邊的資料夾互相讀不到，所以檔經過管理通道一段一段傳。
 - **復原碼要先看過才能備份**：鑰匙只有 `accounting-backup-key` 會產生，不在第一次備份時偷偷產生。
 - **改用前一晚的，馬上存一次**：不然硬碟上只剩一份。
+- **檔壞了收起來的，不蓋掉上一份**：硬碟一時讀不到也算壞了，收起來的可能其實是好的。
 - **管家只用 Node 內建的模組**：外部套件是它裝的，第一次安裝時還沒有。所以它自己讀檔頭，有測試和套件的比對。
 
 ### 還不知道的（搬到主機時核對）
 
 - 在主機上存一次多久、多用多少記憶體、收集時報價的延遲（AC-E-11）。
+- 容器的 `/tmp` 不能執行程式：帳務那支 `shioaji` 的程式不放在那裡，但它自己會不會在裡面放要執行的東西，要在主機上驗下單鎖時一起看。
 - 斷電沒有真的試：每一步都硬殺過，靠「寫完、`fsync`、讀回來比、換名、`fsync` 資料夾」的順序保證。少了 `fsync` 的程式測不出來，靠讀程式確認。
 - 兩台各自收集過再合併時，同一筆已實現的價格與損益會不會不一樣（和第 2 段那一條同一件）。
 
@@ -207,7 +213,7 @@
 | **AC-E-2** 資料夾與暫存的地方沒有明文 | 通過；`accounting-sealed.test.ts` 的兩個 AC-E-2 與匯入那一項、`sealed.test.ts`、`manager-update.test.ts`（換版與退回）、`accounting-backup.test.ts`（搬進主機） |
 | **AC-E-3** 存檔的每一步硬殺或失敗 | 通過；`sealed.test.ts` 每一步各殺一次、各丟一次錯；`accounting-crash.test.ts` 收集途中硬殺 6 次 |
 | **AC-E-4** 鑰匙不見、換成別把、打不開 | 通過；`accounting-sealed.test.ts` 的 AC-E-4 |
-| **AC-E-5、5b** 檔壞了、last-good | 通過；`sealed.test.ts`、`accounting-sealed.test.ts` 的 AC-E-5 |
+| **AC-E-5、5b** 檔壞了、last-good | 通過（加密格式的版本那一段照規格停下來）；`sealed.test.ts`、`accounting-sealed.test.ts` 的 AC-E-5 |
 | **AC-E-6** 打開之後檔被換掉 | 通過；`accounting-sealed.test.ts` 的 AC-E-6 |
 | **AC-E-7** 搬進空的主機、兩邊各有幾天 | 通過；`accounting-backup.test.ts` 的兩個 AC-E-7；少一筆、改一筆在 `sealed.test.ts` |
 | **AC-E-8** 只有備份檔與鑰匙 | 通過；`accounting-backup.test.ts` 的 AC-E-8。用 `node:sqlite` 讀匯出的副本；用 Python 讀的例子由第 1 段的測試顧 |
@@ -228,4 +234,7 @@
 
 ### 審查
 
-- 第 1 輪：還沒做，設計與程式一起審。
+- 第 1 輪（沒參與的 Claude Opus，設計與程式一起審，審到 `f84d4b9`）：P0 0 個、P1 1 個、P2 10 個。
+    - P1：Windows 的保管處存檔沒有 `fsync`，斷電可能讓鑰匙不見。補上，有測試看順序。
+    - P2 修了 9 個：備份鑰匙的檔解不開時 `--restore` 也跑不起來；備份做到一半留下像備份的半份；剛搬完時「前一晚的」是空的；主機做好備份就說備份過了；主機自己的檔不行卻說成電腦的鑰匙不對；給了主機的鑰匙還是匯得出沒加密的；`.damaged` 會蓋掉上一份、也放不回來；檔變成空的又還沒有前一晚的時會建成沒加密的；兩個停住的狀態沒說完怎麼辦。
+    - P2 照舊 1 個：加密格式的版本那幾個位元組壞了時停下來，不改用前一晚的。理由寫進規格〈鑰匙〉的表。

@@ -115,6 +115,15 @@ test('AC-E-5 檔壞了：改用前一晚的、狀態寫出來、壞的留著，�
   assert.deepEqual(s.query(DAYS), ['2026-12-28', '2026-12-30'], '少掉的那一天的餘額補不回來');
   await s.restart();
   assert.match(await text(s), /發現帳務檔壞了/, '重開之後還看得到');
+  // 收起來的其實是好的（那時硬碟一時讀不到）：說得出來，也合併得回來。
+  flip(`${s.dbFile}.damaged`);
+  await s.restart();
+  assert.match(await text(s), /之前當成壞掉收起來的帳務檔 accounting\.sqlite\.damaged 有 \d+ 次查詢是現在沒有的（[^）]*2026-12-29）/);
+  await s.call('accounting-import', { replaced: true });
+  assert.deepEqual(s.query(DAYS), ['2026-12-28', '2026-12-29', '2026-12-30']);
+  flip(`${s.dbFile}.damaged`);
+  await s.restart();
+  assert.doesNotMatch(await text(s), /收起來的/, '讀不了的不用說');
   flip(s.dbFile);
   flip(`${s.dbFile}.last-good`);
   const before = snapshot(s);
@@ -231,6 +240,18 @@ test('匯入：沒加密的來源只在記憶體裡讀，硬碟上不留明文�
   await new Promise((r) => setTimeout(r, 200));
   assert.ok(names.size > 0);
   assert.deepEqual([...names].filter((n) => !/^(accounting\.sqlite(\.tmp|\.last-good(\.tmp)?)?|backups|state\.json(\.tmp)?)$/.test(n)), []);
+});
+
+test('加密的檔壞到認不出來、又還沒有前一晚的：有鑰匙就不當成沒加密的，停下來、不建新的', async (t) => {
+  const s = await collectKit(t);
+  await collect(s);
+  rmSync(`${s.dbFile}.last-good`);
+  for (const bytes of ['', 'x'.repeat(100)]) {
+    writeFileSync(s.dbFile, bytes);
+    await s.restart();
+    assert.match(await text(s), /帳務檔壞了/);
+    assert.equal(readFileSync(s.dbFile, 'latin1'), bytes);
+  }
 });
 
 test('退回上一版時換下來的帳務檔：狀態寫出有哪幾天是現在沒有的；合併回來之後不用重新確認帳戶、也不再提', async (t) => {

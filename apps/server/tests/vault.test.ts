@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createFileVault } from '../src/platform/linux/vault.ts';
@@ -40,6 +41,25 @@ test('Linux 的保管處一律拒絕存真的帳密，也不留下檔', async (t
   await assert.rejects(vault.set('sinopac.api-key', FAKE), /不存真的帳密/);
   assert.deepEqual(vault.names(), []);
   assert.equal(existsSync(file), false);
+});
+
+/** 斷電留下空的保管處，加密的帳務檔就再也打不開（docs/tasks/accounting.md〈加密段〉）。 */
+test('存檔的保管處先真的寫到硬碟，才換成正式的檔名', async (t) => {
+  const steps: string[] = [];
+  const watch = (name: 'writeFileSync' | 'fsyncSync' | 'renameSync', say: (args: unknown[]) => string | undefined) => {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    t.mock.method(fs, name, ((...args: unknown[]) => { const out = real(...args); const step = say(args); if (step) steps.push(step); return out; }) as never);
+  };
+  watch('writeFileSync', (args) => ((args[2] as { flush?: boolean } | undefined)?.flush ? 'flush' : undefined));
+  watch('fsyncSync', () => 'flush');
+  watch('renameSync', () => 'rename');
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const vault = fileVault(tempDir(t));
+  await vault.load();
+  steps.length = 0;
+  await vault.set('a.key', FAKE);
+  assert.ok(steps.indexOf('flush') >= 0 && steps.indexOf('flush') < steps.indexOf('rename'), steps.join('、'));
 });
 
 /** 這個作業系統上真的會存檔的保管處（Windows 是正式用的那一份；Linux 是 Linux 部署用的加密檔）。dir 底下的檔都是它寫的。 */

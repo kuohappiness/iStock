@@ -2,7 +2,7 @@
 // 給了鑰匙的（加密的檔）整個放在記憶體：這裡是唯一打開它的地方，每一次寫完都存到硬碟，存好了才回「好了」。
 // 收到的是券商回應的原文：在這裡用 parseExact 讀（數字照原文的寫法存）、換掉帳號再存。錯誤只回代碼，不回訊息（訊息可能帶內容）。
 import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { AccountingFormatError, clearImportLeftovers, comparePrices, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, needsLots, openAccounting, openCopy, openReadOnly, parseExact, readProgress, rebuild, recordFetch, recordSymbol, SealError, summarize } from '@istock/accounting';
 import type { Json } from '@istock/accounting';
@@ -14,6 +14,8 @@ const { path, key } = workerData as DbInit;
 /** 匯入以前留一份（只留最近一份）：匯進來的混在一起就分不開，匯錯了還換得回來。空的不用。 */
 const backups = join(dirname(path), 'backups');
 const BEFORE_IMPORT = /^\.?before-import-\d+\.sqlite/;
+/** 退回上一版時換下來的，與壞掉收起來的。 */
+const ASIDE = /^accounting\.sqlite\.(replaced|damaged)(\.\d+)?$/;
 const kept = () => (existsSync(backups) ? readdirSync(backups).filter((name) => BEFORE_IMPORT.test(name)) : []);
 const discard = (names: string[]) => { for (const name of names) try { unlinkSync(join(backups, name)); } catch { /* 下次匯入再刪 */ } };
 // 上次匯入到一半留下的暫存：打開以前就清，磁碟滿了打不開時也清得掉。
@@ -76,6 +78,8 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
       if (writing) {
         // 加密的檔沒存成：硬碟上的還是匯入以前那一份。
         try { saved(undefined); } catch { discard(kept().filter((name) => !old.includes(name))); throw Object.assign(new Error('unsaved'), { code: 'unsaved' }); }
+        // 原本留的「前一晚的」是匯入以前的（第一次搬進來時是空的）：再存一次，換成匯入以後的。做不成的話，剛才存好的那一份還在。
+        try { flush(true); } catch { /* 下次打開再留 */ }
         discard(old);
         rebuilt = {};
       }
@@ -106,7 +110,7 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
     } finally { source.close(); }
   },
   seal({ path: to, key: theirs }) { exportSealed(db, to, theirs); },
-  aside: () => (existsSync(dirname(path)) ? readdirSync(dirname(path)) : []).filter((name) => name.startsWith(`${basename(path)}.replaced`) && !/-(wal|shm)$/.test(name)).sort().map((file): Aside => {
+  aside: () => (existsSync(dirname(path)) ? readdirSync(dirname(path)) : []).filter((name) => ASIDE.test(name)).sort().map((file): Aside => {
     let other;
     try {
       other = openReadOnly(join(dirname(path), file), undefined, key);
@@ -114,7 +118,8 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
       const more = other.prepare('SELECT id, trading_day AS day, fetched_at AS at FROM fetch').all().filter((f) => !known.get(f.id!));
       return { file, fetches: more.length, days: [...new Set(more.map((f) => String(f.day ?? new Date(Number(f.at) / 1000 + 8 * 3_600_000).toISOString().slice(0, 10))))].sort() };
     } catch (error) { return { file, fetches: 0, days: [], why: codeOf(error) }; } finally { other?.close(); }
-  }),
+    // 壞掉收起來的本來就多半讀不了，不用說；讀得到的（當時只是硬碟一時讀不到）才列。
+  }).filter((a) => !(a.why && a.file.includes('.damaged'))),
   close() { db.close(); },
 };
 

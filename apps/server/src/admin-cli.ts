@@ -17,6 +17,7 @@ import { scanUserSide, scanningLine } from './admin/user-scan.ts';
 import type { ScanCost } from './admin/user-scan.ts';
 import { parseArgs } from 'node:util';
 import { accountingFiles } from './admin/accounting-files.ts';
+import { openUserVault } from './admin/backup-key.ts';
 import { connectAdmin, NotServerError } from './admin/client.ts';
 import type { AdminClient } from './admin/client.ts';
 import { adminKeyFile, AdminError } from './admin/channel.ts';
@@ -110,6 +111,8 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
                        --restore 是輸入復原碼放回去（從鍵盤輸入，不顯示）
   accounting-backup <資料夾或新的檔>
                        做一份加密的備份，做好之後真的打開核對一次；伺服器要開著
+  accounting-backup-done
+                       只給主機的管家用：電腦收到備份、核對過了，記下時間（狀態印的「上次備份」）
   accounting-check <備份檔或資料夾>
                        打開一份備份（資料夾就挑最新的）整份驗過，印幾次查詢、存了哪幾天與核對碼；不用開伺服器
   accounting-import <備份檔>
@@ -225,13 +228,12 @@ async function main(): Promise<number> {
       dataDir: checked.dir, hidden: readHidden, connect: () => connect(checked.dir, platform), sameQuestion: allSame,
       host: keyDir === undefined ? undefined : createContainerDeployment({ dataDir: checked.dir, keyDir, socketDir: checked.dir, serveStatusDir: checked.dir }).platform,
       question: async (text) => await withQuestions((ask) => ask(text)) ?? '',
-      async userVault() {
+      platform,
+      async userVault(restoring = false) {
         const file = platform.userVaultFile();
         if (!file) throw new AdminError('備份的鑰匙存在 Windows 的帳號裡，這個平台沒有地方存', 'key');
         mkdirSync(dirname(file), { recursive: true });
-        const vault = platform.createVault(file, { info() {}, warn() {} });
-        await vault.load();
-        return vault;
+        return openUserVault(file, () => platform.createVault(file, { info() {}, warn() {} }), restoring);
       },
     });
     if (done === 2) console.error(USAGE);

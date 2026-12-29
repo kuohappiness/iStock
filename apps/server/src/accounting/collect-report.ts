@@ -12,12 +12,12 @@ import type { Step } from './pauses.ts';
 
 /** 帳務的檔打不開的原因。都是停下來、檔不動，行情照常。 */
 export const DB_ERRORS: Readonly<Record<string, string>> = {
-  fileKeyMissing: '帳務檔是加密的，保管處裡卻沒有它的鑰匙。先停著、不動檔、也不產生新的鑰匙：把保管處放回去就會接著收集',
+  fileKeyMissing: '帳務檔是加密的，保管處裡卻沒有它的鑰匙。先停著、不動檔、也不產生新的鑰匙：把保管處放回去就會接著收集。真的救不回來才這樣做：先確認備份打得開（accounting-check），再 accounting-delete、從備份匯入、重新確認帳戶',
   fileKeyInvalid: '保管處裡帳務檔的鑰匙看不懂。先停著、不動檔',
   fileKeyUnsaved: '帳務檔的鑰匙存不進保管處，所以沒有建帳務檔',
   wrongKey: '保管處裡的不是這個帳務檔的鑰匙（多半是保管處或帳務檔有一個是別台的、或換回舊的）。先停著、不動檔', // leak-ok: 錯誤的說明，不是金鑰
-  damaged: '帳務檔壞了，前一晚的那一份也不能用。先停著、不動檔：從備份放回去',
-  tooNew: '帳務檔是比較新的版本寫的：更新伺服器之後才打得開。先停著、不動檔',
+  damaged: '帳務檔壞了，前一晚的那一份也不能用。先停著、不動檔。要從備份放回去：先確認備份打得開（accounting-check），再 accounting-delete、匯入備份、重新確認帳戶',
+  tooNew: '帳務檔是比較新的版本寫的：更新伺服器之後才打得開。先停著、不動檔。已經是最新版還這樣，就是檔頭壞了，照檔壞了的方式從備份放回去',
   plain: '主機上的帳務檔沒有加密，不收：要從電腦用搬進來的步驟',
 };
 const TYPE_NAMES: Readonly<Record<AccountType, string>> = { S: '證券', F: '期貨', H: '複委託' };
@@ -87,8 +87,9 @@ export function statusLines(s: CollectStatus): string[] {
   if (s.dbError) out.push(Object.hasOwn(DB_ERRORS, s.dbError) ? DB_ERRORS[s.dbError]! : `帳務資料庫打不開（${/^\w{1,40}$/.test(s.dbError) ? s.dbError : '其他錯誤'}）`);
   if (s.restored) out.push(`${taipei(s.restored.at)} 發現帳務檔${s.restored.why === 'missing' ? '不見了' : '壞了（壞的那一份還留著）'}，改用前一晚的接著收集；少掉的會照平常的方式再查，餘額、交割款與每天的庫存過了時間就補不回來`);
   for (const a of s.asides) {
-    out.push(a.why ? `退回上一版時換下來的帳務檔 ${a.file} 現在讀不了（${a.why === 'tooNew' ? '比較新的版本寫的，更新之後再看' : /^\w{1,40}$/.test(a.why) ? a.why : '其他錯誤'}）：不要刪`
-      : `退回上一版時換下來的帳務檔 ${a.file} 有 ${a.fetches} 次查詢是現在沒有的（${a.days.slice(-10).join('、')}${a.days.length > 10 ? `，共 ${a.days.length} 天` : ''}）：不要刪，跑 accounting-import --replaced 合併回來`);
+    const from = a.file.includes('.damaged') ? '之前當成壞掉收起來的' : '退回上一版時換下來的';
+    out.push(a.why ? `${from}帳務檔 ${a.file} 現在讀不了（${a.why === 'tooNew' ? '比較新的版本寫的，更新之後再看' : /^\w{1,40}$/.test(a.why) ? a.why : '其他錯誤'}）：不要刪`
+      : `${from}帳務檔 ${a.file} 有 ${a.fetches} 次查詢是現在沒有的（${a.days.slice(-10).join('、')}${a.days.length > 10 ? `，共 ${a.days.length} 天` : ''}）：不要刪，跑 accounting-import --replaced 合併回來`);
   }
   if (s.running) out.push(`正在跑：${s.running.progress}（${s.running.seconds} 秒）`);
   if (s.waiting) out.push(`先等一下：${{ connections: '券商那邊的連線快滿了，不把看盤的擠掉', market: '看盤那邊還沒連上，等它先接好', probe: 'accounting-probe 正在跑', marketLimited: '券商說看盤那邊查太快，兩邊都先停' }[s.waiting]}`);

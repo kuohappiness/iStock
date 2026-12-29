@@ -1,6 +1,7 @@
 // 帳務備份的鑰匙（docs/tasks/accounting.md〈加密段〉的〈在兩台之間傳〉）：由電腦產生，存在使用者自己帳號的保管處（Windows 的 DPAPI），
 // 不在伺服器的資料夾、不進檔名、log 與命令列。復原碼就是這把鑰匙換一種寫法，給使用者收進密碼管理程式：電腦重裝之後，舊備份才打得開。
 import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, renameSync } from 'node:fs';
 import type { Bytes } from '@istock/accounting';
 import type { Vault } from '../vault/vault.ts';
 import { AdminError } from './channel.ts';
@@ -38,5 +39,19 @@ export async function saveBackupKey(vault: Pick<Vault, 'get' | 'set'>, key: Byte
   const text = Buffer.from(key).toString('base64');
   await vault.set(NAME, text);
   if (vault.get(NAME) !== text) throw new AdminError('備份的鑰匙存不進去', 'key');
+}
+/**
+ * 打開這個帳號放備份鑰匙的保管處。檔在卻解不開（重裝後把舊的複製回來、密碼被重設）：
+ * 正要用復原碼放回去的，把舊檔改名留著、開新的；其他時候說怎麼辦。
+ */
+export async function openUserVault(file: string, create: () => Vault, restoring: boolean): Promise<Vault> {
+  const open = async () => { const vault = create(); await vault.load(); return vault; };
+  try { return await open(); } catch {
+    if (!restoring) throw new AdminError('這個帳號存的備份鑰匙讀不出來：用復原碼放回去（accounting-backup-key --restore）', 'key');
+    let aside = `${file}.unreadable`;
+    for (let n = 2; existsSync(aside); n++) aside = `${file}.unreadable.${n}`;
+    renameSync(file, aside);
+    return open();
+  }
 }
 export const newBackupKey = (): Bytes => randomBytes(KEY_BYTES);
