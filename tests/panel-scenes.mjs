@@ -75,6 +75,8 @@ const LIST = [
   ['24-主機還在試跑', 'host', { trial: true, host: { ...HOST, source: 'sim' } }],
   ['25-做到一半被關掉', 'host', { interrupted: 'take-over', host: { ...HOST, want: 'standby', server: 'off' } }],
   ['26-這台電腦連過的更多', 'pc', {}, {}, ['open', { page: 'more', side: 'pc' }]],
+  ['28-主機關著', 'host', { host: { ...HOST, want: 'off', server: 'off' } }],
+  ['29-這台電腦開著', 'pc', ON_PC],
 ];
 
 /** 給 istock-panel.ps1 -Scene 的內容。 */
