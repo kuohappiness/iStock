@@ -10,6 +10,7 @@ import { connect, createServer } from 'node:net';
 import type { AddressInfo, Socket } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { adminKeyFile } from '../src/admin/channel.ts';
 import { FUNNEL_INTERVAL_MS, createFunnelGuard, judgeServeStatus } from '../src/net/funnel.ts';
 import { createContainerDeployment, currentPlatform } from '../src/platform/index.ts';
 import type { DeviceSocket } from '../src/platform/index.ts';
@@ -545,6 +546,10 @@ test('--deployment container 的參數：資料夾都要寫明，不能和埠、
     const r = run([...args(), ...extra]);
     assert.deepEqual([r.status, r.err], [2, `--deployment container 不能同時給：${extra[0] === '--vault' ? extra.join(' ') : extra[0]}`]);
   }
+  for (const extra of [['--day', '2026-12-01'], ['--start-at', '09:00'], ['--speed', '2']]) {
+    const r = run([...args(), '--clock', 'live', ...extra]);
+    assert.deepEqual([r.status, r.err!.split('：')[0]], [2, '--clock live 跟系統時間'], extra.join(' '));
+  }
   assert.equal(run(args({ '--vault-key-dir': join(p.data, 'keys') })).err, '放鑰匙檔的資料夾要在 --data-dir 外面');
   assert.equal(run(args({ '--data-dir': join(p.keys, 'data') })).err, '放鑰匙檔的資料夾要在 --data-dir 外面');
   const link = join(p.keys, 'link');
@@ -560,7 +565,7 @@ test('--deployment container 的參數：資料夾都要寫明，不能和埠、
 test('真的用參數啟動：沒有開 TCP 埠、開了 socket；強制結束之後再起得來', { ...only, timeout: 120_000 }, async (t) => {
   const p = places(t);
   writeStatus(p, serving(p));
-  const args = [MAIN, '--deployment', 'container', '--data-dir', p.data, '--vault-key-dir', p.keys, '--socket-dir', p.sockets, '--serve-status-dir', p.status, '--instruments', '20'];
+  const args = [MAIN, '--deployment', 'container', '--data-dir', p.data, '--vault-key-dir', p.keys, '--socket-dir', p.sockets, '--serve-status-dir', p.status, '--instruments', '20', '--clock', 'live'];
   const launch = async () => {
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     t.after(async () => { child.kill('SIGKILL'); });
@@ -586,6 +591,9 @@ test('真的用參數啟動：沒有開 TCP 埠、開了 socket；強制結束�
   assert.ok(fs.existsSync(p.socket), '強制結束留下 socket');
   const second = await launch();
   assert.equal((await request(p.socket, { path: '/' })).status, 421);
+  const admin = await connectTestAdmin({ admin: { endpoint: currentPlatform().adminEndpoint(p.data), keyFile: adminKeyFile(p.data) } });
+  await assert.rejects(admin.call('sim.clock', { action: 'status' }), /不能控制/, '行情時鐘跟著系統時間');
+  admin.close();
   second.child.kill('SIGTERM');
   assert.equal(await second.exited, 0);
   assert.equal(fs.existsSync(p.socket), false);

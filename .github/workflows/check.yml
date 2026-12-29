@@ -162,6 +162,20 @@ jobs:
       - run: node tools/hook-fuzz/bash-diff.mjs
       - run: node tools/hook-fuzz/git-diff.mjs
 
+  # 一直開著的 Linux 主機那一份（docs/tasks/linux-host.md 第 2 段）：真的 Docker 上照使用者會上傳的 compose 檔裝一次，
+  # 查權限真的有效、互相看不到不該看的、停得乾淨、當掉會自己回來。用模擬行情，不登入 Tailscale、不放任何金鑰。
+  linux-host:
+    needs: [scope]
+    if: needs.scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node >> "$GITHUB_PATH"
+      - run: node tools/linux-host-check.mjs
+
   # Windows 的執行機（docs/tasks/skeleton.md 第 1 段 1-9）：公開的 repo 不收費，不放任何 secret。分兩台同時跑：
   # windows-test 跑各套件的測試（模擬行情的雜湊和 Linux 算出同一個值、node:sqlite 的探針）；其餘的在 windows。
 # 不用套件快取：Windows 的執行機上 pnpm 把套件放在專案那個磁碟的根目錄，不在家目錄；這裡只有幾個套件，每次下載約 1 秒。
@@ -219,17 +233,17 @@ jobs:
         run: node apps/server/src/probe.ts --snapshot
 
   gate:
-    needs: [scope, docs, check, test, web, history, node22, windows-test, windows]
+    needs: [scope, docs, check, test, web, history, node22, linux-host, windows-test, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # test、web 分成好幾台時，這裡看到的是合起來的結果：全部 success 才是 success。
-      # scope、docs、history 必到且每次都要 success；只有明列的六個 job（check、test、web、node22、windows-test、windows）在純文件改動時允許 skipped，其餘（含日後新增的 job）一律要 success。
+      # scope、docs、history 必到且每次都要 success；只有明列的七個 job（check、test、web、node22、linux-host、windows-test、windows）在純文件改動時允許 skipped，其餘（含日後新增的 job）一律要 success。
       - run: |
           echo "docs_only=$DOCS_ONLY"
           echo "$NEEDS"
-          node -e "const docsOnly=process.env.DOCS_ONLY==='true';const always=['scope','docs','history'];const skippable=new Set(['check','test','web','node22','windows-test','windows']);const n=JSON.parse(process.env.NEEDS);const missing=always.filter((k)=>!n[k]);const bad=Object.entries(n).filter(([k,j])=>docsOnly&&skippable.has(k)?j.result!=='skipped'&&j.result!=='success':j.result!=='success');if(missing.length||bad.length){console.error('沒通過：'+[...missing.map((k)=>k+'=missing'),...bad.map(([k,j])=>k+'='+j.result)].join('、'));process.exit(1)}"
+          node -e "const docsOnly=process.env.DOCS_ONLY==='true';const always=['scope','docs','history'];const skippable=new Set(['check','test','web','node22','linux-host','windows-test','windows']);const n=JSON.parse(process.env.NEEDS);const missing=always.filter((k)=>!n[k]);const bad=Object.entries(n).filter(([k,j])=>docsOnly&&skippable.has(k)?j.result!=='skipped'&&j.result!=='success':j.result!=='success');if(missing.length||bad.length){console.error('沒通過：'+[...missing.map((k)=>k+'=missing'),...bad.map(([k,j])=>k+'='+j.result)].join('、'));process.exit(1)}"
         env:
           NEEDS: ${{ toJSON(needs) }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}

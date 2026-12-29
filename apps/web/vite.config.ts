@@ -125,6 +125,9 @@ function shellPlugin(): Plugin {
  */
 function buildId(): string {
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' }).format(new Date());
+  // Linux 主機的 builder 沒有 git，照它要打包的那個提交寫（installer/linux/build.mjs）。
+  const given = process.env.ISTOCK_BUILD_COMMIT;
+  if (given && /^[0-9a-f]{40}$/.test(given)) return `${given.slice(0, 7)}（${time} 打包）`;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, windowsHide: true }).trim();
   try {
     // 這個資料夾自己就是 repo 的最上層（不是放在別的 repo 底下）才用 git 的代號
