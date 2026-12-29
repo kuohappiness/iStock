@@ -20,6 +20,8 @@
 //   晚到的結果丟掉，只看它是不是「超過限制」或該有資料卻是空的（是的話照樣停掉）。流量在送出時就記在帳上，晚到也不會少算。
 // - 讀用量也最多等同樣久：沒回就當成這一次讀不到（照上一次讀到的，或最低一級），晚到的丟掉。查詢的結果不等讀用量（送完在背景讀）：
 //   兩份帳取大的，自己記的已經含這一次。
+// - 剛從另一台電腦換過來的那個交易日不查 K 線歷史（tookOver；docs/tasks/linux-host.md 3.5）：不知道那一台今天已經查了多少，
+//   來源是合起來算的。跟著帳存，重開照樣；商品清單與快照照查。
 // 短時間窗用系統時鐘（來源的限制是真實的時間）；交易日用行情時鐘（由呼叫的人給）。
 import type { AdapterResult, InstrumentId, Micros, SourceUsage, TradingDay } from '@istock/sdk';
 import type { LedgerRecord, MarketLedger, MarketShare } from '../storage/userdata-db.ts';
@@ -129,6 +131,8 @@ export interface SchedulerStatus {
   sentToday: number;
   /** 有自己上限的市場今天用掉的（沒有這種市場就沒有這一欄）。 */
   shares?: Record<string, MarketShare> | undefined;
+  /** 今天剛從另一台換過來，不查 K 線歷史。 */
+  tookOver?: true;
 }
 
 export interface Timers {
@@ -191,6 +195,8 @@ export interface SchedulerOptions {
   tradingDay: TradingDay;
   usage: () => Promise<AdapterResult<SourceUsage>>;
   halts: HaltStore;
+  /** 剛從另一台換過來、還沒開過的記號。 */
+  tookOver?: { load(): Promise<boolean>; clear(): Promise<void> } | undefined;
   /** 帳存在哪裡；不給的話只放在記憶體（測試用）。 */
   ledger?: LedgerStore;
   log?: Logger | undefined;
@@ -322,6 +328,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   const dailyProblem = (request: QueryRequest<unknown>): QueryOutcome<unknown> | undefined => {
     if (halted) return { ok: false, reason: 'halted' };
     if (request.wanted?.() === false) return { ok: false, reason: 'failed', code: 'unwanted' };
+    if (request.kind === 'history.bar' && ledger.tookOver) return { ok: false, reason: 'budget', code: 'tookOver' };
     if (request.kind === 'history.bar' && !afterClose() && ledger.history >= limits.historyPerDay) return { ok: false, reason: 'budget', code: 'historyPerDay' };
     const share = shareOf(request.market);
     if (share && request.kind === 'history.bar' && !afterClose() && share.history >= cappedHistory) return { ok: false, reason: 'budget', code: 'marketHistory' };
@@ -447,6 +454,13 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
         const before = book.reported ?? book.previousUsed;
         if (before !== undefined) ledger.previousUsed = before;
       }
+      if (await options.tookOver?.load()) {
+        ledger.tookOver = true;
+        options.log?.info('scheduler.took-over', { source: options.source, tradingDay });
+        // 帳存好了才把記號拿掉：中間斷電就再做一次。
+        await saveLedger();
+        await options.tookOver!.clear();
+      }
       await readUsage();
     },
 
@@ -514,11 +528,11 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     status: () => ({
       halted, tradingDay, historyToday: ledger.history, historyAfterClose: ledger.historyAfterClose ?? 0, sentToday: ledger.sent, queued: queue.length,
       usedBytes: usage?.bytes, ...(ledger.carried === undefined ? {} : { carriedBytes: ledger.carried }), ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
-      ...(ledger.shares ? { shares: structuredClone(ledger.shares) } : {}),
+      ...(ledger.shares ? { shares: structuredClone(ledger.shares) } : {}), ...(ledger.tookOver ? { tookOver: true as const } : {}),
     }),
     get halted() { return halted !== undefined; },
     bytesLeft,
-    spareBackfill: (instrument, market) => (afterClose() || (ledger.history < limits.historyPerDay / 2 && (shareOf(market)?.history ?? 0) < cappedHistory / 2)) && (backfillsOf(market)[instrument] ?? 0) + 1 < limits.intradayBackfillPerInstrument,
+    spareBackfill: (instrument, market) => !ledger.tookOver && (afterClose() || (ledger.history < limits.historyPerDay / 2 && (shareOf(market)?.history ?? 0) < cappedHistory / 2)) && (backfillsOf(market)[instrument] ?? 0) + 1 < limits.intradayBackfillPerInstrument,
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
     markSnapshotSlot(slot) { ledger.snapshotSlot = slot; return keepLedger(); },
     get closingFetched() { return ledger.closingFetched === true; },

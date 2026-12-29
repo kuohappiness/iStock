@@ -6,6 +6,7 @@ import type { ManualClock, SimAdapterConfig } from '@istock/adapter-sim';
 import type { AdapterResult, Bar, Snapshot, SourceUsage } from '@istock/sdk';
 import { createScheduler, memoryLedger } from '../src/core/scheduler.ts';
 import type { HaltStore, LedgerStore, SchedulerLimits } from '../src/core/scheduler.ts';
+import { TOOK_OVER_SETTING } from '../src/storage/generation.ts';
 import type { Storage } from '../src/storage/storage.ts';
 import type { Logger } from '../src/core/log.ts';
 import { at, DAY, manualTimers, openTestStorage, startHarness, tempDir } from './harness.ts';
@@ -18,6 +19,7 @@ interface Extra {
   afterClose?: () => boolean;
   capped?: ReadonlySet<string>;
   log?: Logger;
+  tookOver?: { load(): Promise<boolean>; clear(): Promise<void> };
 }
 
 function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>, halts: HaltStore = memoryHalts(), extra: Extra = {}) {
@@ -32,6 +34,7 @@ function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>,
     ...(extra.afterClose ? { afterClose: extra.afterClose } : {}),
     ...(extra.capped ? { capped: extra.capped } : {}),
     ...(extra.log ? { log: extra.log } : {}),
+    ...(extra.tookOver ? { tookOver: extra.tookOver } : {}),
   });
   const results: string[] = [];
   /** 每一次真的送給模擬行情的時間（系統時鐘）。 */
@@ -781,4 +784,33 @@ test('來源早上沒有歸零：換日前送出去、換日後才回來的用�
   await s.run(3);
   assert.equal((await ask).ok, true);
   assert.equal(s.scheduler.status().carriedBytes, 35_000);
+});
+
+test('剛從另一台換過來的那天：不查 K 線歷史，商品清單與快照照查；重開照樣，換日就恢復', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t), flushEveryMs: 5 });
+  await storage.setSetting(TOOK_OVER_SETTING, '1');
+  const saved: boolean[] = [];
+  const ledger: LedgerStore = { load: () => storage.loadLedger('sim'), save: async (l) => { await storage.saveLedger(l); saved.push((await storage.getSetting(TOOK_OVER_SETTING)) !== undefined); } };
+  const tookOver = { load: async () => (await storage.getSetting(TOOK_OVER_SETTING)) !== undefined, clear: () => storage.setSetting(TOOK_OVER_SETTING, undefined) };
+  for (const open of [1, 2]) {
+    const s = setup({}, {}, memoryHalts(), { ledger, tookOver });
+    await s.scheduler.start();
+    const id = s.adapter.market.instruments[open]!.id;
+    assert.deepEqual([await s.history(id), s.scheduler.spareBackfill(id), s.scheduler.status().tookOver], [{ ok: false, reason: 'budget', code: 'tookOver' }, false, true], `第 ${open} 次開`);
+    assert.equal((await s.snapshot([id])).ok, true);
+    assert.equal((await s.scheduler.request({ kind: 'instrument.list', key: 'i', estimateBytes: 1, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) })).ok, true);
+    if (open === 1) assert.equal(saved[0], true, '帳先存好才拿掉記號');
+    assert.equal(await storage.getSetting(TOOK_OVER_SETTING), undefined);
+    if (open === 1) continue;
+    await s.scheduler.newTradingDay('2026-12-02');
+    assert.deepEqual([(await s.history(id)).ok, s.scheduler.status().tookOver], [true, undefined]);
+  }
+});
+
+test('換過來的記號真的接到伺服器上：開著的那天一次歷史都不查', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('10:00:00'), beforeStart: (storage: Storage) => storage.setSetting(TOOK_OVER_SETTING, '1') });
+  await h.settle();
+  assert.equal(h.core.scheduler.status().tookOver, true);
+  assert.deepEqual(await h.core.scheduler.request({ kind: 'history.bar', key: 'x', estimateBytes: 1, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) }), { ok: false, reason: 'budget', code: 'tookOver' });
+  assert.equal(await h.storage.getSetting(TOOK_OVER_SETTING), undefined);
 });
