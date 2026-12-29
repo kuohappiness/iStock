@@ -91,7 +91,7 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   accounting-auto <on|off>
                        每個交易日 20:00 自己把帳務存進帳務資料庫，斷電、沒查到的自己補，再往回補以前的（預設關著）；
                        off 會停下正在查的、關掉帳務的 shioaji（換電腦時，舊的那一台先關）
-  accounting-status    上次查的結果、存了哪幾天、缺哪幾天與原因、往回補到哪裡、對不上幾件
+  accounting-status    上次查的結果、存了哪幾天、缺哪幾天與原因、往回補到哪裡、對不上幾件與是哪一種情況
   accounting-backfill  往回補因為價格寫法不一樣停下來時，看過沒問題就用這個放行；也會馬上再試一次
   accounting-confirm   資料庫是從別台電腦搬來的：登入一次，確認代稱對到哪個帳戶。會印帳號最後兩碼，不要把這一段貼給別人
   accounting-export <資料夾> [--csv]

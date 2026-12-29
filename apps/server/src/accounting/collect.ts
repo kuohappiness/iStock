@@ -1,11 +1,14 @@
 // 帳務的一次收集：用開好的帳務 shioaji 查該查的，存進資料庫（docs/tasks/accounting.md 3.4 第 3～6 點）。
-// - 清單和它的明細一輪做完才一起存：明細的編號只在剛查完那份清單時有用。每一筆明細的代號與股數要等於上一層，對不上就整輪重來；
+// - 清單和它的明細一輪做完才一起存：明細的編號只在剛查完那份清單時有用。每一筆明細的代號、種類與股數要等於上一層，對不上就整輪重來；
 //   兩輪都一樣地對不上，是券商就這樣給，照存（整理層會列成對不上）。
+// - 看盤那支這段時間斷線了，下一次查詢以前就停下來登出：可能是我們多開一條連線擠掉的。只有之後補不回來的（keep）先查完再停：
+//   斷線多半在登入的那一刻，重新登入又會擠一次，不先查就一直存不到。
 // - 逾時、連線斷了就整次停：那一次的回應可能晚到，之後的明細會對到別份清單上。下一次重新登入再查，已經存的不重查。
 // - 欄位和預期的不一樣照樣存原文（餘額與交割款隔天就沒有了），記下是哪個欄位；看不看得懂由整理層決定，修好之後重算就好。
 // - 錯誤只記種類與狀態碼。帳號、代號、金額不進錯誤、不進 log。
 import { SHIOAJI_VERSION } from '@istock/adapter-sinopac';
 import type { ShioajiClient } from '@istock/adapter-sinopac';
+import { sinopacKind } from '@istock/accounting';
 import type { AccountProgress, AccountType as StoredType, Identity, Purpose, Query } from '@istock/accounting';
 import { SOURCE } from './accounts.ts';
 import type { Selector } from './accounts.ts';
@@ -17,7 +20,7 @@ import { expectedFields, num, wrongFields } from './shape.ts';
 import type { AccountType, Kind, Row } from './shape.ts';
 
 /** 為什麼停下來。 */
-export type StopReason = 'cancelled' | 'limited' | 'ended' | 'timeout';
+export type StopReason = 'cancelled' | 'limited' | 'ended' | 'timeout' | 'marketDropped';
 export class Stop extends Error {
   readonly reason: StopReason;
   /** 券商那邊一直沒回（不是程序自己結束）：下一次很可能卡在同一個地方。 */
@@ -42,6 +45,8 @@ const PATHS: Readonly<Record<'balance' | 'settlements' | 'margin' | 'positions' 
   dividends: { path: 'list_dividends', kind: 'dividends' },
 };
 const isRow = (v: unknown): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** 過了午夜就換日、補不回來的。 */
+export const PERISHABLE: ReadonlySet<string> = new Set(['balance', 'settlements', 'margin']);
 /** 連續幾筆明細查不到就先不查了，那幾筆之後再補。 */
 const LOT_FAILS = 3;
 /** 對不上時整輪最多查幾次。 */
@@ -52,7 +57,7 @@ export interface Account { alias: string; type: AccountType; selector: Selector 
 export interface FieldChange { type: AccountType; kind: Kind; field: string; /** 不是欄位變了：上面寫的日期不是那一天（day）、該有內容的卻是空的（empty）。照存，請使用者看。 */ why?: 'day' | 'empty' }
 export interface CollectorOptions {
   client: ShioajiClient; db: AccountingDb; identities: Identity[];
-  alive(): boolean; signal: AbortSignal; now(): number; sleep(ms: number, signal: AbortSignal): Promise<void>;
+  alive(): boolean; /** 開始收集之後，看盤那支斷過線。 */ marketDropped(): boolean; /** 斷了也要先查完的那幾種。 */ keep(kind: string): boolean; signal: AbortSignal; now(): number; sleep(ms: number, signal: AbortSignal): Promise<void>;
   /** 看到的證券代號：拿去查是哪個市場。 */
   onCodes(codes: string[]): Promise<void>;
   /** 存之前問：資料庫還是空的時候，第一次查詢要用哪個編號（accounts.ts 的 DATABASE_NAME）。 */
@@ -64,12 +69,13 @@ export interface CollectorOptions {
 const backfillKey = (alias: string) => `${alias}/backfill`;
 const lotsKey = (alias: string, month: string) => `${alias}/lots/${month}`;
 
-/** 這一輪明細對不對得上：代號（有寫的話）與股數加總。 */
+/** 這一輪明細對不對得上：代號、現股或融資融券（看得懂的話；同一種的不同寫法算一樣）與股數加總。 */
 function mismatched(parent: Row, lots: readonly Row[]): boolean {
   const quantity = num(parent.quantity);
   // 上一層沒有這個欄位、讀不懂：沒得比，照存。
   if (quantity === undefined) return false;
-  if (lots.some((l) => l.code !== undefined && parent.code !== undefined && l.code !== parent.code)) return true;
+  const differs = (a: unknown, b: unknown) => a !== undefined && b !== undefined && a !== b;
+  if (lots.some((l) => differs(l.code, parent.code) || differs(sinopacKind(l.cond), sinopacKind(parent.cond)))) return true;
   return Math.abs(Math.abs(lots.reduce((n, l) => n + (num(l.quantity) ?? 0), 0)) - Math.abs(quantity)) > 1e-6;
 }
 
@@ -82,10 +88,11 @@ export function createCollect(options: CollectorOptions) {
   };
   let lastAt = -Infinity;
 
-  const ask = async (path: string, body: Record<string, unknown>, one: boolean): Promise<{ ok: true; text: string; rows: Row[]; at: number } | { ok: false; error: string; at: number }> => {
+  const ask = async (path: string, body: Record<string, unknown>, one: boolean, keep = false): Promise<{ ok: true; text: string; rows: Row[]; at: number } | { ok: false; error: string; at: number }> => {
     const wait = lastAt + PACE_MS - performance.now();
     if (wait > 0) await options.sleep(wait, options.signal);
     if (options.signal.aborted) throw new Stop('cancelled');
+    if (!keep && options.marketDropped()) throw new Stop('marketDropped');
     if (!options.alive()) throw new Stop('ended');
     lastAt = performance.now();
     out.requests++;
@@ -130,7 +137,7 @@ export function createCollect(options: CollectorOptions) {
 
     let before: string | undefined;
     for (let round = 1; ; round++) {
-      const list = await ask(path, { ...selector, ...(share ? { unit: 'Share' } : {}), ...(wanted.from ? { begin_date: wanted.from, end_date: wanted.to } : {}) }, one === true);
+      const list = await ask(path, { ...selector, ...(share ? { unit: 'Share' } : {}), ...(wanted.from ? { begin_date: wanted.from, end_date: wanted.to } : {}) }, one === true, options.keep(what));
       if (tooLate(list.at)) return note('tooLate');
       if (!list.ok) return failed(list.error, list.at);
       const { rows } = list;
@@ -152,7 +159,7 @@ export function createCollect(options: CollectorOptions) {
         for (const seq of seqs) {
           if (hung || fails >= LOT_FAILS) { missing++; continue; }
           const parent = rows[seq]!;
-          const got = await ask(detail.path, { ...selector, detail_id: type === 'H' && what === 'realized' ? parent.detail_id : parent.id, unit: 'Share' }, false).catch((error: unknown) => {
+          const got = await ask(detail.path, { ...selector, detail_id: type === 'H' && what === 'realized' ? parent.detail_id : parent.id, unit: 'Share' }, false, options.keep(what)).catch((error: unknown) => {
             // 一筆明細一直沒回：前面查好的先存，這一筆與後面的算沒查到，存完就停。不存的話，下次又卡在這裡，永遠存不到。
             if (!(error instanceof Stop) || !error.hung) throw error;
             hung = error;
@@ -189,12 +196,7 @@ export function createCollect(options: CollectorOptions) {
       const tradingDay = account.type === 'H' ? usDay : slot.day;
       const on = (kind: DueKind) => { out.current = `${account.alias}/${kind}`; };
       const done = (got: Collected) => { if (got.ok) out.done.add(out.current); };
-      for (const r of recheck) {
-        on(r.what);
-        if (r.what === 'realized') await collect(account, 'realized', { purpose: purpose(), from: r.from, to: r.to });
-        else await collect(account, 'positions', { purpose: purpose(), tradingDay: r.day, until: slot.until });
-      }
-      for (const kind of due) {
+      const query = async (kind: DueKind) => {
         on(kind);
         if (kind === 'realized') {
           // 照先後查，清單查不到就停：下次從那裡接著，中間不會有洞。
@@ -211,10 +213,18 @@ export function createCollect(options: CollectorOptions) {
         } else if (tradingDay !== undefined) {
           // 餘額、交割款、保證金過了午夜就換日，不能當成前一天的。
           const midnight = dayOf(now()) !== slot.day;
-          if (kind !== 'positions' && midnight) { out.failed.set(`${account.alias}/${kind}`, 'tooLate'); continue; }
+          if (kind !== 'positions' && midnight) { out.failed.set(`${account.alias}/${kind}`, 'tooLate'); return; }
           done(await collect(account, kind, { purpose: purpose(), tradingDay, until: kind === 'positions' ? slot.until : Math.min(slot.until, Date.parse(`${slot.day}T16:00:00Z`)) }));
         }
+      };
+      // 補不回來的最先查。
+      for (const kind of due) if (options.keep(kind)) await query(kind);
+      for (const r of recheck) {
+        on(r.what);
+        if (r.what === 'realized') await collect(account, 'realized', { purpose: purpose(), from: r.from, to: r.to });
+        else await collect(account, 'positions', { purpose: purpose(), tradingDay: r.day, until: slot.until });
       }
+      for (const kind of due) if (!options.keep(kind)) await query(kind);
     },
     /** 往回補一個月。清單存了、只有幾筆明細沒查到的也算補過：那幾筆之後另外補（missingLots）。 */
     async backfill(account: Account, range: { from: string; to: string }): Promise<{ ok: boolean; rows: number; error?: string | undefined }> {

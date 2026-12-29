@@ -7,7 +7,10 @@ export type { AccountType, FetchInput, Purpose, Query, Recorded, SymbolFact } fr
 export { parseExact } from './redact.ts';
 export type { Identity, Json } from './redact.ts';
 export { CONFIRM_AFTER, rebuild } from './derive.ts';
+export type { Rebuilt } from './derive.ts';
+export type { Clue } from './clues.ts';
 export { comparePrices, firstFetch, needsLots, readProgress } from './progress.ts';
 export type { AccountProgress } from './progress.ts';
+export { sinopacKind } from './sinopac.ts';
 export { clearImportLeftovers, exportCsv, exportDatabase, importDatabase, ImportError } from './transfer.ts';
 export type { Imported, Unrelated } from './transfer.ts';

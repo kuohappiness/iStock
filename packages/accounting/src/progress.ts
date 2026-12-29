@@ -4,6 +4,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { READERS, realizedIds } from './derive.ts';
 import type { AccountType, Query } from './raw.ts';
 import type { FetchRow } from './reader.ts';
+import type { Clue } from './clues.ts';
+import type { Rebuilt } from './derive.ts';
 import { Unreadable } from './reader.ts';
 
 export interface AccountProgress {
@@ -19,10 +21,12 @@ export interface AccountProgress {
   realized: { from: string; start: string; firstRows: string | undefined; next: string } | undefined;
   /** 可疑、還沒有下文的：要用同樣的條件再查一次。at 是那一次查詢的時間（epoch 微秒）。 */
   recheck: ({ what: 'positions'; day: string; at: number } | { what: 'realized'; from: string; to: string; at: number })[];
-  /** 哪幾個月有平倉的明細沒查到（從最近的排起）。 */
+  /** 哪幾個月有平倉的明細沒查到、或查到別種東西、還要再查一次的（從最近的排起）。 */
   missingLots: string[];
   /** 使用者還沒處理的對不上，每一種、每一個原因幾件。 */
   checks: { what: string; reason: string; count: number }[];
+  /** 對不上的、找不到市場的是哪幾種形狀，各幾件（clues.ts）。 */
+  clues: Clue[];
   /** 有幾檔找不到市場。 */
   unknownVenue: number;
   /** 原文存了、整理層看不懂的（券商改了格式）有幾件：再查也一樣，要改程式再重算。 */
@@ -49,7 +53,8 @@ function realizedOf(ranges: readonly Range[], finalAt: (day: string) => number):
   return { from, start: min((daily.length ? daily : ranges).map((r) => r.day_from)), firstRows: withRows.length ? min(withRows.map((r) => r.day_from)) : undefined, next };
 }
 
-export function readProgress(db: DatabaseSync): AccountProgress[] {
+/** rebuilt 是最近一次重算回來的。 */
+export function readProgress(db: DatabaseSync, rebuilt: Rebuilt = {}): AccountProgress[] {
   const accounts = db.prepare('SELECT account, source, account_type AS type, MIN(fetched_at) AS first, MAX(CASE WHEN status = \'ok\' THEN fetched_at END) AS last FROM fetch GROUP BY account, source, account_type ORDER BY account').all() as unknown as { account: string; source: string; type: AccountType; first: number; last: number | null }[];
   const ranges = db.prepare("SELECT day_from, day_to, fetched_at, purpose, row_count FROM fetch WHERE account = ? AND query = 'realized' AND status = 'ok'");
   const dated = db.prepare("SELECT DISTINCT query, trading_day AS day FROM fetch WHERE account = ? AND status = 'ok' AND trading_day IS NOT NULL AND query <> 'positions' ORDER BY trading_day");
@@ -78,7 +83,8 @@ export function readProgress(db: DatabaseSync): AccountProgress[] {
       account, source, type, days, unsettled: states.filter((s) => s.state !== 'ok').map(({ day, state }) => ({ day, state })),
       realized: realizedOf(ranges.all(account) as unknown as Range[], READERS[source]?.finalAt ?? (() => 0)),
       recheck: (suspicious.all(account) as { what: string; day: string; day_from: string; day_to: string; fetched_at: number }[]).map((r) => (r.what === 'positions' ? { what: 'positions', day: r.day, at: r.fetched_at } : { what: 'realized', from: r.day_from, to: r.day_to, at: r.fetched_at })),
-      missingLots: (missing.all(account) as { month: string }[]).map((r) => r.month),
+      missingLots: [...new Set([...(missing.all(account) as { month: string }[]).map((r) => r.month), ...(rebuilt[account]?.again ?? [])])].sort().reverse(),
+      clues: rebuilt[account]?.clues ?? [],
       checks: (checks.all(account) as { what: string; reason: string; count: number }[]).map((r) => ({ ...r })),
       unknownVenue: (unknown.get(account) as { count: number }).count, unreadable: (unreadable.get(account) as { count: number }).count, firstFetchedAt: first, lastFetchedAt: last ?? undefined,
     };
@@ -90,9 +96,9 @@ export const firstFetch = (db: DatabaseSync): string | undefined => (db.prepare(
 
 /**
  * 剛查到的已實現清單裡，第幾筆要查明細：明細已經齊的不用再查。內容完全一樣的好幾筆分不出誰是誰，缺一筆就整組都查。
- * 看不懂、或不是證券帳戶的全部都查。
+ * 連兩次給一樣的別種東西的也不再問（rebuilt 是最近一次重算回來的）。看不懂、或不是證券帳戶的全部都查。
  */
-export function needsLots(db: DatabaseSync, source: string, account: string, rows: readonly FetchRow[]): number[] {
+export function needsLots(db: DatabaseSync, source: string, account: string, rows: readonly FetchRow[], rebuilt: Rebuilt = {}): number[] {
   const all = rows.map((_, seq) => seq);
   const reader = READERS[source];
   const type = db.prepare('SELECT type FROM account WHERE account = ?').get(account) as { type: string } | undefined;
@@ -100,7 +106,7 @@ export function needsLots(db: DatabaseSync, source: string, account: string, row
   let ids: { group: string; id: string }[];
   try { ids = realizedIds(account, reader.realized(rows)); } catch (error) { if (error instanceof Unreadable) return all; throw error; }
   const complete = db.prepare('SELECT lots_complete FROM realized WHERE realized_id = ?');
-  const wanted = new Set(ids.filter(({ id }) => (complete.get(id) as { lots_complete: number } | undefined)?.lots_complete !== 1).map((x) => x.group));
+  const wanted = new Set(ids.filter(({ id }) => (complete.get(id) as { lots_complete: number } | undefined)?.lots_complete !== 1 && !rebuilt[account]?.settled.has(id)).map((x) => x.group));
   return all.filter((seq) => wanted.has(ids[seq]!.group));
 }
 
