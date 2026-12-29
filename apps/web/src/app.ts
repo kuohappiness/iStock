@@ -84,6 +84,7 @@ export async function boot(target: HTMLElement): Promise<void> {
     cache = undefined; // 沒有 IndexedDB（隱私模式）：只用記憶體
   }
 
+  const phone = window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`).matches;
   let unpairing = false;
   const center = new DataCenter({
     cache,
@@ -91,6 +92,7 @@ export async function boot(target: HTMLElement): Promise<void> {
     loadIndicator,
     indicators: indicatorList,
     groupModules: [...new Set(groupTypes.map((g) => g.module))],
+    retryHidden: !phone,
     onUnauthorized: () => {
       if (unpairing) return;
       unpairing = true;
@@ -111,7 +113,6 @@ export async function boot(target: HTMLElement): Promise<void> {
     onViewing: (ids) => center.setViewing(ids),
     onBegin: (instrument, input) => { void recorder.begin(instrument, input); },
   });
-  const phone = window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`).matches;
   const nav = new BoardNav();
   mount(App, { target, props: { center, recorder, links, phone, nav } });
   await center.start();

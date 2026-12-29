@@ -1,5 +1,5 @@
 <!-- 外框：頂端一行（電腦版連線狀態一直顯示，5a 第 2 點；手機只在有狀況時浮出）、看盤的版面與其他頁面（用網址的 # 切換）。
-     到價提醒（第一批 4d）：設提醒的視窗由這裡建、交給面板共用；觸發當下浮出提示（alert-toast.ts）。
+     到價提醒（第一批 4d）：設提醒的視窗由這裡建、交給面板共用；觸發當下浮出提示（手機 alert-toast.ts，電腦、iPad alert-desk.ts）。
      電腦版（docs/tasks/desktop-layout.md 第 2 段）：頂端一行由左到右是 iStock、加權指數（頂端指數模組放進 topBar 的位置）、中間的搜尋框、
      右邊連線狀態與時間、設定齒輪、鎖頭；不放提醒鈴鐺（還沒看過的數字寫在左下「到價提醒」分頁的標籤上，由那個面板自己寫）。
      iPad（第 7 段，layout/form.ts 判斷）：最左邊多一個側欄圖示（橫放收起左欄、直放收起下方那一塊）；直放時搜尋框收成右邊的放大鏡；鎖頭按住看說明。
@@ -22,6 +22,7 @@
   import { createPalette, shortcutLabel, trackActiveLink } from '../palette.ts';
   import { createAlertEditor } from '../alert-editor.ts';
   import { createAlertToast } from '../alert-toast.ts';
+  import { createDeskAlerts } from '../alert-desk.ts';
   import { pushEnabled } from '../push.ts';
   import { watchForm } from '../layout/form-watch.ts';
   import type { SideState } from '../layout/desktop.ts';
@@ -160,8 +161,8 @@
     // 時間只有電腦版的頂端一行寫（手機不寫：手機本來就看得到時間，使用者 2026-12-14）
     if (!phone) tick();
     const timer = phone ? undefined : setInterval(tick, 1000);
-    // 到價的提示（alert-toast.ts）：手機從底部快捷列上方浮出；電腦浮在左下角（到價提醒那一頁的上面），「查看」切到那一檔與那一頁
-    const toast = createAlertToast({
+    // 到價的提示：手機從底部快捷列上方浮出（alert-toast.ts）；電腦、iPad 在上方中間、有提示音（alert-desk.ts），「查看」切到那一檔與到價提醒那一頁
+    const toast = (phone ? createAlertToast : createDeskAlerts)({
       alerts: center.alerts,
       info: (id) => center.info(id),
       open: (id) => {
@@ -169,7 +170,6 @@
         if (!phone) nav.request('alerts');
       },
     });
-    if (!phone) toast.element.classList.add('alert-toast-desk');
     document.body.append(toast.element);
     return () => { closed = true; offTopPrefs(); topWidgets?.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offSession(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); forms?.dispose(); };
   });

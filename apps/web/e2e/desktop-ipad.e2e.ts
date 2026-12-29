@@ -333,7 +333,7 @@ test('收著左欄時按提醒的「查看」：左欄打開、切到到價提�
   await triggerAlertOn(page, server, 'SIM:A003');
   await page.locator('.side-toggle').tap();
   await page.locator('.kl-next').waitFor();
-  await page.locator('.alert-toast-desk .at-view').tap();
+  await page.locator('.alert-toast-desk .at-view').first().tap();
   await page.locator('[data-panel="stock-alerts"]').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.side-toggle').getAttribute('aria-pressed'), 'false');
   assert.ok((await box('[data-panel="stock-alerts"]')).x >= 0, '在畫面裡');
