@@ -1,5 +1,5 @@
 // Linux 主機的容器裡寫死的 shell 程式，要登入 Tailscale 才走得到的那幾支（docs/tasks/linux-host.md 3.1）：用假的 tailscale 指令跑。
-// 其他的（準備儲存區、第一個程序、打包）由 tools/linux-host-check.mjs 在真的 Docker 上走過。
+// 挑版本與打包的那兩支也在這裡試不順的情形；順的那條路與其他的由 tools/linux-host-check.mjs 在真的 Docker 上走過。
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -56,8 +56,8 @@ esac`);
 });
 
 /** 開 tailscale.sh：假的 tailscaled 記下參數、一直活著，收到 TERM 才結束。 */
-async function tailscale(t) {
-  const { dir, status, calls } = run(t, 'tailscale.sh', 'exit 0');
+async function tailscale(t, { fake = 'exit 0', ready = '轉送設好了' } = {}) {
+  const { dir, status, calls } = run(t, 'tailscale.sh', fake);
   for (const name of ['state', 'control']) mkdirSync(join(dir, name));
   rmSync(join(dir, 'bin/sleep'));
   const log = join(dir, 'daemon');
@@ -70,7 +70,7 @@ async function tailscale(t) {
   const exited = once(child, 'exit');
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
-  while (!out.includes('轉送設好了')) { assert.equal(child.exitCode, null, out); await new Promise((done) => setTimeout(done, 20)); }
+  while (!out.includes(ready)) { assert.equal(child.exitCode, null, out); await new Promise((done) => setTimeout(done, 20)); }
   const [pid, ...args] = readFileSync(log, 'utf8').trim().split(' ');
   t.after(() => { try { process.kill(Number(pid), 'SIGKILL'); } catch { /* 結束了 */ } });
   return { child, exited, pid: Number(pid), args, calls, log: () => readFileSync(log, 'utf8') };
@@ -97,11 +97,24 @@ test('容器要停：先請 Tailscale 停好再結束', { ...linux, timeout: 20_
   assert.match(log(), /停好了/);
 });
 
-test('第一次安裝：版本的代號不對就不下載；上次沒裝成的那一版不留', { ...linux, timeout: 20_000 }, async (t) => {
+test('還在等登入時容器要停：馬上停，不等登入的時限', { ...linux, timeout: 20_000 }, async (t) => {
+  const { child, exited, log } = await tailscale(t, { fake: 'case "$*" in *" up "*) exec sleep 15;; esac', ready: '登入 Tailscale' });
+  await new Promise((done) => setTimeout(done, 200));
+  const started = Date.now();
+  child.kill('SIGTERM');
+  assert.deepEqual(await exited, [0, null]);
+  assert.ok(Date.now() - started < 3000);
+  assert.match(log(), /停好了/);
+});
+
+test('第一次安裝：版本的代號不對就不下載；上次沒裝成的不留，裝好的不動，下載過的不重抓', { ...linux, timeout: 20_000 }, async (t) => {
   const { dir } = run(t, 'forward.sh', '');
   const app = join(dir, 'app');
-  mkdirSync(join(app, 'versions/old'), { recursive: true });
   const commit = 'c'.repeat(40);
+  const installed = 'd'.repeat(40);
+  mkdirSync(join(app, 'versions/old'), { recursive: true });
+  mkdirSync(join(app, 'versions', installed));
+  writeFileSync(join(app, 'versions', installed, '.istock-ready'), '');
   mkdirSync(join(dir, 'source/repo'), { recursive: true });
   writeFileSync(join(dir, 'source/repo/file'), '內容');
   assert.equal(spawnSync('tar', ['-czf', join(dir, 'source.tgz'), '-C', join(dir, 'source'), 'repo']).status, 0);
@@ -113,14 +126,51 @@ test('第一次安裝：版本的代號不對就不下載；上次沒裝成的�
   const base = `http://127.0.0.1:${server.address().port}`;
   const source = readFileSync(new URL('../installer/linux/start/istock.mjs', import.meta.url), 'utf8')
     .replace("['/app', '/data', '/keys', '/ask', '/run/istock']", '[]').replaceAll("'/app/", `'${app}/`).replace('/tmp/istock-version', join(dir, 'version')).replace('seconds * 1000', 'seconds');
-  const child = spawn(process.execPath, ['--input-type=module', '-e', source], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ISTOCK_API: base, ISTOCK_TAR: `${base}/tar`, ISTOCK_REF: 'main' } });
-  t.after(() => child.kill('SIGKILL'));
-  let out = '';
-  child.stdout.on('data', (d) => { out += d; });
-  assert.deepEqual(await once(child, 'exit'), [0, null]);
-  assert.deepEqual(asked, ['/commits/main', '/commits/main', '/commits/main', `/tar/${commit}`]);
-  assert.equal(out.split('查不到最新的版本').length, 3);
-  assert.equal(readFileSync(join(dir, 'version'), 'utf8'), commit);
-  assert.deepEqual(readdirSync(join(app, 'versions')), [commit]);
+  /** 開一次容器：印出來的字。 */
+  const boot = async () => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ISTOCK_API: base, ISTOCK_TAR: `${base}/tar`, ISTOCK_REF: 'main' } });
+    t.after(() => child.kill('SIGKILL'));
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    assert.deepEqual(await once(child, 'exit'), [0, null]);
+    assert.equal(readFileSync(join(dir, 'version'), 'utf8'), commit);
+    return out;
+  };
+  assert.equal((await boot()).split('查不到最新的版本').length, 3);
+  assert.deepEqual(asked.splice(0), ['/commits/main', '/commits/main', '/commits/main', `/tar/${commit}`]);
+  assert.deepEqual(readdirSync(join(app, 'versions')), [commit, installed]);
   assert.equal(readFileSync(join(app, 'versions', commit, 'file'), 'utf8'), '內容');
+  answers.push(commit);
+  await boot();
+  assert.deepEqual(asked, ['/commits/main']);
+});
+
+test('打包：開始之前先清掉上一次留下的，做完只留結果；留下的東西弄不壞下一次', { ...linux, timeout: 20_000 }, async (t) => {
+  const { dir } = run(t, 'forward.sh', '');
+  const commit = 'c'.repeat(40);
+  const [ask, build] = ['ask', 'build'].map((name) => join(dir, name));
+  // 假的那一版：打包程式把開始時看到的東西記下來。
+  mkdirSync(join(dir, 'source/repo/installer/linux'), { recursive: true });
+  writeFileSync(join(dir, 'source/repo/installer/linux/build.mjs'), `import { readdirSync, writeFileSync } from 'node:fs'; writeFileSync(process.argv[7], readdirSync('${build}').join()); writeFileSync('${build}/left', '');`);
+  assert.equal(spawnSync('tar', ['-czf', join(dir, 'source.tgz'), '-C', join(dir, 'source'), 'repo']).status, 0);
+  const server = createServer((request, response) => response.end(readFileSync(join(dir, 'source.tgz'))));
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => server.close());
+  const read = (name) => readFileSync(new URL(`../installer/linux/start/${name}`, import.meta.url), 'utf8').replaceAll('/build/', `${build}/`).replaceAll("'/build'", `'${build}'`).replaceAll('[ -w /build ]', 'true').replaceAll('/ask/', `${ask}/`);
+  for (const name of [ask, build]) mkdirSync(name);
+  // 上一次的套件留下的：進不去的資料夾、佔住結果檔名的資料夾、會讓人一直等的具名管道。
+  mkdirSync(join(build, 'locked/inner'), { recursive: true });
+  chmodSync(join(build, 'locked'), 0o000);
+  mkdirSync(join(build, 'result.json/x'), { recursive: true });
+  assert.equal(spawnSync('mkfifo', [join(build, 'done.json')]).status, 0);
+  const request = { id: '0'.repeat(36), commit };
+  writeFileSync(join(ask, 'build.json'), JSON.stringify(request));
+  const child = spawn('bash', ['-c', read('builder.sh'), 'istock-builder', read('builder.mjs')], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ISTOCK_TAR: `http://127.0.0.1:${server.address().port}` } });
+  t.after(() => child.kill('SIGKILL'));
+  child.stdout.resume();
+  assert.deepEqual(await once(child, 'exit'), [0, null], '做完一次就結束');
+  assert.deepEqual(readdirSync(build).sort(), ['done.json', 'result.json', `web-${commit}.json`]);
+  assert.equal(readFileSync(join(build, `web-${commit}.json`), 'utf8'), 'work');
+  assert.deepEqual(JSON.parse(readFileSync(join(build, 'result.json'), 'utf8')), { ...request, ok: true });
+  assert.equal(readFileSync(join(build, 'done.json'), 'utf8'), JSON.stringify(request));
 });

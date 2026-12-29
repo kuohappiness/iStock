@@ -8,7 +8,14 @@ const LIMIT_MS = 60 * 60_000;
 const say = (text) => console.log(`[打包] ${text}`);
 const asked = readFileSync('/ask/build.json');
 /** 只留結果：打包時執行過網路上來的套件，別的都不留給下一次（快取也是，每次重新下載、核對）。 */
-const clean = () => { for (const name of readdirSync('/build')) if (!/^(?:done|result|web-[0-9a-f]{40})\.json$/.test(name)) rmSync(`/build/${name}`, { recursive: true, force: true }); };
+const clean = () => {
+  for (const entry of readdirSync('/build', { withFileTypes: true })) {
+    if (entry.isFile() && /^(?:done|result|web-[0-9a-f]{40})\.json$/.test(entry.name)) continue;
+    // 權限被改掉的資料夾要先改回來才刪得掉。
+    if (entry.isDirectory()) execFileSync('chmod', ['-R', 'u+rwX', `/build/${entry.name}`]);
+    rmSync(`/build/${entry.name}`, { recursive: true, force: true });
+  }
+};
 /** 把做完的要求記下來，外面那支 shell 才不會重做同一個。 */
 const done = (result) => {
   // 先真的寫進硬碟再說好了：剛好停電也不會有結果卻少了檔。

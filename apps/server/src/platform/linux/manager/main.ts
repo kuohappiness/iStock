@@ -7,15 +7,14 @@ import { connect } from 'node:net';
 import { join } from 'node:path';
 import { CONTROL_SOCKET, listenControl } from './control.ts';
 import { parseObject, writeAtomic } from './files.ts';
-import { isReady, prepareVersion } from './install.ts';
+import { BUILD_LIMIT_MS, isReady, prepareVersion } from './install.ts';
 import { layoutArgs, parseLayout, versionDir } from './layout.ts';
 import type { Layout } from './layout.ts';
 import { NODE_FLAGS } from '../../../memory-settings.ts';
+import { prepareUntilReady } from './prepare.ts';
 import { strayProcesses } from './processes.ts';
+import { TIMES } from './supervisor.ts';
 import { createSwitch } from './switch.ts';
-
-/** 裝不起來時隔多久再試；都試過還是不行就結束，由啟動程式重新查最新的版本（這一版可能就是壞的）。 */
-const RETRY_PREPARE_MS = [60_000, 5 * 60_000];
 
 const log = (text: string) => { console.log(`[管家] ${new Date().toLocaleString('sv-SE')} ${text}`); };
 const read = (path: string) => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
@@ -64,7 +63,7 @@ async function main(): Promise<void> {
 
   const power = createSwitch({
     // 管家自己那一份轉好的程式（pid1.sh 設的）不給伺服器：它只收參數給的位置。
-    file: process.execPath, args, cwd: dir, env: { ...process.env, NODE_COMPILE_CACHE: undefined }, log,
+    file: process.execPath, args, cwd: dir, env: { ...process.env, NODE_COMPILE_CACHE: undefined }, log, ...TIMES,
     healthy: () => answering(join(layout.sockets, 'server.sock')),
     strays: () => strayProcesses(new Set(power.server.pid === undefined ? [] : [power.server.pid])),
     wantFile: join(layout.app, 'desired.json'), ready: () => ready, exit: (code) => { process.exit(code); },
@@ -87,19 +86,13 @@ async function main(): Promise<void> {
   writeCommand(layout);
   log(`開始，版本 ${layout.version.slice(0, 7)}，上次是${power.want === 'on' ? '開' : '關'}著的`);
 
-  for (let tries = 0; !ready && !ending.signal.aborted; tries++) {
-    try {
-      await prepareVersion({ dir, commit: layout.version, ask: layout.ask, build: layout.build, log, signal: ending.signal });
-      ready = true;
-    } catch (error) {
-      if (ending.signal.aborted) return;
-      const wait = RETRY_PREPARE_MS[tries];
-      const { code, message, cause } = error as NodeJS.ErrnoException & { cause?: { code?: string } };
-      log(`這一版還沒裝好：${cause?.code ?? code ?? message}。${wait === undefined ? '重開容器，看有沒有更新的版本' : `${wait / 60_000} 分鐘後再試`}`);
-      if (wait === undefined) process.exit(1);
-      await new Promise<void>((resolve) => { const timer = setTimeout(resolve, wait); ending.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); });
-    }
-  }
+  ready ||= await prepareUntilReady({
+    version: layout.version, file: join(layout.app, 'failures.json'), log, signal: ending.signal,
+    install: () => prepareVersion({ dir, commit: layout.version, ask: layout.ask, build: layout.build, log, signal: ending.signal, pollMs: 2000, buildLimitMs: BUILD_LIMIT_MS }),
+    wait: (ms) => new Promise((resolve) => { const timer = setTimeout(resolve, ms); ending.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); }),
+    restart: () => { process.exit(1); },
+  });
+  if (!ready) return;
   if (ending.signal.aborted) return;
   if (parseObject(read(join(layout.app, 'launch.json')))?.current === undefined) writeAtomic(join(layout.app, 'launch.json'), JSON.stringify({ current: layout.version }));
   // 管家平常不結束，等不到 Node 在結束時自己存。

@@ -16,8 +16,9 @@ import { BUILD_LIMIT_MS, externalPackages, isReady, parseWeb, prepareVersion, WE
 import type { InstallOptions } from '../src/platform/linux/manager/install.ts';
 import { layoutArgs, parseLayout } from '../src/platform/linux/manager/layout.ts';
 import { serverArgs } from '../src/platform/linux/manager/main.ts';
+import { prepareUntilReady, RESTART_AFTER, RETRY_MS } from '../src/platform/linux/manager/prepare.ts';
 import { strayProcesses } from '../src/platform/linux/manager/processes.ts';
-import { BACKOFF_MS, createSupervisor, STOP_MS, STRAY_MS } from '../src/platform/linux/manager/supervisor.ts';
+import { createSupervisor, TIMES } from '../src/platform/linux/manager/supervisor.ts';
 import type { SupervisorOptions } from '../src/platform/linux/manager/supervisor.ts';
 import { createSwitch } from '../src/platform/linux/manager/switch.ts';
 import { tempDir } from './harness.ts';
@@ -108,7 +109,7 @@ function installing(t: TestContext, change: Partial<InstallOptions> = {}) {
   fs.mkdirSync(build);
   const urls: string[] = [];
   const options: InstallOptions = {
-    dir: join(dir, 'repo'), commit: COMMIT, ask, build, log() {}, signal: new AbortController().signal, pollMs: 5,
+    dir: join(dir, 'repo'), commit: COMMIT, ask, build, log() {}, signal: new AbortController().signal, pollMs: 5, buildLimitMs: 30_000,
     download: (url) => { urls.push(url); return Promise.resolve(bytes); }, ...change,
   };
   const asked = () => parseObject(readUntrusted(join(ask, 'build.json'), 4096)) as Request | undefined;
@@ -212,6 +213,38 @@ test('中途重開：接著等同一個要求；上次失敗的才重新要求',
   assert.equal(isReady(options.dir), true);
 });
 
+test('一直裝不起來：先在原地試，之後等越來越久才重開容器；重開之後接著算，換了一版重新算', linux, async (t) => {
+  const file = join(tempDir(t), 'failures.json');
+  const minutes: number[] = [];
+  /** 開一次管家：裝幾次、有沒有要重開、裝好了沒。 */
+  const boot = async (version: string, install: () => Promise<void>, signal = new AbortController().signal, wait = (ms: number) => { minutes.push(ms / 60_000); return Promise.resolve(); }) => {
+    let tries = 0;
+    let restarts = 0;
+    const ready = await prepareUntilReady({ version, file, signal, wait, install: () => { tries++; return install(); }, restart: () => { restarts++; }, log() {} });
+    return { tries, restarts, ready };
+  };
+  const fail = () => Promise.reject(new Error('壞的'));
+  assert.deepEqual(await boot('a', fail), { tries: 3, restarts: 1, ready: false });
+  for (let i = 0; i < 3; i++) assert.deepEqual(await boot('a', fail), { tries: 1, restarts: 1, ready: false });
+  assert.deepEqual(minutes.splice(0), [1, 5, 30, 60, 120, 120]);
+  assert.deepEqual(await boot('b', fail), { tries: 3, restarts: 1, ready: false });
+  assert.deepEqual(minutes.splice(0), [1, 5, 30]);
+  assert.deepEqual(await boot('b', () => Promise.resolve()), { tries: 1, restarts: 0, ready: true });
+  assert.equal(fs.existsSync(file), false);
+  // 等的時候容器要停：不再試，也不當成要重開。
+  for (const before of [0, RESTART_AFTER]) {
+    fs.writeFileSync(file, JSON.stringify({ version: 'c', failures: before }));
+    const ending = new AbortController();
+    assert.deepEqual(await boot('c', fail, ending.signal, () => { ending.abort(); return Promise.resolve(); }), { tries: 1, restarts: 0, ready: false });
+  }
+  for (const text of ['', '{"version":"d","failures":-1}', '{"version":"d","failures":"9"}']) {
+    fs.writeFileSync(file, text);
+    let first = true;
+    assert.equal((await boot('d', () => { if (first) { first = false; return fail(); } return Promise.resolve(); })).ready, true);
+    assert.deepEqual(minutes.splice(0), [RETRY_MS[0]! / 60_000], text);
+  }
+});
+
 test('容器裡還有哪些程序：第一個程序底下的，扣掉管家與伺服器；終端機那一棵、等人收的不算', (t) => {
   const proc = tempDir(t);
   const add = (pid: number, name: string, state: string, parent: number) => { write(join(proc, String(pid), 'stat'), `${pid} (${name}) ${state} ${parent} 1 1 0`); };
@@ -236,7 +269,7 @@ function supervised(t: TestContext, program: string, change: Partial<SupervisorO
   let stuck = 0;
   const supervisor = createSupervisor({
     file: process.execPath, args: ['-e', program], cwd: tempDir(t), healthy: () => Promise.resolve(true), strays: () => [],
-    log: (text) => { log.push(text); }, onStuck: () => { stuck++; }, stopMs: 3000, strayMs: 100, backoffMs: [30, 90], pollMs: 5, ...change,
+    log: (text) => { log.push(text); }, onStuck: () => { stuck++; }, stopMs: 3000, strayMs: 100, backoffMs: [30, 90], steadyMs: 60_000, pollMs: 5, ...change,
   });
   t.after(async () => { await supervisor.stop(); });
   return { supervisor, log, stuck: () => stuck };
@@ -348,7 +381,7 @@ function switching(t: TestContext, change: Partial<Parameters<typeof createSwitc
   const exits: number[] = [];
   const power = createSwitch({
     file: process.execPath, args: ['-e', LONG], cwd: tempDir(t), healthy: () => Promise.resolve(true), strays: () => [], log() {},
-    stopMs: 3000, strayMs: 20, backoffMs: [20], pollMs: 5, wantFile, ready: () => true, exit: (code) => { exits.push(code); }, ...change,
+    stopMs: 3000, strayMs: 20, backoffMs: [20], steadyMs: 60_000, pollMs: 5, wantFile, ready: () => true, exit: (code) => { exits.push(code); }, ...change,
   });
   t.after(async () => { await power.server.stop(); });
   return { power, exits, wantFile, saved: () => (fs.existsSync(wantFile) ? fs.readFileSync(wantFile, 'utf8') : undefined) };
@@ -410,10 +443,11 @@ test('有程序清不掉：按停止、容器要停、伺服器自己當掉，�
 test('時限對得起來：停伺服器加清孤兒在容器的停止時限內；等 builder 比它自己的上限久；當掉不會馬上重開', () => {
   const compose = fs.readFileSync(join(REPO, 'installer/linux/compose.template.yml'), 'utf8');
   const grace = Number(/stop_grace_period: (\d+)s/.exec(compose)![1]) * 1000;
-  assert.ok(STOP_MS >= 60_000 && STOP_MS + 2 * STRAY_MS < grace, `${STOP_MS} + 2 × ${STRAY_MS} < ${grace}`);
+  const { stopMs, strayMs, backoffMs } = TIMES;
+  assert.ok(stopMs >= 60_000 && stopMs + 2 * strayMs < grace, `${stopMs} + 2 × ${strayMs} < ${grace}`);
   const builder = /LIMIT_MS = (\d+) \* 60_000/.exec(fs.readFileSync(join(REPO, 'installer/linux/start/builder.mjs'), 'utf8'))!;
   assert.ok(BUILD_LIMIT_MS >= (Number(builder[1]) + 10) * 60_000);
-  assert.ok(BACKOFF_MS[0]! >= 2000 && BACKOFF_MS.every((ms, i) => i === 0 || ms > BACKOFF_MS[i - 1]!));
+  assert.ok(backoffMs[0]! >= 2000 && backoffMs.every((ms, i) => i === 0 || ms > backoffMs[i - 1]!));
 });
 
 test('控制通道：只認列出來的動作；資料夾只有自己進得去', linux, async (t) => {

@@ -31,9 +31,9 @@ export interface InstallOptions {
   log(text: string): void;
   signal: AbortSignal;
   /** 多久看一次 builder 做好了沒。 */
-  pollMs?: number;
+  pollMs: number;
   /** 等 builder 最久多久。 */
-  buildLimitMs?: number;
+  buildLimitMs: number;
   /** 下載一個外部套件的壓縮檔（測試換掉）。 */
   download?: (url: string, signal: AbortSignal) => Promise<Buffer>;
 }
@@ -160,13 +160,13 @@ async function buildWeb(options: InstallOptions): Promise<void> {
   };
   if (id === undefined || answer()?.ok === false) ask();
   options.log('請 builder 打包網頁 App（第一次約幾分鐘，慢的主機久一點）');
-  const deadline = performance.now() + (options.buildLimitMs ?? BUILD_LIMIT_MS);
+  const deadline = performance.now() + options.buildLimitMs;
   for (;;) {
     const result = answer();
     if (result?.ok === true) break;
     if (result) throw new InstallError(`網頁 App 沒有打包成功（${typeof result.step === 'string' && /^[a-z]{1,20}$/.test(result.step) ? result.step : '不明的步驟'}），原因看 builder 的記錄`);
     if (performance.now() > deadline) throw new InstallError('等不到 builder 的結果：看它的容器有沒有在跑');
-    await sleep(options.pollMs ?? 2000, options.signal);
+    await sleep(options.pollMs, options.signal);
   }
   let files: WebFile[];
   try { files = parseWeb(readUntrusted(join(options.build, `web-${options.commit}.json`), WEB_MAX_BYTES)); } catch (error) {

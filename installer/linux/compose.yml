@@ -310,9 +310,9 @@ services:
         async function firstInstall() {
           const commit = COMMIT.test(ref) ? ref : (await get(`$${api}/commits/$${ref}`, 'application/vnd.github.sha')).toString('utf8').trim();
           if (!COMMIT.test(commit)) throw new Error('查不到最新的版本');
-          // 還沒有一版裝好過：上次沒裝成的不留。
+          // 上次沒裝成的不留；裝好的（有記號）不動，就算記著要用哪一版的檔讀不出來。
           mkdirSync(VERSIONS, { recursive: true });
-          for (const name of readdirSync(VERSIONS)) if (name !== commit) rmSync(`$${VERSIONS}/$${name}`, { recursive: true, force: true });
+          for (const name of readdirSync(VERSIONS)) if (name !== commit && !existsSync(`$${VERSIONS}/$${name}/.istock-ready`)) rmSync(`$${VERSIONS}/$${name}`, { recursive: true, force: true });
           // 上次下載完整的（改好名字的）直接用。
           if (!existsSync(`$${VERSIONS}/$${commit}`)) {
             say(`第一次安裝：下載 iStock（$${commit.slice(0, 7)}）`);
@@ -379,8 +379,10 @@ services:
           child=""
           return "$$code"
         }
+        # 不是一般的檔就當成沒做過：讀具名管道會一直等。
+        same() { [ -f /build/done.json ] && cmp -s /ask/build.json /build/done.json; }
         while [ -z "$$stopping" ]; do
-          if [ -w /build ] && [ -s /ask/build.json ] && ! cmp -s /ask/build.json /build/done.json; then
+          if [ -w /build ] && [ -s /ask/build.json ] && ! same; then
             run node --input-type=module -e "$$1" || [ -n "$$stopping" ] || { echo "[打包] 中途出錯，1 分鐘後再試"; run sleep 60; }
             exit 0
           else
@@ -400,7 +402,14 @@ services:
         const say = (text) => console.log(`[打包] $${text}`);
         const asked = readFileSync('/ask/build.json');
         /** 只留結果：打包時執行過網路上來的套件，別的都不留給下一次（快取也是，每次重新下載、核對）。 */
-        const clean = () => { for (const name of readdirSync('/build')) if (!/^(?:done|result|web-[0-9a-f]{40})\.json$$/.test(name)) rmSync(`/build/$${name}`, { recursive: true, force: true }); };
+        const clean = () => {
+          for (const entry of readdirSync('/build', { withFileTypes: true })) {
+            if (entry.isFile() && /^(?:done|result|web-[0-9a-f]{40})\.json$$/.test(entry.name)) continue;
+            // 權限被改掉的資料夾要先改回來才刪得掉。
+            if (entry.isDirectory()) execFileSync('chmod', ['-R', 'u+rwX', `/build/$${entry.name}`]);
+            rmSync(`/build/$${entry.name}`, { recursive: true, force: true });
+          }
+        };
         /** 把做完的要求記下來，外面那支 shell 才不會重做同一個。 */
         const done = (result) => {
           // 先真的寫進硬碟再說好了：剛好停電也不會有結果卻少了檔。

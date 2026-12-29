@@ -14,8 +14,10 @@ run() {
   child=""
   return "$code"
 }
+# 不是一般的檔就當成沒做過：讀具名管道會一直等。
+same() { [ -f /build/done.json ] && cmp -s /ask/build.json /build/done.json; }
 while [ -z "$stopping" ]; do
-  if [ -w /build ] && [ -s /ask/build.json ] && ! cmp -s /ask/build.json /build/done.json; then
+  if [ -w /build ] && [ -s /ask/build.json ] && ! same; then
     run node --input-type=module -e "$1" || [ -n "$stopping" ] || { echo "[打包] 中途出錯，1 分鐘後再試"; run sleep 60; }
     exit 0
   else

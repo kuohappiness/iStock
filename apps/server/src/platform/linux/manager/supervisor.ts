@@ -5,10 +5,8 @@ import type { ChildProcess } from 'node:child_process';
 
 export type ServerState = 'off' | 'starting' | 'running' | 'stopping' | 'waiting';
 
-/** 三個加起來（孤兒程序等兩次）要在容器停止的時限內：compose 檔的 stop_grace_period。 */
-export const STOP_MS = 60_000;
-export const STRAY_MS = 10_000;
-export const BACKOFF_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000];
+/** 真的跑的時候用的時間（測試給短的）。stopMs 加兩次 strayMs 要在容器停止的時限內：compose 檔的 stop_grace_period。 */
+export const TIMES = { stopMs: 60_000, strayMs: 10_000, backoffMs: [2_000, 5_000, 15_000, 30_000, 60_000] as readonly number[], steadyMs: 10 * 60_000, pollMs: 500 };
 
 export interface SupervisorOptions {
   file: string;
@@ -24,14 +22,14 @@ export interface SupervisorOptions {
   /** 清不掉的程序：外面要結束整個容器。 */
   onStuck(): void;
   /** 停止時等伺服器寫完資料庫多久，再來才強制結束。 */
-  stopMs?: number;
+  stopMs: number;
   /** 孤兒程序：先請它結束等多久、強制結束後再等多久。 */
-  strayMs?: number;
+  strayMs: number;
   /** 自己結束之後隔多久再開，一次比一次久。 */
-  backoffMs?: readonly number[];
+  backoffMs: readonly number[];
   /** 跑超過這麼久才結束的，間隔從頭算。 */
-  steadyMs?: number;
-  pollMs?: number;
+  steadyMs: number;
+  pollMs: number;
 }
 
 export interface Supervisor {
@@ -49,7 +47,7 @@ export interface Supervisor {
 const nap = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 export function createSupervisor(options: SupervisorOptions): Supervisor {
-  const { log, stopMs = STOP_MS, strayMs = STRAY_MS, backoffMs = BACKOFF_MS, steadyMs = 10 * 60_000, pollMs = 500 } = options;
+  const { log, stopMs, strayMs, backoffMs, steadyMs, pollMs } = options;
   const kill = options.kill ?? ((pid, signal) => { try { process.kill(pid, signal); } catch { /* 剛結束 */ } });
   let state: ServerState = 'off';
   let child: ChildProcess | undefined;

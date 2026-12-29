@@ -37,9 +37,9 @@ async function get(url, accept) {
 async function firstInstall() {
   const commit = COMMIT.test(ref) ? ref : (await get(`${api}/commits/${ref}`, 'application/vnd.github.sha')).toString('utf8').trim();
   if (!COMMIT.test(commit)) throw new Error('查不到最新的版本');
-  // 還沒有一版裝好過：上次沒裝成的不留。
+  // 上次沒裝成的不留；裝好的（有記號）不動，就算記著要用哪一版的檔讀不出來。
   mkdirSync(VERSIONS, { recursive: true });
-  for (const name of readdirSync(VERSIONS)) if (name !== commit) rmSync(`${VERSIONS}/${name}`, { recursive: true, force: true });
+  for (const name of readdirSync(VERSIONS)) if (name !== commit && !existsSync(`${VERSIONS}/${name}/.istock-ready`)) rmSync(`${VERSIONS}/${name}`, { recursive: true, force: true });
   // 上次下載完整的（改好名字的）直接用。
   if (!existsSync(`${VERSIONS}/${commit}`)) {
     say(`第一次安裝：下載 iStock（${commit.slice(0, 7)}）`);
