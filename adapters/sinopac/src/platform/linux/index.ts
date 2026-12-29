@@ -4,6 +4,7 @@ import type { SinopacPlatform } from '../types.ts';
 
 export const linux: SinopacPlatform = {
   target: 'linux-x64',
+  accountingVerified: false,
   makeExecutable(path) { chmodSync(path, 0o700); },
   processInfo(pid) {
     try {

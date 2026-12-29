@@ -1,0 +1,69 @@
+// 帳務資料庫的背景執行緒（db-worker.ts）怎麼叫。它出錯、死掉都只讓這次收集失敗，不影響看盤。
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import type { AccountProgress, FetchInput, Identity, Recorded, SymbolFact } from '@istock/accounting';
+
+export interface DbInit { path: string }
+/** 一次查詢：條件，和券商回應的原文（查失敗的沒有）。one：回應是一個物件，不是清單。 */
+export type StoredFetch = Omit<FetchInput, 'rows' | 'parent'> & { text?: string; one?: boolean };
+export interface DbCalls {
+  /** 一份清單和它的明細。 */
+  save: { args: { list: StoredFetch; lots: { seq: number; fetch: StoredFetch }[]; identities: Identity[] }; result: { stored: Recorded['stored'] } };
+  symbols: { args: { facts: SymbolFact[] }; result: void };
+  /** 剛查到的已實現清單，第幾筆要查明細。 */
+  needsLots: { args: { source: string; account: string; text: string }; result: number[] };
+  rebuild: { args: undefined; result: void };
+  progress: { args: undefined; result: AccountProgress[] };
+  prices: { args: undefined; result: { same: number; near: number; other: number } };
+  close: { args: undefined; result: void };
+}
+export interface DbRequest { id: number; name: keyof DbCalls; args: unknown }
+export type DbResponse = { id: number; ok: true; result?: unknown } | { id: number; ok: false; code: string };
+
+/** code 是我們列得出來的代碼（SQLite 的錯誤碼、錯誤的種類），不帶內容。 */
+export class AccountingDbError extends Error {
+  readonly code: string;
+  constructor(code: string) { super(`帳務資料庫：${code}`); this.name = 'AccountingDbError'; this.code = code; }
+}
+
+export interface AccountingDb {
+  call<K extends keyof DbCalls>(name: K, args: DbCalls[K]['args']): Promise<DbCalls[K]['result']>;
+  close(): Promise<void>;
+}
+
+/** 關不掉時最多等多久就直接結束那個執行緒（原始層一筆一筆寫完才算，中斷了不會有半套）。 */
+const CLOSE_MS = 5_000;
+
+export async function openAccountingDb(path: string, preparePrivateDir: (dir: string) => void): Promise<AccountingDb> {
+  mkdirSync(dirname(path), { recursive: true });
+  preparePrivateDir(dirname(path));
+  const worker = new Worker(new URL('./db-worker.ts', import.meta.url), { workerData: { path } satisfies DbInit });
+  const waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  let dead: AccountingDbError | undefined;
+  const fail = (error: AccountingDbError) => { dead ??= error; for (const w of waiting.values()) w.reject(dead); waiting.clear(); };
+  const exited = new Promise<void>((resolve) => { worker.once('exit', () => { fail(new AccountingDbError('exited')); resolve(); }); });
+  worker.on('error', (error: Error & { code?: unknown }) => fail(new AccountingDbError(typeof error.code === 'string' ? error.code.slice(0, 40) : error.name)));
+  worker.on('message', (reply: DbResponse) => {
+    const w = waiting.get(reply.id);
+    waiting.delete(reply.id);
+    if (reply.ok) w?.resolve(reply.result); else w?.reject(new AccountingDbError(reply.code));
+  });
+  const ask = (id: number, send?: DbRequest) => new Promise<unknown>((resolve, reject) => {
+    if (dead) { reject(dead); return; }
+    waiting.set(id, { resolve, reject });
+    if (send) worker.postMessage(send);
+  });
+  let last = 0;
+  await ask(0);
+  return {
+    call: (name, args) => { const id = ++last; return ask(id, { id, name, args }) as Promise<never>; },
+    async close() {
+      if (dead) return;
+      const timer = setTimeout(() => { void worker.terminate(); }, CLOSE_MS);
+      await ask(++last, { id: last, name: 'close', args: undefined }).catch(() => {});
+      await exited;
+      clearTimeout(timer);
+    },
+  };
+}

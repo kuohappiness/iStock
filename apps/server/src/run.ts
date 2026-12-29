@@ -163,6 +163,7 @@ async function serve(): Promise<number> {
       platform,
       production: values['sinopac-simulation'] !== true,
       futures: { days: calendar.days('TAIFEX') },
+      tw: { days: calendar.days('TWSE') },
       record: typeof values.record === 'string' ? values.record : undefined,
       measure: values.measure === true,
       serviceLogDir: typeof values['service-log-dir'] === 'string' ? values['service-log-dir'] : undefined,

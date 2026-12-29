@@ -5,9 +5,12 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { probeExit, probeLines } from './accounting/report.ts';
 import type { ProbeStatus } from './accounting/command.ts';
+import { choicesFor, confirmLines, deletedLines, statusLines } from './accounting/collect-report.ts';
+import type { CollectStatus, ConfirmStatus } from './accounting/collector.ts';
 import { SCAN_VERSION } from './admin/secret-scan.ts';
 import { scanUserSide, scanningLine } from './admin/user-scan.ts';
 import type { ScanCost } from './admin/user-scan.ts';
@@ -73,6 +76,13 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   accounting-probe <test|1|2|3|result>
                        用帳務專用的金鑰另外開一支 shioaji，看券商查得到什麼，跑完就關（看盤的不動）。test 是試跑，隨時都能跑；
                        1、2、3 在同一個交易日的 15:00 以後、20:30 以後、隔天 08:30 以前各跑一次；result 再印一次上一次的結果
+  accounting-auto <on|off>
+                       每個交易日 20:30 自己把帳務存進帳務資料庫，斷電、沒查到的自己補，再往回補以前的（預設關著）；
+                       off 會停下正在查的、關掉帳務的 shioaji（換電腦時，舊的那一台先關）
+  accounting-status    上次查的結果、存了哪幾天、缺哪幾天與原因、往回補到哪裡、對不上幾件
+  accounting-backfill  往回補因為價格寫法不一樣停下來時，看過沒問題就用這個放行；也會馬上再試一次
+  accounting-confirm   資料庫是從別台電腦搬來的：登入一次，確認代稱對到哪個帳戶。會印帳號最後兩碼，不要把這一段貼給別人
+  accounting-delete    刪掉全部的帳務資料與收集的設定（要再輸入一次確認）；匯出過的、別台的備份要自己刪
 FinLab 的帳號（docs/tasks/finlab-adapter.md；不印憑證）：
   finlab-login         登入 FinLab：在瀏覽器打開登入頁，登入後憑證直接存進保管處（畫面上不顯示）
   finlab-status        有沒有憑證、正在不在登入、版本
@@ -174,6 +184,10 @@ async function main(): Promise<number> {
       if (rest.length !== 1 || !['test', '1', '2', '3', 'result'].includes(rest[0]!)) { console.error(USAGE); return 2; }
       request = { cmd: command, args: rest[0] === 'result' ? { action: 'status' } : { action: 'start', run: rest[0] } };
       break;
+    case 'accounting-status': case 'accounting-backfill': case 'accounting-confirm': case 'accounting-delete':
+      if (rest.length) { console.error(USAGE); return 2; }
+      request = { cmd: command };
+      break;
     case 'kbars-export':
       if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
       request = { cmd: command, args: { full: rest[0] === 'full' } };
@@ -182,7 +196,7 @@ async function main(): Promise<number> {
       if (rest.length > 1 || (rest[0] !== undefined && !/^[1-9]\d{0,5}$/.test(rest[0]))) { console.error(USAGE); return 2; }
       request = { cmd: command, args: rest[0] ? { max: Number(rest[0]) } : {} };
       break;
-    case 'minute-auto': case 'index-history-auto': case 'futures-history-auto':
+    case 'accounting-auto': case 'minute-auto': case 'index-history-auto': case 'futures-history-auto':
       if (rest.length !== 1 || (rest[0] !== 'on' && rest[0] !== 'off')) { console.error(USAGE); return 2; }
       request = { cmd: command, args: { on: rest[0] === 'on' } };
       break;
@@ -259,6 +273,14 @@ async function main(): Promise<number> {
     if (command === 'set-secret') request.args = { ...request.args, value: await readHidden('金鑰的值（不顯示）：') };
     if (command === 'finlab-login') return await finlabLogin(client, platform);
     if (command === 'accounting-probe') return await accountingProbe(client, request.args ?? {});
+    if (command === 'accounting-confirm') return await accountingConfirm(client);
+    if (command === 'accounting-delete') {
+      if (await withQuestions((ask) => ask('會刪掉這台電腦上全部的帳務資料，刪掉的餘額、交割款與每天的庫存抓不回來。確定的話輸入 delete：')) !== 'delete') { console.log('沒有刪'); return 1; }
+      const done = await client.call(command, { sure: true }) as { removed: boolean };
+      console.log(deletedLines(done.removed).join('\n'));
+      return done.removed ? 0 : 1;
+    }
+    if (command.startsWith('accounting-')) { console.log(statusLines(await client.call(request.cmd, request.args) as CollectStatus).join('\n')); return 0; }
     if (command === 'check-secrets') {
       // 服務那邊掃完才回結果，中間沒有東西可以印：先說在掃、上次花多久（舊版的伺服器沒有這個指令，就不說多久）。
       const last = await client.call('check-secrets-last').catch(() => null) as ScanCost | null;
@@ -314,6 +336,47 @@ async function accountingProbe(client: { call(cmd: string, args?: Record<string,
   if (!status.result) { console.error('沒有結果：這次伺服器啟動之後還沒跑過，或中途出錯了'); return 1; }
   console.log(probeLines(status.result).join('\n'));
   return probeExit(status.result);
+}
+
+/** 問幾個問題，一個回答一行（看得到打的字）。輸入結束了是 undefined。 */
+async function withQuestions<T>(fn: (ask: (prompt: string) => Promise<string | undefined>) => Promise<T>): Promise<T> {
+  const lines = createInterface({ input: process.stdin, output: process.stderr });
+  const answers = lines[Symbol.asyncIterator]();
+  try {
+    return await fn(async (prompt) => {
+      lines.setPrompt(prompt);
+      lines.prompt();
+      const got = await answers.next();
+      return got.done ? undefined : got.value.trim();
+    });
+  } finally { lines.close(); }
+}
+
+/** 換了電腦：伺服器登入一次、拿到帳戶清單，使用者一個一個選代稱對到哪個（只印種類與最後兩碼）。 */
+async function accountingConfirm(client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }): Promise<number> {
+  let status = await client.call('accounting-confirm', { action: 'start' }) as ConfirmStatus;
+  for (let shown = ''; status.running && status.aliases.length; status = await client.call('accounting-confirm', { action: 'status' }) as ConfirmStatus) {
+    if (status.progress && status.progress !== shown) { shown = status.progress; console.log(shown); }
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
+  console.log(confirmLines(status).join('\n'));
+  if (!status.aliases.length) return 0;
+  if (!status.choices.length) return 1;
+  const { aliases, choices } = status;
+  const choose = await withQuestions(async (ask) => {
+    const picked: Record<string, number> = {};
+    for (const alias of aliases) {
+      const { text, allowed } = choicesFor(alias, choices.filter((c) => !Object.values(picked).includes(c.n)));
+      let answer: string | undefined = '';
+      while (answer !== undefined && !allowed.includes(answer)) answer = await ask(text);
+      if (answer === undefined) return undefined;
+      picked[alias.alias] = Number(answer);
+    }
+    return picked;
+  });
+  if (!choose) { console.log('沒有選完，什麼都沒改'); return 1; }
+  console.log(confirmLines(await client.call('accounting-confirm', { action: 'accept', choose }) as ConfirmStatus).join('\n'));
+  return 0;
 }
 
 function printChecks(checks: readonly Check[]): number {

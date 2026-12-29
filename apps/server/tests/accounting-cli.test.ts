@@ -1,0 +1,87 @@
+// 帳務收集的管理指令從 istock-admin 跑（真的程序、真的管理通道、對假的券商）：印出來的樣子、要人輸入的那兩個、什麼不能印。
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, rmSync } from 'node:fs';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createAdminChannel } from '../src/admin/channel.ts';
+import { currentPlatform } from '../src/platform/index.ts';
+import { at, collectKit } from './support/collect-kit.ts';
+
+const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
+
+async function setup(t: Parameters<typeof collectKit>[0]) {
+  const s = await collectKit(t);
+  let channel: ReturnType<typeof createAdminChannel> | undefined;
+  const listen = async () => {
+    await channel?.close();
+    channel = createAdminChannel({ dataDir: s.dataDir, platform: currentPlatform(), commands: s.commands() });
+    await channel.listen();
+  };
+  await listen();
+  t.after(() => channel?.close());
+  const cli = (args: string[], input = '') => new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args, '--data-dir', s.dataDir], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const got = { out: '', err: '' };
+    child.stdout.on('data', (d: Buffer) => { got.out += d.toString(); });
+    child.stderr.on('data', (d: Buffer) => { got.err += d.toString(); });
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`${args[0]}：20 秒沒有結束：${got.err}`)); }, 20_000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, ...got }); });
+    child.stdin.end(input);
+  });
+  return { ...s, kit: s, cli, listen };
+}
+
+test('accounting-auto、accounting-status：印代稱、日期、個數與原因，不印帳號、代號、金額；多寫、寫錯的不送', async (t) => {
+  const { kit, clock, cli } = await setup(t);
+  clock.now = at('2026-12-28T12:00');
+  let got = await cli(['accounting-auto', 'on']);
+  assert.equal(got.code, 0, got.err);
+  assert.match(got.out, /^每天自動收集帳務：開著\n還沒跑過\n下一次：2026-12-28 20:30/);
+  clock.now = at('2026-12-28T20:30');
+  await kit.tick();
+  got = await cli(['accounting-status']);
+  assert.match(got.out, /上次：2026-12-28 20:30｜成功｜\d+ 次查詢/);
+  assert.match(got.out, /sinopac-S1（證券）｜最後查到 2026-12-28 20:30\n {2}存了幾天：餘額 1 天（到 2026-12-28）、交割款 1 天（到 2026-12-28）、庫存 1 天（到 2026-12-28）\n {2}沒有缺的日子\n {2}已實現：2022-12-01 到 2026-12-28 都查過｜往回補：補完了/);
+  for (const secret of ['7654321', '8801', '57000', '1234567', '虛構']) assert.ok(!got.out.includes(secret), secret);
+  assert.match((await cli(['accounting-auto', 'off'])).out, /^每天自動收集帳務：關著\n上次/);
+  got = await cli(['accounting-backfill']);
+  assert.deepEqual([got.code, got.err.includes('先跑 accounting-auto on')], [1, true]);
+  for (const args of [['accounting-status', 'x'], ['accounting-auto'], ['accounting-auto', 'yes'], ['accounting-delete', 'all']]) assert.equal((await cli(args)).code, 2, args.join(' '));
+});
+
+test('accounting-delete：沒有輸入 delete 就不刪；刪完列出刪不到的', async (t) => {
+  const { kit, dbFile, cli } = await setup(t);
+  await kit.on();
+  await kit.tick();
+  for (const input of ['', 'y\n']) {
+    const got = await cli(['accounting-delete'], input);
+    assert.deepEqual([got.code, got.out.trim(), existsSync(dbFile)], [1, '沒有刪', true]);
+  }
+  const got = await cli(['accounting-delete'], 'delete\n');
+  assert.deepEqual([got.code, existsSync(dbFile)], [0, false]);
+  assert.match(got.out, /都刪掉了[^]*刪不到的[^]*匯出過的/);
+});
+
+test('accounting-confirm：一個代稱問一次，選錯的再問，選完印對照；先提醒不要貼出去', async (t) => {
+  const s = await setup(t);
+  await s.kit.on();
+  await s.kit.tick();
+  assert.match((await s.cli(['accounting-confirm'])).out, /^下面有帳號的最後兩碼：不要把這一段貼[^\n]*\n都對好了：\n[^]*sinopac-S1（證券）：帳號最後兩碼 21/);
+  rmSync(s.stateFile);
+  const { createMemoryVault } = await import('../src/vault/vault.ts');
+  const vault = createMemoryVault();
+  for (const name of s.vault.names().filter((n) => !n.includes('account-'))) await vault.set(name, s.vault.get(name)!);
+  s.clock.now = at('2026-12-29T12:00');
+  await s.kit.restart({ vault: () => vault });
+  await s.listen();
+  await s.kit.on();
+  // 只回答一個就結束：什麼都沒改。照代稱的順序問：期貨（2 號）、複委託（3 號）、證券（1 號）。
+  let got = await s.cli(['accounting-confirm'], '2\n');
+  assert.deepEqual([got.code, /沒有選完/.test(got.out), vault.names().some((n) => n.includes('account-'))], [1, true, false]);
+  got = await s.cli(['accounting-confirm'], '1\n2\n0\n1\n');
+  assert.equal(got.code, 0, got.err);
+  assert.match(got.err, /sinopac-F1（期貨） 是哪一個？輸入 2，都不是就輸入 0：/);
+  assert.match(got.out, /^[^]*不要把這一段貼[^]*都對好了：\n {2}sinopac-F1（期貨）：帳號最後兩碼 87\n {2}sinopac-H1（複委託）：這台沒有這個帳戶\n {2}sinopac-S1（證券）：帳號最後兩碼 21\n$/);
+  assert.match((await s.cli(['accounting-status'])).out, /下一次/);
+});

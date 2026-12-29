@@ -69,6 +69,10 @@ export interface FakeAccounting {
   closed: Closed[];
   /** 賣光了：證券帳戶沒有庫存。 */
   soldOut: boolean;
+  /** 收集的測試用：餘額不帶那個名稱裡有身分證字號的欄位（換不乾淨，整次不存）；換掉哪一個路徑的回應（回 undefined 就照原本的；丟出一個數字就是回那個狀態碼）；真的 shioaji 重開之後，明細的編號就沒用了。 */
+  clean: boolean;
+  override: ((path: string, body: Body) => unknown) | undefined;
+  forget(): void;
   /** 真的程序結束時連線會斷：假的由測試叫。 */
   drop(): void;
   close(): Promise<void>;
@@ -91,7 +95,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
   const list = (path: string, id: unknown, rows: Body[], details: Body[][]) => { cache = { path, account: id, rows, details }; return rows; };
   const detail = (path: string, body: Body) => (cache?.path === path && cache.account === body.account_id ? cache.details[body.detail_id as number] ?? [] : []);
   const fake: FakeAccounting = {
-    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), failAccounts: new Set(), failDetails: new Set(), soldOut: false, drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false, closed: CLOSED,
+    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), failAccounts: new Set(), failDetails: new Set(), soldOut: false, clean: false, override: undefined, forget: () => { cache = undefined; }, drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false, closed: CLOSED,
     accounts: [account('S', '7654321'), account('F', '7650987'), account('H', '7651234')],
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
@@ -101,7 +105,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
       case '/api/v1/auth/accounts': return fake.accounts;
       case '/api/v1/auth/usage': return { connections: 2, bytes: 1, limit_bytes: 2, remaining_bytes: 1 };
       case '/api/v1/data/contracts': return { contracts: query.get('page') === '1' ? [{ code: '8801', exchange: 'TSE' }, { code: '8802', exchange: 'OTC' }, { code: '8804', exchange: 'OES' }, { code: '8899', exchange: 'TSE' }] : [], total: 4, max_page: 1 };
-      case '/api/v1/portfolio/account_balance': return b.account_type === 'H' ? { account_type: 'H', currency: 'USD', balance: '8765.43', buying_power: '8111.22' } : { acc_balance: fake.changed ? 1_234_999 : 1_234_567, date: '2026-12-28', errmsg: '', [`note_${FAKE_PERSON.person_id}`]: '7654321' };
+      case '/api/v1/portfolio/account_balance': return b.account_type === 'H' ? { account_type: 'H', currency: 'USD', balance: '8765.43', buying_power: '8111.22' } : { acc_balance: fake.changed ? 1_234_999 : 1_234_567, date: '2026-12-28', errmsg: '', ...(fake.clean ? {} : { [`note_${FAKE_PERSON.person_id}`]: '7654321' }) };
       case '/api/v1/portfolio/margin': return Object.fromEntries(MARGIN_FIELDS.map((f, i) => [f, 456_700 + i]));
       case '/api/v1/portfolio/settlements': return b.account_type === 'S' ? [{ date: '2026-12-28', amount: fake.changed ? -98_111 : -98_765, T: 0 }, { date: '2026-12-29', amount: 0, T: 1 }, { date: '2026-12-30', amount: 3_400_806, T: 2 }] : [];
       case '/api/v1/portfolio/position_unit':
@@ -144,7 +148,8 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
         send(wrong.status, { error: { code: wrong.code ?? 'A7654321', message }, code: wrong.code ?? 'A7654321', message, detail: message });
         return;
       }
-      const value = reply(path, body, url.searchParams);
+      let value: unknown;
+      try { value = fake.override?.(path, body) ?? reply(path, body, url.searchParams); } catch (status) { if (typeof status !== 'number') throw status; send(status, {}); return; }
       if (path !== '/api/v1/auth/usage' && path !== '/api/v1/data/contracts') note(value);
       if (path === '/api/v1/data/contracts') for (const c of (value as { contracts: Body[] }).contracts) sent.add(c.code as string);
       send(200, value);

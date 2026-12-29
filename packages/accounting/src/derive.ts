@@ -15,7 +15,7 @@ import { DERIVED_TABLES, inTransaction, MAX_DECIMALS } from './schema.ts';
 import { sinopac } from './sinopac.ts';
 
 /** 每個來源的回應怎麼讀。 */
-const READERS: Readonly<Record<string, SourceReader>> = { sinopac };
+export const READERS: Readonly<Record<string, SourceReader>> = { sinopac };
 /** 💡 變少、變空的要隔這麼久再查到一樣的才採用（微秒）。 */
 export const CONFIRM_AFTER = 10 * 60 * 1_000_000;
 /** 金額記到小數幾位：新台幣到元（核心格式 1.4），其他的到分。 */
@@ -250,6 +250,9 @@ function ordinals(rows: readonly RealizedRow[]): { key: string; n: number }[] {
     return { key, n };
   });
 }
+
+/** 每一筆平倉的編號，和哪幾筆的內容完全一樣（group 相同）。 */
+export const realizedIds = (account: string, rows: readonly RealizedRow[]): { group: string; id: string }[] => ordinals(rows).map(({ key, n }) => ({ group: key, id: id('realized', account, key, n) }));
 
 interface Pending { fetch: Fetch; signature: string; days: Set<string>; reason: string; expected?: number | undefined; actual?: number | undefined }
 

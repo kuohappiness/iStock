@@ -7,5 +7,7 @@ export type { AccountType, FetchInput, Purpose, Query, Recorded, SymbolFact } fr
 export { parseExact } from './redact.ts';
 export type { Identity, Json } from './redact.ts';
 export { CONFIRM_AFTER, rebuild } from './derive.ts';
+export { comparePrices, needsLots, readProgress } from './progress.ts';
+export type { AccountProgress } from './progress.ts';
 export { exportCsv, exportDatabase, importDatabase, ImportError } from './transfer.ts';
 export type { Imported } from './transfer.ts';
