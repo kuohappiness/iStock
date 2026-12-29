@@ -1,13 +1,9 @@
-// tools/run-tests.mjs 交給 node --test 的一支，同時當 --import 與 --test-reporter：測試的結果不能少報（2026-12-29）。
-// 少報的原因：node --test 每個檔開一個程序，結果從 stdout 的管道送回來；Linux 上寫管道不等對方收，--test-force-exit
-// 在測試都跑完時馬上結束程序，還沒送出去的就丟了。測試有跑、有失敗也照樣紅燈，但項數變少，失敗的名稱與原因看不到。
-//   最外層印到畫面、CI 的 log 時也一樣，最後的項數與失敗原因會被切掉。
-// - --import（每個程序一開始就跑，最外層也是）：stdout 改成寫完才往下走。Windows 上 Node 本來就這樣。
-// - --test-reporter（只在最外層那個程序跑）：每個檔最後都要有一筆總結，總結的項數要和收到的一樣，不然就失敗。
-//   測試跑到一半有人呼叫 process.exit(0)、檔裡一個測試都沒有，也是沒有總結：node --test 都算通過，這裡算失敗。
+// tools/run-tests.mjs 交給 node --test 的 --test-reporter，核對結果有沒有收齊（2026-12-29）；只在最外層那個程序跑。
+// 每個測試檔最後都要有一筆總結，總結的項數不能比收到的多，不然就失敗。
+// 測試跑到一半有人呼叫 process.exit(0)、檔裡一個測試都沒有，也是沒有總結：node --test 都算通過，這裡算失敗。
 import { relative, resolve } from 'node:path';
 
-// _handle 是 Node 的內部欄位，沒有公開的寫法；哪天不能用了，下面的核對會紅燈。背景執行緒與檔案、終端機沒有它，也不需要。
+// 最外層印到畫面、CI 的 log 也一樣會被切掉最後的項數與失敗原因，理由見 tools/test-setup.mjs。
 process.stdout._handle?.setBlocking?.(true);
 
 export default async function* complete(source) {
@@ -21,7 +17,8 @@ export default async function* complete(source) {
     else if ((type === 'test:pass' || type === 'test:fail') && data.details.type !== 'suite') file.got += 1;
   }
   const problems = [...files].flatMap(([path, { got, total }]) => {
-    if (total === got) return [];
+    // 收到的比較多：測試以外的地方出錯，node --test 多報了一項失敗，本來就是紅燈。
+    if (total <= got) return [];
     const name = relative(process.cwd(), path);
     if (total === undefined) return [`${name}：收到 ${got} 項，沒有收到最後的總結（中途就結束，或檔裡沒有測試）`];
     return [`${name}：跑了 ${total} 項，只收到 ${got} 項的結果`];

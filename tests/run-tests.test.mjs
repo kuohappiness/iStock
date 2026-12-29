@@ -186,6 +186,25 @@ test('結果沒收齊就 exit 1、說是哪個檔：後面的結果沒送到、�
   }
 });
 
+test('頂層的 await 之後才寫的測試沒跑到：exit 1；await 在測試之前、或整個檔都跑完的照樣通過', () => {
+  const late = "import { test } from 'node:test';\ntest('a', () => {});\nawait new Promise((r) => { setTimeout(r, 300); });\ntest('b', () => { throw new Error('b 有跑'); });\n";
+  const early = "import { test } from 'node:test';\nawait new Promise((r) => { setTimeout(r, 50); });\ntest('a', () => {});\n// 最後一行是註解，沒有換行";
+  const root = fakeRepo({ 'packages/p/tests/late.test.ts': late, 'packages/p/tests/early.test.ts': early });
+  const bad = run(root, 'packages/p/tests/late.test.ts');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stdout, /沒有執行到最後一行/);
+  const good = run(root, 'packages/p/tests/early.test.ts');
+  assert.equal(good.status, 0, good.stdout);
+});
+
+test('測試以外的地方出錯：exit 1，不說成結果沒收齊', () => {
+  const text = "import { after, test } from 'node:test';\nafter(() => { throw new Error('收尾出錯'); });\ntest('a', () => {});\n";
+  const result = run(fakeRepo({ 'packages/p/tests/after.test.ts': text }));
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /收尾出錯/);
+  assert.doesNotMatch(result.stderr, /沒有收齊/);
+});
+
 test('總結的項數和收到的不一樣：說少了幾項；一樣、含 suite 時不出聲', async () => {
   const file = join(REPO, 'x.test.ts');
   const pass = { type: 'test:pass', data: { entryFile: file, details: { type: 'test' } } };

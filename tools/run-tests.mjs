@@ -6,7 +6,7 @@
 // - .test.ts 先裝上市場規則（apps/server/src/markets.ts，和伺服器的進入點一樣）：@istock/model 沒裝規則就用會丟出錯誤。
 // - .e2e.ts 一次只跑一個檔：每個檔開自己的伺服器與瀏覽器，同一台機器一次跑 3 個檔就有測試沒過（2026-12-26 試過）。
 //   要快就用 --shard 分給好幾台：檔名排好輪流分，每個檔剛好在一份裡。
-// - 每個檔的結果都要收齊，少報就失敗（tools/test-report.mjs）。
+// - 每個檔的測試都要跑到、結果都要收齊，少了就失敗（tools/test-setup.mjs、tools/test-report.mjs）。
 // 用法：node tools/run-tests.mjs [--e2e] [--shard <第幾份>/<共幾份>] [--list] [--root <資料夾>] [測試檔…]
 //   --list 只列出這一份會跑哪些檔、不跑（tests/run-tests.test.mjs 拿它和 git 裡的測試檔比對）。
 //   --root 給測試用，預設是這個 repo；寫了測試檔就只跑那幾個，用相對的路徑。
@@ -77,8 +77,8 @@ delete env.NODE_TEST_CONTEXT;
 const markets = join(root, 'apps/server/src/markets.ts');
 const setup = !values.e2e && existsSync(markets) ? ['--import', pathToFileURL(markets).href] : [];
 // 看得到的輸出照舊（spec）；核對的那支平常不印東西，有問題才印到 stderr。
-const report = new URL('./test-report.mjs', import.meta.url).href;
-const reporters = ['--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${report}`, '--test-reporter-destination=stderr'];
+const tool = (name) => new URL(name, import.meta.url).href;
+const reporters = ['--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${tool('./test-report.mjs')}`, '--test-reporter-destination=stderr'];
 const options = values.e2e ? ['--test-concurrency=1'] : ['--test-timeout=120000', '--test-force-exit'];
-const result = spawnSync(process.execPath, ['--import', report, ...setup, '--test', ...reporters, ...options, ...files.map((f) => relative(root, f))], { cwd: root, stdio: 'inherit', env });
+const result = spawnSync(process.execPath, ['--import', tool('./test-setup.mjs'), ...setup, '--test', ...reporters, ...options, ...files.map((f) => relative(root, f))], { cwd: root, stdio: 'inherit', env });
 process.exitCode = result.status ?? 1;
