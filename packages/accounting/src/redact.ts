@@ -37,7 +37,14 @@ const raw = JSON as typeof JSON & { rawJSON(text: string): Json; isRawJSON(value
  * 把券商回應的原文讀進來，數字照原文的寫法留著：一般的 JSON.parse 會把 1000.0 變成 1000、把超過 2^53 的整數改掉，存了就救不回來。
  * 收集的程式用這個讀回應，再交給 recordFetch。
  */
-export const parseExact = (text: string): Json => JSON.parse(text, (_key, value: Json, context?: { source?: string }) => (typeof value === 'number' && context?.source !== undefined && String(value) !== context.source ? raw.rawJSON(context.source) : value)) as Json;
+export function parseExact(text: string): Json {
+  try {
+    return JSON.parse(text, (_key, value: Json, context?: { source?: string }) => (typeof value === 'number' && context?.source !== undefined && String(value) !== context.source ? raw.rawJSON(context.source) : value)) as Json;
+  } catch {
+    // 原本的錯誤會帶出錯的地方前後的原文，可能就是帳號或姓名：不往外傳。
+    throw new TypeError('券商的回應不是讀得懂的 JSON');
+  }
+}
 
 export type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 

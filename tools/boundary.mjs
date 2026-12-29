@@ -232,6 +232,10 @@ export function moduleDirs(root) {
   return out;
 }
 
+/** 要能獨立的套件連繞路的寫法也擋：上面的 findImports 只看引用的語句，看不到 createRequire 做出來的函式與寫在註解裡的型別引用。 */
+const detourProblems = (file, text) => text.split('\n').flatMap((line, i) => (/\bcreateRequire\b|^\s*\/\/\/\s*<reference\b|\bimport\s*\(\s*['"`](?:@istock\/|\.\.\/\.\.\/)[^'"`]*['"`]\s*\)\s*\./.test(line)
+  ? [`${file}:${i + 1}: 這個套件要能獨立，不能用 createRequire、/// <reference> 或註解裡的 import() 引用別的套件`] : []));
+
 /** packages/ 裡不准用到 iStock 其他套件的（D-022 第 4 點）。packages/ 的其他套件之間可以互相引用，不在這裡查。 */
 export const STANDALONE_PACKAGES = ['packages/accounting'];
 const standaloneDirs = (root) => STANDALONE_PACKAGES.map((path) => ({ group: 'standalone', dir: join(root, path) })).filter(({ dir }) => existsSync(dir));
@@ -290,7 +294,9 @@ export function checkBoundary(root) {
     }
     for (const file of listFiles(dir)) {
       const inTests = posixPath(relative(dir, file)).split('/').some((part) => TEST_DIRS.includes(part));
-      for (const found of findImports(readFileSync(file, 'utf8'))) {
+      const text = readFileSync(file, 'utf8');
+      if (group === 'standalone') problems.push(...detourProblems(rel(file), text));
+      for (const found of findImports(text)) {
         const where = `${rel(file)}:${found.line}`;
         if ('dynamic' in found) { problems.push(`${where}: 引用的對象要寫成字面的字串，檢查才看得到`); continue; }
         const { spec } = found;

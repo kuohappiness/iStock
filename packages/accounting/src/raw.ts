@@ -21,7 +21,7 @@ export interface FetchInput {
   account: string;
   accountType: AccountType;
   purpose: Purpose;
-  /** 查到的算哪一個交易日收盤後的；庫存與它的明細要給（manual 不給），其他的不用。 */
+  /** 查到的算哪一個交易日收盤後的：只有當天的那幾種（庫存、餘額、交割款、保證金）要給，過了補不回來；manual 不給，其他的不用。 */
   tradingDay?: string | undefined;
   /** 查的期間（含頭尾），已實現要給。 */
   from?: string | undefined;
@@ -48,6 +48,7 @@ export interface Recorded {
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 export const isDay = (value: unknown): value is string => typeof value === 'string' && DAY.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().startsWith(value);
 const CODE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const DATED: readonly Query[] = ['positions', 'balance', 'settlements', 'margin'];
 const NEEDS_SHARE: readonly Query[] = ['positions', 'position_lots', 'realized', 'realized_lots'];
 
 export const hashRows = (rows: readonly string[]): string => createHash('sha256').update(rows.join('\n')).digest('hex');
@@ -63,7 +64,7 @@ function checkInput(input: FetchInput): void {
   if (!CODE.test(input.clientVersion)) wrong('clientVersion');
   if (!Number.isSafeInteger(input.fetchedAt) || input.fetchedAt <= 0) wrong('fetchedAt');
   if (input.tradingDay !== undefined && !isDay(input.tradingDay)) wrong('tradingDay');
-  if (input.query === 'positions' && (input.tradingDay === undefined) !== (input.purpose === 'manual')) wrong('tradingDay');
+  if (DATED.includes(input.query) && (input.tradingDay === undefined) !== (input.purpose === 'manual')) wrong('tradingDay');
   if ((input.from === undefined) !== (input.to === undefined)) wrong('from、to');
   if (input.from !== undefined && !(isDay(input.from) && isDay(input.to) && input.from <= input.to!)) wrong('from、to');
   if (input.query === 'realized' && input.from === undefined) wrong('from、to');

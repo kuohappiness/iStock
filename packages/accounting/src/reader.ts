@@ -26,11 +26,16 @@ export interface LotRow extends Item {
   fee?: Decimal | undefined; tax?: Decimal | undefined; cost?: Decimal | undefined; interest?: Decimal | undefined; borrowFee?: Decimal | undefined; exDividend?: Decimal | undefined;
 }
 
+export interface CostLimit { perTenThousand: number; plus: number }
 export interface SourceReader {
   /** 證券帳戶的幣別。 */
   currency: string;
-  /** 倒推的平倉稅費最多是成交金額的百分之幾、再加多少錢；超過就不合理。每個市場的費率不一樣，加新的市場要各自定。 */
-  closeCostLimit: { percent: number; plus: number };
+  /** 這個時間點（epoch 微秒）是交易所那邊的哪一天。 */
+  dayAt(at: number): string;
+  /** 那一天的帳務從什麼時候起算數（epoch 微秒）：更早查到的可能還會變。 */
+  finalAt(day: string): number;
+  /** 倒推的平倉稅費最多是成交金額的萬分之幾、再加多少錢；超過就不合理。每個市場的費率不一樣，加新的市場要各自定。dayTrade 是整筆都是現股當沖的。 */
+  closeCostLimit: { normal: CostLimit; dayTrade: CostLimit };
   positions(rows: readonly FetchRow[]): PositionRow[];
   positionLots(rows: readonly FetchRow[]): LotRow[];
   realized(rows: readonly FetchRow[]): RealizedRow[];

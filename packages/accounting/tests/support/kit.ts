@@ -43,7 +43,10 @@ export const sale = (over: Record<string, Json> = {}): Json => ({ id: 0, code: '
 export const closedLot = (over: Record<string, Json> = {}): Json => ({ date: '2026-03-02', code: '9101', quantity: 1000, dseq: 'D1', fee: 71, tax: 0, currency: 'TWD', price: 50, cost: 50_071, shortselling_fee: 0, ex_dividend_amt: 0, interest: 0, trade_type: 'Common', cond: 'Cash', ...over });
 
 const BASE = { source: 'sinopac', account: 'acct-1', accountType: 'securities', unit: 'Share', clientVersion: '1.8.1' } as const;
-export const fetchInput = (input: Pick<FetchInput, 'query' | 'fetchedAt'> & Partial<FetchInput>): FetchInput => ({ ...BASE, purpose: 'daily', ...(input.error === undefined ? { rows: [] } : {}), ...input });
+const taipeiDay = (micros: number) => new Date(micros / 1000 + 8 * 3_600_000).toISOString().slice(0, 10);
+export const fetchInput = (input: Pick<FetchInput, 'query' | 'fetchedAt'> & Partial<FetchInput>): FetchInput => ({
+  ...BASE, purpose: 'daily', ...(input.error === undefined ? { rows: [] } : {}), ...(['balance', 'settlements', 'margin'].includes(input.query) && input.fetchedAt > 0 ? { tradingDay: taipeiDay(input.fetchedAt) } : {}), ...input,
+});
 export const record = (db: DatabaseSync, input: Parameters<typeof fetchInput>[0]) => recordFetch(db, fetchInput(input), IDENTITIES);
 /** 查一次庫存，後面接每一筆的明細（undefined 是沒查到）。 */
 export function positionsRound(db: DatabaseSync, day: string, rows: Json[], lots: (Json[] | undefined)[] = [], more: { time?: string; at?: number; purpose?: FetchInput['purpose'] } = {}): string {

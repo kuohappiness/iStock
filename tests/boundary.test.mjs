@@ -132,6 +132,10 @@ describe('packages/accounting 要能獨立（docs/tasks/accounting.md AC-1-7）'
     ['相對路徑', "export * from '../../model/src/index.ts';\n", /:1: 引用跑出自己的資料夾/],
     ['動態引用', "\nawait import('@istock/model');\n", /:2: 這個套件要能獨立/],
     ['看不出對象的', "const name = '@istock/model';\nawait import(name);\n", /:2: 引用的對象要寫成字面的字串/],
+    ['createRequire', "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)('@istock/model');\n", /:2: 這個套件要能獨立，不能用 createRequire/],
+    ['三條斜線的引用', '/// <reference path="../../model/src/index.ts" />\n', /:1: 這個套件要能獨立，不能用/],
+    ['註解裡的型別', "/** @type {import('@istock/model').Micros} */\n", /:1: 這個套件要能獨立，不能用/],
+    ['註解裡的型別，用相對路徑', "/** @type {import('../../model/src/index.ts').Micros} */\n", /:1: 這個套件要能獨立，不能用/],
     ['沒列在 package.json 的外部套件', "import z from 'zod';\n", /:1: zod 沒列在 packages\/accounting\/package\.json/],
   ]) {
     test(`擋下：${name}（測試資料夾也一樣）`, () => {

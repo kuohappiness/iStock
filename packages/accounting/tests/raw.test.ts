@@ -29,6 +29,11 @@ describe('AC-1-3 同樣的內容不重複存', () => {
     assert.equal(ask(db, [position(), position({ id: 1, code: '9102' })], '20:50').stored, 'rows');
     assert.equal(count(db, 'raw_row'), 6);
   });
+  test('上一次是照查的時間，不是照存的次序：比較晚存進來的舊查詢不拿來比', async () => {
+    const db = await open();
+    for (const [time, a] of [['20:50', 1], ['20:30', 2]] as const) record(db, { query: 'balance', fetchedAt: at(D, time), rows: [{ a }] });
+    assert.equal(record(db, { query: 'balance', fetchedAt: at(D, '20:55'), rows: [{ a: 1 }] }).stored, 'same');
+  });
   test('條件不一樣的不算同一次：期間、明細屬於哪一筆；失敗的那次不拿來比', async () => {
     const db = await open();
     const list = record(db, { query: 'realized', from: D, to: D, fetchedAt: at(D), rows: [sale(), sale({ id: 1 })] });
@@ -66,7 +71,7 @@ describe('AC-1-4 真的帳號、身分證字號與姓名', () => {
     for (const secret of ['"7654321"', 'ZZ00', '虛構人', nationalId]) assert.ok(!file.includes(secret), secret);
   });
   for (const [name, row] of [
-    ['中間有空白', { msg: '765 4321' }], ['全形的數字', { msg: '７６５４３２１' }], ['中間有橫線', { msg: 'ZZ00-765-4321' }], ['姓名中間有空白', { msg: '虛 構 人' }],
+    ['中間有空白', { msg: '765 4321' }], ['全形的數字', { msg: '７６５４３２１' }], ['中間有橫線', { msg: 'ZZ00-765-4321' }], ['中間有點', { msg: '765.4321' }], ['中間有底線', { msg: '765_4321' }], ['姓名中間有間隔號', { msg: '虛·構·人' }], ['姓名中間有空白', { msg: '虛 構 人' }],
     ['欄位的名稱裡有帳號', { 7654321: 1 }], ['沒列在名單裡的身分證字號，前面接著別的字', { msg: `ID ${['A', '1', '11111', '111'].join('')}` }], ['沒列在名單裡的身分證字號，中間有空白', { msg: ['A1', '1111', '1111'].join(' ') }],
     ['沒列在名單裡的身分證字號', { msg: `id=${['A', '1', '11111', '111'].join('')}` }],
   ] as [string, Json][]) {
@@ -95,8 +100,12 @@ describe('AC-1-4 真的帳號、身分證字號與姓名', () => {
 test('原始層只增不改：更新與刪除都被擋', async () => {
   const db = await open();
   record(db, { query: 'balance', fetchedAt: at(D), rows: [{ a: 1 }] });
+  record(db, { query: 'balance', fetchedAt: at(D, '20:40'), rows: [{ a: 1 }] }); // 和上一次相同，沒有自己的內容
   recordSymbol(db, FACT);
-  for (const sql of ["UPDATE fetch SET status = 'x'", 'DELETE FROM fetch', "UPDATE raw_row SET json = '{}'", 'DELETE FROM raw_row', "UPDATE symbol_fact SET venue = 'X'", 'DELETE FROM symbol_fact']) assert.throws(() => db.exec(sql), /only grows/, sql);
+  for (const sql of ["INSERT INTO raw_row SELECT id, 0, '{}' FROM fetch WHERE same_as IS NOT NULL", "UPDATE fetch SET status = 'x'", 'DELETE FROM fetch', "UPDATE raw_row SET json = '{}'", 'DELETE FROM raw_row', "UPDATE symbol_fact SET venue = 'X'", 'DELETE FROM symbol_fact',
+    // 換掉、多塞、塞負的、塞進沒有的查詢；SQLite 的 INSERT OR REPLACE 不會叫起刪除的觸發器。
+    "INSERT OR REPLACE INTO raw_row SELECT fetch_id, seq, '{}' FROM raw_row", "INSERT INTO raw_row SELECT fetch_id, 1, '{}' FROM raw_row", "INSERT INTO raw_row SELECT fetch_id, -1, '{}' FROM raw_row", "INSERT INTO raw_row VALUES ('nope', 0, '{}')",
+    'INSERT OR REPLACE INTO fetch SELECT * FROM fetch', 'INSERT OR REPLACE INTO symbol_fact SELECT * FROM symbol_fact']) assert.throws(() => db.exec(sql), /only grows/, sql);
 });
 const FACT = { source: 'sinopac', symbol: '9101', venue: 'TWSE', name: '虛構', currency: 'TWD', priceDecimals: 2, quantityDecimals: 0, multiplier: 1, observedDay: D, observedAt: at(D) };
 
@@ -114,7 +123,9 @@ test('參數不對的不存：單位不是股、已實現沒有期間、日期�
   assert.throws(() => recordFetch(db, fetchInput({ query: 'realized_lots', account: 'acct-2', parent: { fetch: list.id, seq: 0 }, fetchedAt: at(D), rows: [] }), IDENTITIES), TypeError);
   const before = count(db, 'fetch');
   const cases: Partial<FetchInput>[] = [
-    { query: 'positions', tradingDay: D, unit: 'Common' }, { query: 'positions', tradingDay: D, unit: undefined }, { query: 'positions' }, { query: 'positions', tradingDay: D, purpose: 'manual' },
+    { query: 'positions', tradingDay: D, unit: 'Common' }, { query: 'positions', tradingDay: D, unit: undefined }, { query: 'positions', tradingDay: undefined }, { query: 'positions', tradingDay: D, purpose: 'manual' },
+    // 餘額、交割款、保證金隔天就換日：沒寫是哪一天的，之後補不回來。
+    ...(['balance', 'settlements', 'margin'] as const).flatMap((query) => [{ query, tradingDay: undefined }, { query, tradingDay: D, purpose: 'manual' as const }]),
     { query: 'realized' }, { query: 'realized', from: D, to: '2026-03-03' }, { query: 'realized', from: D, to: '2026-02-30' },
     { query: 'realized_lots' }, { query: 'realized_lots', parent: { fetch: list.id, seq: 1 } }, { query: 'realized_lots', parent: { fetch: 'nope', seq: 0 } }, { query: 'position_lots', parent: { fetch: list.id, seq: 0 } },
     { query: 'balance', accountType: 'futures' }, { query: 'balance', account: '12345678' }, { query: 'balance', error: '帶著原文 的錯誤' }, { query: 'balance', error: 'X', rows: [] }, { query: 'balance', rows: undefined },
@@ -125,6 +136,10 @@ test('參數不對的不存：單位不是股、已實現沒有期間、日期�
 });
 
 test('parseExact：數字照券商寫的字存，超過 2^53 的整數與 .0 都不變；帳號照樣換掉、數字照樣不換', async () => {
+  // 讀不懂時，JSON.parse 的錯誤會帶出前後的原文：帳號和姓名就跟著進 log。
+  for (const broken of ['[{"account":"7654321","fee":NaN}]', '{"account_id":"7654321","name":"虛構人","v":NaN}']) {
+    assert.throws(() => parseExact(broken), (e: unknown) => e instanceof TypeError && e.cause === undefined && !/21|虛構|NaN/.test(`${e.message}${e.stack}`));
+  }
   const db = await open();
   const text = '{"price":50.0,"big":12345678901234567890,"avg":0.1000,"exp":1e3,"plain":7,"who":"FAKE-ACCT-0001","list":[1.50,null]}';
   record(db, { query: 'balance', fetchedAt: at(D), rows: [parseExact(text)] });

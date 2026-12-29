@@ -38,6 +38,7 @@ const csvCell = (value: unknown): string => {
 export function exportCsv(db: DatabaseSync, dir: string): string[] {
   const names = VIEW_NAMES.map((view) => `${view}.csv`);
   if (names.some((name) => existsSync(join(dir, name)))) throw new Error('要匯出的檔已經在了，不蓋掉');
+  const written: string[] = [];
   db.exec('BEGIN'); // 每個檢視表讀的是同一個時間點的
   try {
     VIEW_NAMES.forEach((view, i) => {
@@ -45,7 +46,12 @@ export function exportCsv(db: DatabaseSync, dir: string): string[] {
       const lines = [statement.columns().map((c) => csvCell(c.name)).join(',')];
       for (const row of statement.iterate() as Iterable<Record<string, unknown>>) lines.push(Object.values(row).map(csvCell).join(','));
       writeAtomically(join(dir, names[i]!), (temporary) => writeFileSync(temporary, `\uFEFF${lines.join('\r\n')}\r\n`));
+      written.push(names[i]!);
     });
+  } catch (error) {
+    // 寫到一半失敗：前面寫好的也拿掉，不留下只有幾個表的一份，再匯出一次也不會被擋。
+    for (const name of written) rmSync(join(dir, name), { force: true });
+    throw error;
   } finally { db.exec('COMMIT'); }
   return names;
 }
@@ -78,6 +84,11 @@ export async function importDatabase(db: DatabaseSync, path: string, options: { 
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 
+/** 錯誤裡不帶原文。 */
+function isJson(text: string): boolean {
+  try { JSON.parse(text); return true; } catch { return false; }
+}
+
 function merge(db: DatabaseSync, path: string): Imported {
   const other = openReadOnly(path);
   try {
@@ -105,6 +116,7 @@ function merge(db: DatabaseSync, path: string): Imported {
         if (row.status !== 'ok' || row.same_as !== null) return;
         const texts = (jsons.all(row.id!) as { json: string }[]).map((r) => r.json);
         if (texts.length !== row.row_count || hashRows(texts) !== row.content_hash) throw new ImportError('damaged');
+        if (!texts.every(isJson)) throw new ImportError('damaged');
         texts.forEach((text, seq) => insertRow.run(row.id!, seq, text));
         count += texts.length;
       });

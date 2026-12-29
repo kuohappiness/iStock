@@ -40,6 +40,8 @@ const LIMIT: Decimal = { n: 1_000_000_000_000n, s: 0 };
 const PRICE_LIMIT: Decimal = { n: 10_000_000n, s: 0 };
 function optional(row: Raw, field: string, limit = LIMIT): Decimal | undefined {
   const value = toDecimal(row[field]);
+  // 有寫、但讀不懂的不能當成沒給。
+  if (!value && row[field] !== undefined && row[field] !== null && row[field] !== '') throw new Unreadable(field);
   if (value && (greater(value, limit) || greater(negate(limit), value))) throw new Unreadable('range');
   return value;
 }
@@ -64,10 +66,17 @@ const orderNo = (row: Raw): string | undefined => (typeof row.dseq === 'string' 
 /** 已實現的清單裡，晚上會換的書號、流水號與暫時的編號：比對內容有沒有變時不看（結果檔〈第 0 段〉第 2 點）。 */
 const VOLATILE = new Set(['id', 'dseq', 'seqno']);
 
+/** 台北比 UTC 早幾毫秒，沒有日光節約。 */
+const TAIPEI = 8 * 3_600_000;
+
 export const sinopac: SourceReader = {
   currency: 'TWD',
   // 💡 台股：手續費 0.1425%（最低 20 元）加證交稅 0.3%，留一倍多的餘裕；多出來的多半是損益裡有明細沒寫的東西。
-  closeCostLimit: { percent: 1, plus: 100 },
+  // 現股當沖的稅減半，上限也緊一點：先賣後買的當沖券商沒有標，倒推會多出兩倍的價差，靠它認出來。
+  closeCostLimit: { normal: { perTenThousand: 100, plus: 100 }, dayTrade: { perTenThousand: 50, plus: 50 } },
+  dayAt: (at) => new Date(at / 1000 + TAIPEI).toISOString().slice(0, 10),
+  // 💡 傍晚五點起算數；更早有沒有齊還沒驗證。
+  finalAt: (day) => (Date.parse(`${day}T17:00:00Z`) - TAIPEI) * 1000,
   positions: (rows) => rows.map((row): PositionRow => {
     const [kind] = condOf(row);
     return { symbol: symbolOf(row), kind, direction: directionOf(row), quantity: sharesOf(row), avgPrice: priceOf(row), lastPrice: optional(row, 'last_price', PRICE_LIMIT), unrealized: optional(row, 'pnl') };
@@ -79,8 +88,8 @@ export const sinopac: SourceReader = {
   realized: (rows) => rows.map((row): RealizedRow => {
     const [kind, direction] = condOf(row);
     // pr_ratio 是比例、pnl_pct 是百分比。
-    const ratio = toDecimal(row.pr_ratio);
-    const percent = toDecimal(row.pnl_pct);
+    const ratio = optional(row, 'pr_ratio');
+    const percent = optional(row, 'pnl_pct');
     return {
       symbol: symbolOf(row), kind, direction, closeDay: dayOf(row.date), price: priceOf(row), quantity: sharesOf(row, 1), pnl: numberOf(row, 'pnl'),
       returnRatio: ratio ? Number(ratio.n) / 10 ** ratio.s : percent ? Number(percent.n) / 10 ** (percent.s + 2) : undefined, orderNo: orderNo(row),

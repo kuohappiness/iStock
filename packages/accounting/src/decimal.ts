@@ -48,7 +48,12 @@ export function toScaled(a: Decimal, decimals: number): number | undefined {
 
 /** 比對用的寫法：同一個值只有一種寫法（1.50 和 1.5 一樣）。 */
 export function canonical(a: Decimal): string {
+  const { n, s } = trim(a);
+  return s === 0 ? String(n) : `${n}e-${s}`;
+}
+/** 去掉後面多的 0；s 就是真的有幾位小數。 */
+export function trim(a: Decimal): Decimal {
   let { n, s } = a;
   while (s > 0 && n % 10n === 0n) { n /= 10n; s--; }
-  return s === 0 ? String(n) : `${n}e-${s}`;
+  return { n, s };
 }

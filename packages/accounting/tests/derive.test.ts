@@ -14,6 +14,13 @@ const HELD = 'SELECT trading_day, symbol, quantity FROM v_position_day ORDER BY 
 const TRADES = 'SELECT trading_day, side, quantity, complete FROM v_trade ORDER BY trading_day, side';
 const minutes = (n: number) => n * 60_000_000;
 
+/** 一筆平倉倒推出來的稅費（沒有就是 x），和列出來的事。 */
+const costOf = async (pnl: number, lot: Record<string, Json> = {}, over: Record<string, Json> = {}) => {
+  const db = await open();
+  realizedRound(db, [WED, WED], [sale({ pnl, ...over })], [[closedLot({ ...lot, cond: over.cond ?? 'Cash' })]]);
+  return [...table(db, "SELECT COALESCE(close_cost, 'x') FROM v_realized"), ...table(db, "SELECT what, COALESCE(actual, '-'), reason FROM v_check_item")];
+};
+
 describe('AC-1-5 已實現變少的先不採用', () => {
   const two = [sale(), sale({ id: 1, pnl: 2000, price: 52.5 })];
   const lots = [[closedLot()], [closedLot()]];
@@ -50,9 +57,10 @@ describe('AC-1-5 已實現變少的先不採用', () => {
     const db = await start();
     realizedRound(db, [WED, THU], [sale({ id: 0, date: THU, pnl: 3000, price: 53.5 })], [[closedLot()]], at(THU, '20:30'));
     assert.deepEqual(table(db, REALIZED), both);
-    assert.deepEqual(table(db, 'SELECT day, state FROM v_covered_day'), [`${WED} ok`]);
+    assert.deepEqual(table(db, 'SELECT day, state FROM v_covered_day'), [`${WED} ok`, `${THU} suspicious`], '星期四查過、只是沒有採用：和沒查不一樣');
     realizedRound(db, [THU, FRI], [sale({ id: 0, date: THU, pnl: 3000, price: 53.5 })], [[closedLot()]], at(FRI, '20:30'));
     assert.deepEqual(table(db, REALIZED), [...both, `${THU} 9101 1000 3000 1`]);
+    assert.deepEqual(table(db, "SELECT state FROM v_covered_day WHERE day >= '2026-03-05'"), ['ok', 'ok']);
     assert.deepEqual(table(db, CHECKS), [`realized ${WED} - 2 0 fewer`]);
   });
   test('變多、筆數一樣但內容更正的，直接採用', async () => {
@@ -133,7 +141,9 @@ describe('AC-1-10 明細還沒補齊', () => {
   const list = [sale({ date: WED })];
   test('那筆平倉標不齊、列進要確認的事；補齊後標記消失，股數不變，買進也出現', async () => {
     const db = await open();
-    const id = realizedRound(db, [WED, WED], list);
+    positionsRound(db, WED, [position({ code: '9109' })], [[openLot({ code: '9109' })]]); // 9101 已經沒有了
+    const id = realizedRound(db, [MON, WED], list);
+    const TRADES = "SELECT trading_day, side, quantity, complete FROM v_trade WHERE symbol = '9101' ORDER BY trading_day, side";
     assert.deepEqual(table(db, TRADES), [`${WED} sell 1000 0`]);
     assert.deepEqual(table(db, "SELECT COALESCE(close_cost, 'x'), COALESCE(day_trade_quantity, 'x') FROM v_realized"), ['x x']);
     assert.deepEqual(table(db, CHECKS), [`realized_lots ${WED} 9101 1000 - missing`]);
@@ -200,11 +210,6 @@ describe('AC-1-11 書號晚上會換', () => {
 });
 
 describe('AC-1-12 倒推平倉的稅費', () => {
-  const costOf = async (pnl: number, lot: Record<string, Json> = {}, over: Record<string, Json> = {}) => {
-    const db = await open();
-    realizedRound(db, [WED, WED], [sale({ pnl, ...over })], [[closedLot({ ...lot, cond: over.cond ?? 'Cash' })]]);
-    return [...table(db, "SELECT COALESCE(close_cost, 'x') FROM v_realized"), ...table(db, "SELECT what, COALESCE(actual, '-'), reason FROM v_check_item")];
-  };
   // 51.5 × 1000 − 50 × 1000 = 1500；買進的手續費 71。
   test('倒推出負的留空、列進要確認的事；剛好 0 的寫 0', async () => {
     assert.deepEqual(await costOf(1430), ['x', 'close_cost -1 negative']);
@@ -264,6 +269,7 @@ describe('看不懂的不採用、也不默默丟掉', () => {
       realizedRound(db, [WED, WED], [sale(), sale({ id: 1, ...over })]);
       assert.deepEqual(table(db, REALIZED), []);
       assert.deepEqual(table(db, CHECKS), [`realized ${WED} - - - unreadable_${reason}`]);
+      assert.deepEqual(table(db, 'SELECT state FROM v_covered_day'), ['suspicious']);
       realizedRound(db, [WED, WED], [sale()], [[closedLot()]], at(THU));
       assert.deepEqual(table(db, REALIZED), [`${WED} 9101 1000 1000 1`]);
       assert.deepEqual(table(db, CHECKS), []);
@@ -299,13 +305,13 @@ describe('對帳：前一次的庫存加建立、減平倉，要等於這一次�
   test('對得上的不列：加買、賣一部分、當沖', async () => {
     assert.deepEqual(await day2(1500, [openLot(), openLot({ date: TUE, quantity: 500 })]), []);
     assert.deepEqual(await day2(400, [openLot({ quantity: 400 })], [sold(600)], [[lotOf(600)]]), []);
-    assert.deepEqual(await day2(1000, [openLot()], [sold(300)], [[lotOf(300, { date: WED })]]), []);
+    assert.deepEqual(await day2(1000, [openLot()], [sold(300, { pnl: 350 })], [[lotOf(300, { date: WED, fee: 21 })]]), []);
   });
   test('對不上的列出差多少與猜的原因', async () => {
     assert.deepEqual(await day2(1100, [openLot(), openLot({ quantity: 100, price: 0, date: TUE })]), [`quantity ${WED} 9101 1000 1100 stock_dividend`]);
     assert.deepEqual(await day2(1100, [openLot({ quantity: 1100 })]), [`quantity ${WED} 9101 1000 1100 more`]);
-    assert.deepEqual(await day2(500, [openLot({ quantity: 500 })]), [`quantity ${WED} 9101 1000 500 less`]);
-    assert.deepEqual(await day2(500, [openLot({ quantity: 500 })], [], [], false), [`quantity ${WED} 9101 1000 500 realized_missing`]);
+    assert.deepEqual(await day2(500, [openLot({ quantity: 500 })]), [`open_lots ${MON} 9101 1000 500 lot_changed`, `quantity ${WED} 9101 1000 500 less`]);
+    assert.deepEqual(await day2(500, [openLot({ quantity: 500 })], [], [], false), [`open_lots ${MON} 9101 1000 500 realized_missing`, `quantity ${WED} 9101 1000 500 realized_missing`]);
   });
   test('批不見了又沒有平倉：買進的紀錄留著、標不齊，不會跟著消失', async () => {
     const db = await open();
@@ -313,7 +319,7 @@ describe('對帳：前一次的庫存加建立、減平倉，要等於這一次�
     positionsRound(db, WED, [position({ code: '9102' })], [[openLot({ code: '9102' })]]);
     realizedRound(db, [MON, WED], []);
     assert.deepEqual(table(db, 'SELECT symbol, quantity, fee, complete FROM v_trade ORDER BY symbol'), ['9101 1000 71 0', '9102 1000 71 1']);
-    assert.deepEqual(table(db, CHECKS), [`quantity ${WED} 9101 1000 0 less`]);
+    assert.deepEqual(table(db, CHECKS), [`open_lots ${MON} 9101 1000 0 lot_changed`, `quantity ${WED} 9101 1000 0 less`]);
   });
   test('處理過的標記：重算不會不見；差的數字又變了就是另一件事', async () => {
     const db = await open();
@@ -321,10 +327,10 @@ describe('對帳：前一次的庫存加建立、減平倉，要等於這一次�
     positionsRound(db, TUE, [position({ quantity: 500 })], [[openLot({ quantity: 500 })]]);
     realizedRound(db, [MON, TUE], []);
     rebuild(db);
-    setCheckState(db, String(all(db, 'SELECT item_id FROM check_item')[0]!.item_id), { handled: true, note: '匯撥', at: 1 });
-    assert.deepEqual(table(db, 'SELECT handled, note FROM v_check_item'), ['1 匯撥']);
+    setCheckState(db, String(all(db, "SELECT item_id FROM check_item WHERE what = 'quantity'")[0]!.item_id), { handled: true, note: '匯撥', at: 1 });
+    assert.deepEqual(table(db, "SELECT handled, note FROM v_check_item WHERE what = 'quantity'"), ['1 匯撥']);
     realizedRound(db, [MON, TUE], [sold(100, { date: TUE })], [[lotOf(100)]], at(WED));
-    assert.deepEqual(table(db, 'SELECT expected, actual, handled FROM v_check_item'), ['900 500 0']);
+    assert.deepEqual(table(db, "SELECT expected, actual, handled FROM v_check_item WHERE what = 'quantity'"), ['900 500 0']);
   });
 });
 
@@ -459,7 +465,8 @@ describe('改壞時沒有測試擋住、補上的', () => {
     const db = await open();
     positionsRound(db, MON, []);
     positionsRound(db, TUE, []);
-    assert.deepEqual(table(db, lotsState), [`${MON} ok`, `${TUE} ok`]);
+    positionsRound(db, WED, []);
+    assert.deepEqual(table(db, lotsState), [`${MON} suspicious`, `${TUE} ok`, `${WED} ok`], '第一次就空的要再查一次');
     for (const closeDay of [MON, TUE, FRI]) {
       const other = await open();
       positionsRound(other, TUE, [position()], [[openLot()]]);
@@ -484,7 +491,7 @@ describe('改壞時沒有測試擋住、補上的', () => {
     };
     const after = await start(500, [openLot({ quantity: 500 })]);
     realizedRound(after, [TUE, WED], []);
-    assert.deepEqual(table(after, CHECKS), [`quantity ${WED} 9101 1000 500 less`]);
+    assert.deepEqual(table(after, CHECKS), [`open_lots ${MON} 9101 1000 500 lot_changed`, `quantity ${WED} 9101 1000 500 less`]);
     const unknown = await start(1000, [openLot()]);
     realizedRound(unknown, [TUE, WED], [sale({ quantity: 300 })]);
     assert.deepEqual(table(unknown, CHECKS), [`realized_lots ${WED} 9101 300 - missing`]);
@@ -492,11 +499,11 @@ describe('改壞時沒有測試擋住、補上的', () => {
     realizedRound(gift, [TUE, WED], []);
     assert.deepEqual(table(gift, CHECKS), [`quantity ${WED} 9101 1000 1150 more`]);
   });
-  test('流水：最後一次庫存之後才買賣的也齊；沒補到明細的平倉比買進早，不影響那筆買進；好幾張委託的不寫書號', async () => {
+  test('流水：沒補到明細的平倉比買進早，不影響那筆買進；好幾張委託的不寫書號', async () => {
     const db = await open();
-    positionsRound(db, MON, []);
+    positionsRound(db, FRI, [position({ code: '9109' })], [[openLot({ code: '9109', date: FRI })]]);
     realizedRound(db, [MON, FRI], [sale({ date: FRI, quantity: 2000, pnl: 2800 }), sale({ id: 1, date: TUE })], [[closedLot({ date: WED }), closedLot({ date: WED, dseq: 'D9' })], undefined]);
-    assert.deepEqual(table(db, "SELECT trading_day, quantity, complete, COALESCE(order_no, '-') FROM v_trade WHERE role = 'open'"), [`${WED} 2000 1 -`]);
+    assert.deepEqual(table(db, "SELECT trading_day, quantity, complete, COALESCE(order_no, '-') FROM v_trade WHERE role = 'open' AND symbol = '9101'"), [`${WED} 2000 1 -`]);
   });
   test('借券賣出是先賣後買；只有百分比時換成比例；負得離譜、價格大得離譜的看不懂；價格寫成 51.50 是同一筆', async () => {
     const db = await open();
@@ -518,5 +525,263 @@ describe('改壞時沒有測試擋住、補上的', () => {
     realizedRound(db, [WED, WED], [sale({ id: 3 })], [], at(THU, '20:30'));
     realizedRound(db, [WED, WED], [sale({ id: 4 })], [], at(THU, '20:40'));
     assert.deepEqual(table(db, REALIZED), [`${WED} 9101 1000 1000 1`]);
+  });
+});
+
+describe('獨立查核第 1 輪找到的', () => {
+  const OPENED = "SELECT quantity, price, complete FROM v_trade WHERE role = 'open' ORDER BY price";
+  const COVERED = "SELECT day, state FROM v_covered_day WHERE what = 'realized' ORDER BY day";
+  const other = [position({ id: 1, code: '9109' }), [openLot({ code: '9109', price: 10 })]] as const;
+
+  test('批的價格變了：兩筆都標不齊、列一件，不會默默多算一次買進', async () => {
+    const db = await open();
+    positionsRound(db, MON, [position()], [[openLot()]]);
+    positionsRound(db, TUE, [position({ price: 48 })], [[openLot({ price: 48 })]]);
+    realizedRound(db, [MON, TUE], []);
+    assert.deepEqual(table(db, OPENED), ['1000 48 0', '1000 50 0']);
+    assert.deepEqual(table(db, CHECKS), [`open_lots ${MON} 9101 1000 0 lot_changed`]);
+    assert.deepEqual(table(db, "SELECT c.ref_id = t.trade_id FROM v_check_item c, v_trade t WHERE t.price = 50"), ['1']);
+  });
+  test('庫存和平倉的明細價格寫法不同：看得出來', async () => {
+    const db = await open();
+    positionsRound(db, MON, [position()], [[openLot({ price: 50.1234 })]]);
+    realizedRound(db, [MON, TUE], [sale({ date: TUE, quantity: 400, pnl: 400 })], [[closedLot({ price: 50.12, quantity: 400, fee: 28 })]]);
+    positionsRound(db, TUE, [position({ quantity: 600 })], [[openLot({ price: 50.1234, quantity: 600 })]]);
+    assert.deepEqual(table(db, OPENED), ['400 50.12 0', '1000 50.1234 0']);
+    assert.deepEqual(table(db, "SELECT reason FROM v_check_item WHERE what = 'open_lots'"), ['lot_changed']);
+  });
+  test('平倉的明細還沒補到，批看起來不見了：那一筆已經列了，不多列一件；最後一次庫存的明細沒查到也不算不見', async () => {
+    const db = await open();
+    positionsRound(db, MON, [position()], [[openLot()]]);
+    realizedRound(db, [MON, TUE], [sale({ date: TUE, quantity: 400 })]);
+    positionsRound(db, TUE, [position({ quantity: 600 })], [[openLot({ quantity: 600 })]]);
+    assert.deepEqual(table(db, 'SELECT what FROM v_check_item'), ['realized_lots']);
+    const gap = await open();
+    positionsRound(gap, MON, [position()], [[openLot()]]);
+    positionsRound(gap, TUE, [position()]);
+    realizedRound(gap, [MON, TUE], []);
+    assert.deepEqual(table(gap, 'SELECT what FROM v_check_item'), ['position_lots']);
+    assert.deepEqual(table(gap, OPENED), ['1000 50 1']);
+  });
+
+  test('從買進那天起有一天的已實現沒查到：可能賣過，買進標不齊；補到就齊', async () => {
+    const db = await open();
+    positionsRound(db, THU, [position({ quantity: 2000 })], [[openLot({ quantity: 2000 })]]);
+    assert.deepEqual(table(db, OPENED), ['2000 50 0'], '完全沒查');
+    realizedRound(db, [TUE, THU], [], [], at(THU, '20:31'));
+    assert.deepEqual(table(db, OPENED), ['2000 50 0'], '少買進那天');
+    realizedRound(db, [MON, MON], [sale({ date: MON })], [[closedLot()]], at(THU, '20:40'));
+    assert.deepEqual(table(db, OPENED), ['3000 50 1']);
+  });
+  test('買進之前的庫存、只有盤中查過的已實現，都不能拿來證明股數齊了', async () => {
+    const db = await open();
+    positionsRound(db, MON, [other[0]], [[...other[1]]]);
+    realizedRound(db, [MON, TUE], []);
+    positionsRound(db, THU, [position()], [[openLot({ date: TUE })]]);
+    const bought = OPENED.replace('ORDER', "AND symbol = '9101' ORDER");
+    assert.deepEqual(table(db, bought), ['1000 50 0'], '星期三、四沒查');
+    record(db, { query: 'realized', from: WED, to: THU, fetchedAt: at(THU, '14:00'), rows: [] });
+    assert.deepEqual(table(db, bought), ['1000 50 0'], '星期四只有盤中查過');
+    realizedRound(db, [THU, THU], []);
+    assert.deepEqual(table(db, bought), ['1000 50 1']);
+  });
+  test('賣掉的批，之後還沒看到庫存：不知道是不是全賣了，標不齊', async () => {
+    const db = await open();
+    realizedRound(db, [MON, WED], [sale()], [[closedLot()]]);
+    assert.deepEqual(table(db, OPENED), ['1000 50 0']);
+    positionsRound(db, WED, [other[0]], [[...other[1]]]);
+    assert.deepEqual(table(db, `${OPENED.replace('ORDER', "AND symbol = '9101' ORDER")}`), ['1000 50 1']);
+  });
+  test('當沖的明細沒補到：同一天的買進也標不齊', async () => {
+    const db = await open();
+    positionsRound(db, WED, [position()], [[openLot({ date: WED })]]);
+    realizedRound(db, [WED, WED], [sale({ quantity: 300 })]);
+    assert.deepEqual(table(db, OPENED), ['1000 50 0']);
+  });
+
+  test('盤中查的已實現先用，但那天寫 partial；收盤後看不懂，照樣列出來', async () => {
+    const db = await open();
+    record(db, { query: 'realized', from: TUE, to: TUE, purpose: 'manual', fetchedAt: at(TUE, '10:00'), rows: [] });
+    assert.deepEqual(table(db, COVERED), [`${TUE} partial`]);
+    realizedRound(db, [TUE, TUE], [sale({ date: TUE }), sale({ id: 1, date: TUE, cond: '?' })], [], at(TUE, '20:31'));
+    assert.deepEqual(table(db, CHECKS), [`realized ${TUE} - - - unreadable_cond`]);
+    assert.deepEqual(table(db, COVERED), [`${TUE} partial`]);
+    realizedRound(db, [TUE, TUE], [sale({ date: TUE })], [[closedLot()]], at(TUE, '20:45'));
+    assert.deepEqual(table(db, COVERED), [`${TUE} ok`]);
+    assert.deepEqual(table(db, CHECKS), []);
+  });
+  test('剛好五點查的算數，差一秒不算；還沒到的日子不寫、也不能有平倉', async () => {
+    const db = await open();
+    record(db, { query: 'realized', from: MON, to: FRI, fetchedAt: at(TUE, '17:00') - 1, rows: [] });
+    assert.deepEqual(table(db, COVERED), [`${MON} ok`, `${TUE} partial`]);
+    record(db, { query: 'realized', from: MON, to: FRI, fetchedAt: at(TUE, '17:00'), rows: [] });
+    assert.deepEqual(table(db, COVERED), [`${MON} ok`, `${TUE} ok`]);
+    record(db, { query: 'realized', from: WED, to: FRI, fetchedAt: at(TUE, '17:10'), rows: [sale()] });
+    assert.deepEqual(table(db, CHECKS), [`realized ${WED} - - - unreadable_period`]);
+    const early = await open();
+    record(early, { query: 'realized', from: TUE, to: FRI, fetchedAt: at(WED, '07:00'), rows: [] }); // 台北已經是星期三
+    assert.deepEqual(table(early, COVERED), [`${TUE} ok`, `${WED} partial`]);
+    record(early, { query: 'realized', from: FRI, to: FRI, fetchedAt: at(WED, '07:10'), rows: [] });
+    assert.deepEqual(table(early, CHECKS), [`realized ${FRI} - - - unreadable_period`], '整段都還沒到');
+  });
+  test('庫存：還沒收盤就查的不算那一天的', async () => {
+    const db = await open();
+    positionsRound(db, MON, [position()], [[openLot()]], { time: '16:59' });
+    assert.deepEqual(table(db, HELD), []);
+    assert.deepEqual(table(db, CHECKS), [`positions ${MON} - - - too_early`]);
+    positionsRound(db, MON, [position()], [[openLot()]], { time: '17:00' });
+    assert.deepEqual(table(db, HELD), [`${MON} 9101 1000`]);
+  });
+
+  test('第一次就查到空的庫存：先不採用；同一天之後查到有東西的換掉它，看得到平倉的才不換', async () => {
+    const db = await open();
+    positionsRound(db, MON, [], [], { time: '20:30' });
+    assert.deepEqual(table(db, CHECKS), [`positions ${MON} - - - empty`]);
+    positionsRound(db, MON, [], [], { time: '20:40' });
+    assert.deepEqual(table(db, "SELECT day, state FROM v_covered_day"), [`${MON} ok`]);
+    positionsRound(db, MON, [position()], [undefined], { time: '20:50' });
+    assert.deepEqual(table(db, HELD), [`${MON} 9101 1000`]);
+    const sold = await open();
+    positionsRound(sold, MON, [position()], [[openLot()]]);
+    realizedRound(sold, [MON, TUE], [sale({ date: TUE })], [[closedLot()]], at(TUE, '20:00'));
+    for (const time of ['20:30', '20:40']) positionsRound(sold, TUE, [], [], { time });
+    positionsRound(sold, TUE, [position()], [[openLot()]], { at: at(WED, '08:00'), purpose: 'late' });
+    assert.deepEqual(table(sold, HELD), [`${MON} 9101 1000`]);
+  });
+  test('庫存變空：每一檔都要看得到平倉；中間又加買再一起賣光的也算', async () => {
+    for (const [quantity, codes, held] of [[1000, ['9101'], 'suspicious'], [1000, ['9101', '9109'], 'ok'], [1500, ['9101', '9109'], 'ok']] as const) {
+      const db = await open();
+      positionsRound(db, MON, [position(), other[0]], [[openLot()], [...other[1]]]);
+      realizedRound(db, [MON, TUE], codes.map((code, id) => sale({ id, code, quantity, date: TUE })), [], at(TUE, '20:00'));
+      for (const time of ['20:30', '20:40']) positionsRound(db, TUE, [], [], { time });
+      assert.deepEqual(table(db, `SELECT state FROM v_covered_day WHERE what = 'positions' AND day = '${TUE}'`), [held], `${quantity} ${codes.join()}`);
+    }
+  });
+
+  test('現股先賣後買的當沖：照先買後賣算不合理、反過來合理的，留空並列出來', async () => {
+    // 50 賣、50.2 買回 1000 股：損益 −200 − 71 − 71 − 75 = −417
+    const dayTrade = async (price: number, pnl: number) => {
+      const db = await open();
+      realizedRound(db, [WED, WED], [sale({ price, pnl })], [[closedLot({ date: WED })]]);
+      return [...table(db, "SELECT COALESCE(close_cost, 'x') FROM v_realized"), ...table(db, 'SELECT what, actual, reason FROM v_check_item')];
+    };
+    assert.deepEqual(await dayTrade(50.2, -417), ['x', 'close_cost 546 direction_unknown']);
+    assert.deepEqual(await dayTrade(49, 1000 - 71 - 69 - 75), ['x', 'close_cost -1856 direction_unknown']);
+    // 先買後賣：賺的、小賠的都照舊
+    assert.deepEqual(await dayTrade(50.2, 200 - 71 - 71 - 75), ['146']);
+    assert.deepEqual(await dayTrade(49.8, -200 - 71 - 70 - 74), ['144']);
+    assert.deepEqual(await dayTrade(50.05, 50 - 71 - 71 - 75), ['146'], '兩種方向都說得通的，當成先買後賣');
+    assert.deepEqual(await costOf(1429 - 400, { date: WED }, { cond: 'MarginTrading' }), ['400'], '融資當天平倉的方向是確定的，用一般的上限');
+    assert.deepEqual(await dayTrade(50, -5000), ['x', 'close_cost 4929 too_big']);
+  });
+
+  test('成交價不四捨五入：位數比商品的多就用多的；均價照同一檔的位數', async () => {
+    const db = await open();
+    recordSymbol(db, { source: 'sinopac', symbol: '9101', venue: 'TWSE', name: '虛構', currency: 'TWD', priceDecimals: 0, quantityDecimals: 0, multiplier: 1, observedDay: MON, observedAt: 1 });
+    positionsRound(db, MON, [position({ price: 50.123456 }), position({ id: 1, quantity: 2000, price: 50 })], [[openLot({ price: 50.5 })], [openLot({ quantity: 2000, price: 50 })]]);
+    realizedRound(db, [WED, WED], [sale({ price: 51.4567 }), sale({ id: 1, price: 51.4551 })]);
+    assert.deepEqual(table(db, 'SELECT price FROM v_realized ORDER BY price'), ['51.4551', '51.4567']);
+    assert.deepEqual(table(db, 'SELECT avg_price FROM v_position_day'), ['50.0412']);
+    assert.deepEqual(table(db, 'SELECT price FROM v_open_lot ORDER BY price'), ['50', '50.5']);
+    assert.deepEqual(all(db, 'SELECT price_decimals FROM instrument'), [{ price_decimals: 4 }]);
+    realizedRound(db, [THU, THU], [sale({ date: THU, price: 51.123456789 })]);
+    assert.deepEqual(table(db, `SELECT price FROM v_realized WHERE close_day = '${THU}'`), ['51.12345679']);
+  });
+
+  test('一檔少一筆、別檔剛好多一筆：總數一樣也算變少', async () => {
+    const db = await open();
+    realizedRound(db, [WED, WED], [sale(), sale({ id: 1, pnl: 1100 })]);
+    realizedRound(db, [WED, WED], [sale(), sale({ id: 1, code: '9105' })], [], at(THU));
+    assert.deepEqual(table(db, "SELECT expected, actual, reason FROM v_check_item WHERE what = 'realized'"), ['2 1 fewer']);
+  });
+  test('庫存的批，建立日比那天晚：不對；有寫但看不懂的費用、損益：不當成沒給', async () => {
+    const db = await open();
+    positionsRound(db, MON, [position()], [[openLot({ date: FRI })]]);
+    assert.deepEqual(table(db, CHECKS), [`position_lots ${MON} 9101 1000 - open_day`]);
+    const fee = await open();
+    realizedRound(fee, [WED, WED], [sale()], [[closedLot({ fee: '7x' })]]);
+    assert.deepEqual(table(fee, CHECKS), [`realized_lots ${WED} 9101 1000 - unreadable_fee`]);
+    const pnl = await open();
+    positionsRound(pnl, MON, [position({ pnl: '1,000' })], [[openLot()]]);
+    assert.deepEqual(table(pnl, CHECKS), [`positions ${MON} - - - unreadable_pnl`]);
+  });
+  test('買進的編號：還沒賣的批、賣掉的批都指到同一筆買賣；配股沒有', async () => {
+    const db = await open();
+    positionsRound(db, TUE, [position({ quantity: 700 })], [[openLot({ quantity: 600 }), openLot({ quantity: 100, price: 0, date: TUE })]]);
+    realizedRound(db, [MON, TUE], [sale({ date: TUE, quantity: 400, pnl: 400 })], [[closedLot({ quantity: 400, fee: 28 })]]);
+    const [bought] = table(db, "SELECT trade_id FROM v_trade WHERE role = 'open'");
+    assert.deepEqual(table(db, "SELECT COALESCE(trade_id, '-') FROM v_open_lot ORDER BY price DESC"), [bought, '-']);
+    assert.deepEqual(table(db, 'SELECT trade_id FROM v_closed_lot'), [bought]);
+  });
+  test('照查的時間算，不照存的次序（合併進來的可能比較早）；分成好幾筆的均價除不盡也對', async () => {
+    const db = await open();
+    realizedRound(db, [WED, WED], [sale({ pnl: 1100 })], [], at(FRI));
+    realizedRound(db, [WED, WED], [sale()], [], at(THU));
+    assert.deepEqual(table(db, 'SELECT pnl FROM v_realized'), ['1100']);
+    positionsRound(db, MON, [position({ price: 50 }), position({ id: 1, quantity: 2000, price: 50.1 })]);
+    assert.deepEqual(table(db, 'SELECT avg_price FROM v_position_day'), ['50.07']);
+  });
+});
+
+describe('獨立查核第 2 輪找到的', () => {
+  const OPENED = "SELECT trading_day, kind, quantity, complete FROM v_trade WHERE role = 'open' ORDER BY trading_day, kind";
+  test('批換了種類、換了建立日：冒出來的那一筆也標不齊；別檔、那段期間以外的不受影響', async () => {
+    const other = position({ id: 1, code: '9109' });
+    const swapped = async (lot: Record<string, Json>, extra: Json[] = []) => {
+      const db = await open();
+      positionsRound(db, MON, [position({ cond: 'MarginTrading' }), other], [[openLot({ cond: 'MarginTrading' })], [openLot({ code: '9109' })]]);
+      const quantity = Number(lot.quantity ?? 1000);
+      positionsRound(db, WED, [position({ quantity: quantity + extra.length * 1000, ...(lot.cond ? { cond: lot.cond } : {}) }), other], [[openLot(lot), ...extra], [openLot({ code: '9109' })]]);
+      realizedRound(db, [MON, WED], []);
+      return table(db, OPENED.replace('ORDER', "AND symbol = '9101' ORDER")).concat(table(db, OPENED.replace('ORDER', "AND symbol = '9109' ORDER")));
+    };
+    assert.deepEqual(await swapped({ cond: 'Cash' }), [`${MON} cash 1000 0`, `${MON} margin 1000 0`, `${MON} cash 1000 1`], '融資變現股');
+    assert.deepEqual(await swapped({ cond: 'MarginTrading', date: WED, price: 62.5, quantity: 800 }), [`${MON} margin 1000 0`, `${WED} margin 800 0`, `${MON} cash 1000 1`], '減資換新股');
+    const db = await open();
+    positionsRound(db, TUE, [position()], [[openLot({ date: TUE })]]);
+    positionsRound(db, WED, [position()], [[openLot({ date: MON })]]);
+    positionsRound(db, THU, [position({ quantity: 2000 })], [[openLot({ date: MON }), openLot({ date: THU })]]);
+    realizedRound(db, [MON, THU], []);
+    assert.deepEqual(table(db, OPENED), [`${MON} cash 1000 0`, `${TUE} cash 1000 0`, `${THU} cash 1000 1`]);
+    const kept = await open();
+    positionsRound(kept, TUE, [position({ quantity: 2000 })], [[openLot(), openLot({ date: TUE })]]);
+    for (const day of [WED, THU]) positionsRound(kept, day, [position()], [[openLot()]]);
+    realizedRound(kept, [MON, THU], []);
+    assert.deepEqual(table(kept, OPENED), [`${MON} cash 1000 1`, `${TUE} cash 1000 0`], '一直都在的那一批不受影響');
+  });
+  test('盤中查到的平倉：流水標不齊，收盤後查過才齊', async () => {
+    const db = await open();
+    const list = record(db, { query: 'realized', from: WED, to: WED, purpose: 'manual', fetchedAt: at(WED, '10:00'), rows: [sale({ quantity: 400, pnl: 400 })] });
+    record(db, { query: 'realized_lots', fetchedAt: at(WED, '10:01'), parent: { fetch: list.id, seq: 0 }, rows: [closedLot({ quantity: 400, fee: 28 })] });
+    const closed = "SELECT quantity, complete FROM v_trade WHERE role = 'close'";
+    assert.deepEqual(table(db, closed), ['400 0']);
+    realizedRound(db, [WED, WED], [sale({ quantity: 400, pnl: 400 })]);
+    assert.deepEqual(table(db, closed), ['400 1']);
+  });
+  test('兩次庫存的股數互相矛盾：不能說齊了', async () => {
+    const db = await open();
+    positionsRound(db, MON, [position()], [[openLot()]]);
+    positionsRound(db, TUE, [position({ quantity: 1100 })], [[openLot({ quantity: 1100 })]]);
+    realizedRound(db, [MON, TUE], []);
+    assert.deepEqual(table(db, OPENED), [`${MON} cash 1100 0`]);
+    assert.deepEqual(table(db, CHECKS), [`quantity ${TUE} 9101 1000 1100 more`]);
+  });
+  test('賣掉的那晚已實現沒查到：原因寫沒查到，不說批換了；那段期間以外的日子沒查不算', async () => {
+    const db = await open();
+    positionsRound(db, TUE, [position(), position({ id: 1, code: '9109' })], [[openLot()], [openLot({ code: '9109' })]]);
+    positionsRound(db, WED, [position({ code: '9109' })], [[openLot({ code: '9109' })]]);
+    const reasons = "SELECT reason FROM v_check_item WHERE what = 'open_lots'";
+    assert.deepEqual(table(db, reasons), ['realized_missing']);
+    realizedRound(db, [WED, WED], []);
+    assert.deepEqual(table(db, reasons), ['lot_changed']);
+  });
+  test('同一檔分成兩筆、只有一筆的明細查到：照算不會壞掉，標不齊，也不說批不見了', async () => {
+    const db = await open();
+    positionsRound(db, MON, [position({ code: '9109' })], [[openLot({ code: '9109' })]]);
+    positionsRound(db, TUE, [position(), position({ id: 1, quantity: 500 })], [[openLot()], undefined]);
+    realizedRound(db, [MON, TUE], []);
+    const own = "SELECT quantity, complete FROM v_trade WHERE symbol = '9101'";
+    assert.deepEqual(table(db, own), ['1000 0']);
+    assert.deepEqual(table(db, "SELECT what, day FROM v_check_item WHERE symbol = '9101'"), [`position_lots ${TUE}`]);
   });
 });

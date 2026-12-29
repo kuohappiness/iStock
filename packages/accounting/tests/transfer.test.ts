@@ -8,6 +8,7 @@ import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AccountingFormatError, exportCsv, exportDatabase, importDatabase, ImportError, openAccounting, openReadOnly, rebuild, setCheckState, VIEW_NAMES } from '../src/index.ts';
 import { DERIVED_TABLES, MIGRATIONS, RAW_TABLES } from '../src/schema.ts';
+import { hashRows } from '../src/raw.ts';
 import { loadSample, makeSample, playSample } from '../src/sample.ts';
 import type { SampleTrade } from '../src/sample.ts';
 import { all, at, closedLot, dumpDerived, dumpRaw, NOW, open, openLot, position, positionsRound, realizedRound, record, sale, tempDir } from './support/kit.ts';
@@ -87,6 +88,13 @@ for path in sorted(pathlib.Path(sys.argv[2]).glob("v_*.csv")):
     const csv = readFileSync(join(out, 'v_check_item.csv'), 'utf8');
     assert.ok(csv.startsWith('\uFEFFitem_id,what,day,'));
     assert.ok(csv.endsWith(',1,"甲,""乙""\n丙"\r\n'));
+  });
+  test('CSV 寫到一半失敗：前面寫好的也拿掉，修好之後可以再匯出', async () => {
+    const other = await open();
+    other.exec('DROP VIEW v_check_item');
+    const out = tempDir();
+    assert.throws(() => exportCsv(other, out), /v_check_item/);
+    assert.deepEqual(readdirSync(out), []);
   });
 });
 
@@ -177,6 +185,7 @@ describe('AC-1-9 一邊寫一邊讀、合併', () => {
     for (const [sql, target, code] of [
       ["UPDATE raw_row SET json = replace(json, '1000', '9000')", fresh, 'damaged'], ['DELETE FROM raw_row WHERE rowid = 1', fresh, 'damaged'], ["DELETE FROM fetch WHERE query = 'realized'", fresh, 'damaged'],
       ['UPDATE fetch SET row_count = 9', db, 'conflict'], ["UPDATE fetch SET row_count = 9 WHERE query = 'realized'", fresh, 'damaged'], ["UPDATE fetch SET account_type = 'futures', id = id || 'x', parent_fetch = parent_fetch || 'x'; UPDATE raw_row SET fetch_id = fetch_id || 'x'", db, 'conflict'],
+      [`UPDATE raw_row SET json = '虛構人'; UPDATE fetch SET content_hash = '${hashRows(['虛構人'])}'`, fresh, 'damaged'], // 雜湊對，但不是 JSON
     ] as [string, DatabaseSync, string][]) {
       await assert.rejects(importDatabase(target, broken(sql), work()), (e: unknown) => e instanceof ImportError && e.code === code, sql);
     }
@@ -234,6 +243,18 @@ describe('AC-1-8 格式的新舊', () => {
     assert.equal(all(backup, 'SELECT json FROM raw_row')[0]!.json, '{"a":1}');
     backup.close();
     await refuses(path, 'tooNew');
+  });
+  test('兩邊同時打開、同時升級：同一步只做一次；同時新建也都打得開', async () => {
+    const path = await stored();
+    const first = await open(path);
+    setCheckState(first, 'x', { handled: true, at: 100 });
+    first.close();
+    const migrations = [...MIGRATIONS, (d: DatabaseSync) => d.exec('UPDATE check_state SET updated_at = updated_at * 1000')];
+    const both = await Promise.all([1, 2].map(() => openAccounting(path, { now: NOW, migrations })));
+    assert.deepEqual(all(both[0]!.db, 'SELECT updated_at FROM check_state'), [{ updated_at: 100_000 }]);
+    for (const { db } of both) db.close();
+    const fresh = join(tempDir(), 'new.sqlite');
+    for (const { db } of await Promise.all([1, 2].map(() => openAccounting(fresh, { now: NOW })))) { assert.equal(all(db, 'SELECT COUNT(*) AS n FROM fetch')[0]!.n, 0); db.close(); }
   });
   test('已經是這一版的再開一次：不備份、不動內容', async () => {
     const path = await stored();

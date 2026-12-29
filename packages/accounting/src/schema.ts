@@ -3,6 +3,7 @@
 // - 整理層只從原始層算出來（derive.ts），隨時可以整個刪掉重算；改算法不用升格式。
 // - 使用者自己寫的（check_state）重抓不回來，重算不碰。
 // - 不用 STRICT 與數學函式：別的軟體帶的 SQLite 可能比較舊，讀不了。
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -61,6 +62,11 @@ CREATE TABLE check_state (
   updated_at INTEGER NOT NULL
 );
 ${['fetch', 'raw_row', 'symbol_fact'].flatMap((t) => ['UPDATE', 'DELETE'].map((op) => `CREATE TRIGGER ${t}_no_${op.toLowerCase()} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT, '${t} only grows'); END;`)).join('\n')}
+${/* INSERT OR REPLACE 不會叫起刪除的觸發器：已經有的編號直接擋。存好的那一次查詢也不能再多塞幾筆。 */''}
+CREATE TRIGGER fetch_no_replace BEFORE INSERT ON fetch WHEN EXISTS (SELECT 1 FROM fetch WHERE id = NEW.id) BEGIN SELECT RAISE(ABORT, 'fetch only grows'); END;
+CREATE TRIGGER symbol_fact_no_replace BEFORE INSERT ON symbol_fact WHEN EXISTS (SELECT 1 FROM symbol_fact WHERE id = NEW.id) BEGIN SELECT RAISE(ABORT, 'symbol_fact only grows'); END;
+CREATE TRIGGER raw_row_no_replace BEFORE INSERT ON raw_row WHEN EXISTS (SELECT 1 FROM raw_row WHERE fetch_id = NEW.fetch_id AND seq = NEW.seq)
+  OR NOT EXISTS (SELECT 1 FROM fetch WHERE id = NEW.fetch_id AND same_as IS NULL AND NEW.seq >= 0 AND NEW.seq < row_count) BEGIN SELECT RAISE(ABORT, 'raw_row only grows'); END;
 `;
 
 const DERIVED = `
@@ -107,6 +113,7 @@ CREATE TABLE position_day (
 );
 CREATE TABLE open_lot (
   lot_id TEXT PRIMARY KEY,
+  trade_id TEXT,
   as_of_day TEXT NOT NULL,
   account TEXT NOT NULL,
   instrument TEXT NOT NULL,
@@ -140,6 +147,7 @@ CREATE INDEX realized_day ON realized (close_day);
 CREATE TABLE closed_lot (
   realized_id TEXT NOT NULL REFERENCES realized(realized_id),
   lot_no INTEGER NOT NULL,
+  trade_id TEXT,
   open_day TEXT NOT NULL,
   price INTEGER NOT NULL,
   quantity INTEGER NOT NULL,
@@ -214,11 +222,11 @@ CREATE VIEW v_trade AS SELECT t.trade_id, t.trading_day, ${WHO}, t.side, t.role,
   ${money('t.fee')} AS fee, ${money('t.tax')} AS tax, ${shares('t.day_trade_quantity')} AS day_trade_quantity, t.currency, t.order_no, t.complete ${FROM('trade')};
 CREATE VIEW v_realized AS SELECT t.realized_id, t.close_day, ${WHO}, ${shares('t.quantity')} AS quantity, ${price('t.price')} AS price, ${money('t.pnl')} AS pnl,
   t.return_ratio, ${money('t.close_cost')} AS close_cost, ${shares('t.day_trade_quantity')} AS day_trade_quantity, t.currency, t.order_no, t.lots_complete ${FROM('realized')};
-CREATE VIEW v_closed_lot AS SELECT t.realized_id, l.lot_no, l.open_day, t.close_day, ${WHO}, ${shares('l.quantity')} AS quantity, ${price('l.price')} AS open_price,
+CREATE VIEW v_closed_lot AS SELECT t.realized_id, l.lot_no, l.trade_id, l.open_day, t.close_day, ${WHO}, ${shares('l.quantity')} AS quantity, ${price('l.price')} AS open_price,
   ${price('t.price')} AS close_price, ${money('l.cost')} AS cost, ${money('l.fee')} AS fee, ${money('l.tax')} AS tax, ${money('l.interest')} AS interest,
   ${money('l.borrow_fee')} AS borrow_fee, l.day_trade, t.currency, l.order_no
   FROM closed_lot l JOIN realized t ON t.realized_id = l.realized_id JOIN instrument i ON i.instrument = t.instrument JOIN currency c ON c.currency = t.currency;
-CREATE VIEW v_open_lot AS SELECT t.lot_id, t.as_of_day, t.open_day, ${WHO}, ${shares('t.quantity')} AS quantity, ${price('t.price')} AS price, ${money('t.fee')} AS fee,
+CREATE VIEW v_open_lot AS SELECT t.trade_id, t.as_of_day, t.open_day, ${WHO}, ${shares('t.quantity')} AS quantity, ${price('t.price')} AS price, ${money('t.fee')} AS fee,
   t.currency, t.order_no ${FROM('open_lot')};
 CREATE VIEW v_position_day AS SELECT t.trading_day, ${WHO}, ${shares('t.quantity')} AS quantity, ${price('t.avg_price')} AS avg_price, ${price('t.last_price')} AS last_price,
   ${money('t.unrealized')} AS unrealized, t.currency, t.late, t.lots_complete ${FROM('position_day')};
@@ -303,11 +311,13 @@ export async function openAccounting(path: string, options: OpenOptions): Promis
       if (version > 0) {
         const dir = join(dirname(path), 'backups');
         mkdirSync(dir, { recursive: true });
-        backupPath = join(dir, `${basename(path, '.sqlite')}-format${version}-${new Date(options.now()).toISOString().replace(/[-:]|\.\d+/g, '')}.sqlite`);
+        backupPath = join(dir, `${basename(path, '.sqlite')}-format${version}-${new Date(options.now()).toISOString().replace(/[-:]|\.\d+/g, '')}-${randomUUID().slice(0, 8)}.sqlite`);
         await backup(db, backupPath);
       }
       inTransaction(db, () => {
-        for (const migrate of migrations.slice(version)) migrate(db);
+        // 上面讀版本到現在，別的程序可能已經升級過了：拿到寫入的鎖之後再讀一次，不把同一步做兩次。
+        const current = readFormatVersion(db, migrations.length);
+        for (const migrate of migrations.slice(current)) migrate(db);
         const set = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value');
         set.run('format', FORMAT_NAME);
         set.run('formatVersion', String(migrations.length));

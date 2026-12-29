@@ -1,6 +1,7 @@
 // 虛構帳務算出來的整理層，和寫死的答案一樣（AC-1-1、AC-1-12），以及整份重算、合併、匯出（AC-1-2、1-6、1-9 的一部分）。
 // 〈寫好的一週〉的答案是照手續費與稅的規定另外手算的，不是從產生器或整理層抄來的。
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { describe, test } from 'node:test';
 import { rebuild } from '../src/index.ts';
 import { loadSample, makeSample, playSample, SAMPLE_ACCOUNT } from '../src/sample.ts';
@@ -172,6 +173,26 @@ describe('虛構的兩年', async () => {
   });
 });
 const PINNED: Row[] = [{ year: '2024', n: 109, pnl: -23_871, cost: 65_375 }, { year: '2025', n: 107, pnl: 180_599, cost: 73_729 }];
+
+test('往回補沒做完、偶爾漏掉幾次：股數和券商記的不一樣的買進，一定標不齊', async () => {
+  const random = (n: number) => (key: string) => Number.parseInt(createHash('sha256').update(`${n}${key}`).digest('hex').slice(0, 4), 16) / 65536;
+  let wrong = 0;
+  for (const [seed, skip] of [[1, (key: string) => key.startsWith('backfill')], [3, (key: string) => key.startsWith('backfill')], [2, (key: string) => random(2)(key) < (key.includes('lots') ? 0.05 : 0.2)]] as const) {
+    const sample = makeSample(seed);
+    const right = new Map(sample.answers.openings.map((o) => [`${o.day}|${o.symbol}|${o.cond}|${o.price}`, o.quantity]));
+    const db = await open();
+    const skipped = new Set<string>();
+    loadSample(db, { ...sample, steps: sample.steps.filter((s) => 'symbol' in s || !(skipped.has(s.parentKey ?? '') || skip(s.key)) || !skipped.add(s.key)) });
+    rebuild(db);
+    const names: Record<string, string> = { cash: 'Cash', margin: 'MarginTrading', short: 'ShortSelling' };
+    for (const t of all(db, "SELECT trading_day, symbol, kind, price, quantity, complete FROM v_trade WHERE role = 'open'")) {
+      if (t.quantity === right.get(`${t.trading_day}|${t.symbol}|${names[String(t.kind)]}|${t.price}`)) continue;
+      wrong++;
+      assert.equal(t.complete, 0, JSON.stringify(t));
+    }
+  }
+  assert.ok(wrong > 5, `真的有算不出來的才算試過（${wrong}）`);
+});
 
 test('同一個種子每次都一樣，換種子就不一樣', () => {
   assert.equal(JSON.stringify(makeSample(3).steps), JSON.stringify(makeSample(3).steps));

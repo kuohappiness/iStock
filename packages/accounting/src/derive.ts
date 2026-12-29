@@ -7,11 +7,11 @@
 // 看不懂、可疑、對不上的都寫一列 check_item，不默默丟掉。
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { add, canonical, greater, isNegative, isZero, subtract, sum, times, toScaled, ZERO } from './decimal.ts';
+import { add, canonical, greater, isNegative, isZero, subtract, sum, times, toScaled, trim, ZERO } from './decimal.ts';
 import type { Decimal } from './decimal.ts';
 import { Unreadable } from './reader.ts';
 import type { Direction, FetchRow, Kind, LotRow, PositionRow, RealizedRow, SourceReader } from './reader.ts';
-import { DERIVED_TABLES, inTransaction } from './schema.ts';
+import { DERIVED_TABLES, inTransaction, MAX_DECIMALS } from './schema.ts';
 import { sinopac } from './sinopac.ts';
 
 /** 每個來源的回應怎麼讀。 */
@@ -27,7 +27,9 @@ interface Fetch {
   unit: string | null; parent_fetch: string | null; parent_seq: number | null; fetched_at: number; same_as: string | null;
 }
 type Value = string | number | null;
-type Row = Record<string, Value>;
+/** 價格最後才換成整數：要幾位小數，看完那一檔的每一個價格才知道。 */
+interface Price { instrument: string; price: Decimal }
+type Row = Record<string, Value | Price>;
 
 const id = (...parts: (string | number)[]): string => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);
 const flag = (value: boolean): number => (value ? 1 : 0);
@@ -39,8 +41,9 @@ function groupBy<T>(list: Iterable<T>, key: (item: T) => string): Map<string, T[
   for (const item of list) { const k = key(item); const group = out.get(k); if (group) group.push(item); else out.set(k, [item]); }
   return out;
 }
+const nextDay = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 function* daysBetween(from: string, to: string): Generator<string> {
-  for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += 86_400_000) yield new Date(t).toISOString().slice(0, 10);
+  for (let day = from; day <= to; day = nextDay(day)) yield day;
 }
 /** 數字放不進去也算看不懂。 */
 function scaled(value: Decimal, decimals: number): number {
@@ -64,7 +67,7 @@ function derive(db: DatabaseSync): void {
   const insert = (table: string, row: Row): void => {
     let statement = statements.get(table);
     if (!statement) statements.set(table, statement = db.prepare(`INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`));
-    statement.run(...Object.values(row));
+    statement.run(...Object.values(row).map((v) => (v !== null && typeof v === 'object' ? scaled(v.price, instruments.decimals(v.instrument)) : v)));
   };
   const fetches = db.prepare("SELECT id, source, query, account, account_type, trading_day, purpose, day_from, day_to, unit, parent_fetch, parent_seq, fetched_at, same_as FROM fetch WHERE status = 'ok' ORDER BY fetched_at, id").all() as unknown as Fetch[];
   const readRows = db.prepare('SELECT json FROM raw_row WHERE fetch_id = ? ORDER BY seq');
@@ -94,7 +97,6 @@ function derive(db: DatabaseSync): void {
 
 // ---- 商品 ----
 
-interface Instrument { instrument: string; priceDecimals: number }
 interface Fact { source: string; symbol: string; venue: string; name: string | null; currency: string; price_decimals: number; quantity_decimals: number; multiplier: number; observed_day: string }
 
 /** 代號 → 商品：用那一天已經查到的最近一次市場；那一天以前都沒查過的用最早查到的一次；從來查不到的是 UNKNOWN。 */
@@ -113,14 +115,20 @@ function createInstruments(db: DatabaseSync) {
     });
   }
   return {
-    of(source: string, symbol: string, day: string, currency: string): Instrument {
+    of(source: string, symbol: string, day: string, currency: string): string {
       const known = bySymbol.get(`${source}|${symbol}`) ?? [];
       const venue = (known.findLast((f) => f.observed_day <= day) ?? known[0])?.venue ?? 'UNKNOWN';
       const instrument = `${venue}:${symbol}`;
-      let row = rows.get(instrument);
-      if (!row) rows.set(instrument, row = attributes.get(instrument) ?? { instrument, venue, symbol, name: null, currency, price_decimals: 2, quantity_decimals: 0, multiplier: 1 });
-      return { instrument, priceDecimals: Number(row.price_decimals) };
+      if (!rows.has(instrument)) rows.set(instrument, attributes.get(instrument) ?? { instrument, venue, symbol, name: null, currency, price_decimals: 2, quantity_decimals: 0, multiplier: 1 });
+      return instrument;
     },
+    /** 成交價照券商給的留著，不照商品的位數四捨五入：一筆分好幾個價位成交的，平均價的小數比較多。 */
+    exact(instrument: string, price: Decimal): Price {
+      const row = rows.get(instrument)!;
+      row.price_decimals = Math.max(Number(row.price_decimals), Math.min(trim(price).s, MAX_DECIMALS));
+      return { instrument, price };
+    },
+    decimals: (instrument: string): number => Number(rows.get(instrument)!.price_decimals),
     used: (): Row[] => [...rows.values()].sort((a, b) => compare(String(a.instrument), String(b.instrument))),
   };
 }
@@ -134,9 +142,9 @@ interface Context {
 /** 一筆採用的平倉。lots 是 undefined：明細還沒補齊、看不懂或加起來不對。 */
 interface Closing extends RealizedRow { id: string; lots: LotRow[] | undefined; problem: string | undefined }
 interface Holding extends PositionRow { lots: LotRow[] | undefined; problem: string | undefined }
-interface Snapshot { fetch: Fetch; day: string; holdings: Holding[]; complete: boolean }
+interface Snapshot { fetch: Fetch; day: string; holdings: Holding[]; complete: boolean; /** 空的，而且沒有平倉可以說明為什麼空：同一天之後查到有東西的就換掉。 */ doubtful: boolean }
 
-type Check = { what: string; day: string; item?: { symbol: string; kind: Kind; direction: Direction } | undefined; expected?: number | undefined; actual?: number | undefined; unit?: 'share' | 'amount' | undefined; reason: string; /** 哪一筆平倉。 */ closing?: string | undefined; /** 哪一次查詢：重查就會變，不算進編號。 */ fetch?: string | undefined };
+type Check = { what: string; day: string; item?: { symbol: string; kind: Kind; direction: Direction } | undefined; expected?: number | undefined; actual?: number | undefined; unit?: 'share' | 'amount' | undefined; reason: string; /** 哪一筆平倉或買賣。 */ ref?: string | undefined; /** 哪一次查詢：重查就會變，不算進編號。 */ fetch?: string | undefined };
 
 function deriveAccount(ctx: Context): void {
   const { account, reader, put } = ctx;
@@ -146,30 +154,30 @@ function deriveAccount(ctx: Context): void {
   const instrumentOf = (symbol: string, day: string) => ctx.instruments.of(ctx.source, symbol, day, currency);
   const checked = new Set<string>();
   const check = (c: Check): void => {
-    const instrument = c.item ? instrumentOf(c.item.symbol, c.day).instrument : null;
+    const instrument = c.item ? instrumentOf(c.item.symbol, c.day) : null;
     // 差多少也算進編號：標過「處理了」之後數字又變的，是另一件事。
-    const itemId = id('check', account, c.what, c.day, c.item ? itemKey(c.item) : '', c.expected ?? '', c.actual ?? '', c.reason, c.closing ?? '');
+    const itemId = id('check', account, c.what, c.day, c.item ? itemKey(c.item) : '', c.expected ?? '', c.actual ?? '', c.reason, c.ref ?? '');
     if (checked.has(itemId)) return;
     checked.add(itemId);
     put('check_item', {
       item_id: itemId, what: c.what, day: c.day, account, instrument, kind: c.item?.kind ?? null, direction: c.item?.direction ?? null,
-      expected: c.expected ?? null, actual: c.actual ?? null, unit: c.unit ?? null, reason: c.reason, ref_id: c.closing ?? c.fetch ?? null,
+      expected: c.expected ?? null, actual: c.actual ?? null, unit: c.unit ?? null, reason: c.reason, ref_id: c.ref ?? c.fetch ?? null,
     });
   };
 
   const { closings, coveredDays } = deriveRealized(ctx, check);
   for (const [day, state] of [...coveredDays].sort(([a], [b]) => compare(a, b))) put('covered_day', { account, what: 'realized', day, state: state.state, late: 0, fetch_id: state.fetch });
   for (const c of closings) {
-    const { instrument, priceDecimals } = instrumentOf(c.symbol, c.closeDay);
+    const instrument = instrumentOf(c.symbol, c.closeDay);
     const cost = c.lots ? closeCost(c, c.lots, reader.closeCostLimit) : undefined;
-    if (cost && 'problem' in cost) check({ what: 'close_cost', day: c.closeDay, item: c, actual: cost.value === undefined ? undefined : toScaled(cost.value, decimals), unit: 'amount', reason: cost.problem, closing: c.id });
-    if (!c.lots) check({ what: 'realized_lots', day: c.closeDay, item: c, expected: c.quantity, unit: 'share', reason: c.problem ?? 'missing', closing: c.id });
+    if (cost && 'problem' in cost) check({ what: 'close_cost', day: c.closeDay, item: c, actual: cost.value === undefined ? undefined : toScaled(cost.value, decimals), unit: 'amount', reason: cost.problem, ref: c.id });
+    if (!c.lots) check({ what: 'realized_lots', day: c.closeDay, item: c, expected: c.quantity, unit: 'share', reason: c.problem ?? 'missing', ref: c.id });
     put('realized', {
-      realized_id: c.id, close_day: c.closeDay, account, instrument, kind: c.kind, direction: c.direction, price: scaled(c.price, priceDecimals), quantity: c.quantity, pnl: scaled(c.pnl, decimals),
+      realized_id: c.id, close_day: c.closeDay, account, instrument, kind: c.kind, direction: c.direction, price: ctx.instruments.exact(instrument, c.price), quantity: c.quantity, pnl: scaled(c.pnl, decimals),
       return_ratio: c.returnRatio ?? null, close_cost: cost && 'value' in cost && !('problem' in cost) ? amount(cost.value) : null, day_trade_quantity: dayTradeQuantity(c), currency, order_no: c.orderNo ?? null, lots_complete: flag(c.lots !== undefined),
     });
     c.lots?.forEach((lot, index) => put('closed_lot', {
-      realized_id: c.id, lot_no: index + 1, open_day: lot.openDay, price: scaled(lot.price, priceDecimals), quantity: lot.quantity, cost: amount(lot.cost), fee: amount(lot.fee), tax: amount(lot.tax),
+      realized_id: c.id, lot_no: index + 1, trade_id: isZero(lot.price) ? null : openTradeId(account, lot), open_day: lot.openDay, price: ctx.instruments.exact(instrument, lot.price), quantity: lot.quantity, cost: amount(lot.cost), fee: amount(lot.fee), tax: amount(lot.tax),
       interest: amount(lot.interest), borrow_fee: amount(lot.borrowFee), day_trade: flag(lot.openDay === c.closeDay), currency, order_no: lot.orderNo ?? null,
     }));
   }
@@ -182,11 +190,11 @@ function deriveAccount(ctx: Context): void {
     // 同一檔、同一種部位券商分成好幾筆的（例如整股與零股）合成一列。
     for (const group of groupBy(s.holdings, itemKey).values()) {
       const [first] = group as [Holding];
-      const { instrument, priceDecimals } = instrumentOf(first.symbol, s.day);
+      const instrument = instrumentOf(first.symbol, s.day);
       const quantity = group.reduce((n, h) => n + h.quantity, 0);
-      const average = scaled(group.length === 1 ? first.avgPrice : quotient(sum(group.map((h) => times(h.avgPrice, h.quantity))), quantity), priceDecimals);
+      const average = group.length === 1 ? first.avgPrice : quotient(sum(group.map((h) => times(h.avgPrice, h.quantity))), quantity);
       put('position_day', {
-        trading_day: s.day, account, instrument, kind: first.kind, direction: first.direction, quantity, avg_price: average, last_price: first.lastPrice ? scaled(first.lastPrice, priceDecimals) : null,
+        trading_day: s.day, account, instrument, kind: first.kind, direction: first.direction, quantity, avg_price: { instrument, price: average }, last_price: first.lastPrice ? { instrument, price: first.lastPrice } : null,
         unrealized: group.every((h) => h.unrealized) ? amount(sum(group.map((h) => h.unrealized!))) : null, currency, late, lots_complete: flag(group.every((h) => h.lots)),
       });
     }
@@ -204,18 +212,20 @@ function deriveAccount(ctx: Context): void {
     for (const lot of latest.holdings.flatMap((h) => h.lots ?? []).sort((a, b) => compare(lotKey(a), lotKey(b)))) {
       const n = (counts.get(lotKey(lot)) ?? 0) + 1;
       counts.set(lotKey(lot), n);
-      const { instrument, priceDecimals } = instrumentOf(lot.symbol, latest.day);
+      const instrument = instrumentOf(lot.symbol, latest.day);
       put('open_lot', {
-        lot_id: openLotId(account, lot, n), as_of_day: latest.day, account, instrument, kind: lot.kind, direction: lot.direction, open_day: lot.openDay, price: scaled(lot.price, priceDecimals), quantity: lot.quantity,
+        lot_id: openLotId(account, lot, n), trade_id: isZero(lot.price) ? null : openTradeId(account, lot), as_of_day: latest.day, account, instrument, kind: lot.kind, direction: lot.direction, open_day: lot.openDay, price: ctx.instruments.exact(instrument, lot.price), quantity: lot.quantity,
         fee: amount(lot.fee), currency, order_no: lot.orderNo ?? null,
       });
     }
   }
-  deriveTrades(ctx, closings, snapshots, currency, amount);
+  deriveTrades(ctx, closings, snapshots, coveredDays, check, amount);
 }
 
 const lotKey = (lot: LotRow): string => `${itemKey(lot)}|${lot.openDay}|${canonical(lot.price)}`;
 const openLotId = (account: string, lot: LotRow, n: number): string => id('open', account, lotKey(lot), n);
+/** 一次建立（同一天、同價、同種類）的編號。 */
+const openTradeId = (account: string, lot: LotRow): string => id('trade', 'open', account, lotKey(lot));
 const dayTradeQuantity = (c: Closing): number | null => (c.lots ? c.lots.reduce((n, lot) => n + (lot.openDay === c.closeDay ? lot.quantity : 0), 0) : null);
 /** 除完留 12 位小數，之後才照價格的位數四捨五入。 */
 const quotient = (a: Decimal, by: number): Decimal => ({ n: (a.n * 10n ** 12n) / BigInt(by), s: a.s + 12 });
@@ -245,14 +255,20 @@ interface Pending { fetch: Fetch; signature: string; days: Set<string>; reason: 
 
 function deriveRealized(ctx: Context, check: (c: Check) => void) {
   const { reader, own, rowsOf } = ctx;
-  const adopted = new Map<string, { fetch: string; rows: RealizedRow[] }>();
+  const adopted = new Map<string, { fetch: string; rows: RealizedRow[]; /** 那天的帳算數之後才查的；盤中查到的先用，但不算查過。 */ final: boolean }>();
+  /** 查了、但沒有採用的日子：之後採用了就拿掉。 */
+  const refused = new Map<string, string>();
+  const refuse = (f: Fetch, days: readonly string[]) => { for (const day of days) if (!adopted.has(day)) refused.set(day, f.id); };
   /** 還沒有下文的可疑查詢。days 是還沒解決的那幾天，之後有採用的蓋過去就消掉。 */
   let pending: Pending[] = [];
   const conditionOf = (f: Fetch) => `${f.day_from}|${f.day_to}`;
   for (const f of own) {
     if (f.query !== 'realized') continue;
-    const [from, to] = [f.day_from!, f.day_to!];
-    const period = [...daysBetween(from, to)];
+    // 查的期間可以寫到還沒到的日子（例如月底）：只算到查的那一天。
+    const today = reader.dayAt(f.fetched_at);
+    const from = f.day_from!;
+    const to = f.day_to! < today ? f.day_to! : today;
+    const period = from <= to ? [...daysBetween(from, to)] : [from];
     let rows: RealizedRow[];
     let signature: string;
     try {
@@ -260,37 +276,42 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
       const raw = rowsOf(f);
       rows = reader.realized(raw);
       signature = JSON.stringify(raw.map((row) => reader.stable(row)).sort());
-      if (rows.some((r) => r.closeDay < from || r.closeDay > to)) throw new Unreadable('period');
+      if (from > to || rows.some((r) => r.closeDay < from || r.closeDay > to)) throw new Unreadable('period');
     } catch (error) {
       if (!(error instanceof Unreadable)) throw error;
-      const days = period.filter((day) => !adopted.has(day));
+      refuse(f, period);
+      const days = period.filter((day) => !adopted.get(day)?.final);
       if (days.length) pending.push({ fetch: f, signature: '', days: new Set(days), reason: `unreadable_${error.code}` });
       continue;
     }
     const byDay = groupBy(rows, (r) => r.closeDay);
-    const fewer = period.filter((day) => (byDay.get(day)?.length ?? 0) < (adopted.get(day)?.rows.length ?? 0));
-    if (fewer.length) {
+    // 一檔一檔比：一檔少一筆、別檔剛好多一筆的，總數看不出來。
+    const lost = period.flatMap((day) => {
+      const now = groupBy(byDay.get(day) ?? [], itemKey);
+      return [...groupBy(adopted.get(day)?.rows ?? [], itemKey)].map(([key, rows]) => ({ day, expected: rows.length, actual: now.get(key)?.length ?? 0 })).filter((x) => x.actual < x.expected);
+    });
+    if (lost.length) {
       const twice = pending.some((p) => p.signature === signature && conditionOf(p.fetch) === conditionOf(f) && f.fetched_at - p.fetch.fetched_at >= CONFIRM_AFTER);
       if (!twice) {
-        const count = (list: (day: string) => number) => fewer.reduce((n, day) => n + list(day), 0);
         const earlier = pending.filter((p) => p.reason === 'fewer' && conditionOf(p.fetch) === conditionOf(f));
         // 內容和上一次一樣、只是還沒等夠久：留著第一次，等的時間從那時候算。內容又變了就從這一次重新等，上一次有問題的日子一起帶著。
         if (!earlier.some((p) => p.signature === signature)) {
           pending = pending.filter((p) => !earlier.includes(p));
-          pending.push({ fetch: f, signature, days: new Set([...fewer, ...earlier.flatMap((p) => [...p.days])]), reason: 'fewer', expected: count((d) => adopted.get(d)!.rows.length), actual: count((d) => byDay.get(d)?.length ?? 0) });
+          pending.push({ fetch: f, signature, days: new Set([...lost.map((x) => x.day), ...earlier.flatMap((p) => [...p.days])]), reason: 'fewer', expected: lost.reduce((n, x) => n + x.expected, 0), actual: lost.reduce((n, x) => n + x.actual, 0) });
         }
+        refuse(f, period);
         continue;
       }
     }
-    for (const day of period) adopted.set(day, { fetch: f.id, rows: byDay.get(day) ?? [] });
+    for (const day of period) { adopted.set(day, { fetch: f.id, rows: byDay.get(day) ?? [], final: f.fetched_at >= reader.finalAt(day) }); refused.delete(day); }
     for (const p of pending) for (const day of period) p.days.delete(day);
     pending = pending.filter((p) => p.days.size > 0);
   }
   const coveredDays = new Map<string, { state: string; fetch: string }>();
-  for (const [day, { fetch }] of adopted) coveredDays.set(day, { state: 'ok', fetch });
+  for (const [day, { fetch, final }] of adopted) coveredDays.set(day, { state: final ? 'ok' : 'partial', fetch });
+  for (const [day, fetch] of refused) coveredDays.set(day, { state: 'suspicious', fetch });
   for (const p of pending) {
     const days = [...p.days].sort();
-    for (const day of days) if (!coveredDays.has(day)) coveredDays.set(day, { state: 'suspicious', fetch: p.fetch.id });
     check({ what: 'realized', day: days.at(-1)!, expected: p.expected, actual: p.actual, reason: p.reason, fetch: p.fetch.id });
   }
 
@@ -361,10 +382,16 @@ function closeCost(c: Closing, lots: readonly LotRow[], limit: SourceReader['clo
     known = [lot.fee, lot.tax, lot.interest, lot.borrowFee].reduce<Decimal>((total, part) => (part ? add(total, part) : total), known);
   }
   const value = subtract(subtract(gross, c.pnl), known);
+  // 整筆都是現股當沖的，也可能是先賣後買：券商的已實現沒有方向，毛利會正負相反。照先買後賣算不合理、反過來合理的，兩邊都不寫。
+  const dayTrade = c.kind === 'cash' && lots.every((lot) => lot.openDay === c.closeDay);
+  const { perTenThousand, plus } = dayTrade ? limit.dayTrade : limit.normal;
+  const most = add({ n: closed.n * BigInt(perTenThousand), s: closed.s + 4 }, { n: BigInt(plus), s: 0 });
+  const sensible = (cost: Decimal) => !isNegative(cost) && !greater(cost, most);
+  if (dayTrade && !sensible(value) && sensible(subtract(value, times(gross, 2)))) return { problem: 'direction_unknown', value };
   if (isNegative(value)) return { problem: 'negative', value };
   // 除權息的補償有沒有算進損益，官方沒寫。
   if (lots.some((lot) => lot.exDividend && !isZero(lot.exDividend))) return { problem: 'ex_dividend', value };
-  if (greater(value, add({ n: closed.n * BigInt(limit.percent), s: closed.s + 2 }, { n: BigInt(limit.plus), s: 0 }))) return { problem: 'too_big', value };
+  if (greater(value, most)) return { problem: 'too_big', value };
   return { value };
 }
 
@@ -391,14 +418,17 @@ function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: 
       continue;
     }
     const held = rows.map((row, seq) => ({ row, seq })).filter(({ row }) => row.quantity > 0);
-    if (held.length === 0 && accepted && accepted.holdings.length > 0) {
-      const last = accepted;
-      const gone = [...groupBy(last.holdings, itemKey)].every(([key, group]) => {
+    // 還沒收盤就查的，不能當成那一天的庫存。
+    if (f.fetched_at < reader.finalAt(day)) { problems.set(day, { fetch: f, reason: 'too_early' }); continue; }
+    // 空的不一定是真的沒有（規格第 2 節）：第一次就空的也要再查一次確認。
+    const last = accepted;
+    if (held.length === 0 && last?.holdings.length !== 0) {
+      const gone = !last || [...groupBy(last.holdings, itemKey)].every(([key, group]) => {
         const closed = closings.reduce((n, c) => (itemKey(c) === key && c.closeDay > last.day && c.closeDay <= day ? n + c.quantity : n), 0);
         return closed >= group.reduce((n, h) => n + h.quantity, 0);
       });
       emptySince ??= f.fetched_at;
-      if (!(gone && f.fetched_at - emptySince >= CONFIRM_AFTER)) { problems.set(day, { fetch: f, reason: 'empty', count: last.holdings.length }); continue; }
+      if (!(gone && f.fetched_at - emptySince >= CONFIRM_AFTER)) { problems.set(day, { fetch: f, reason: 'empty', ...(last ? { count: last.holdings.length } : {}) }); continue; }
     }
     emptySince = undefined;
     const holdings = held.map(({ row, seq }): Holding => {
@@ -408,6 +438,7 @@ function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: 
         try {
           if (detail.unit !== 'Share') throw new Unreadable('unit');
           lots = matchLots(row, reader.positionLots(rowsOf(detail)));
+          if (typeof lots !== 'string' && lots.some((lot) => lot.openDay > day)) lots = 'open_day';
         } catch (error) {
           if (!(error instanceof Unreadable)) throw error;
           lots = `unreadable_${error.code}`;
@@ -418,9 +449,9 @@ function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: 
     });
     accepted = { day, holdings };
     // 第一次完整的為準：後來的不蓋掉已經完整的；沒有完整的，用最早查到的。
-    const snapshot: Snapshot = { fetch: f, day, holdings, complete: holdings.every((h) => h.lots) };
+    const snapshot: Snapshot = { fetch: f, day, holdings, complete: holdings.every((h) => h.lots), doubtful: held.length === 0 && !last?.holdings.length };
     const before = chosen.get(day);
-    if (!before || (!before.complete && snapshot.complete)) chosen.set(day, snapshot);
+    if (!before || (before.doubtful && held.length > 0) || (!before.complete && snapshot.complete)) chosen.set(day, snapshot);
   }
   for (const [day, p] of [...problems].sort(([a], [b]) => compare(a, b))) {
     if (chosen.has(day)) continue;
@@ -455,25 +486,25 @@ function reconcile(before: Snapshot, now: Snapshot, closings: readonly Closing[]
 
 interface Part { what: 'closed_lot' | 'open_lot'; ref: string; lotNo: number | null; day: string; lot: LotRow; dayTrade: boolean }
 
-function deriveTrades(ctx: Context, closings: readonly Closing[], snapshots: readonly Snapshot[], currency: string, amount: (value: Decimal | undefined) => number | null): void {
-  const { account, put } = ctx;
+function deriveTrades(ctx: Context, closings: readonly Closing[], snapshots: readonly Snapshot[], covered: ReadonlyMap<string, { state: string }>, check: (c: Check) => void, amount: (value: Decimal | undefined) => number | null): void {
+  const { account, put, reader: { currency } } = ctx;
   const out: { row: Row; parts: Row[] }[] = [];
   const base = (r: { symbol: string; kind: Kind; direction: Direction }, day: string, price: Decimal) => {
-    const { instrument, priceDecimals } = ctx.instruments.of(ctx.source, r.symbol, day, currency);
-    return { trading_day: day, account, instrument, kind: r.kind, direction: r.direction, price: scaled(price, priceDecimals) };
+    const instrument = ctx.instruments.of(ctx.source, r.symbol, day, currency);
+    return { trading_day: day, account, instrument, kind: r.kind, direction: r.direction, price: ctx.instruments.exact(instrument, price) };
   };
+  const isCovered = (day: string): boolean => covered.get(day)?.state === 'ok';
   for (const c of closings) {
     const tradeId = id('trade', 'close', c.id);
     out.push({
-      row: { trade_id: tradeId, ...base(c, c.closeDay, c.price), side: c.direction === 'long' ? 'sell' : 'buy', role: 'close', quantity: c.quantity, fee: null, tax: null, day_trade_quantity: dayTradeQuantity(c), currency, order_no: c.orderNo ?? null, complete: flag(c.lots !== undefined) },
+      row: { trade_id: tradeId, ...base(c, c.closeDay, c.price), side: c.direction === 'long' ? 'sell' : 'buy', role: 'close', quantity: c.quantity, fee: null, tax: null, day_trade_quantity: dayTradeQuantity(c), currency, order_no: c.orderNo ?? null, complete: flag(c.lots !== undefined && isCovered(c.closeDay)) },
       parts: [{ trade_id: tradeId, part_no: 1, what: 'realized', ref_id: c.id, lot_no: null, quantity: c.quantity }],
     });
   }
 
   // 建立的那一邊：同一天、同價、同種類的批合成一次。券商沒有給能認的編號，分不出是一次還是兩次；一次買進被分好幾次賣掉的也要合回來。
   const closedParts = groupBy(closings.flatMap((c) => (c.lots ?? []).map((lot, i): Part => ({ what: 'closed_lot', ref: c.id, lotNo: i + 1, day: c.closeDay, lot, dayTrade: lot.openDay === c.closeDay }))), (p) => lotKey(p.lot));
-  const openParts = new Map<string, Part[]>();
-  /** 每一批在每次庫存裡還剩多少：外層是哪一批，內層照日子。 */
+  /** 每一批在每次庫存裡還剩多少：外層是哪一批，內層是第幾次庫存。 */
   const history = new Map<string, Map<number, Part[]>>();
   snapshots.forEach((s, index) => {
     const counts = new Map<string, number>();
@@ -489,29 +520,50 @@ function deriveTrades(ctx: Context, closings: readonly Closing[], snapshots: rea
     }
   });
   const total = (parts: readonly Part[]) => parts.reduce((n, p) => n + p.lot.quantity, 0);
-  const latest = snapshots.length - 1;
   const incomplete = groupBy(closings.filter((c) => !c.lots), itemKey);
-  for (const key of [...new Set([...closedParts.keys(), ...history.keys()])].sort(compare)) {
+  /** 每次庫存裡，哪幾檔的明細沒查到。 */
+  const gaps = snapshots.map((s) => new Set(s.holdings.filter((h) => !h.lots).map(itemKey)));
+  /** 從這一天起，已實現連續查到哪一天（那天就沒查到的不在裡面）。 */
+  const reach = new Map<string, string>();
+  for (const day of [...covered.keys()].filter(isCovered).sort().reverse()) reach.set(day, reach.get(nextDay(day)) ?? day);
+  const openings = [...new Set([...closedParts.keys(), ...history.keys()])].sort(compare).flatMap((key) => {
     const closed = closedParts.get(key) ?? [];
+    const held = history.get(key);
+    const { lot } = (closed[0] ?? [...held!.values()][0]![0])!;
+    if (isZero(lot.price)) return []; // 配股不是買賣
     // 原本有多少：那一天還剩的加上到那一天為止平掉的，每一天算出來都一樣。某一天比較少，是那天有東西沒查到或批不見了，用最多的那天。
+    const at = (index: number) => [...closed.filter((p) => p.day <= snapshots[index]!.day), ...(held?.get(index) ?? [])];
     let best = closed;
-    const at = (index: number) => [...closed.filter((p) => p.day <= snapshots[index]!.day), ...(history.get(key)?.get(index) ?? [])];
-    for (const index of [...history.get(key)?.keys() ?? []].reverse()) if (total(at(index)) > total(best)) best = at(index);
-    const now = latest < 0 ? closed : at(latest);
-    const { lot } = best[0]!;
-    if (isZero(lot.price)) continue; // 配股不是買賣
-    const lost = total(best) > Math.max(total(now), total(closed));
+    let bestAt: number | undefined;
+    for (const index of [...held?.keys() ?? []].reverse()) if (total(at(index)) > total(best)) { best = at(index); bestAt = index; }
+    const seen = snapshots.flatMap((_, index) => (!gaps[index]!.has(itemKey(lot)) ? [index] : []));
     const missing = (incomplete.get(itemKey(lot)) ?? []).some((c) => c.closeDay >= lot.openDay);
+    // 股數確定：至少有一次庫存，從建立到那天的已實現每天都查到了；每一次這樣的庫存，剩的加平掉的都是這個數。沒查到的日子可能賣過，不能說齊了。
+    const usable = seen.filter((index) => snapshots[index]!.day >= lot.openDay && snapshots[index]!.day <= (reach.get(lot.openDay) ?? ''));
+    const proven = usable.length > 0 && usable.every((index) => total(at(index)) === total(best));
+    // 批不見了：最後一次還完整的是哪天的庫存、之後第一次看得到明細的是哪天（還沒有的不知道，不算不見）。
+    const later = bestAt === undefined ? undefined : seen.find((index) => index > bestAt!);
+    const gone = later === undefined ? undefined : { after: snapshots[bestAt!]!.day, until: snapshots[later]!.day, left: total(at(later)) };
+    return [{ lot, best, missing, proven, gone }];
+  });
+  // 有批不見的那一檔，那段期間建立的別的批，可能就是它換了價格、種類或建立日（減資、融資變現股、券商改了均價）：股數會重複算。更早建立的不用另外看：前一次庫存沒有它，上面就不算確定。
+  const replaced = groupBy(openings.filter((o) => o.gone), (o) => o.lot.symbol);
+  const doubled = (lot: LotRow): boolean => (replaced.get(lot.symbol) ?? []).some((o) => lot.openDay > o.gone!.after && lot.openDay <= o.gone!.until);
+  for (const { lot, best, missing, proven, gone } of openings) {
+    const tradeId = openTradeId(account, lot);
+    // 有平倉的明細還沒補到的，那一筆已經列了，補到再看。
+    if (gone && !missing) {
+      const checkedAll = [...daysBetween(gone.after, gone.until)].slice(1).every(isCovered);
+      check({ what: 'open_lots', day: lot.openDay, item: lot, expected: total(best), actual: gone.left, unit: 'share', reason: checkedAll ? 'lot_changed' : 'realized_missing', ref: tradeId });
+    }
     const fees = best.map((p) => p.lot.fee);
     const taxes = best.map((p) => p.lot.tax);
     const orders = new Set(best.map((p) => p.lot.orderNo));
-    const tradeId = id('trade', 'open', account, key);
-    openParts.set(key, best);
     out.push({
       row: {
         trade_id: tradeId, ...base(lot, lot.openDay, lot.price), side: lot.direction === 'long' ? 'buy' : 'sell', role: 'open', quantity: total(best),
         fee: fees.includes(undefined) ? null : amount(sum(fees as Decimal[])), tax: taxes.includes(undefined) ? null : amount(sum(taxes as Decimal[])),
-        day_trade_quantity: best.reduce((n, p) => n + (p.dayTrade ? p.lot.quantity : 0), 0), currency, order_no: orders.size === 1 ? [...orders][0] ?? null : null, complete: flag(!lost && !missing),
+        day_trade_quantity: best.reduce((n, p) => n + (p.dayTrade ? p.lot.quantity : 0), 0), currency, order_no: orders.size === 1 ? [...orders][0] ?? null : null, complete: flag(proven && !missing && !doubled(lot)),
       },
       parts: best.map((p, i) => ({ trade_id: tradeId, part_no: i + 1, what: p.what, ref_id: p.ref, lot_no: p.lotNo, quantity: p.lot.quantity })),
     });
