@@ -44,14 +44,18 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : '�
 export function createUpdater({ version, app, data, source, launch, ready, install, marketOpen, swap, log, signal, answerMs }: UpdaterOptions): Updater {
   const versions = join(app, 'versions');
   let doing: string | undefined;
+  /** 這一版還沒確定開得好（換版時伺服器關著，一直沒開）：上一版才是好的，要換回來也是換回它，用它那時候的備份。 */
+  const unsure = () => { const now = launch.get(); return now?.unproven && now.previous && now.backup ? { previous: now.previous, backup: now.backup } : undefined; };
+  const keep = () => [version, unsure()?.previous];
 
   const change = (to: string) => {
     log(`換成 ${short(to)}`);
     swap((wasOn) => {
-      backupUserData(data, to);
+      const before = unsure();
+      if (!before) backupUserData(data, to);
       rmSync(join(app, 'cache'), { recursive: true, force: true });
       const boot = wasOn ? bootId() : undefined;
-      launch.save({ current: to, previous: version, backup: to, ...(boot ? { boot } : {}), trial: 0, unproven: true });
+      launch.save({ current: to, ...(before ?? { previous: version, backup: to }), ...(boot ? { boot } : {}), trial: 0, unproven: true });
     }).catch((error: unknown) => {
       doing = undefined;
       log(`沒有換過去，現在這一版照跑：${reason(error)}`);
@@ -63,14 +67,14 @@ export function createUpdater({ version, app, data, source, launch, ready, insta
     async update(anytime) {
       if (!ready()) throw new Error('還在安裝或還原，好了才能更新');
       if (doing) throw new Error('已經在更新了');
-      if (launch.get()?.unproven) throw new Error('上一次換的新版還沒確定開得好：先開伺服器，過幾分鐘再試');
+      if (launch.get()?.trial !== undefined) throw new Error('剛換的新版還在確定開不開得好，過幾分鐘再試');
       doing = '查最新的版本';
       try {
         const to = await latestVersion(source, signal);
         if (to === version) { doing = undefined; return { to: null }; }
         doing = `下載 ${short(to)}`;
         log(`更新：下載 ${short(to)}，現在這一版照跑`);
-        pruneVersions(versions, [version]);
+        pruneVersions(versions, keep());
         const dir = await downloadVersion(source, to, versions, signal);
         doing = `安裝 ${short(to)}`;
         await install(dir, to);
@@ -81,7 +85,7 @@ export function createUpdater({ version, app, data, source, launch, ready, insta
         return { to };
       } catch (error) {
         doing = undefined;
-        pruneVersions(versions, [version]);
+        pruneVersions(versions, keep());
         const said = `更新沒有成功，現在這一版照跑：${reason(error)}`;
         log(said);
         throw new Error(said);
@@ -95,11 +99,12 @@ export async function finishRollback({ version, app, data, launch, log, signal, 
   const back = launch.get()?.rolledBack;
   if (!back) return;
   log(`${short(back.from)} 沒有開好，換回 ${short(version)}`);
+  // 先讓出空間：還原要放得下。這兩個都用不到了，刪不掉不擋。
+  for (const path of [join(app, 'versions', back.from), join(app, 'cache')]) try { rmSync(path, { recursive: true, force: true }); } catch { /* 之後的更新會再清 */ }
   while (!signal.aborted) {
     try {
       const restored = back.backup ? restoreUserData(data, back.backup) : [];
       launch.save({ current: version, failed: back.from });
-      rmSync(join(app, 'versions', back.from), { recursive: true, force: true });
       log(restored.length ? `資料的格式被新版改過，用換版前的備份還原：${restored.join('、')}` : '資料的格式沒有被改過，照舊');
       onProblem(undefined);
       return;

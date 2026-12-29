@@ -237,6 +237,9 @@ const setting = (value) => `INSERT OR REPLACE INTO setting VALUES ('check', '${v
 const versions = () => sh('istock', 'ls -A /app/versions').text.split('\n').sort().join();
 const starts = () => attempt('logs', 'istock').text.split('開始，版本').length - 1;
 
+/** 記著要用哪一版的檔；容器剛好在重開、讀不到時是空的。 */
+const launched = () => { try { return JSON.parse(sh('istock', 'cat /app/launch.json').text); } catch { return {}; } };
+
 /** 更新：裝不起來的不換；換過去開不起來的自己換回來；好的換過去、說開好了。 */
 async function checkUpdate() {
   await until('安裝之後', 10_000, serverIs('開著'));
@@ -261,11 +264,12 @@ async function checkUpdate() {
   await refused('網頁打包失敗', changed({ 'apps/web/vite.config.ts': (text) => `throw new Error('壞了');\n${text}` }), /沒有成功/);
 
   /** 換成開不起來的一版：容器重開兩次之後自己換回來。 */
-  const comesBack = async (name, version, more = () => true) => {
+  const comesBack = async (name, version, more = () => true, first = () => {}) => {
     latest = version;
     const before = starts();
     const { code, text } = await update();
     if (code !== 0) { check(name, false, text); return; }
+    await first();
     await until(`${name}：換回來`, 180_000, () => command('status').text.includes(`上一次換成 ${version.slice(0, 7)} 沒有開好`) && serverIs('開著')());
     const logs = attempt('logs', 'istock').text;
     const tries = logs.split(`開始，版本 ${version.slice(0, 7)}`).length - 1;
@@ -277,31 +281,43 @@ async function checkUpdate() {
 const broken = new DatabaseSync('/data/userdata.sqlite');
 broken.exec("UPDATE meta SET value = '${Number(format) + 1}' WHERE key = 'format'; ${setting('新版改的')}");
 broken.close();
+// 連備份都弄壞：先還原不了。
+(await import('node:child_process')).execFileSync('sh', ['-c', 'for d in /data/update-backups/*/; do [ ! -e $d/formats.json ] || mv $d/formats.json $d/hidden; done']);
 throw new Error('壞了');
 `;
-  await comesBack('資料格式升級之後管家自己壞掉', changed({ 'apps/server/src/platform/linux/manager/main.ts': (text) => breaks + text }), (tries) => tries === 0 && userdata() === JSON.stringify(['換版前', format]) && attempt('logs', 'istock').text.includes('還原：userdata.sqlite'));
+  await comesBack('資料格式升級之後管家自己壞掉', changed({ 'apps/server/src/platform/linux/manager/main.ts': (text) => breaks + text }), (tries) => tries === 0 && userdata() === JSON.stringify(['換版前', format]) && attempt('logs', 'istock').text.includes('還原：userdata.sqlite'), async () => {
+    await until('換回來、還原不了', 120_000, () => command('status').text.includes('資料還原不了'));
+    command('start');
+    await nap(3000);
+    check('還原不了時按開始也不開：不拿舊版開升級過的資料', serverIs('關著')(), command('status').text);
+    sh('istock', 'for d in /data/update-backups/*/; do mv $d/hidden $d/formats.json; done');
+  });
 
-  // 伺服器關著時換版：管家好好的，等到開伺服器時才壞掉。
-  command('stop');
-  const later = changed({ 'apps/server/src/platform/linux/manager/supervisor.ts': (text) => text.replace('function launch(): void {', 'function launch(): void { process.exit(7);') });
-  latest = later;
-  await update();
-  await until('關著換成新版', 60_000, () => command('status').text.includes(`版本：${later.slice(0, 7)}`) && command('status').text.includes('剛換成新版'));
-  await nap(3000);
-  check('關著時換版：維持關著，等開了才知道好不好', serverIs('關著')() && JSON.parse(sh('istock', 'cat /app/launch.json').text).trial === undefined, sh('istock', 'cat /app/launch.json').text);
-  command('start');
-  await until('換回來', 120_000, () => command('status').text.includes(`上一次換成 ${later.slice(0, 7)} 沒有開好`) && serverIs('開著')());
-  check('開伺服器時管家壞掉：也換回上一版', versions() === commit && userdata() === JSON.stringify(['換版前', format]), versions());
+  // 伺服器關著時換版：管家好好的，等到開伺服器時（開的當下、開之前對時鐘時）才壞掉。
+  for (const [when, file, from, to] of [
+    ['開伺服器時', 'supervisor.ts', 'function launch(): void {', 'function launch(): void { process.exit(7);'],
+    ['對時鐘時', 'clock.ts', 'export async function waitForClock(', 'export async function waitForClock(..._: unknown[]) { process.exit(7); }\nexport async function unused('],
+  ]) {
+    command('stop');
+    const later = changed({ [`apps/server/src/platform/linux/manager/${file}`]: (text) => text.replace(from, to) });
+    latest = later;
+    await update();
+    await until('關著換成新版', 60_000, () => command('status').text.includes(`版本：${later.slice(0, 7)}`) && command('status').text.includes('剛換成新版'));
+    await nap(3000);
+    check('關著時換版：維持關著，等開了才知道好不好', serverIs('關著')() && launched().unproven && launched().trial === undefined, sh('istock', 'cat /app/launch.json').text);
+    command('start');
+    await until('換回來', 120_000, () => command('status').text.includes(`上一次換成 ${later.slice(0, 7)} 沒有開好`) && serverIs('開著')());
+    check(`${when}管家壞掉：也換回上一版`, versions() === commit && userdata() === JSON.stringify(['換版前', format]), versions());
+  }
 
   const good = changed({ 'AGENTS.md': (text) => `${text}\n新的一版\n` });
   latest = good;
   const { code, text } = await update();
   check('更新：說裝好了、要換過去', code === 0 && text.includes(good.slice(0, 7)), text);
   await until('換成新版', 120_000, () => command('status').text.includes(`版本：${good.slice(0, 7)}`) && serverIs('開著')());
-  check('還沒確定開得好時寫得出來、不收下一次更新', command('status').text.includes('剛換成新版') && (await update()).text.includes('還沒確定開得好'), command('status').text);
+  check('還沒確定開得好時寫得出來、不收下一次更新', command('status').text.includes('剛換成新版') && (await update()).text.includes('還在確定'), command('status').text);
   check('換版重開的不用再等、再對時鐘', !attempt('logs', 'istock').text.split(`開始，版本 ${good.slice(0, 7)}`)[1].split('伺服器好了')[0].includes('秒後開伺服器'));
   // 試的時候停容器幾次都不算它開不好。
-  const launched = () => JSON.parse(sh('istock', 'cat /app/launch.json').text);
   for (let i = 0; i < 3; i++) {
     docker('restart', '-t', '90', 'istock');
     await until('重開之後', 60_000, () => serverIs('開著')());

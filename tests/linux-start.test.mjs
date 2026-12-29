@@ -202,6 +202,17 @@ test('挑版本：剛換的新版開過兩次還沒說開好就換回上一版�
   // 新版的資料夾不見：不等第二次。上一版不在：只能繼續試新的。
   assert.equal(boot({ ...swapped, current: 'c'.repeat(40) })[0], old);
   assert.equal(boot({ ...swapped, previous: 'c'.repeat(40), trial: 5 })[0], next);
+  // 伺服器關著、沒有在試，管家自己壞掉：同一版三次才換；壞的是別版、早就開好的不算。
+  const idle = { current: next, previous: old, backup: next, unproven: true };
+  const crashes = join(app, 'crashes');
+  writeFileSync(crashes, `${old}\n${next}\n${next}\n`);
+  assert.deepEqual(boot(idle), [next, idle]);
+  writeFileSync(crashes, `${next}\n`, { flag: 'a' });
+  assert.deepEqual(boot(), [old, { current: old, rolledBack: { from: next, backup: next } }]);
+  assert.ok(!existsSync(crashes), '之後再換成同一版要重新算');
+  writeFileSync(crashes, `${next}\n`.repeat(3));
+  assert.deepEqual(boot(settled), [next, settled]);
+  assert.ok(!existsSync(crashes));
   // 記不進去（空間滿了）：先刪可以重做的再記。這裡讓暫存檔連到那個資料夾：不刪就寫不進去。
   mkdirSync(join(app, 'cache/manager'), { recursive: true });
   symlinkSync(join(app, 'cache'), join(app, 'launch.new'));
@@ -220,7 +231,7 @@ function first(t, { launch, manager, seconds = 2, patience = 2 }) {
   writeFileSync(file, manager);
   if (launch) writeFileSync(join(app, 'launch.json'), launch);
   const source = readFileSync(new URL('../installer/linux/start/pid1.sh', import.meta.url), 'utf8')
-    .replaceAll('/tmp/istock-', `${dir}/istock-`).replaceAll('/app/', `${app}/`).replaceAll('SECONDS + 600', `SECONDS + ${seconds}`).replace('SECONDS + 100', `SECONDS + ${patience}`).replaceAll('-t 2 ', '-t 0.2 ');
+    .replaceAll('/tmp/istock-', `${dir}/istock-`).replaceAll('/app/', `${app}/`).replaceAll('left=300', `left=${seconds * 5}`).replace('left=50', `left=${patience * 5}`).replaceAll('-t 2 ', '-t 0.2 ');
   const pick = `import { writeFileSync } from 'node:fs'; writeFileSync('${dir}/istock-version', 'v')`;
   const child = spawn('bash', ['-c', source, 'istock', pick], { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
   // 連它開的管家一起：沒收到訊號的管家會留著，測試就結束不了。
@@ -238,6 +249,7 @@ test('新版太久沒說開好：先請它結束（不是當成使用者要停�
   assert.deepEqual(await asked.exited, [1, null]);
   assert.match(asked.out(), /沒有開好[^]*收到/);
   assert.deepEqual(await stuck.exited, [137, null]);
+  for (const one of [asked, stuck]) assert.equal(readFileSync(join(one.app, 'crashes'), 'utf8'), 'v\n');
 });
 
 test('換版時伺服器關著：不算時間；後來開始試了才從頭算', { ...linux, timeout: 30_000 }, async (t) => {
@@ -269,5 +281,18 @@ test('說開好了、本來就不是剛換的：不管跑多久都不結束它�
     one.child.kill('SIGTERM');
     assert.deepEqual(await one.exited, [0, null]);
     assert.match(one.out(), /停好了/);
+    assert.ok(!existsSync(join(one.app, 'crashes')));
   }
+});
+
+test('被叫停時就算結束得不乾淨，也不算管家壞掉', { ...linux, timeout: 30_000 }, async (t) => {
+  const one = first(t, { manager: `process.on('SIGTERM', () => process.exit(1)); ${RUNNING}` });
+  await one.says('開始');
+  one.child.kill('SIGTERM');
+  assert.deepEqual(await one.exited, [1, null]);
+  assert.ok(!existsSync(join(one.app, 'crashes')));
+  // 自己結束、代碼是 0：換版的重開。
+  const swapping = first(t, { manager: 'process.exit(0);' });
+  assert.deepEqual(await swapping.exited, [0, null]);
+  assert.ok(!existsSync(join(swapping.app, 'crashes')));
 });

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -84,6 +85,35 @@ test('備份與還原：新版升級過格式的才換回備份、換下來的�
   assert.deepEqual([note(user), note(`${user}.replaced`)], ['換版前', '升級過'], '沒有套到還原的檔上，換下來的也完整');
 });
 
+test('收起來收到一半斷電：主檔最先收，剩下的下一次收完；更早以前換下來的紀錄不留', linux, (t) => {
+  const dir = tempDir(t);
+  const user = join(dir, 'userdata.sqlite');
+  database(user, 1, '換版前');
+  backupUserData(dir, NEW);
+  database(user, 2, '升級過');
+  fs.writeFileSync(`${user}-wal`, '');
+  const real = fs.renameSync;
+  const moved: string[] = [];
+  const mocked = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    if (moved.length) throw new Error('斷電');
+    moved.push(from);
+    real(from, to);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => { restoreUserData(dir, NEW); }, /斷電/); } finally { mocked.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(moved, [user]);
+  assert.deepEqual(restoreUserData(dir, NEW), ['userdata.sqlite']);
+  assert.deepEqual([note(user), note(`${user}.replaced`)], ['換版前', '升級過']);
+
+  // 第二次退回：這次換下來的沒有紀錄檔，上一次的不能留著配錯。
+  const db = new DatabaseSync(user);
+  db.exec("PRAGMA journal_mode = DELETE; UPDATE meta SET value = '2'");
+  db.close();
+  fs.writeFileSync(`${user}.replaced-wal`, '上一次的');
+  restoreUserData(dir, NEW);
+  assert.ok(!fs.existsSync(`${user}.replaced-wal`));
+});
+
 test('備份：檔壞了就丟錯、不留半份；只留最近三次', linux, (t) => {
   const dir = tempDir(t);
   const root = join(dir, 'update-backups');
@@ -139,6 +169,7 @@ test('時鐘：差 5 秒以內才準；第一個問不到就問下一個；都�
   assert.equal(await clockProblem({ dataDir, now: () => at, ask: async (url) => { asked.push(url); return asked.length < 3 ? undefined : at; } }, signal), undefined);
   assert.deepEqual(asked, TIME_URLS);
   assert.ok(TIME_URLS.every((url) => url.startsWith('https://')));
+  assert.equal(TIME_URLS.at(-1), 'https://api.github.com/', '有次數上限的放最後');
   const none = { dataDir, ask: async () => undefined };
   assert.match(await clockProblem(none, signal) ?? '', /連不到網路/);
   fs.writeFileSync(join(dataDir, 'market.sqlite'), '');
@@ -477,8 +508,8 @@ test('更新：裝好先回答，再停伺服器、備份、記下要用新的�
 test('更新不收、不換的時候：還沒裝好、上一次的還沒確定、裝不起來、裝好時已經開盤、備份失敗；都照舊跑，能再試', linux, async (t) => {
   await assert.rejects((await updating(t, { ready: () => false })).updater.update(true), /還在安裝/);
   const unproven = await updating(t);
-  unproven.set({ current: OLD, previous: NEW, unproven: true });
-  await assert.rejects(unproven.updater.update(true), /還沒確定開得好/);
+  unproven.set({ current: OLD, previous: NEW, unproven: true, trial: 1, backup: OLD });
+  await assert.rejects(unproven.updater.update(true), /還在確定/);
   assert.equal(unproven.versions().length, 2, '上一版還在');
 
   const broken = await updating(t, { install: async () => { throw new Error('壞了'); } });
@@ -499,6 +530,21 @@ test('更新不收、不換的時候：還沒裝好、上一次的還沒確定�
 
   const same = await updating(t, { version: NEW });
   assert.deepEqual([await same.updater.update(true), same.updater.doing, same.swaps], [{ to: null }, undefined, []]);
+});
+
+test('還沒確定開得好的一版、伺服器一直關著：收更新；換回來要換回更早那個好的，用它那時候的備份', linux, async (t) => {
+  const better = 'c'.repeat(40);
+  const u = await updating(t, { swap: async (work) => { work(false); } });
+  const unproven: Launch = { current: OLD, previous: better, backup: OLD, unproven: true };
+  u.set(unproven);
+  await u.updater.update(true);
+  assert.ok(await until(() => u.launch()?.current === NEW));
+  assert.deepEqual(u.launch(), { current: NEW, previous: better, backup: OLD, trial: 0, unproven: true });
+  assert.deepEqual([u.versions(), fs.existsSync(join(u.data, 'update-backups'))], [[OLD, NEW, better], false]);
+  const broken = await updating(t, { install: async () => { throw new Error('壞了'); } });
+  broken.set(unproven);
+  await assert.rejects(broken.updater.update(true));
+  assert.deepEqual(broken.versions(), [OLD, better], '裝不起來也不能丟掉好的那一版');
 });
 
 test('換回上一版：還原好了才往下走、丟掉壞的那一版；還原不了就說原因、隔一陣子再試，叫停就停', linux, async (t) => {
@@ -525,6 +571,7 @@ test('換回上一版：還原好了才往下走、丟掉壞的那一版；還�
   const running = bad.run();
   assert.ok(await until(() => bad.problems.length >= 2));
   assert.match(bad.problems[0]!, /還原不了.*ENOENT/);
+  assert.deepEqual(fs.readdirSync(join(bad.app, 'versions')), [OLD], '先讓出空間，不等還原好');
   assert.deepEqual([bad.launch()?.rolledBack?.from, note(join(bad.data, 'userdata.sqlite'))], [NEW, '升級過']);
   fs.renameSync(`${bad.formats}.x`, bad.formats);
   await running;

@@ -35,19 +35,24 @@ function save(launch) {
 /**
  * 記著的那一版。剛換的新版（trial 是開過幾次）開過兩次都沒有說開好了，就換回上一版；資料要不要還原由上一版的管家看（rolledBack）。
  * 新版的管家自己壞掉、停住也一樣：它說開好了才會把 trial 拿掉，停住的由 pid1.sh 結束。
+ * 伺服器關著時沒有在試（只有 unproven），這時管家自己壞掉三次也換（pid1.sh 記在 /app/crashes）。
  */
 function chosen() {
   let launch;
   try { launch = JSON.parse(readFileSync('/app/launch.json', 'utf8')); } catch { return undefined; }
-  const { current, previous, trial, backup, boot } = launch ?? {};
-  if (!Number.isInteger(trial)) return have(current) ? current : undefined;
-  if ((trial >= 2 || !have(current)) && have(previous)) {
+  const { current, previous, trial, backup, boot, unproven } = launch ?? {};
+  let crashes = 0;
+  if (unproven) { try { crashes = readFileSync('/app/crashes', 'utf8').split('\n').filter((line) => line === current).length; } catch { /* 沒有壞過 */ } }
+  else rmSync('/app/crashes', { force: true });
+  if (!Number.isInteger(trial) && crashes < 3) return have(current) ? current : undefined;
+  if ((trial >= 2 || crashes >= 3 || !have(current)) && have(previous)) {
     say(`新版 ${String(current).slice(0, 7)} 沒有開好，換回上一版 ${previous.slice(0, 7)}`);
+    rmSync('/app/crashes', { force: true });
     save({ current: previous, boot, rolledBack: { from: current, backup } });
     return previous;
   }
   if (!have(current)) return undefined;
-  save({ ...launch, trial: trial + 1 });
+  if (Number.isInteger(trial)) save({ ...launch, trial: trial + 1 });
   return current;
 }
 

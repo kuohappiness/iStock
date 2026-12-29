@@ -1,7 +1,7 @@
 // 管家（docs/tasks/linux-host.md 3.3）：伺服器的上層，容器一啟動就在。裝好這一版、開關伺服器、停乾淨、記得上次是開還是關。
 // 由 compose 檔裡寫死的啟動程式（installer/linux/start/pid1.sh）開起來，不能自己單獨跑。
 // 結束代碼：0 是照停止的訊號停好了；1 是有清不掉的程序或出錯，讓整個容器重開。
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import module from 'node:module';
 import { join } from 'node:path';
@@ -73,7 +73,9 @@ async function main(): Promise<void> {
   if (!(bootWait >= 0 && bootWait <= 3600)) throw new Error('ISTOCK_BOOT_WAIT 要是秒數');
   const launchFile = join(layout.app, 'launch.json');
   let launch = readLaunch(launchFile);
-  const save = (next: Launch) => { writeLaunch(launchFile, next); launch = next; };
+  /** 空間滿了：先刪掉可以重做的再寫一次。 */
+  const makingRoom = (work: () => void) => { try { work(); } catch { rmSync(join(layout.app, 'cache'), { recursive: true, force: true }); work(); } };
+  const save = (next: Launch) => { makingRoom(() => { writeLaunch(launchFile, next); }); launch = next; };
   // 換版重開的不用等、不用再對時鐘：同一次開機裡，剛剛還在跑。
   const justSwapped = launch?.boot !== undefined && launch.boot === bootId();
 
@@ -84,7 +86,8 @@ async function main(): Promise<void> {
   let restoring = launch?.rolledBack !== undefined;
   let problem: string | undefined;
 
-  mkdirSync(serverCache(layout), { recursive: true });
+  // 只是比較慢，不擋：空間滿了也要能還原、能更新。
+  try { mkdirSync(serverCache(layout), { recursive: true }); } catch { log('建不了放快取的資料夾'); }
 
   const healthy = () => answering(join(layout.sockets, 'server.sock'));
   const power = createSwitch({
@@ -134,7 +137,7 @@ async function main(): Promise<void> {
     update: () => updater.update(false),
     'update-anytime': () => updater.update(true),
   });
-  writeCommand(layout);
+  try { makingRoom(() => { writeCommand(layout); }); } catch { log('寫不進程式區，可能空間滿了：./istock 可能是舊的'); }
   log(`開始，版本 ${layout.version.slice(0, 7)}，上次是${{ on: '開著', off: '關著', standby: '待命' }[power.want]}的`);
 
   await finishRollback({ version: layout.version, app: layout.app, data: layout.data, launch: launchState, log, signal: ending.signal, retryMs: 60_000, onProblem: (text) => { problem = text; } });
