@@ -13,6 +13,8 @@ export interface TopStatus { text: string; tone: 'ok' | 'quiet' | 'warn' | 'bad'
 export function topStatus(state: ConnectionState, desktop = false, session?: string): TopStatus {
   if (state.device === 'closed') return { text: '斷線 · 重新連線中', tone: 'bad', clock: false };
   if (state.device === 'connecting') return { text: '連線中', tone: 'warn', clock: false };
+  // 不會自己好，不寫「重新連線中」；代碼給人照著查（docs/tasks/linux-host.md 3.2）。
+  if (state.sourceBlocked) return { text: `行情沒有啟動 · ${state.sourceBlocked}`, tone: 'bad', clock: false };
   if (state.source === 'down' || state.market === 'sourceDown') return { text: '行情斷線 · 重新連線中', tone: 'bad', clock: false };
   if (state.source === 'reconnecting') return { text: '行情重連中', tone: 'warn', clock: false };
   if (state.market === 'closed' && session) return { text: session, tone: 'ok', clock: true };

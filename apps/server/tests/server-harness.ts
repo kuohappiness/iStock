@@ -54,6 +54,8 @@ export interface TestServerOptions {
   query?: (port: number) => Promise<ServeQuery> | ServeQuery;
   /** 有一個假的真來源開著（轉接器沒宣告 simulated）。 */
   realSource?: boolean;
+  /** 假的真來源被啟動時叫一次。 */
+  onSourceStart?: () => void;
   sessionLimits?: Partial<SessionLimits>;
   sim?: Partial<SimAdapterConfig>;
   platform?: Partial<Platform>;
@@ -93,6 +95,7 @@ export async function startServer(t: { after(fn: () => Promise<void>): void }, o
       // 假的真來源：同一個模擬行情（連時鐘都在），只是沒宣告 simulated。伺服器只看這個宣告（R1-S7）。
       const real = Object.create(sim) as SimAdapter;
       Object.defineProperty(real, 'simulated', { value: undefined });
+      Object.defineProperty(real, 'start', { value: () => { options.onSourceStart?.(); sim.start(); } });
       return real;
     },
     venue: 'SIM',
@@ -115,6 +118,8 @@ export async function startServer(t: { after(fn: () => Promise<void>): void }, o
   running = outcome.server;
   closeBeforeRemoving(dir, () => outcome.server.stop('test-end'));
   port = running.port;
+  /** 連得到伺服器的地方：Linux 部署時是 Unix socket。 */
+  const entrance = options.server?.deviceSocket?.path ?? port;
   // 照實際的埠再查一次（runServer 也查了，這裡確定是照最新的假回應）。
   await running.funnel.check();
   const host = `127.0.0.1:${port}`;
@@ -141,7 +146,7 @@ export async function startServer(t: { after(fn: () => Promise<void>): void }, o
     },
     async pair(userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0 Safari/537.36') {
       const { code } = running!.devices.createPairingCode();
-      const res = await request(port, { method: 'POST', path: '/api/pair', headers: { 'Content-Type': 'application/json', 'User-Agent': userAgent, Origin: `http://${host}` }, body: JSON.stringify({ code }) });
+      const res = await request(entrance, { method: 'POST', path: '/api/pair', headers: { 'Content-Type': 'application/json', 'User-Agent': userAgent, Origin: target(entrance).origin }, body: JSON.stringify({ code }) });
       if (res.status !== 200) throw new Error(`配對失敗：${res.status}`);
       const setCookie = String(res.headers['set-cookie']?.[0] ?? '');
       const cookie = setCookie.split(';')[0]!;
@@ -163,6 +168,14 @@ export async function connectTestAdmin(s: { admin: { endpoint: string; keyFile: 
   };
 }
 
+/** 測試的私人網路網址（Linux 部署時在 X-Forwarded-Host）。 */
+export const PRIVATE_HOST = 'example-host.example.ts.net'; // leak-ok: 自編的測試主機名稱
+
+/** 連到哪裡：127.0.0.1 的埠，或 Unix socket 的路徑（Linux 部署）。標頭照 `tailscale serve` 轉給 Unix socket 時的樣子。 */
+const target = (at: number | string): { connect: { host: string; port: number } | { socketPath: string }; headers: Record<string, string>; origin: string } => (typeof at === 'number'
+  ? { connect: { host: '127.0.0.1', port: at }, headers: { Host: `127.0.0.1:${at}` }, origin: `http://127.0.0.1:${at}` }
+  : { connect: { socketPath: at }, headers: { Host: 'localhost', 'X-Forwarded-Host': PRIVATE_HOST }, origin: `https://${PRIVATE_HOST}` });
+
 export interface Response {
   status: number;
   headers: Record<string, string | string[] | undefined>;
@@ -170,10 +183,10 @@ export interface Response {
 }
 
 /**
- * 送一個 HTTP 請求到 127.0.0.1（Host 預設是 127.0.0.1:<埠>，可以換）。最多等 timeoutMs（預設 15 秒）：伺服器不回應時
+ * 送一個 HTTP 請求到 127.0.0.1 的埠或 Unix socket（Host 預設見 target，可以換；給 undefined 是不帶）。最多等 timeoutMs（預設 15 秒）：伺服器不回應時
  * 失敗、寫出是哪一個請求，不是等到整個測試逾時（R1-S10）。
  */
-export function request(port: number, options: { method?: string; path: string; headers?: Record<string, string>; body?: string | Buffer; timeoutMs?: number }): Promise<Response> {
+export function request(port: number | string, options: { method?: string; path: string; headers?: Record<string, string | undefined>; body?: string | Buffer; timeoutMs?: number }): Promise<Response> {
   const method = options.method ?? 'GET';
   const ms = options.timeoutMs ?? 15_000;
   return new Promise((resolve, reject) => {
@@ -182,7 +195,8 @@ export function request(port: number, options: { method?: string; path: string; 
       reject(new Error(`${method} ${options.path.split('?')[0]}：${ms / 1000} 秒內沒有收完回應`));
     }, ms);
     const done = <T>(fn: (value: T) => void) => (value: T) => { clearTimeout(timer); fn(value); };
-    const req = httpRequest({ host: '127.0.0.1', port, method, path: options.path, headers: { Host: `127.0.0.1:${port}`, ...options.headers } }, (res) => {
+    const headers = Object.fromEntries(Object.entries({ ...target(port).headers, ...options.headers }).filter(([, v]) => v !== undefined));
+    const req = httpRequest({ ...target(port).connect, method, path: options.path, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', done(() => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
@@ -225,14 +239,15 @@ export interface WsClient {
  * 連 WebSocket：自己組握手，標頭由測試決定（預設帶 127.0.0.1 的 Host 與 Origin）。預設自動回 ping。
  * answerClose: false 時收到關閉框不回、也不關自己這一邊（測試「對方不回關閉框」）。握手最多等 10 秒。
  */
-export function wsConnect(port: number, options: { path?: string; headers?: Record<string, string | undefined>; autoPong?: boolean; answerClose?: boolean } = {}): Promise<WsClient> {
+export function wsConnect(port: number | string, options: { path?: string; headers?: Record<string, string | undefined>; autoPong?: boolean; answerClose?: boolean } = {}): Promise<WsClient> {
   return new Promise((resolve, reject) => {
     const answerClose = options.answerClose !== false;
-    const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: !answerClose });
+    const { connect: to, headers: base, origin } = target(port);
+    const socket = 'port' in to ? connect({ ...to, allowHalfOpen: !answerClose }) : connect({ path: to.socketPath, allowHalfOpen: !answerClose });
     const handshakeTimer = setTimeout(() => { socket.destroy(); reject(new Error('WebSocket 的握手 10 秒內沒有回應')); }, 10_000);
     const key = randomBytes(16).toString('base64');
     const defaults: Record<string, string | undefined> = {
-      Host: `127.0.0.1:${port}`, Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13', Origin: `http://127.0.0.1:${port}`,
+      ...base, Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13', Origin: origin,
     };
     const merged = { ...defaults, ...options.headers };
     const lines = [`GET ${options.path ?? '/ws'} HTTP/1.1`, ...Object.entries(merged).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${v}`)];

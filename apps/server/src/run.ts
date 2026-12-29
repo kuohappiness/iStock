@@ -17,6 +17,9 @@
 //   自己用 istock-admin set-secret 輸入），模擬行情的參數都不准給。--sinopac-simulation 用 shioaji 的模擬模式（握手時看一下）；
 //   --record <名稱> 把原始推播錄進 .local/recordings/；--measure 每 10 秒取樣資源、收盤前存即時合成的 1 分 K；
 //   --service-log-dir 服務管理員接伺服器輸出的 log 資料夾（check-secrets 也掃它）。這四個只有接永豐時才准。
+//   --deployment container（只在 Linux；docs/tasks/linux-host.md 3.1、3.2）：裝在一直開著的 Linux 主機的容器裡。對裝置改開在 --socket-dir 的 Unix socket、
+//   不聽 TCP 埠；保管處改用加密的檔（鑰匙檔在 --vault-key-dir，要在 --data-dir 外面）；Tailscale 的轉送狀態只讀 --serve-status-dir 的檔。
+//   這三個資料夾和 --data-dir 都要寫明，不猜位置。沒給 --deployment 時 Linux 照舊拒存帳密。
 //   --subscription-limit 訂閱上限（模擬行情 💡 預設 20、永豐預設 200；第 7 段量 100 檔同時跳動時給 120）；--instruments 模擬的檔數；--scenario 模擬行情的情境（stress 是每檔每分鐘 600 筆的壓力情境，量測用）；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
 import './markets.ts';
 import { existsSync } from 'node:fs';
@@ -27,10 +30,11 @@ import { isTradingDayText } from '@istock/model';
 import { parseArgs } from 'node:util';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
 import { selfCheck } from './self-check.ts';
-import { currentPlatform } from './platform/index.ts';
-import { prepareDataDir } from './storage/data-dir.ts';
+import { createContainerDeployment, currentPlatform } from './platform/index.ts';
+import type { ContainerDeployment } from './platform/index.ts';
+import { checkDataDir, inside, prepareDataDir } from './storage/data-dir.ts';
 import { createCalendar, holidayTables } from './core/calendar.ts';
-import { runServer } from './server.ts';
+import { localIdentities, runServer } from './server.ts';
 import type { ServerOptions } from './server.ts';
 import { finlabCommands } from './sources/finlab.ts';
 import { exchangeCommands } from './sources/exchange.ts';
@@ -49,7 +53,11 @@ const SINOPAC_SUBSCRIPTION_LIMIT = 200;
 const SIM_ONLY = ['clock', 'speed', 'seed', 'day', 'start-at', 'sim-disconnect', 'instruments', 'scenario', 'tailscale'] as const;
 /** 只有接永豐時用的參數。 */
 const SINOPAC_ONLY = ['sinopac-simulation', 'record', 'measure', 'service-log-dir'] as const;
-const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--serve-status-dir <資料夾>] [--compile-cache-dir <資料夾>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>]';
+/** Linux 部署（--deployment container）一定要寫的，和不能給的（不聽埠、不自己跑 tailscale 指令、那是 Windows 的）。 */
+const CONTAINER_DIRS = ['data-dir', 'vault-key-dir', 'socket-dir', 'serve-status-dir'] as const;
+const NOT_CONTAINER = ['port', 'tailscale', 'operator-sid'] as const;
+const CONTAINER_ONLY = ['vault-key-dir', 'socket-dir'] as const;
+const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--serve-status-dir <資料夾>] [--compile-cache-dir <資料夾>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>] [--deployment container --vault-key-dir <資料夾> --socket-dir <資料夾>]';
 /** 網頁 App 打包好的資料夾（pnpm build:web 的輸出）。 */
 const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -85,6 +93,9 @@ export async function run(argv: string[]): Promise<void> {
         record: { type: 'string' },
         measure: { type: 'boolean' },
         'service-log-dir': { type: 'string' },
+        deployment: { type: 'string' },
+        'vault-key-dir': { type: 'string' },
+        'socket-dir': { type: 'string' },
       },
     }));
   } catch {
@@ -141,13 +152,34 @@ async function serve(): Promise<number> {
   const operators = Array.isArray(values['operator-sid']) ? values['operator-sid'] : [];
   if (operators.some((sid) => !/^S-1-5-21(-\d{1,10}){4}$/.test(sid))) { console.error(`${USAGE}\n--operator-sid 要寫成本機或網域帳號的 SID（S-1-5-21-…）`); return 2; }
 
-  const platform = currentPlatform();
-  if (operators.length && platform.name !== 'windows') { console.error('--operator-sid 只在 Windows 用'); return 2; }
-  const dataDir = prepareDataDir({ configured: typeof values['data-dir'] === 'string' ? values['data-dir'] : undefined, env: process.env, home: homedir(), platform });
+  const host = currentPlatform();
+  if (operators.length && host.name !== 'windows') { console.error('--operator-sid 只在 Windows 用'); return 2; }
+  const container = values.deployment !== undefined;
+  if (container) {
+    if (values.deployment !== 'container') { console.error(USAGE); return 2; }
+    if (host.name !== 'linux') { console.error('--deployment container 只在 Linux 用'); return 2; }
+    const refused = [...NOT_CONTAINER.filter((name) => values[name] !== undefined).map((name) => `--${name}`), ...(vault === 'memory' ? ['--vault memory'] : [])];
+    if (refused.length) { console.error(`${USAGE}\n--deployment container 不能同時給：${refused.join(' ')}`); return 2; }
+    const missing = CONTAINER_DIRS.filter((name) => { const dir = values[name]; return typeof dir !== 'string' || !isAbsolute(dir); });
+    if (missing.length) { console.error(`${USAGE}\n--deployment container 要寫明這幾個資料夾的完整路徑：${missing.map((name) => `--${name}`).join(' ')}`); return 2; }
+  } else {
+    const alone = CONTAINER_ONLY.filter((name) => values[name] !== undefined);
+    if (alone.length) { console.error(`${USAGE}\n這幾個參數只有 --deployment container 時才能給：${alone.map((name) => `--${name}`).join(' ')}`); return 2; }
+  }
+  const dataDir = prepareDataDir({ configured: typeof values['data-dir'] === 'string' ? values['data-dir'] : undefined, env: process.env, home: homedir(), platform: host });
   if (!dataDir.ok) {
     console.error(`資料夾不能用：${dataDir.reason}`);
     return 2;
   }
+  let deployment: ContainerDeployment | undefined;
+  if (container) {
+    const keyDir = checkDataDir(values['vault-key-dir'] as string, host);
+    if (!keyDir.ok) { console.error(`放鑰匙檔的資料夾不能用：${keyDir.reason}`); return 2; }
+    // 備份、匯出資料的那一份不能順便帶走鑰匙（3.2）。
+    if (inside(host, keyDir.dir, dataDir.dir) || inside(host, dataDir.dir, keyDir.dir)) { console.error('放鑰匙檔的資料夾要在 --data-dir 外面'); return 2; }
+    deployment = createContainerDeployment({ dataDir: dataDir.dir, keyDir: keyDir.dir, socketDir: values['socket-dir'] as string, serveStatusDir: serveStatusDir! });
+  }
+  const platform = deployment?.platform ?? host;
   let clock;
   try {
     clock = sinopac ? createClock({ kind: 'live' }) : createClock({ kind: clockKind, ...(speed === undefined ? {} : { speed }), ...(day === undefined ? {} : { day }), ...(startAt === undefined ? {} : { startAt }) });
@@ -212,6 +244,7 @@ async function serve(): Promise<number> {
     signals: process,
     tailscaleCommand: typeof values.tailscale === 'string' ? values.tailscale : undefined,
     serveStatusDir,
+    ...(deployment ? { deviceSocket: deployment.deviceSocket, identities: [...localIdentities(dataDir.dir), ...CONTAINER_DIRS.map((name) => values[name] as string)] } : {}),
     echo: (line) => console.log(line),
     runForMs: runFor === undefined ? undefined : runFor * 1000,
     webRoot,

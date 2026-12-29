@@ -9,6 +9,8 @@ import { Worker } from 'node:worker_threads';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { backup, DatabaseSync } from 'node:sqlite';
+import { linux } from '../src/platform/linux/index.ts';
+import { windows } from '../src/platform/windows/index.ts';
 import { selfCheck } from '../src/self-check.ts';
 
 test('node:sqlite：WAL、寫 1 萬列、backup()、integrity_check、背景執行緒裡開唯讀連線讀', async (t) => {
@@ -63,4 +65,9 @@ test('伺服器的自我檢查每一項都通過', async () => {
   const results = await selfCheck();
   assert.deepEqual(results.filter((r) => !r.ok), []);
   assert.equal(results.length, 4);
+});
+
+test('保管處的檔放在哪裡：改了的話，更新後舊的檔讀不到，存過的金鑰看起來像不見了', () => {
+  assert.equal(windows.vaultFile('C:\\data'), 'C:\\data\\vault.json');
+  assert.equal(linux.vaultFile('/data'), '/data/vault.json');
 });

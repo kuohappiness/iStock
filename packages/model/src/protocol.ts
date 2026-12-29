@@ -266,7 +266,7 @@ export interface MarketDayInfo { market: string; tradingDay: TradingDay; from: M
 export interface StreamPosition { stream: string; generation: string; seq: number }
 
 export type ServerMessage =
-  | { type: 'hello'; protocol: number; tradingDay: TradingDay | null; now: Micros; source: SourceStatus['state'] | null; market: string | null; others?: MarketDayInfo[] }
+  | { type: 'hello'; protocol: number; tradingDay: TradingDay | null; now: Micros; source: SourceStatus['state'] | null; market: string | null; sourceBlocked?: string; others?: MarketDayInfo[] }
   | { type: 'source'; state: SourceStatus['state'] }
   | { type: 'subscribed'; streams: StreamPosition[] }
   | { type: 'data'; stream: string; generation: string; data: Trade | Book | Bar | Snapshot | SourceStatus }

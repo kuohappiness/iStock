@@ -21,7 +21,8 @@ export function realish(path: string): string {
   return join(realpathSync.native(current), ...rest);
 }
 
-const inside = (platform: Platform, child: string, parent: string) => {
+/** child 是不是 parent 自己或在它底下（兩個都要是真正的位置）。 */
+export const inside = (platform: Platform, child: string, parent: string) => {
   const c = platform.pathKey(child);
   const p = platform.pathKey(parent);
   return c === p || c.startsWith(p.endsWith(sep) ? p : p + sep);

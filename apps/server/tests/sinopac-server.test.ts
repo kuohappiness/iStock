@@ -34,7 +34,7 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean; accounting?: Parameters<typeof createSinopacServer>[0]['accounting'] } = {}) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { vaultFile?: (dataDir: string) => string; secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean; accounting?: Parameters<typeof createSinopacServer>[0]['accounting'] } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = extra.repoRoot ?? mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
@@ -55,7 +55,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   await vault.set(SINOPAC_SECRETS.apiKey, apiKey);
   await vault.set(SINOPAC_SECRETS.secretKey, secretKey);
   const server = createSinopacServer({
-    dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
+    dataDir: dir, platform: { ...currentPlatform(), ...(extra.vaultFile ? { vaultFile: extra.vaultFile } : {}) }, production: false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
     ...(extra.secretChecks ? { secretChecks: extra.secretChecks } : {}),
     ...(extra.accounting ? { accounting: extra.accounting } : {}),
     ...(extra.futures ? { futures: { days: marketDays('TAIFEX') } } : {}),
@@ -713,6 +713,19 @@ test('check-secrets 也找帳務那把金鑰，規則和看盤那把一樣：金
   assert.equal(await found(), 2);
   const got = await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it', `xx${key.slice(0, 12)}`, `${secret.slice(3, 30)}yy`] }) as { matches: number[] };
   assert.deepEqual(got.matches, [1, 2]);
+});
+
+test('保管處的檔在哪裡聽平台的（Linux 部署放在自己的資料夾）：check-source 查那個檔的權限，check-secrets 跳過它、不跳過別的', async (t) => {
+  const { commands, dir, apiKey } = await setup(t, { vaultFile: (dataDir) => join(dataDir, 'vault', 'vault.json') });
+  const row = async () => (await commands['check-source']!({}) as { name: string; detail: string }[]).find((c) => c.name.startsWith('權限：保管處'))!;
+  const found = async () => (await commands['check-secrets']!({}) as { found: number }).found;
+  assert.equal((await row()).detail, '還沒有');
+  mkdirSync(join(dir, 'vault'), { mode: 0o700 });
+  writeFileSync(join(dir, 'vault', 'vault.json'), apiKey, { mode: 0o600 });
+  assert.notEqual((await row()).detail, '還沒有');
+  assert.equal(await found(), 0);
+  writeFileSync(join(dir, 'vault.json'), apiKey);
+  assert.equal(await found(), 1);
 });
 
 test('帳務探針跑的時候看盤那支斷過幾次：算得到', async (t) => {

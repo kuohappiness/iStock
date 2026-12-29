@@ -1,7 +1,8 @@
 // 平台的介面（docs/tasks/skeleton.md〈共同規則〉「只有某個作業系統才有的程式集中在一處」）。
-// 實作在 platform/windows/（第一階段的 Windows 服務）與 platform/linux/（雲端開發與 CI）；之後的「Linux 部署」要明確的設定才打開，現在不寫。
+// 實作在 platform/windows/（第一階段的 Windows 服務）與 platform/linux/（雲端開發與 CI）；「Linux 部署」在 platform/linux/container.ts，要明確的設定（--deployment container）才打開。
 // 其他程式只引用這裡的介面，pnpm check 擋住 platform/ 以外直接判斷作業系統（tools/boundary.mjs 的 checkPlatform）。
 import type { ServeQuery } from '../net/funnel.ts';
+import type { Logger } from '../core/log.ts';
 import type { Vault } from '../vault/vault.ts';
 
 export interface PrivateCheck {
@@ -50,14 +51,30 @@ export interface Platform {
   queryServe(options: { command?: string | readonly string[] | undefined; timeoutMs: number; dataDir?: string | undefined }): Promise<ServeQuery>;
 
   // ── 帳密保管處（4b 第 3 點）──
-  /** 這個平台的保管處：Windows 是 DPAPI，Linux 一律拒絕存真的帳密。file 是保管處的檔。 */
-  createVault(file: string): Vault;
+  /** 保管處的檔放在資料夾的哪裡。 */
+  vaultFile(dataDir: string): string;
+  /** 這個平台的保管處：Windows 是 DPAPI，Linux 一律拒絕存真的帳密（Linux 部署除外）。file 是保管處的檔（vaultFile 給的）。 */
+  createVault(file: string, log: Pick<Logger, 'info' | 'warn'>): Vault;
 
   // ── 保持清醒（6b；D-004 第 1 點）──
   /** 向作業系統要求不睡眠，回傳放掉的函式。Windows 是一個常駐的 PowerShell 程序；Linux 什麼都不做。 */
   keepAwake(): KeepAwakeHold;
   /** 第 8 段的量測與 check-secrets。 */
   readonly measure: MeasurePlatform;
+}
+
+/** 對裝置的連線開在 Unix socket 上、不聽 TCP 埠（Linux 部署，docs/tasks/linux-host.md 3.1；實作在 platform/linux/container.ts）。 */
+export interface DeviceSocket {
+  readonly path: string;
+  /** `tailscale serve` 只准轉到這幾個目標（照狀態裡的寫法：unix:<路徑>）。 */
+  readonly forwards: readonly string[];
+  /** 聽之前：資料夾的權限不對、路徑太長、已經有人在聽就丟出錯誤；前一次留下的檔刪掉。 */
+  prepare(): Promise<void>;
+  /** 聽了之後：只給自己和共用的群組。 */
+  secure(): void;
+  /** doctor 用：資料夾與 socket 的權限、這個程序有沒有聽任何 TCP 埠。 */
+  check(): PrivateCheck;
+  noTcp(): PrivateCheck;
 }
 
 export interface KeepAwakeHold {

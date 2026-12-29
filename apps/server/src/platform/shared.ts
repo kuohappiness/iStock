@@ -47,17 +47,23 @@ export const SERVE_FILE_MAX_AGE_MS = 150_000;
  * 兩個檔都沒有：回 undefined（沒裝排程，呼叫的人自己跑指令）。比較新的那個是錯誤輸出：failed；太舊：failed。
  */
 export function readServeStatusFiles(dir: string, nowMs: number, maxAgeMs = SERVE_FILE_MAX_AGE_MS): ServeQuery | undefined {
-  const mtime = (name: string): number | undefined => {
-    try { return statSync(join(dir, name)).mtimeMs; } catch { return undefined; }
+  const open = (name: string): ServeFile | undefined => {
+    try { return { mtimeMs: statSync(join(dir, name)).mtimeMs, text: () => readFileSync(join(dir, name), 'utf8') }; } catch { return undefined; }
   };
-  const okAt = mtime(SERVE_STATUS_FILE);
-  const errAt = mtime(SERVE_ERROR_FILE);
-  if (okAt === undefined && errAt === undefined) return undefined;
-  const latest = Math.max(okAt ?? -Infinity, errAt ?? -Infinity);
-  if (nowMs - latest > maxAgeMs) return { kind: 'failed', detail: `系統排程 ${Math.round((nowMs - latest) / 1000)} 秒沒有更新` };
+  return judgeServeFiles(open(SERVE_STATUS_FILE), open(SERVE_ERROR_FILE), nowMs, '系統排程', maxAgeMs);
+}
+
+/** 一個寫著結果的檔：什麼時候寫的、內容。 */
+export interface ServeFile { mtimeMs: number; text(): string }
+
+/** 成功的輸出與錯誤輸出兩個檔，該聽哪一個（見 readServeStatusFiles）。writer 是誰寫的，用在「沒有更新」那一句。 */
+export function judgeServeFiles(ok: ServeFile | undefined, err: ServeFile | undefined, nowMs: number, writer: string, maxAgeMs = SERVE_FILE_MAX_AGE_MS): ServeQuery | undefined {
+  if (!ok && !err) return undefined;
+  const latest = Math.max(ok?.mtimeMs ?? -Infinity, err?.mtimeMs ?? -Infinity);
+  if (nowMs - latest > maxAgeMs) return { kind: 'failed', detail: `${writer} ${Math.round((nowMs - latest) / 1000)} 秒沒有更新` };
   try {
-    if (errAt !== undefined && (okAt === undefined || errAt > okAt)) return { kind: 'failed', detail: maskServeError(readFileSync(join(dir, SERVE_ERROR_FILE), 'utf8')) };
-    return { kind: 'ok', stdout: readFileSync(join(dir, SERVE_STATUS_FILE), 'utf8') };
+    if (err && (!ok || err.mtimeMs > ok.mtimeMs)) return { kind: 'failed', detail: maskServeError(err.text()) };
+    return { kind: 'ok', stdout: ok!.text() };
   } catch {
     return { kind: 'failed' };
   }

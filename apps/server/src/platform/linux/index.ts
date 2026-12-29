@@ -1,4 +1,4 @@
-// Linux（雲端開發與 CI）。保管處一律拒絕存真的帳密（第 4 段 4b 第 3 點）；「Linux 部署」之後才做，要明確的設定才打開。
+// Linux（雲端開發與 CI）。保管處一律拒絕存真的帳密（第 4 段 4b 第 3 點）；「Linux 部署」在 container.ts，要明確的設定才打開。
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -56,6 +56,7 @@ export const linux: Platform = {
 
   queryServe: ({ command, timeoutMs }) => runServeStatus(command ?? 'tailscale', timeoutMs),
 
+  vaultFile: (dataDir) => posix.join(dataDir, 'vault.json'),
   createVault: () => createRefusingVault(),
   openUrl(url) {
     if (!/^https:\/\/[^\s"]+$/.test(url) || !process.env.DISPLAY) return false;
@@ -69,7 +70,7 @@ export const linux: Platform = {
     }
   },
 
-  // 雲端開發與 CI 不睡眠；「Linux 部署」之後再看（systemd-inhibit）。
+  // 雲端開發與 CI 不睡眠；「Linux 部署」的主機本來就一直開著。
   keepAwake: () => ({ release() {}, onExit() {} }),
   measure: linuxMeasure,
 };

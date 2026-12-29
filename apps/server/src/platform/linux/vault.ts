@@ -1,5 +1,5 @@
 // Linux 部署的帳密保管處：加密的檔加上分開放的鑰匙檔（docs/tasks/linux-host.md 3.2；D-021 第 2 點）。
-// 還沒接線：linux.createVault() 照舊一律拒存，要明確的設定（--deployment container）才會用到這一份，那是下一個 PR。
+// 要明確的設定（--deployment container，container.ts）才會用到這一份；linux.createVault() 照舊一律拒存。
 // - 每個值各自用 AES-256-GCM 加密，每次寫入都用新的隨機 nonce；格式的版本與名稱算進驗證，換了位置就解不開。
 // - 鑰匙只有在「鑰匙檔和加密的檔都不在」時才產生。加密的檔在、鑰匙不見是拒絕：重新產生會把舊的值全部丟掉。
 // - 讀之前檢查擁有者與權限，檢查和讀是同一個開好的檔；資料夾也先開好，再從它底下開檔（Node 沒有 openat，

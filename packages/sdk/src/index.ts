@@ -279,6 +279,8 @@ export interface ConnectionState {
   /** 來源：null 是伺服器沒回報。 */
   source: 'connected' | 'reconnecting' | 'down' | null;
   market: string | null;
+  /** 伺服器沒有啟動來源的原因（代碼）：重開伺服器之前不會自己好；照常啟動時沒有。 */
+  sourceBlocked?: string | undefined;
 }
 
 /** 裝置上的資料中心給面板的介面。 */

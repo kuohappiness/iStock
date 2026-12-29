@@ -872,3 +872,12 @@ test('美股的代號和別的市場撞到時，打代號還是別的市場的�
   h.receive({ type: 'tradingDay', tradingDay: '2026-12-23' });
   assert.deepEqual(h.center.serverList.markets(), [], '伺服器改成沒有跑：不再問');
 });
+
+test('伺服器說來源為什麼沒有啟動：連線狀態帶著原因的代碼；之後接回來沒有說就拿掉', async (t) => {
+  const h = await open(t, '2026-12-22T10:00:00');
+  assert.equal(h.center.connection().sourceBlocked, undefined);
+  h.receive({ type: 'hello', protocol: 0, now: at('2026-12-22T10:00:01'), tradingDay: '2026-12-22', source: 'down', market: 'continuous', sourceBlocked: 'VAULT_TAMPERED' });
+  assert.deepEqual([h.center.connection().source, h.center.connection().sourceBlocked], ['down', 'VAULT_TAMPERED']);
+  await h.reconnect('2026-12-22T10:00:02', '2026-12-22');
+  assert.equal(h.center.connection().sourceBlocked, undefined);
+});
