@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { AccountingFormatError, exportCsv, exportDatabase, importDatabase, ImportError, openAccounting, openReadOnly, rebuild, setCheckState, VIEW_NAMES } from '../src/index.ts';
+import { AccountingFormatError, exportCsv, exportDatabase, importDatabase, ImportError, openAccounting, openReadOnly, rebuild, recordSymbol, setCheckState, VIEW_NAMES } from '../src/index.ts';
 import { DERIVED_TABLES, MIGRATIONS, RAW_TABLES } from '../src/schema.ts';
 import { hashRows } from '../src/raw.ts';
 import { loadSample, makeSample, playSample } from '../src/sample.ts';
@@ -156,13 +156,53 @@ describe('AC-1-9 一邊寫一邊讀、合併', () => {
     };
     const a = await make(['2026-03-02', '2026-03-03', '2026-03-04'], '舊', 1);
     const b = await make(['2026-03-04', '2026-03-05'], '新', 2);
-    await importDatabase(a.db, b.path, work());
-    await importDatabase(b.db, a.path, work());
+    // 各自開始收集的兩份：同一個代稱是不是同一個帳戶，程式看不出來。說了是才匯入。
+    const before = dumpRaw(a.db);
+    await assert.rejects(importDatabase(a.db, b.path, work()), (e: unknown) => e instanceof ImportError && e.code === 'unrelated' && JSON.stringify(e.accounts) === JSON.stringify([{ account: 'acct-1', same: 1, differ: 0 }]));
+    assert.equal(dumpRaw(a.db), before);
+    await importDatabase(a.db, b.path, { ...work(), sure: ['acct-1'] });
+    // 有共同的查詢了：不用再問。
+    assert.equal((await importDatabase(a.db, b.path, work())).fetches, 0);
+    await importDatabase(b.db, a.path, { ...work(), sure: ['acct-1'] });
     assert.deepEqual(all(a.db, 'SELECT trading_day, quantity FROM v_position_day').map((r) => r.trading_day), ['2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05']);
     assert.deepEqual(all(a.db, 'SELECT close_day FROM v_realized'), [{ close_day: '2026-03-04' }]);
     assert.deepEqual(all(a.db, 'SELECT * FROM v_check_item'), []);
     assert.deepEqual(all(a.db, 'SELECT * FROM v_position_day'), all(b.db, 'SELECT * FROM v_position_day'));
     for (const { db } of [a, b]) assert.deepEqual(all(db, 'SELECT note FROM check_state'), [{ note: '新' }]);
+  });
+  test('同一個代稱、同樣的日子，已實現一筆都不一樣：是別的帳戶，說是同一個也不匯入；匯入前先備份的那一步在檢查之後', async () => {
+    const make = async (sales: Parameters<typeof sale>[0][], from = '2026-03-01', calculated = true) => {
+      const db = await open();
+      realizedRound(db, [from, '2026-03-10'], sales.map((s) => sale(s)), sales.map(() => [closedLot()]));
+      if (calculated) rebuild(db);
+      const path = join(tempDir(), 'x.sqlite');
+      exportDatabase(db, path);
+      return { db, path };
+    };
+    const [mine, theirs, mostly] = [await make([{ pnl: 1300 }]), await make([{ pnl: 999 }, { pnl: 998 }]), await make([{ pnl: 1300 }, { pnl: 1300 }], undefined, false)];
+    // 只有一邊知道市場的，照樣算同一筆。
+    recordSymbol(mine.db, { source: 'sinopac', symbol: '9101', venue: 'TEST', name: '虛構', currency: 'TWD', priceDecimals: 2, quantityDecimals: 0, multiplier: 1, observedDay: '2026-03-10', observedAt: at('2026-03-10') });
+    rebuild(mine.db);
+    assert.equal(all(mine.db, 'SELECT instrument FROM realized')[0]!.instrument, 'TEST:9101');
+    // 一邊的歷史長、那一檔有過四位小數的均價：底下存的整數放大的倍數不同，同一筆照樣算一樣。
+    const longer = await open();
+    realizedRound(longer, ['2026-02-01', '2026-02-28'], [sale({ date: '2026-02-05', price: 52.3333 })], [[closedLot({ date: '2026-02-02' })]]);
+    realizedRound(longer, ['2026-03-01', '2026-03-10'], [sale({ pnl: 1300 })], [[closedLot()]]);
+    const longerPath = join(tempDir(), 'x.sqlite');
+    exportDatabase(longer, longerPath);
+    await assert.rejects(importDatabase(mine.db, longerPath, work()), (e: unknown) => e instanceof ImportError && JSON.stringify(e.accounts) === JSON.stringify([{ account: 'acct-1', same: 1, differ: 0 }]));
+    let backups = 0;
+    // 沒有一起查過的日子：沒得比，不能說是不同的帳戶。
+    const later = await make([], '2026-03-05');
+    await assert.rejects(importDatabase(mine.db, later.path, work()), (e: unknown) => e instanceof ImportError && JSON.stringify(e.accounts) === JSON.stringify([{ account: 'acct-1', same: 0, differ: 0 }]));
+    const options = () => ({ ...work(), sure: ['acct-1'], beforeWrite: () => { backups++; } });
+    await assert.rejects(importDatabase(mine.db, theirs.path, options()), (e: unknown) => e instanceof ImportError && e.code === 'different' && e.accounts[0]!.differ === 3);
+    await assert.rejects(importDatabase(mine.db, mostly.path, { ...options(), sure: ['acct-2'] }), (e: unknown) => e instanceof ImportError && JSON.stringify(e.accounts) === JSON.stringify([{ account: 'acct-1', same: 1, differ: 1 }]));
+    assert.deepEqual([backups, all(mine.db, 'SELECT COUNT(*) AS n FROM fetch WHERE parent_fetch IS NULL')[0]!.n], [0, 1]);
+    await importDatabase(mine.db, mostly.path, options());
+    assert.deepEqual([backups, all(mine.db, 'SELECT COUNT(*) AS n FROM fetch WHERE parent_fetch IS NULL')[0]!.n], [1, 2]);
+    await importDatabase(mine.db, mostly.path, options());
+    assert.equal(backups, 1, '沒有東西要加就不叫');
   });
   test('內容被改過、少了幾筆、同一個編號內容不一樣、同一個代稱是別的帳戶：整份不匯入，原本的不變', async () => {
     const source = await open();
@@ -184,11 +224,20 @@ describe('AC-1-9 一邊寫一邊讀、合併', () => {
     const fresh = await open();
     for (const [sql, target, code] of [
       ["UPDATE raw_row SET json = replace(json, '1000', '9000')", fresh, 'damaged'], ['DELETE FROM raw_row WHERE rowid = 1', fresh, 'damaged'], ["DELETE FROM fetch WHERE query = 'realized'", fresh, 'damaged'],
-      ['UPDATE fetch SET row_count = 9', db, 'conflict'], ["UPDATE fetch SET row_count = 9 WHERE query = 'realized'", fresh, 'damaged'], ["UPDATE fetch SET account_type = 'futures', id = id || 'x', parent_fetch = parent_fetch || 'x'; UPDATE raw_row SET fetch_id = fetch_id || 'x'", db, 'conflict'],
+      ["UPDATE fetch SET client_version = '9'", db, 'conflict'], ["UPDATE fetch SET row_count = 9 WHERE query = 'realized'", fresh, 'damaged'], ["UPDATE fetch SET account_type = 'futures', id = id || 'x', parent_fetch = parent_fetch || 'x'; UPDATE raw_row SET fetch_id = fetch_id || 'x'", db, 'different'],
       [`UPDATE raw_row SET json = '虛構人'; UPDATE fetch SET content_hash = '${hashRows(['虛構人'])}'`, fresh, 'damaged'], // 雜湊對，但不是 JSON
     ] as [string, DatabaseSync, string][]) {
       await assert.rejects(importDatabase(target, broken(sql), work()), (e: unknown) => e instanceof ImportError && e.code === code, sql);
     }
+    // 沒有已實現可以比、使用者說是同一個，種類卻不一樣。
+    const balances = await Promise.all([1, 2].map(async (n) => {
+      const one = await open();
+      record(one, { query: 'balance', fetchedAt: at(`2026-03-0${n}`), rows: [{ a: 1 }], ...(n === 2 ? { accountType: 'futures' as const } : {}) });
+      const path = join(tempDir(), 'one.sqlite');
+      exportDatabase(one, path);
+      return { one, path };
+    }));
+    await assert.rejects(importDatabase(balances[0]!.one, balances[1]!.path, { ...work(), sure: ['acct-1'] }), (e: unknown) => e instanceof ImportError && e.code === 'conflict');
     assert.equal(all(fresh, 'SELECT COUNT(*) AS n FROM fetch')[0]!.n, 0);
     assert.equal(dumpRaw(db), raw);
     assert.equal(dumpDerived(db), derived);

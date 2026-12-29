@@ -73,7 +73,7 @@ const BLOCKED: Record<FunnelReason, string> = {
 };
 
 /** 另外加的管理指令裡，沒有保管處就做不了的。 */
-const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'accounting-confirm', 'accounting-backfill', 'accounting-delete', 'finlab-login-start', 'kbars-publish']);
+const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'accounting-confirm', 'accounting-backfill', 'accounting-import', 'accounting-delete', 'finlab-login-start', 'kbars-publish']);
 
 /** 保管處的錯誤的代碼（固定的幾個字，不含值與路徑）。 */
 function vaultCode(error: unknown): string | undefined {

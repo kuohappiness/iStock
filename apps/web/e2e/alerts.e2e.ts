@@ -452,6 +452,7 @@ test('手機：App 開著時觸發，快捷列上方浮出提示（股票、條�
 test('換日之後才打開：左下「到價提醒」標籤寫著數字，面板列出前一天觸發的那一筆（寫日期），打開那一頁數字消失', async () => {
   await page.goto('/');
   await showAlertsTab();
+  await items().first().waitFor(); // 清單還沒到就數會少算
   const count = await items().count();
   const next = await trigger('SIM:A002', count + 1);
   await page.waitForFunction(() => !!document.querySelector('.dv-tab .dock-badge'), undefined, { timeout: 15_000 });

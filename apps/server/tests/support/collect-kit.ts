@@ -42,7 +42,7 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
   const log: Logger = { info: write, warn: write, error: write, flush: async () => {}, close: async () => {} };
   const vault = createMemoryVault();
   for (const [name, value] of [[SINOPAC_SECRETS.apiKey, 'market-key-1'], [SINOPAC_SECRETS.secretKey, 'market-secret-1'], [ACCOUNTING_SECRETS.apiKey, fake.key], [ACCOUNTING_SECRETS.secretKey, fake.secret]] as const) await vault.set(name, value);
-  const clock = { now: at('2026-12-28T20:30') };
+  const clock = { now: at('2026-12-28T20:00') };
   const sleeps: number[] = [];
   fake.today = () => new Date(clock.now + 8 * 3_600_000).toISOString().slice(0, 10);
   const links = { count: (): number | undefined => 1 };
