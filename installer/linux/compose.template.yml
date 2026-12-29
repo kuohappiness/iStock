@@ -167,7 +167,7 @@ services:
     tmpfs:
       - /tmp
     environment:
-      HOME: /build/home
+      HOME: /build/work
       ISTOCK_TAR: https://codeload.github.com/kuohappiness/istock/tar.gz
     volumes:
       - ask:/ask:ro

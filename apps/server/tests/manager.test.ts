@@ -12,13 +12,14 @@ import { fileURLToPath } from 'node:url';
 import { privateHostFrom } from '../src/platform/linux/manager/cli.ts';
 import { askManager, listenControl } from '../src/platform/linux/manager/control.ts';
 import { parseObject, readUntrusted, writeAtomic } from '../src/platform/linux/manager/files.ts';
-import { externalPackages, isReady, parseWeb, prepareVersion } from '../src/platform/linux/manager/install.ts';
+import { BUILD_LIMIT_MS, externalPackages, isReady, parseWeb, prepareVersion, WEB_MAX_BYTES } from '../src/platform/linux/manager/install.ts';
 import type { InstallOptions } from '../src/platform/linux/manager/install.ts';
 import { layoutArgs, parseLayout } from '../src/platform/linux/manager/layout.ts';
 import { serverArgs } from '../src/platform/linux/manager/main.ts';
 import { strayProcesses } from '../src/platform/linux/manager/processes.ts';
-import { createSupervisor } from '../src/platform/linux/manager/supervisor.ts';
+import { BACKOFF_MS, createSupervisor, STOP_MS, STRAY_MS } from '../src/platform/linux/manager/supervisor.ts';
 import type { SupervisorOptions } from '../src/platform/linux/manager/supervisor.ts';
+import { createSwitch } from '../src/platform/linux/manager/switch.ts';
 import { tempDir } from './harness.ts';
 import { until } from './server-harness.ts';
 
@@ -88,6 +89,7 @@ test('外部套件的雜湊、名稱、相依有一個不對就不裝', linux, (
 });
 
 test('打包的結果當不信任的資料看：有一個檔不對就整份不要', () => {
+  assert.throws(() => parseWeb(web({ path: 'a.js', data: '' })), /沒有網頁/);
   assert.deepEqual(parseWeb(web(page, { path: 'assets/a-1_b.js', data: '' })).map((f) => [f.path, f.data.toString()]), [['index.html', '<p>頁面</p>'], ['assets/a-1_b.js', '']]);
   const paths = ['../x', 'a/../x', '/etc/x', './x', 'a//b', 'a/', '.env', 'a/.x', 'a\\b', 'a b', 'a\nb', '', 'x'.repeat(201)];
   for (const path of paths) assert.throws(() => parseWeb(web(page, { path, data: '' })), /不該有的檔/, JSON.stringify(path));
@@ -168,6 +170,29 @@ test('裝不好就沒有記號：下載的套件被換過、打包失敗、結�
   await until(() => stopped.asked() !== undefined);
   ending.abort(new Error('要結束了'));
   await work;
+});
+
+test('builder 說做好了、檔卻不能用：重新要求，不會一直讀同一個壞的', linux, async (t) => {
+  const { options, asked, builder } = installing(t);
+  const broken = assert.rejects(prepareVersion(options), /看不懂/);
+  const { id } = await builder(good, '');
+  await broken;
+  const again = prepareVersion(options);
+  assert.notEqual((await builder(good, undefined, id)).id, id);
+  await again;
+  assert.equal(isReady(options.dir), true);
+  assert.equal(asked()!.commit, COMMIT);
+});
+
+test('打包的檔太大就不讀進記憶體', linux, async (t) => {
+  const { options, asked } = installing(t);
+  const work = assert.rejects(prepareVersion(options), /看不懂/);
+  await until(() => asked() !== undefined);
+  // 內容是好的，只是後面補了空白，超過上限。
+  write(join(options.build, `web-${COMMIT}.json`), web(page).padEnd(WEB_MAX_BYTES + 1));
+  writeAtomic(join(options.build, 'result.json'), JSON.stringify(good(asked()!)));
+  await work;
+  assert.ok(WEB_MAX_BYTES <= 16 * 1024 * 1024);
 });
 
 test('中途重開：接著等同一個要求；上次失敗的才重新要求', linux, async (t) => {
@@ -316,6 +341,79 @@ test('伺服器留下的程序：先請它結束、再強制結束；清不掉�
   assert.ok(await until(() => crashed.stuck() === 1));
   assert.equal(crashed.supervisor.crashes, 1, '清不掉就不再開第二份');
   left = [];
+});
+
+/** 開關那一層：真的子程序，exit 只記下來。 */
+function switching(t: TestContext, change: Partial<Parameters<typeof createSwitch>[0]> = {}, wantFile = join(tempDir(t), 'desired.json')) {
+  const exits: number[] = [];
+  const power = createSwitch({
+    file: process.execPath, args: ['-e', LONG], cwd: tempDir(t), healthy: () => Promise.resolve(true), strays: () => [], log() {},
+    stopMs: 3000, strayMs: 20, backoffMs: [20], pollMs: 5, wantFile, ready: () => true, exit: (code) => { exits.push(code); }, ...change,
+  });
+  t.after(async () => { await power.server.stop(); });
+  return { power, exits, wantFile, saved: () => (fs.existsSync(wantFile) ? fs.readFileSync(wantFile, 'utf8') : undefined) };
+}
+
+test('要開還是關：第一次是開，記得住；容器停掉不算使用者按停止', linux, async (t) => {
+  const { power, exits, wantFile, saved } = switching(t);
+  assert.equal(power.want, 'on');
+  await power.resume();
+  assert.ok(await until(() => power.server.state === 'running'));
+  await power.end();
+  assert.deepEqual([exits, power.server.state, power.want, saved()], [[0], 'off', 'on', undefined]);
+  await power.start();
+  assert.equal(power.server.state, 'off', '要結束了就不再開');
+
+  const off = switching(t, {}, wantFile);
+  await off.power.start();
+  const [stop, start] = [off.power.stop(), off.power.start()];
+  await stop;
+  assert.equal(off.saved(), '{"want":"off"}');
+  await start;
+  assert.deepEqual([off.saved(), off.power.server.state === 'off'], ['{"want":"on"}', false], '照按的順序一件一件做');
+  await off.power.stop();
+  assert.deepEqual(off.exits, []);
+  const again = switching(t, {}, wantFile);
+  assert.equal(again.power.want, 'off');
+  await again.power.resume();
+  assert.equal(again.power.server.state, 'off');
+});
+
+test('還沒裝好時按開始：只記下來，裝好了才開', linux, async (t) => {
+  let ready = false;
+  const { power, saved } = switching(t, { ready: () => ready });
+  await power.start();
+  assert.deepEqual([power.server.state, saved()], ['off', '{"want":"on"}']);
+  ready = true;
+  await power.resume();
+  assert.notEqual(power.server.state, 'off');
+});
+
+test('有程序清不掉：按停止、容器要停、伺服器自己當掉，都結束自己讓整個容器重開，不說停好了', linux, async (t) => {
+  let left = [999_999];
+  const stuck = { strays: () => left, kill: () => {} };
+  const stopped = switching(t, stuck);
+  await stopped.power.start();
+  await assert.rejects(stopped.power.stop(), /清不掉/);
+  assert.deepEqual([stopped.exits, stopped.saved()], [[1], '{"want":"off"}'], '重開之後維持關著');
+  const ended = switching(t, stuck);
+  await ended.power.start();
+  await ended.power.end();
+  assert.deepEqual(ended.exits, [1]);
+  const crashed = switching(t, { ...stuck, args: ['-e', 'process.exit(1)'] });
+  await crashed.power.start();
+  assert.ok(await until(() => crashed.exits.length > 0));
+  assert.deepEqual(crashed.exits, [1]);
+  left = [];
+});
+
+test('時限對得起來：停伺服器加清孤兒在容器的停止時限內；等 builder 比它自己的上限久；當掉不會馬上重開', () => {
+  const compose = fs.readFileSync(join(REPO, 'installer/linux/compose.template.yml'), 'utf8');
+  const grace = Number(/stop_grace_period: (\d+)s/.exec(compose)![1]) * 1000;
+  assert.ok(STOP_MS >= 60_000 && STOP_MS + 2 * STRAY_MS < grace, `${STOP_MS} + 2 × ${STRAY_MS} < ${grace}`);
+  const builder = /LIMIT_MS = (\d+) \* 60_000/.exec(fs.readFileSync(join(REPO, 'installer/linux/start/builder.mjs'), 'utf8'))!;
+  assert.ok(BUILD_LIMIT_MS >= (Number(builder[1]) + 10) * 60_000);
+  assert.ok(BACKOFF_MS[0]! >= 2000 && BACKOFF_MS.every((ms, i) => i === 0 || ms > BACKOFF_MS[i - 1]!));
 });
 
 test('控制通道：只認列出來的動作；資料夾只有自己進得去', linux, async (t) => {

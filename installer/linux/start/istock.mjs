@@ -1,7 +1,7 @@
 // 挑要用哪一版（寫死在 compose 檔裡，不跟著更新）：選過就用選好的那一版；第一次安裝就下載最新的一版，交給它自己的管家裝完。
 // 程式直接向 GitHub 下載、放在 istock 自己的地方，不經過 builder：builder 會執行網路上來的套件，不能讓它改得到這裡跑的程式。
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 const { ISTOCK_API: api, ISTOCK_TAR: tar, ISTOCK_REF: ref } = process.env;
 const VERSIONS = '/app/versions';
@@ -37,11 +37,13 @@ async function get(url, accept) {
 async function firstInstall() {
   const commit = COMMIT.test(ref) ? ref : (await get(`${api}/commits/${ref}`, 'application/vnd.github.sha')).toString('utf8').trim();
   if (!COMMIT.test(commit)) throw new Error('查不到最新的版本');
+  // 還沒有一版裝好過：上次沒裝成的不留。
+  mkdirSync(VERSIONS, { recursive: true });
+  for (const name of readdirSync(VERSIONS)) if (name !== commit) rmSync(`${VERSIONS}/${name}`, { recursive: true, force: true });
   // 上次下載完整的（改好名字的）直接用。
   if (!existsSync(`${VERSIONS}/${commit}`)) {
     say(`第一次安裝：下載 iStock（${commit.slice(0, 7)}）`);
     const temporary = `${VERSIONS}/.new`;
-    rmSync(temporary, { recursive: true, force: true });
     mkdirSync(temporary, { recursive: true });
     writeFileSync('/app/source.tgz', await get(`${tar}/${commit}`, '*/*'));
     execFileSync('tar', ['-xzf', '/app/source.tgz', '-C', temporary, '--strip-components=1', '--no-same-owner'], { stdio: ['ignore', 'ignore', 'pipe'] });

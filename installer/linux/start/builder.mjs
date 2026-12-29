@@ -1,14 +1,18 @@
 // 照 istock 的要求打包網頁 App（寫死在 compose 檔裡，不跟著更新）：下載那一版、執行它自己的打包程式、把結果放好。
 // 這裡會執行網路上來的套件，所以這個容器碰不到資料、金鑰、Tailscale；istock 只收網頁的檔，不拿這裡的程式去跑。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 const { ISTOCK_TAR: tar } = process.env;
 const LIMIT_MS = 60 * 60_000;
 const say = (text) => console.log(`[打包] ${text}`);
 const asked = readFileSync('/ask/build.json');
+/** 只留結果：打包時執行過網路上來的套件，別的都不留給下一次（快取也是，每次重新下載、核對）。 */
+const clean = () => { for (const name of readdirSync('/build')) if (!/^(?:done|result|web-[0-9a-f]{40})\.json$/.test(name)) rmSync(`/build/${name}`, { recursive: true, force: true }); };
 /** 把做完的要求記下來，外面那支 shell 才不會重做同一個。 */
 const done = (result) => {
+  // 先真的寫進硬碟再說好了：剛好停電也不會有結果卻少了檔。
+  execFileSync('sync', ['-f', '/build']);
   writeFileSync('/build/result.tmp', JSON.stringify(result));
   renameSync('/build/result.tmp', '/build/result.json');
   writeFileSync('/build/done.tmp', asked);
@@ -32,7 +36,7 @@ const work = '/build/work';
 let step = 'download';
 try {
   say(`開始打包 ${commit.slice(0, 7)}`);
-  rmSync(work, { recursive: true, force: true });
+  clean();
   mkdirSync(work, { recursive: true });
   const answer = await fetch(`${tar}/${commit}`, { headers: { 'User-Agent': 'istock-host' }, signal: AbortSignal.timeout(300_000) });
   if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
@@ -53,7 +57,5 @@ try {
   say(`打包失敗（${step}：${error.cause?.code ?? error.code ?? error.message}）`);
   done({ id, commit, ok: false, step });
 } finally {
-  // 套件的快取留著，下次更新快一點；原始碼與 node_modules 不留。
-  rmSync(work, { recursive: true, force: true });
-  if (existsSync('/build/web.tmp')) rmSync('/build/web.tmp', { force: true });
+  clean();
 }

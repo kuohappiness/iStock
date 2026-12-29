@@ -146,7 +146,8 @@ services:
         done
         if grep -q 'unix:/run/istock/server.sock' /serve-status/serve-status.json 2>/dev/null; then say "轉送設好了，用 ./istock pair 看網址"
         else say "還沒有轉送：看 istock-forward 的記錄；它沒有在跑的話，把整個專案停掉再啟動一次"; fi
-        while nap 3600; do :; done
+        # 一直等到 Tailscale 結束（自己結束或收到停止的訊號）；收到訊號時 wait 會先回來。
+        while kill -0 "$$daemon" 2>/dev/null; do wait "$$daemon"; done
         finish
       - istock-tailscale
       - |
@@ -273,7 +274,7 @@ services:
         // 挑要用哪一版（寫死在 compose 檔裡，不跟著更新）：選過就用選好的那一版；第一次安裝就下載最新的一版，交給它自己的管家裝完。
         // 程式直接向 GitHub 下載、放在 istock 自己的地方，不經過 builder：builder 會執行網路上來的套件，不能讓它改得到這裡跑的程式。
         import { execFileSync } from 'node:child_process';
-        import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+        import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
         const { ISTOCK_API: api, ISTOCK_TAR: tar, ISTOCK_REF: ref } = process.env;
         const VERSIONS = '/app/versions';
@@ -309,11 +310,13 @@ services:
         async function firstInstall() {
           const commit = COMMIT.test(ref) ? ref : (await get(`$${api}/commits/$${ref}`, 'application/vnd.github.sha')).toString('utf8').trim();
           if (!COMMIT.test(commit)) throw new Error('查不到最新的版本');
+          // 還沒有一版裝好過：上次沒裝成的不留。
+          mkdirSync(VERSIONS, { recursive: true });
+          for (const name of readdirSync(VERSIONS)) if (name !== commit) rmSync(`$${VERSIONS}/$${name}`, { recursive: true, force: true });
           // 上次下載完整的（改好名字的）直接用。
           if (!existsSync(`$${VERSIONS}/$${commit}`)) {
             say(`第一次安裝：下載 iStock（$${commit.slice(0, 7)}）`);
             const temporary = `$${VERSIONS}/.new`;
-            rmSync(temporary, { recursive: true, force: true });
             mkdirSync(temporary, { recursive: true });
             writeFileSync('/app/source.tgz', await get(`$${tar}/$${commit}`, '*/*'));
             execFileSync('tar', ['-xzf', '/app/source.tgz', '-C', temporary, '--strip-components=1', '--no-same-owner'], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -351,7 +354,7 @@ services:
     tmpfs:
       - /tmp
     environment:
-      HOME: /build/home
+      HOME: /build/work
       ISTOCK_TAR: https://codeload.github.com/kuohappiness/istock/tar.gz
     volumes:
       - ask:/ask:ro
@@ -361,6 +364,7 @@ services:
       - -c
       - |
         # 容器的第一個程序（builder）：每 5 秒看一次有沒有新的要求，有才把打包的程式（$$1）開起來。平常只有這支很小的 shell 在跑。
+        # 打包完就結束、由 Docker 重開：網路上來的套件留下的程序跟著不見，影響不到下一次。
         set -u
         child=""
         stopping=""
@@ -378,6 +382,7 @@ services:
         while [ -z "$$stopping" ]; do
           if [ -w /build ] && [ -s /ask/build.json ] && ! cmp -s /ask/build.json /build/done.json; then
             run node --input-type=module -e "$$1" || [ -n "$$stopping" ] || { echo "[打包] 中途出錯，1 分鐘後再試"; run sleep 60; }
+            exit 0
           else
             run sleep 5
           fi
@@ -388,14 +393,18 @@ services:
         // 照 istock 的要求打包網頁 App（寫死在 compose 檔裡，不跟著更新）：下載那一版、執行它自己的打包程式、把結果放好。
         // 這裡會執行網路上來的套件，所以這個容器碰不到資料、金鑰、Tailscale；istock 只收網頁的檔，不拿這裡的程式去跑。
         import { execFileSync, spawn } from 'node:child_process';
-        import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+        import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
         const { ISTOCK_TAR: tar } = process.env;
         const LIMIT_MS = 60 * 60_000;
         const say = (text) => console.log(`[打包] $${text}`);
         const asked = readFileSync('/ask/build.json');
+        /** 只留結果：打包時執行過網路上來的套件，別的都不留給下一次（快取也是，每次重新下載、核對）。 */
+        const clean = () => { for (const name of readdirSync('/build')) if (!/^(?:done|result|web-[0-9a-f]{40})\.json$$/.test(name)) rmSync(`/build/$${name}`, { recursive: true, force: true }); };
         /** 把做完的要求記下來，外面那支 shell 才不會重做同一個。 */
         const done = (result) => {
+          // 先真的寫進硬碟再說好了：剛好停電也不會有結果卻少了檔。
+          execFileSync('sync', ['-f', '/build']);
           writeFileSync('/build/result.tmp', JSON.stringify(result));
           renameSync('/build/result.tmp', '/build/result.json');
           writeFileSync('/build/done.tmp', asked);
@@ -419,7 +428,7 @@ services:
         let step = 'download';
         try {
           say(`開始打包 $${commit.slice(0, 7)}`);
-          rmSync(work, { recursive: true, force: true });
+          clean();
           mkdirSync(work, { recursive: true });
           const answer = await fetch(`$${tar}/$${commit}`, { headers: { 'User-Agent': 'istock-host' }, signal: AbortSignal.timeout(300_000) });
           if (!answer.ok) throw new Error(`HTTP $${answer.status}`);
@@ -440,9 +449,7 @@ services:
           say(`打包失敗（$${step}：$${error.cause?.code ?? error.code ?? error.message}）`);
           done({ id, commit, ok: false, step });
         } finally {
-          // 套件的快取留著，下次更新快一點；原始碼與 node_modules 不留。
-          rmSync(work, { recursive: true, force: true });
-          if (existsSync('/build/web.tmp')) rmSync('/build/web.tmp', { force: true });
+          clean();
         }
 
 networks:

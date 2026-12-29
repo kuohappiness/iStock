@@ -12,9 +12,10 @@ import { layoutArgs, parseLayout, versionDir } from './layout.ts';
 import type { Layout } from './layout.ts';
 import { NODE_FLAGS } from '../../../memory-settings.ts';
 import { strayProcesses } from './processes.ts';
-import { createSupervisor } from './supervisor.ts';
+import { createSwitch } from './switch.ts';
 
-const RETRY_PREPARE_MS = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000];
+/** 裝不起來時隔多久再試；都試過還是不行就結束，由啟動程式重新查最新的版本（這一版可能就是壞的）。 */
+const RETRY_PREPARE_MS = [60_000, 5 * 60_000];
 
 const log = (text: string) => { console.log(`[管家] ${new Date().toLocaleString('sv-SE')} ${text}`); };
 const read = (path: string) => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
@@ -56,59 +57,35 @@ async function main(): Promise<void> {
   const { layout } = parseLayout(process.argv.slice(2));
   const dir = versionDir(layout);
   const args = serverArgs(layout, process.env.ISTOCK_SOURCE);
-  const wantFile = join(layout.app, 'desired.json');
-  let want: 'on' | 'off' = parseObject(read(wantFile))?.want === 'off' ? 'off' : 'on';
-  const setWant = (value: 'on' | 'off') => { want = value; writeAtomic(wantFile, JSON.stringify({ want })); };
   let ready = isReady(dir);
   const ending = new AbortController();
 
   mkdirSync(serverCache(layout), { recursive: true });
 
-  const supervisor = createSupervisor({
+  const power = createSwitch({
     // 管家自己那一份轉好的程式（pid1.sh 設的）不給伺服器：它只收參數給的位置。
     file: process.execPath, args, cwd: dir, env: { ...process.env, NODE_COMPILE_CACHE: undefined }, log,
     healthy: () => answering(join(layout.sockets, 'server.sock')),
-    strays: () => strayProcesses(new Set(supervisor.pid === undefined ? [] : [supervisor.pid])),
-    onStuck() { log('有程序清不掉，重開整個容器'); process.exit(1); },
+    strays: () => strayProcesses(new Set(power.server.pid === undefined ? [] : [power.server.pid])),
+    wantFile: join(layout.app, 'desired.json'), ready: () => ready, exit: (code) => { process.exit(code); },
   });
-  /** 開和關一次做一件，不互相打斷。 */
-  let queue: Promise<unknown> = Promise.resolve();
-  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
-    const turn = queue.then(work);
-    queue = turn.catch(() => undefined);
-    return turn;
-  };
-  const stopServer = async () => {
-    if ((await supervisor.stop()) === 'stopped') return;
-    // 先記好要開還是關（呼叫的人記的），重開之後照那個做。
-    log('有程序清不掉，重開整個容器');
-    process.exit(1);
-  };
 
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.on(signal, () => {
       if (ending.signal.aborted) return;
       ending.abort(new Error('要結束了'));
       log('容器要停了');
-      void inTurn(stopServer).then(() => process.exit(0));
+      void power.end();
     });
   }
 
   await listenControl(CONTROL_SOCKET, {
-    status: () => ({ version: layout.version, ready, want, server: supervisor.state, since: supervisor.since ?? null, crashes: supervisor.crashes }),
-    start: () => inTurn(async () => {
-      setWant('on');
-      if (ready && !ending.signal.aborted) supervisor.start();
-      return { ready };
-    }),
-    stop: () => inTurn(async () => {
-      setWant('off');
-      await stopServer();
-      return {};
-    }),
+    status: () => ({ version: layout.version, ready, want: power.want, server: power.server.state, since: power.server.since ?? null, crashes: power.server.crashes }),
+    start: async () => { await power.start(); return { ready }; },
+    stop: async () => { await power.stop(); return {}; },
   });
   writeCommand(layout);
-  log(`開始，版本 ${layout.version.slice(0, 7)}，上次是${want === 'on' ? '開' : '關'}著的`);
+  log(`開始，版本 ${layout.version.slice(0, 7)}，上次是${power.want === 'on' ? '開' : '關'}著的`);
 
   for (let tries = 0; !ready && !ending.signal.aborted; tries++) {
     try {
@@ -116,9 +93,10 @@ async function main(): Promise<void> {
       ready = true;
     } catch (error) {
       if (ending.signal.aborted) return;
-      const wait = RETRY_PREPARE_MS[Math.min(tries, RETRY_PREPARE_MS.length - 1)]!;
+      const wait = RETRY_PREPARE_MS[tries];
       const { code, message, cause } = error as NodeJS.ErrnoException & { cause?: { code?: string } };
-      log(`這一版還沒裝好：${cause?.code ?? code ?? message}。${wait / 60_000} 分鐘後再試`);
+      log(`這一版還沒裝好：${cause?.code ?? code ?? message}。${wait === undefined ? '重開容器，看有沒有更新的版本' : `${wait / 60_000} 分鐘後再試`}`);
+      if (wait === undefined) process.exit(1);
       await new Promise<void>((resolve) => { const timer = setTimeout(resolve, wait); ending.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); });
     }
   }
@@ -126,10 +104,7 @@ async function main(): Promise<void> {
   if (parseObject(read(join(layout.app, 'launch.json')))?.current === undefined) writeAtomic(join(layout.app, 'launch.json'), JSON.stringify({ current: layout.version }));
   // 管家平常不結束，等不到 Node 在結束時自己存。
   module.flushCompileCache();
-  await inTurn(async () => {
-    if (want === 'on' && !ending.signal.aborted) supervisor.start();
-    else if (want === 'off') log('上次是關著的，先不開伺服器');
-  });
+  await power.resume();
 }
 
 if (import.meta.main) {

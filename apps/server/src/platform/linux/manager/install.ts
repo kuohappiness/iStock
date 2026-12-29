@@ -11,10 +11,12 @@ export const COMMIT = /^[0-9a-f]{40}$/;
 /** 裝好的記號：有它才算這一版可以用。 */
 export const READY = '.istock-ready';
 const REGISTRY = 'https://registry.npmjs.org';
-/** 網頁 App 打包後約 1.5 MB、四十幾個檔；上限放寬很多，只擋明顯不對的。 */
-const WEB_MAX_BYTES = 64 * 1024 * 1024;
+/** 網頁 App 打包後約 2 MB、四十幾個檔；上限放寬幾倍，但不能大到讀進來就把記憶體用完（管家和伺服器在同一個容器）。 */
+export const WEB_MAX_BYTES = 16 * 1024 * 1024;
 const WEB_MAX_FILES = 2000;
 const RESULT_MAX_BYTES = 4096;
+/** builder 自己的上限是 1 小時（start/builder.mjs），加上下載。 */
+export const BUILD_LIMIT_MS = 75 * 60_000;
 
 export class InstallError extends Error {}
 
@@ -30,7 +32,7 @@ export interface InstallOptions {
   signal: AbortSignal;
   /** 多久看一次 builder 做好了沒。 */
   pollMs?: number;
-  /** builder 最多做多久；它自己的上限是 1 小時，加上下載。 */
+  /** 等 builder 最久多久。 */
   buildLimitMs?: number;
   /** 下載一個外部套件的壓縮檔（測試換掉）。 */
   download?: (url: string, signal: AbortSignal) => Promise<Buffer>;
@@ -123,12 +125,14 @@ export function parseWeb(text: string | undefined): WebFile[] {
   const files = parseObject(text)?.files;
   if (!Array.isArray(files) || files.length === 0 || files.length > WEB_MAX_FILES) throw new InstallError('打包的結果看不懂');
   const seen = new Set<string>();
-  return files.map((file: unknown) => {
+  const parsed = files.map((file: unknown) => {
     const { path, data } = (file ?? {}) as { path?: unknown; data?: unknown };
     if (typeof path !== 'string' || path.length > 200 || !WEB_PATH.test(path) || typeof data !== 'string' || seen.has(path)) throw new InstallError('打包的結果裡有不該有的檔');
     seen.add(path);
     return { path, data: Buffer.from(data, 'base64') };
   });
+  if (!seen.has('index.html')) throw new InstallError('打包的結果裡沒有網頁');
+  return parsed;
 }
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -149,13 +153,14 @@ async function buildWeb(options: InstallOptions): Promise<void> {
   };
   const before = parseObject(readUntrusted(requestFile, RESULT_MAX_BYTES));
   let id = before?.commit === options.commit && typeof before.id === 'string' ? before.id : undefined;
-  if (id === undefined || answer()?.ok === false) {
+  const ask = () => {
     id = randomUUID();
     // builder 是另一個帳號，要讀得到。
     writeAtomic(requestFile, JSON.stringify({ id, commit: options.commit }), 0o644);
-  }
+  };
+  if (id === undefined || answer()?.ok === false) ask();
   options.log('請 builder 打包網頁 App（第一次約幾分鐘，慢的主機久一點）');
-  const deadline = performance.now() + (options.buildLimitMs ?? 75 * 60_000);
+  const deadline = performance.now() + (options.buildLimitMs ?? BUILD_LIMIT_MS);
   for (;;) {
     const result = answer();
     if (result?.ok === true) break;
@@ -163,8 +168,12 @@ async function buildWeb(options: InstallOptions): Promise<void> {
     if (performance.now() > deadline) throw new InstallError('等不到 builder 的結果：看它的容器有沒有在跑');
     await sleep(options.pollMs ?? 2000, options.signal);
   }
-  const files = parseWeb(readUntrusted(join(options.build, `web-${options.commit}.json`), WEB_MAX_BYTES));
-  if (!files.some((file) => file.path === 'index.html')) throw new InstallError('打包的結果裡沒有網頁');
+  let files: WebFile[];
+  try { files = parseWeb(readUntrusted(join(options.build, `web-${options.commit}.json`), WEB_MAX_BYTES)); } catch (error) {
+    // 說做好了、檔卻不能用：請它重做，下次再試時等新的，不會一直讀同一個壞的。
+    ask();
+    throw error;
+  }
   const dist = join(options.dir, 'apps', 'web', 'dist');
   rmSync(dist, { recursive: true, force: true });
   for (const { path, data } of files) {

@@ -38,5 +38,6 @@ for wait in 5 10 20 30 60 60; do
 done
 if grep -q 'unix:/run/istock/server.sock' /serve-status/serve-status.json 2>/dev/null; then say "轉送設好了，用 ./istock pair 看網址"
 else say "還沒有轉送：看 istock-forward 的記錄；它沒有在跑的話，把整個專案停掉再啟動一次"; fi
-while nap 3600; do :; done
+# 一直等到 Tailscale 結束（自己結束或收到停止的訊號）；收到訊號時 wait 會先回來。
+while kill -0 "$daemon" 2>/dev/null; do wait "$daemon"; done
 finish

@@ -90,6 +90,8 @@ test('容器的名稱、用什麼程式開、健康檢查多久一次', () => {
   ]);
   const { test: command, ...times } = compose.services.tailscale.healthcheck;
   assert.deepEqual(command.slice(0, 3), ['CMD', 'sh', '-c']);
+  // 查一次的上限要比健康檢查的短，不然來不及寫下錯誤就被砍掉。
+  assert.ok(Number(/timeout (\d+) tailscale/.exec(command[3])[1]) < 30);
   // 伺服器把超過 150 秒沒更新的狀態檔當成查詢失敗。
   assert.deepEqual(times, { interval: '60s', timeout: '30s', retries: '3' });
   assert.equal(compose.services.istock.working_dir, '/app');
