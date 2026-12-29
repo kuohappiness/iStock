@@ -2,6 +2,7 @@
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { readSupportEnds, saveSupportEnds, supportEndsSoon } from '../host-facts.ts';
+import { readKeyGate } from '../key-gate.ts';
 import { askServer, pairDevice } from './ask-server.ts';
 import type { ControlActions } from './control.ts';
 import { ActionError } from './action-error.ts';
@@ -18,12 +19,6 @@ import { NOT_SERVING, PANEL_PORT, privateHost } from './serve-host.ts';
 import { sharedFiles } from './shared-files.ts';
 import type { Switch } from './switch.ts';
 import type { Updater } from './updater.ts';
-
-/**
- * 現在為什麼不收真的金鑰：永豐程式在這種主機上的下單鎖還沒做好、驗過（docs/tasks/linux-host.md 2.4、第 4 段）。
- * 第 4 段做好之後由它的閘決定，這裡換成問它；打開只能在主機的終端機，面板不行。
- */
-const secretRefusal = (_name: string): string | undefined => '主機現在還不收金鑰：要等永豐的下單鎖在主機上做好、驗過';
 
 export interface WiringOptions {
   layout: Layout;
@@ -61,11 +56,11 @@ export function wire({ layout, power, updater, marketOpen, summary, state, log }
       hold: power.hold ?? null, updating: updater.doing ?? null, lastUpdate: updater.last ?? null, problem: problem ?? null,
       unproven: launch?.unproven ?? false, failed: launch?.failed ?? null, failedWhy: launch?.failedWhy ?? null, inUse: inUse.now,
       supportEnds: supportEnds ?? null, supportEndsSoon: supportEnds !== undefined && supportEndsSoon(supportEnds, Date.now()),
-      ...userData.state(),
+      ...userData.state(), keyGate: readKeyGate(data),
     };
   };
   const panel = panelActions({
-    status, power, inUse, updater, marketOpen, secretRefusal, keys, ask,
+    status, power, inUse, updater, marketOpen, keys, ask,
     devices: createHostDevices({ dataDir: data, stopped: () => power.server.pid === undefined, ask }),
     pairDevice: () => pairDevice(data, serveStatus),
     files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); },

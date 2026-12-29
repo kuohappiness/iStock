@@ -76,7 +76,7 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
     socketDir: sockets, serveStatusDir: serve, keys, log: say, tick: () => clock.tick,
     actions: panelActions({
       status: () => ({ server: 'off' }), power, inUse, updater: { refusal: () => undefined, update: async (anytime) => { did.push(`update ${anytime}`); return { to: null }; } }, marketOpen: async () => false,
-      devices: createHostDevices({ dataDir: data, stopped: () => true, ask: off }), pairDevice: off, ask: off, secretRefusal: () => REFUSED,
+      devices: createHostDevices({ dataDir: data, stopped: () => true, ask: off }), pairDevice: off, ask: off,
       files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); }, keys, ...change,
     }),
   });
@@ -381,14 +381,14 @@ test('更新：馬上回答、在背景做；正在做、盤中先說，再按�
   assert.deepEqual(asked, [true, false]);
 });
 
-test('存金鑰：現在一律拒絕、不去問伺服器；准了之後只寫不讀，值不出現在任何回答與記錄裡', linux, async (t) => {
-  const closed = await panel(t);
+test('存金鑰：照轉給伺服器，它不收就照它的話說；只寫不讀，值不出現在任何回答與記錄裡', linux, async (t) => {
+  const closed = await panel(t, { ask: (work) => work(async () => { throw new Error(REFUSED); }) });
   const { key: first } = await closed.pair();
-  for (const name of SECRET_NAMES) assert.deepEqual((await closed.send('/set-secret', { name, value: FAKE }, { key: first })).body, { ok: false, code: 'no-keys', error: REFUSED });
+  for (const name of SECRET_NAMES) assert.deepEqual((await closed.send('/set-secret', { name, value: FAKE }, { key: first })).body, { ok: false, code: 'failed', error: REFUSED });
   assert.ok(!closed.log.join().includes(FAKE));
 
   const kept = new Map<unknown, unknown>();
-  const p = await panel(t, { secretRefusal: () => undefined, ask: (work) => work(async (cmd, args) => { assert.equal(cmd, 'set-secret'); kept.set(args!.name, args!.value); return {}; }) });
+  const p = await panel(t, { ask: (work) => work(async (cmd, args) => { assert.equal(cmd, 'set-secret'); kept.set(args!.name, args!.value); return {}; }) });
   const { key } = await p.pair();
   const said: string[] = [];
   for (const name of SECRET_NAMES) said.push((await p.send('/set-secret', { name, value: FAKE }, { key })).raw.toString());

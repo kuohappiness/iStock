@@ -7,6 +7,7 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { readSupportEnds } from '../src/platform/linux/host-facts.ts';
+import { allowKeyTrial, createKeyGate, readKeyGate } from '../src/platform/linux/key-gate.ts';
 import { askManager, listenControl } from '../src/platform/linux/manager/control.ts';
 import type { Launch } from '../src/platform/linux/manager/launch.ts';
 import { SECRET_NAMES } from '../src/platform/linux/manager/panel-actions.ts';
@@ -56,7 +57,7 @@ async function wired(t: TestContext, change: Partial<SwitchOptions> = {}) {
 }
 const running = (w: { power: { server: { state: string } } }) => until(() => w.power.server.state === 'running');
 
-test('伺服器開著：配對碼、裝置、撤銷都是問它，撤銷當下就生效；真的金鑰不會送到保管處', linux, async (t) => {
+test('伺服器開著：配對碼、裝置、撤銷都是問它，撤銷當下就生效', linux, async (t) => {
   const w = await wired(t);
   await w.power.start();
   assert.ok(await running(w));
@@ -70,7 +71,29 @@ test('伺服器開著：配對碼、裝置、撤銷都是問它，撤銷當下�
   assert.ok(real.devices.list().every((d) => d.revokedAt !== undefined), '開著的那一個伺服器就知道，不是只改資料庫');
   assert.equal((await w.run('revoke-device', { id: deviceId })).code, 'no-device', '早就撤銷了，和沒做成分得出來');
   assert.equal((await w.run('revoke-device', { id: 'ff' })).code, 'no-device');
-  for (const name of SECRET_NAMES) assert.equal((await w.run('set-secret', { name, value: FAKE })).code, 'no-keys');
+});
+
+test('存金鑰：收不收由伺服器的閘決定，照它的話說；准許只能在主機的終端機，面板怎麼按都打不開', linux, async (t) => {
+  const w = await wired(t);
+  await w.power.start();
+  assert.ok(await running(w));
+  const real = await startServer(t, { dir: w.data, platform: { keyGate: createKeyGate(w.data) } });
+  const broker = SECRET_NAMES.filter((name) => name.startsWith('sinopac'));
+  assert.equal(broker.length, 4);
+  const save = async (name: string) => (await w.run('set-secret', { name, value: FAKE })).error ?? 'saved';
+  for (const name of broker) assert.match(await save(name), /還沒准許存券商的金鑰.*keys allow/, name);
+  assert.deepEqual([broker.map((name) => real.vault.get(name)), (await w.run('status')).ok.keyGate], [broker.map(() => undefined), { kind: 'closed' }]);
+
+  // 面板的每一個動作、每一種看起來像打開的內容。
+  for (const name of Object.keys(w.wiring.panel).filter((one) => !['start', 'stop', 'standby', 'in-use'].includes(one))) for (const args of [{}, { name: 'keys', value: 'allow', keys: 'allow', id: 'allow', anytime: true }]) await w.run(name, args);
+  assert.equal(readKeyGate(w.data).kind, 'closed');
+  const manager = new URL('../src/platform/linux/manager/', import.meta.url);
+  assert.deepEqual(fs.readdirSync(manager).filter((name) => fs.readFileSync(new URL(name, manager), 'utf8').includes('allowKeyTrial')), ['cli.ts'], '叫得到它的只有終端機的指令');
+
+  allowKeyTrial(w.data);
+  assert.equal((await w.run('status')).ok.keyGate.kind, 'trial');
+  for (const name of broker) assert.match(await save(name), name.startsWith('sinopac-accounting') ? /下單鎖還沒驗過/ : /^saved$/, name);
+  assert.equal(real.vault.get('sinopac.api-key'), FAKE);
 });
 
 test('伺服器一直自己結束、等著再開：照樣直接看資料庫，不用等它好', linux, async (t) => {

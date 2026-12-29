@@ -52,15 +52,13 @@ export interface PanelActionOptions {
   /** 產生裝置的配對碼。 */
   pairDevice(): Promise<{ host: string; code: string }>;
   ask: <T>(work: (ask: Ask) => Promise<T>) => Promise<T>;
-  /** 現在為什麼不收這把金鑰；收的話是 undefined。 */
-  secretRefusal(name: string): string | undefined;
   files: ReturnType<typeof sharedFiles>;
   userData: Pick<HostData, 'info' | 'send' | 'take' | 'keep'>;
   setSupportEnds(day: string | null): void;
   keys: Pick<PanelKeys, 'list' | 'revoke'>;
 }
 
-export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, secretRefusal, files, userData, setSupportEnds, keys }: PanelActionOptions): PanelActions {
+export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, files, userData, setSupportEnds, keys }: PanelActionOptions): PanelActions {
   return {
     status: { title: '狀態', quiet: true, run: () => status() },
     start: { title: '開始', run: () => power.start() },
@@ -80,12 +78,8 @@ export function panelActions({ status, power, inUse, updater, marketOpen, device
     devices: { title: '列出裝置', quiet: true, run: () => devices.list() },
     'revoke-device': { title: '撤銷裝置', args: { id: isId }, run: ({ id }) => devices.revoke(id as string) },
 
-    // 只寫不讀：沒有任何動作拿得回值。
-    'set-secret': { title: '存金鑰', args: { name: (name) => isText(name) && SECRET_NAMES.includes(name), value: isText }, run: async ({ name, value }) => {
-      const refusal = secretRefusal(name as string);
-      if (refusal) throw new ActionError('no-keys', refusal);
-      await ask((call) => call('set-secret', { name, value }));
-    } },
+    // 只寫不讀：沒有任何動作拿得回值。收不收由伺服器決定（../key-gate.ts），這裡只照轉；准許收金鑰只能在主機的終端機，不能加進來。
+    'set-secret': { title: '存金鑰', args: { name: (name) => isText(name) && SECRET_NAMES.includes(name), value: isText }, run: async ({ name, value }) => { await ask((call) => call('set-secret', { name, value })); } },
 
     // 使用者資料包（storage/user-package.ts）。放進來與改用這一台的，伺服器都要停著。
     'user-data': { title: '看使用者的資料', quiet: true, run: () => userData.info() },
