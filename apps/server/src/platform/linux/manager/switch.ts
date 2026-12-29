@@ -26,7 +26,7 @@ export interface Switch {
   readonly want: Want;
   readonly hold: Hold | undefined;
   readonly server: Supervisor;
-  /** 按開始之前要先過的檢查，不能開就丟出原因。輪到它的時候才問：排隊的時候情況會變。 */
+  /** 按開始之前要先過的檢查，不能開就丟出原因。按的時候問一次，輪到它的時候再問一次：排隊的時候情況會變。 */
   guard(check: () => void): void;
   /** 使用者按開始。 */
   start(): Promise<void>;
@@ -116,7 +116,12 @@ export function createSwitch(options: SwitchOptions): Switch {
     get hold() { return hold; },
     server,
     guard: (check) => { guard = check; },
-    start: () => inTurn(() => { guard(); setWant('on'); open(); }),
+    start: async () => {
+      guard();
+      // 和停止、待命一樣馬上記：換版結束時照最後按的那一個。
+      try { setWant('on'); } catch { /* 輪到時再記一次，記不進去就說 */ }
+      await inTurn(() => { guard(); setWant('on'); open(); });
+    },
     stop: () => rest('off'),
     standby: () => rest('standby'),
     resume: (how) => inTurn(() => { if (want === 'on') open(how); else log(`上次是${want === 'off' ? '關著' : '待命'}的，先不開伺服器`); }),

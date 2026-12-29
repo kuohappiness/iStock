@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { request } from 'node:http';
 import { join } from 'node:path';
 import { readSupportEnds } from '../src/platform/linux/host-facts.ts';
 import { askManager, listenControl } from '../src/platform/linux/manager/control.ts';
@@ -36,7 +37,7 @@ async function wired(t: TestContext, change: Partial<SwitchOptions> = {}) {
   const at = { open: true, launch: undefined as Launch | undefined };
   const wiring = wire({
     layout, power, log: (text) => { log.push(text); }, marketOpen: async () => at.open, summary: async () => ['一行'],
-    updater: { doing: undefined, last: undefined, refusal: () => undefined, update: async (anytime) => { updates.push(anytime); return { to: null }; } },
+    updater: { doing: '下載', last: { at: 5, to: null }, refusal: () => undefined, update: async (anytime) => { updates.push(anytime); return { to: null }; } },
     state: () => ({ ready: true, usable: false, problem: '有問題', launch: at.launch }),
   });
   const run = async (name: string, args: Record<string, unknown> = {}) => { try { return { ok: await wiring.panel[name]!.run(args) as any }; } catch (error) { return { code: (error as { code?: string }).code, error: (error as Error).message }; } };
@@ -64,6 +65,14 @@ test('伺服器開著：配對碼、裝置、撤銷都是問它，撤銷當下�
   for (const name of SECRET_NAMES) assert.equal((await w.run('set-secret', { name, value: FAKE })).code, 'no-keys');
 });
 
+test('伺服器一直自己結束、等著再開：照樣直接看資料庫，不用等它好', linux, async (t) => {
+  const w = await wired(t, { args: ['-e', 'process.exit(1)'], healthy: () => Promise.resolve(false), backoffMs: [60_000] });
+  await w.power.start();
+  assert.ok(await until(() => w.power.server.state === 'waiting' && w.power.server.crashes === 1));
+  assert.match((await w.run('devices')).error!, /還沒有配對過裝置/);
+  assert.equal((await w.run('status')).ok.crashes, 1);
+});
+
 test('終端機與面板看到、開關的是同一份；檔案與日期用的是資料的資料夾', linux, async (t) => {
   const w = await wired(t);
   w.at.launch = { current: 'a'.repeat(40), unproven: true, failed: 'b'.repeat(40), failedWhy: '開不起來' };
@@ -74,6 +83,7 @@ test('終端機與面板看到、開關的是同一份；檔案與日期用的�
   const status = (await w.run('status')).ok;
   assert.deepEqual(await w.term('status'), status);
   assert.deepEqual([status.want, status.server, status.problem, status.unproven, status.failed, status.failedWhy, status.inUse, status.supportEnds, status.supportEndsSoon], ['on', 'running', '有問題', true, 'b'.repeat(40), '開不起來', false, '2020-01-31', true]);
+  assert.deepEqual([status.ready, status.hold, status.updating, status.lastUpdate, status.crashes, Math.abs(status.since - Date.now()) < 60_000], [true, null, '下載', { at: 5, to: null }, 0, true]);
   fs.mkdirSync(join(w.data, 'logs'));
   fs.writeFileSync(join(w.data, 'logs/istock-2026-12-29.log'), 'x');
   assert.deepEqual((await w.run('logs')).ok, ['istock-2026-12-29.log']);
@@ -98,11 +108,28 @@ test('終端機與面板看到、開關的是同一份；檔案與日期用的�
   assert.equal((await w.run('pair-device')).code, 'not-serving');
 });
 
-test('給面板的連線開不起來：記下來，不丟錯；開得起來就在共用的資料夾', linux, async (t) => {
+test('給面板的連線：真的配對、問狀態，終端機撤銷得掉；開不起來時記下來，不丟錯', linux, async (t) => {
   const w = await wired(t);
   const server = await w.wiring.openPanel();
   t.after(() => { server?.close(); });
-  assert.ok(server && fs.statSync(join(w.layout.sockets, 'manager.sock')).isSocket());
+  const socketPath = join(w.layout.sockets, 'manager.sock');
+  fs.writeFileSync(join(w.layout.serveStatus, SERVE_STATUS_FILE), JSON.stringify({
+    TCP: { 443: { HTTPS: true }, 8443: { HTTPS: true } }, Web: Object.fromEntries([['443', 'server.sock'], ['8443', 'manager.sock']].map(([port, name]) => [`${HOST}:${port}`, { Handlers: { '/': { Proxy: `unix:${join(w.layout.sockets, name!)}` } } }])),
+  }));
+  const post = (path: string, args: unknown, key?: string) => new Promise<{ status: number; body: any }>((resolve, reject) => {
+    const asked = request({ socketPath, path, method: 'POST', agent: false, headers: { Host: 'localhost', 'X-Forwarded-Host': `${HOST}:8443`, 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) } }, (response) => {
+      let text = '';
+      response.on('data', (chunk) => { text += String(chunk); });
+      response.on('end', () => { resolve({ status: response.statusCode!, body: JSON.parse(text) }); });
+    });
+    asked.on('error', reject);
+    asked.end(JSON.stringify(args));
+  });
+  const { id, key } = (await post('/pair', { code: (await w.term('pair-panel')).code })).body.result;
+  assert.deepEqual((await post('/panels', {}, key)).body.result.map((one: { id: string }) => one.id), [id]);
+  assert.equal((await post('/logs', {}, key)).status, 200);
+  assert.ok(fs.existsSync(join(w.app, 'panels.json')), '鑰匙的雜湊和資料分開放');
+  assert.deepEqual([await w.term(`revoke-panel ${id}`), (await post('/status', {}, key)).status], [1, 401]);
   const bad = await wired(t);
   fs.chmodSync(bad.layout.sockets, 0o777);
   assert.equal(await bad.wiring.openPanel(), undefined);
@@ -138,7 +165,7 @@ test('另一台說在用：停好了才回答；期間面板、終端機都開�
   const starting = w.run('start');
   await use();
   await stopping;
-  assert.deepEqual([(await starting).code, w.power.want, w.power.server.state], ['in-use', 'off', 'off']);
+  assert.deepEqual([(await starting).code, w.power.want, w.power.server.state], ['in-use', 'standby', 'off']);
 });
 
 test('待命、停止記不進去（空間滿了）：照樣停好、說原因；正在換版時按的，重開之後照它', linux, async (t) => {
@@ -158,5 +185,14 @@ test('待命、停止記不進去（空間滿了）：照樣停好、說原因�
   const swapping = w.power.swap(() => {});
   void w.run('in-use', { using: true });
   await swapping;
+  // 換版時停止、又改按開始：照最後的。
+  const again = await wired(t);
+  await again.power.start();
+  assert.ok(await running(again));
+  const changing = again.power.swap(() => {});
+  void again.run('stop');
+  void again.run('start');
+  await changing;
+  assert.deepEqual(JSON.parse(fs.readFileSync(join(again.app, 'desired.json'), 'utf8')), { want: 'on' });
   assert.deepEqual([w.exits, JSON.parse(fs.readFileSync(join(w.app, 'desired.json'), 'utf8'))], [[0], { want: 'standby' }]);
 });

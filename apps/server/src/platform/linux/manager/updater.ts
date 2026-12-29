@@ -61,7 +61,7 @@ export function createUpdater({ version, app, data, source, launch, ready, insta
       const before = unsure();
       // 沿用更早那個好的版本時，資料多半沒變，但伺服器關著時也能撤銷裝置：格式沒變就重新備份，不拿撤銷之前的還原。
       const fresh = !before || sameFormats(data, before.backup);
-      if (fresh) backupUserData(data, to);
+      if (fresh) backupUserData(data, to, before?.backup);
       rmSync(join(app, 'cache'), { recursive: true, force: true });
       const boot = wasOn ? bootId() : undefined;
       launch.save({ current: to, previous: before?.previous ?? version, backup: fresh ? to : before.backup, ...(boot ? { boot } : {}), trial: 0, unproven: true });

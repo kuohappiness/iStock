@@ -630,7 +630,27 @@ test('還沒確定開得好的一版、伺服器一直關著：收更新；換�
   await changed.updater.update(true);
   assert.ok(await until(() => changed.launch()?.current === NEW));
   assert.deepEqual([changed.launch()!.previous, changed.launch()!.backup, note(backup(NEW))], [better, NEW, '撤銷之後']);
-  // 格式已經不一樣：那個好的版本看不懂現在的，照用舊的備份。
+  // 中間那一版只把行情檔升級過：換回來時照樣看得出來、收起來，不然那個好的版本開不了。
+  const market = await updating(t, { swap: async (work) => { work(false); } });
+  market.set(unproven);
+  const prices = join(market.data, 'market.sqlite');
+  database(prices, 1, '行情');
+  backupUserData(market.data, OLD);
+  database(prices, 2, '行情');
+  await market.updater.update(true);
+  assert.ok(await until(() => market.launch()?.current === NEW));
+  assert.deepEqual([restoreUserData(market.data, market.launch()!.backup!), fs.existsSync(prices)], [['market.sqlite'], false]);
+  // 格式已經不一樣（只有帳務的也算）：那個好的版本看不懂現在的，照用舊的備份。
+  const books = await updating(t, { swap: async (work) => { work(false); } });
+  books.set(unproven);
+  const book = join(books.data, 'accounting/accounting.sqlite');
+  fs.mkdirSync(join(book, '..'));
+  database(book, 1, '帳務');
+  backupUserData(books.data, OLD);
+  database(book, 2, '帳務');
+  await books.updater.update(true);
+  assert.ok(await until(() => books.launch()?.current === NEW));
+  assert.equal(books.launch()!.backup, OLD);
   const upgraded = await updating(t, { swap: async (work) => { work(false); } });
   upgraded.set(unproven);
   backupUserData(upgraded.data, OLD);
