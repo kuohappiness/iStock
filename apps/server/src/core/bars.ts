@@ -356,6 +356,10 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
             if (later.start <= start || later.final) continue;
             if (later.baseVolume !== undefined && later.baseVolume < trade.cumVolume) later.baseVolume += trade.size;
             if (later.baseTurnover !== undefined && trade.cumTurnover !== undefined && later.baseTurnover < trade.cumTurnover) later.baseTurnover += money;
+            // 收過的累計也跟著往上：之後沒有別的成交時，那一分鐘的零股才不會不見。
+            if (later.cumVolume !== undefined && later.cumVolume < trade.cumVolume) later.cumVolume += trade.size;
+            if (later.cumTurnover !== undefined && trade.cumTurnover !== undefined && later.cumTurnover < trade.cumTurnover) later.cumTurnover += money;
+            publish(st, later, 'forming');
           }
           st.cumVolume = Math.max(st.cumVolume ?? 0, trade.cumVolume);
           if (trade.cumTurnover !== undefined) st.cumTurnover = Math.max(st.cumTurnover ?? 0, trade.cumTurnover);

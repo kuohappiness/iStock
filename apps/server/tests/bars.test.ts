@@ -642,6 +642,24 @@ test('逐筆不是全部的市場（美股不送零股）：量與成交金額�
   };
   assert.deepEqual(closing([['09:01:05', 6030], ['09:02:05', 6040]]), [[t('09:00:00'), 5350, 535_000], [t('09:01:00'), 30, 3000], [t('09:02:00'), 10, 1000]]);
   assert.deepEqual(closing([['09:02:05', 6040]]), [[t('09:00:00'), 5350, 535_000], [t('09:01:00'), 10, 1000], [t('09:02:00'), 30, 3000]], '那一筆之後這一分鐘沒有別的成交');
+  // 後面那一根有零股（累計多了 500、只收到 10）、之後沒有別的成交：零股留在那一根，不因為晚到的那一筆變少。
+  const quiet = synthWithGaps(undefined, true);
+  quiet.s.liveStarted(ID, t('08:59:00'));
+  quiet.s.trade(trade('09:00:50', 10000, 100, { cumVolume: 1000, cumTurnover: 100_000 }));
+  quiet.s.trade(trade('09:01:01', 10000, 10, { cumVolume: 1500, cumTurnover: 150_000 }));
+  quiet.s.trade(trade('09:00:59', 10000, 5000, { cumVolume: 6500, cumTurnover: 650_000 }));
+  assert.deepEqual(quiet.s.bars(ID).map(pickVT), [[t('09:00:00'), 5100, 510_000], [t('09:01:00'), 500, 50_000]]);
+  quiet.s.trade(trade('09:01:30', 10000, 10, { cumVolume: 6530, cumTurnover: 653_000 }));
+  quiet.s.trade(trade('09:02:05', 10000, 10, { cumVolume: 6540, cumTurnover: 654_000 }));
+  assert.deepEqual(quiet.s.bars(ID).map(pickVT).slice(1), [[t('09:01:00'), 530, 53_000], [t('09:02:00'), 10, 1000]]);
+  // 後面那一根已經有比這一筆還晚的累計：早就含了，不再加。
+  const after = synthWithGaps(undefined, true);
+  after.s.liveStarted(ID, t('08:59:00'));
+  after.s.trade(trade('09:00:50', 10000, 100, { cumVolume: 1000, cumTurnover: 100_000 }));
+  after.s.trade(trade('09:01:01', 10000, 10, { cumVolume: 6510, cumTurnover: 651_000 }));
+  after.s.trade(trade('09:00:59', 10000, 5000, { cumVolume: 6000, cumTurnover: 600_000 }));
+  assert.deepEqual(after.s.bars(ID).map(pickVT), [[t('09:00:00'), 5100, 510_000], [t('09:01:00'), 510, 51_000]]);
+  assert.deepEqual(after.published.filter((p) => p.bar.start === t('09:01:00')).map((p) => [p.change, p.bar.volume]), [['forming', 5510], ['forming', 510]], '改小的也馬上推出去');
   // 晚了一分多鐘：後面那一根已經收完，不再改它。
   const { s: slow } = synthWithGaps(undefined, true);
   slow.liveStarted(ID, t('08:59:00'));
