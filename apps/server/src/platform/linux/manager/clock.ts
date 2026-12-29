@@ -3,8 +3,8 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** 本來就連得到的地方：裝新版要用的兩個，加一個備用的。 */
-export const TIME_URLS: readonly string[] = ['https://api.github.com/', 'https://registry.npmjs.org/', 'https://nodejs.org/'];
+/** 本來就連得到的地方。api.github.com 放最後：沒登入的一小時只能問 60 次，留給查新版。 */
+export const TIME_URLS: readonly string[] = ['https://registry.npmjs.org/', 'https://nodejs.org/', 'https://api.github.com/'];
 /** HTTPS 的時間只到秒，加上來回的時間；規格是 5 秒。 */
 export const TOLERANCE_MS = 5000;
 const RETRY_MS = 15_000;
@@ -16,7 +16,8 @@ export interface ClockOptions {
   now?(): number;
 }
 
-async function askWeb(url: string, signal: AbortSignal): Promise<number | undefined> {
+/** 問一個網站現在幾點：看回應的 Date 標頭。 */
+export async function askWeb(url: string, signal: AbortSignal): Promise<number | undefined> {
   try {
     const answer = await fetch(url, { method: 'HEAD', redirect: 'manual', headers: { 'User-Agent': 'istock-host' }, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
     const at = Date.parse(answer.headers.get('date') ?? '');

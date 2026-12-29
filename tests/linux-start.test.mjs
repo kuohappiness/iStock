@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -202,6 +202,11 @@ test('挑版本：剛換的新版開過兩次還沒說開好就換回上一版�
   // 新版的資料夾不見：不等第二次。上一版不在：只能繼續試新的。
   assert.equal(boot({ ...swapped, current: 'c'.repeat(40) })[0], old);
   assert.equal(boot({ ...swapped, previous: 'c'.repeat(40), trial: 5 })[0], next);
+  // 記不進去（空間滿了）：先刪可以重做的再記。這裡讓暫存檔連到那個資料夾：不刪就寫不進去。
+  mkdirSync(join(app, 'cache/manager'), { recursive: true });
+  symlinkSync(join(app, 'cache'), join(app, 'launch.new'));
+  assert.deepEqual(boot(swapped), [next, { ...swapped, trial: 1 }]);
+  for (const name of ['launch.json', 'cache']) rmSync(join(app, name));
   // 看不懂的 trial 當成沒有在試。
   assert.deepEqual(boot({ ...settled, trial: '9' }), [next, { ...settled, trial: '9' }]);
 });
@@ -215,7 +220,7 @@ function first(t, { launch, manager, seconds = 2, patience = 2 }) {
   writeFileSync(file, manager);
   if (launch) writeFileSync(join(app, 'launch.json'), launch);
   const source = readFileSync(new URL('../installer/linux/start/pid1.sh', import.meta.url), 'utf8')
-    .replaceAll('/tmp/istock-', `${dir}/istock-`).replaceAll('/app/', `${app}/`).replace('SECONDS + 600', `SECONDS + ${seconds}`).replace('SECONDS + 100', `SECONDS + ${patience}`).replaceAll('-t 2 ', '-t 0.2 ');
+    .replaceAll('/tmp/istock-', `${dir}/istock-`).replaceAll('/app/', `${app}/`).replaceAll('SECONDS + 600', `SECONDS + ${seconds}`).replace('SECONDS + 100', `SECONDS + ${patience}`).replaceAll('-t 2 ', '-t 0.2 ');
   const pick = `import { writeFileSync } from 'node:fs'; writeFileSync('${dir}/istock-version', 'v')`;
   const child = spawn('bash', ['-c', source, 'istock', pick], { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
   // 連它開的管家一起：沒收到訊號的管家會留著，測試就結束不了。
@@ -227,7 +232,7 @@ function first(t, { launch, manager, seconds = 2, patience = 2 }) {
 const RUNNING = "console.log('開始'); setInterval(() => {}, 1000);";
 
 test('新版太久沒說開好：先請它結束（不是當成使用者要停），還是不走就強制結束', { ...linux, timeout: 30_000 }, async (t) => {
-  const trial = '{"current":"v","trial":1}';
+  const trial = '{"current":"v","trial":1,"unproven":true}';
   const asked = first(t, { launch: trial, manager: `process.on('SIGTERM', () => process.exit(9)); process.on('SIGUSR2', () => { console.log('收到'); process.exit(1); }); ${RUNNING}` });
   const stuck = first(t, { launch: trial, manager: "console.log('開始'); process.on('SIGUSR2', () => {}); for (;;);" });
   assert.deepEqual(await asked.exited, [1, null]);
@@ -235,12 +240,24 @@ test('新版太久沒說開好：先請它結束（不是當成使用者要停�
   assert.deepEqual(await stuck.exited, [137, null]);
 });
 
+test('換版時伺服器關著：不算時間；後來開始試了才從頭算', { ...linux, timeout: 30_000 }, async (t) => {
+  const waiting = first(t, { launch: '{"current":"v","unproven":true}', manager: RUNNING });
+  await waiting.says('開始');
+  await new Promise((done) => setTimeout(done, 4000));
+  assert.equal(waiting.child.exitCode, null, waiting.out());
+  const started = Date.now();
+  writeFileSync(join(waiting.app, 'launch.json'), '{"current":"v","trial":1,"unproven":true}');
+  await waiting.exited;
+  assert.match(waiting.out(), /沒有開好/);
+  assert.ok(Date.now() - started > 1000, '從開始試才算');
+});
+
 test('說開好了、本來就不是剛換的：不管跑多久都不結束它；停止的訊號照樣轉給管家', { ...linux, timeout: 30_000 }, async (t) => {
   const stopping = `process.on('SIGTERM', () => { console.log('停好了'); process.exit(0); }); ${RUNNING}`;
   const plain = first(t, { launch: '{"current":"v"}', manager: stopping, seconds: 1 });
   const none = first(t, { manager: stopping, seconds: 1 });
-  const proven = first(t, { launch: '{"current":"v","trial":1}', manager: stopping, seconds: 2 });
-  const trying = first(t, { launch: '{"current":"v","trial":1}', manager: stopping, seconds: 60 });
+  const proven = first(t, { launch: '{"current":"v","trial":1,"unproven":true}', manager: stopping, seconds: 2 });
+  const trying = first(t, { launch: '{"current":"v","trial":1,"unproven":true}', manager: stopping, seconds: 60 });
   const all = [plain, none, proven, trying];
   await Promise.all(all.map(({ says }) => says('開始')));
   writeFileSync(join(proven.app, 'launch.json'), '{"current":"v"}');

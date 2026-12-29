@@ -281,14 +281,36 @@ throw new Error('壞了');
 `;
   await comesBack('資料格式升級之後管家自己壞掉', changed({ 'apps/server/src/platform/linux/manager/main.ts': (text) => breaks + text }), (tries) => tries === 0 && userdata() === JSON.stringify(['換版前', format]) && attempt('logs', 'istock').text.includes('還原：userdata.sqlite'));
 
+  // 伺服器關著時換版：管家好好的，等到開伺服器時才壞掉。
+  command('stop');
+  const later = changed({ 'apps/server/src/platform/linux/manager/supervisor.ts': (text) => text.replace('function launch(): void {', 'function launch(): void { process.exit(7);') });
+  latest = later;
+  await update();
+  await until('關著換成新版', 60_000, () => command('status').text.includes(`版本：${later.slice(0, 7)}`) && command('status').text.includes('剛換成新版'));
+  await nap(3000);
+  check('關著時換版：維持關著，等開了才知道好不好', serverIs('關著')() && JSON.parse(sh('istock', 'cat /app/launch.json').text).trial === undefined, sh('istock', 'cat /app/launch.json').text);
+  command('start');
+  await until('換回來', 120_000, () => command('status').text.includes(`上一次換成 ${later.slice(0, 7)} 沒有開好`) && serverIs('開著')());
+  check('開伺服器時管家壞掉：也換回上一版', versions() === commit && userdata() === JSON.stringify(['換版前', format]), versions());
+
   const good = changed({ 'AGENTS.md': (text) => `${text}\n新的一版\n` });
   latest = good;
   const { code, text } = await update();
   check('更新：說裝好了、要換過去', code === 0 && text.includes(good.slice(0, 7)), text);
   await until('換成新版', 120_000, () => command('status').text.includes(`版本：${good.slice(0, 7)}`) && serverIs('開著')());
   check('還沒確定開得好時寫得出來、不收下一次更新', command('status').text.includes('剛換成新版') && (await update()).text.includes('還沒確定開得好'), command('status').text);
-  // 試的時候停容器、當成斷電，都不算它開不好；等確定。
-  docker('restart', '-t', '90', 'istock');
+  check('換版重開的不用再等、再對時鐘', !attempt('logs', 'istock').text.split(`開始，版本 ${good.slice(0, 7)}`)[1].split('伺服器好了')[0].includes('秒後開伺服器'));
+  // 試的時候停容器幾次都不算它開不好。
+  const launched = () => JSON.parse(sh('istock', 'cat /app/launch.json').text);
+  for (let i = 0; i < 3; i++) {
+    docker('restart', '-t', '90', 'istock');
+    await until('重開之後', 60_000, () => serverIs('開著')());
+  }
+  check('試的時候使用者停容器三次：不算它開不好', launched().trial === 1 && command('status').text.includes(`版本：${good.slice(0, 7)}`), JSON.stringify(launched()));
+  // 太久沒說開好（pid1.sh 送的訊號）：伺服器先停好，算一次。
+  sh('istock', "kill -USR2 $(cat /proc/1/task/1/children)");
+  await until('算一次、再試', 60_000, () => launched().trial === 2 && serverIs('開著')());
+  check('被當成停住時先把伺服器停好', attempt('logs', '--tail', '40', 'istock').text.split('開始，版本')[0].includes('server.stopped'));
   await until('新版說開好了', 180_000, () => serverIs('開著')() && !command('status').text.includes('剛換成新版'));
   check('換成新版、開好了，留兩版，資料都在', command('status').text.includes(`版本：${good.slice(0, 7)}`) && versions() === [commit, good].sort().join() && userdata() === JSON.stringify(['換版前', format]), `${versions()}｜${userdata()}`);
 

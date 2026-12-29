@@ -23,10 +23,12 @@ async function folders() {
 
 const have = (version) => COMMIT.test(version) && existsSync(`${VERSIONS}/${version}`);
 function save(launch) {
-  const fd = openSync('/app/launch.new', 'w', 0o600);
-  writeFileSync(fd, JSON.stringify(launch));
-  fsyncSync(fd);
-  closeSync(fd);
+  const write = () => {
+    const fd = openSync('/app/launch.new', 'w', 0o600);
+    try { writeFileSync(fd, JSON.stringify(launch)); fsyncSync(fd); } finally { closeSync(fd); }
+  };
+  // 空間滿了：先刪掉可以重做的，不然新版、上一版都開不了。
+  try { write(); } catch { rmSync('/app/cache', { recursive: true, force: true }); write(); }
   renameSync('/app/launch.new', '/app/launch.json');
 }
 

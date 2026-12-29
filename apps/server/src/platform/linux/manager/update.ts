@@ -66,6 +66,8 @@ export async function downloadVersion({ tar }: UpdateSource, commit: string, fol
 
 export interface ProveOptions {
   server: Pick<Supervisor, 'state' | 'crashes'>;
+  /** 真的問伺服器一次：開好之後又卡住的，狀態看不出來。 */
+  healthy(): Promise<boolean>;
   /** 開起來到能服務，最多等多久。 */
   startMs: number;
   /** 能服務之後，要這麼久沒有自己結束才算好。 */
@@ -75,10 +77,11 @@ export interface ProveOptions {
 }
 
 /** 新版的伺服器開不開得好：好了是 true，不行是 false；看到一半伺服器被停掉、管家要結束是 undefined（沒有結論）。 */
-export async function proveServer({ server, startMs, steadyMs, pollMs, signal }: ProveOptions): Promise<boolean | undefined> {
+export async function proveServer({ server, healthy, startMs, steadyMs, pollMs, signal }: ProveOptions): Promise<boolean | undefined> {
   const crashes = server.crashes;
   const started = performance.now();
   let runningAt: number | undefined;
+  let silent = 0;
   for (;;) {
     if (signal.aborted) return undefined;
     if (server.crashes > crashes) return false;
@@ -86,7 +89,11 @@ export async function proveServer({ server, startMs, steadyMs, pollMs, signal }:
     if (state === 'off' || state === 'stopping') return undefined;
     if (state === 'running') {
       runningAt ??= performance.now();
-      if (performance.now() - runningAt >= steadyMs) return true;
+      if (performance.now() - runningAt >= steadyMs) {
+        if (await healthy()) return true;
+        // 可能剛好在忙：連續三次都不回答才算。
+        if (++silent >= 3) return false;
+      }
     } else if (performance.now() - started >= startMs) return false;
     await new Promise((resolve) => { setTimeout(resolve, pollMs); });
   }

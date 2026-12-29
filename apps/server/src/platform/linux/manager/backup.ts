@@ -51,12 +51,11 @@ export function backupUserData(dataDir: string, name: string): void {
   for (const { entry } of kept.filter((k) => k.entry !== name).slice(KEEP - 1)) rmSync(join(root, entry), { recursive: true, force: true });
 }
 
-/** 收起來：連同還沒併進去的紀錄（-wal、-shm），改名留著。 */
+const PARTS = ['', '-wal', '-shm'];
+/** 收起來：連同還沒併進去的紀錄（-wal、-shm），改名留著。收到一半斷電的話主檔已經不在，把剩下的收完：留著會套到還原的檔上。 */
 function setAside(path: string): void {
-  for (const suffix of ['', '-wal', '-shm']) {
-    rmSync(`${path}.replaced${suffix}`, { force: true });
-    if (existsSync(`${path}${suffix}`)) renameSync(`${path}${suffix}`, `${path}.replaced${suffix}`);
-  }
+  if (existsSync(path)) for (const part of PARTS) rmSync(`${path}.replaced${part}`, { force: true });
+  for (const part of PARTS) if (existsSync(`${path}${part}`)) renameSync(`${path}${part}`, `${path}.replaced${part}`);
 }
 
 /** 照備份還原，回還原了哪幾個檔。中途斷電再做一次也是對的：已經還原好的，格式就一樣了。 */
@@ -72,9 +71,11 @@ export function restoreUserData(dataDir: string, name: string): string[] {
       copyFileSync(join(folder, file), `${path}.restoring`);
       flush(`${path}.restoring`);
     }
-    if (existsSync(path)) setAside(path);
-    if (file !== MARKET_FILE) renameSync(`${path}.restoring`, path);
+    setAside(path);
     restored.push(file);
+    if (file === MARKET_FILE) continue;
+    renameSync(`${path}.restoring`, path);
+    if (formatOf(path) !== format) throw new Error('還原之後格式還是不對');
   }
   flush(dataDir);
   return restored;

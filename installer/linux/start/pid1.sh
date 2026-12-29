@@ -6,14 +6,16 @@ stopping=""
 watching=""
 launch=""
 trap 'stopping=1; [ -z "$child" ] || kill -TERM "$child" 2>/dev/null' TERM INT
-# 剛換的新版（launch.json 裡有 trial）10 分鐘內沒說開好了，就當它停住了，結束它：下一次開會再試，或換回上一版。
+# 還沒確定開得好的新版（launch.json 裡有 unproven）：在試的時候（有 trial）10 分鐘內沒說開好了，就當它停住了，結束它：下一次開會再試，或換回上一版。
 # 用 read 等，不用 sleep：多出來的程序會被管家當成伺服器留下的清掉。
 watch() {
   end=$((SECONDS + 600))
   while kill -0 "$child" 2>/dev/null; do
     read -r -t 2 -u 9 _
     { read -r launch < /app/launch.json; } 2>/dev/null
-    case "$launch" in *'"trial"'*) ;; *) return ;; esac
+    case "$launch" in *'"unproven"'*) ;; *) return ;; esac
+    # 伺服器關著，還沒開始試：開的時候才算。
+    case "$launch" in *'"trial"'*) ;; *) end=$((SECONDS + 600)) ;; esac
     [ "$SECONDS" -lt "$end" ] || break
   done
   kill -0 "$child" 2>/dev/null || return

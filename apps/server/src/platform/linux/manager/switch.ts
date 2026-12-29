@@ -13,6 +13,8 @@ export interface SwitchOptions extends Omit<SupervisorOptions, 'onStuck'> {
   exit(code: number): void;
   /** 等到時鐘準了（clock.ts）；被叫停也要回來。 */
   clockReady?(signal: AbortSignal): Promise<void>;
+  /** 真的要開伺服器之前。 */
+  beforeStart?(): void;
 }
 
 /** 記著的：開、關、待命（另一台在用，這一台先不開）。 */
@@ -62,12 +64,13 @@ export function createSwitch(options: SwitchOptions): Switch {
   let opening: AbortController | undefined;
   let hold: Hold | undefined;
   const cancel = () => { opening?.abort(); opening = undefined; hold = undefined; };
+  const begin = () => { options.beforeStart?.(); server.start(); };
   /** 開伺服器；要先等的話在背景等，期間按停止、待命就不開了。 */
   const open = ({ waitMs = 0, trusted = false } = {}) => {
     cancel();
     if (!options.ready() || ending || server.state !== 'off') return;
     const { clockReady } = options;
-    if (!waitMs && (trusted || !clockReady)) { server.start(); return; }
+    if (!waitMs && (trusted || !clockReady)) { begin(); return; }
     const mine = opening = new AbortController();
     const { signal } = mine;
     void (async () => {
@@ -82,8 +85,8 @@ export function createSwitch(options: SwitchOptions): Switch {
       if (!signal.aborted && !trusted && clockReady) { hold = 'clock'; await clockReady(signal); }
       if (signal.aborted) return;
       cancel();
-      server.start();
-    })();
+      begin();
+    })().catch((error: unknown) => { cancel(); log(`開不了伺服器：${error instanceof Error ? error.message : '不明的錯誤'}`); exit(1); });
   };
   /** 停乾淨了才是 true；清不掉的話已經在結束了。 */
   const close = async () => {
