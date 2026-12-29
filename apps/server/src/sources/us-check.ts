@@ -296,11 +296,11 @@ export async function checkUs(
   // 盤後畫面的漲跌要和今天的收盤比：快照的 close 在盤後要停在收盤價，不能跟著盤外的成交動。
   const closing = after && days.regular(today).at(-1)!.end <= Math.floor(after.ts / 1000) ? bars.filter((b) => days.at(b.start)?.id === 'regular').at(-1) : undefined;
   // 歷史 K 還沒給到收盤那一分鐘時，最後一根不是收盤，不能比。
+  if (after && closing) say('收盤後，快照的 close 和盤外的價剛好一樣', yes(after.ext_close ? after.close === after.ext_close : undefined));
   if (after && closing && days.at(closing.start + MICROS_PER_MINUTE)?.id === 'regular') say('收盤後，快照的 close 和今天正規盤最後一根的收盤', '收盤那一分鐘的 1 分 K 還沒有');
   else if (after && closing) {
     const off = Math.abs(Math.round(after.close * 10_000) - closing.close);
     say('收盤後，快照的 close 和今天正規盤最後一根的收盤', off === 0 ? '剛好一樣' : off <= CENT ? '差一分錢以內' : '差更多');
-    say('收盤後，快照的 close 和盤外的價剛好一樣', yes(after.ext_close ? after.close === after.ext_close : undefined));
   }
   // 從頭到尾都訂著的那幾分鐘才比
   const mine = ticks.minutes.get(MAIN);
