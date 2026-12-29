@@ -84,7 +84,9 @@ for path in sorted(pathlib.Path(sys.argv[2]).glob("v_*.csv")):
     setCheckState(other, String(all(other, 'SELECT item_id FROM check_item')[0]!.item_id), { handled: true, note: '甲,"乙"\n丙', at: 1 });
     const out = tempDir();
     exportCsv(other, out);
-    assert.ok(readFileSync(join(out, 'v_check_item.csv'), 'utf8').endsWith(',1,"甲,""乙""\n丙"\r\n'));
+    const csv = readFileSync(join(out, 'v_check_item.csv'), 'utf8');
+    assert.ok(csv.startsWith('\uFEFFitem_id,what,day,'));
+    assert.ok(csv.endsWith(',1,"甲,""乙""\n丙"\r\n'));
   });
 });
 
@@ -105,6 +107,14 @@ describe('AC-1-9 一邊寫一邊讀、合併', () => {
     positionsRound(db, '2026-03-11', [position()], [[openLot()]]);
     rebuild(db);
     assert.ok(Number(read()[4]) > Number(before[4]));
+    // 讀的人停在一個交易裡，寫的人照樣寫得進去
+    reader.exec('BEGIN');
+    const held = read();
+    positionsRound(db, '2026-03-12', [position()], [[openLot()]]);
+    rebuild(db);
+    assert.deepEqual(read(), held);
+    reader.exec('COMMIT');
+    assert.ok(Number(read()[4]) > Number(held[4]));
     reader.close();
   });
   const work = () => ({ workDir: tempDir(), now: NOW });
@@ -166,7 +176,7 @@ describe('AC-1-9 一邊寫一邊讀、合併', () => {
     const fresh = await open();
     for (const [sql, target, code] of [
       ["UPDATE raw_row SET json = replace(json, '1000', '9000')", fresh, 'damaged'], ['DELETE FROM raw_row WHERE rowid = 1', fresh, 'damaged'], ["DELETE FROM fetch WHERE query = 'realized'", fresh, 'damaged'],
-      ["UPDATE fetch SET row_count = 9", db, 'conflict'], ["UPDATE fetch SET account_type = 'futures', id = id || 'x', parent_fetch = parent_fetch || 'x'; UPDATE raw_row SET fetch_id = fetch_id || 'x'", db, 'conflict'],
+      ['UPDATE fetch SET row_count = 9', db, 'conflict'], ["UPDATE fetch SET row_count = 9 WHERE query = 'realized'", fresh, 'damaged'], ["UPDATE fetch SET account_type = 'futures', id = id || 'x', parent_fetch = parent_fetch || 'x'; UPDATE raw_row SET fetch_id = fetch_id || 'x'", db, 'conflict'],
     ] as [string, DatabaseSync, string][]) {
       await assert.rejects(importDatabase(target, broken(sql), work()), (e: unknown) => e instanceof ImportError && e.code === code, sql);
     }
@@ -198,7 +208,7 @@ describe('AC-1-8 格式的新舊', () => {
     assert.ok(readFileSync(path).equals(bytes));
   });
   test('別的資料庫、版本看不懂的拒絕打開、不動它', async () => {
-    for (const sql of ['CREATE TABLE t (a)', "CREATE TABLE meta (key TEXT, value TEXT); INSERT INTO meta VALUES ('format', '1')", `CREATE TABLE meta (key TEXT, value TEXT); INSERT INTO meta VALUES ('format', 'istock-accounting'), ('formatVersion', '')`]) {
+    for (const sql of ['CREATE TABLE t (a)', "CREATE TABLE meta (key TEXT, value TEXT); INSERT INTO meta VALUES ('format', 'other'), ('formatVersion', '1')", "CREATE TABLE meta (key TEXT, value TEXT); INSERT INTO meta VALUES ('format', '1')", `CREATE TABLE meta (key TEXT, value TEXT); INSERT INTO meta VALUES ('format', 'istock-accounting'), ('formatVersion', '')`]) {
       const path = join(tempDir(), 'x.sqlite');
       const db = new DatabaseSync(path);
       db.exec(sql);

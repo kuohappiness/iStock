@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { openAccounting, recordFetch, recordSymbol } from '../src/index.ts';
+import { openAccounting, parseExact, recordFetch, recordSymbol } from '../src/index.ts';
 import type { FetchInput, Identity, Json } from '../src/index.ts';
 import { all, at, closedLot, fetchInput, IDENTITIES, NOW, open, position, record, sale, tempDir } from './support/kit.ts';
 
@@ -67,7 +67,8 @@ describe('AC-1-4 真的帳號、身分證字號與姓名', () => {
   });
   for (const [name, row] of [
     ['中間有空白', { msg: '765 4321' }], ['全形的數字', { msg: '７６５４３２１' }], ['中間有橫線', { msg: 'ZZ00-765-4321' }], ['姓名中間有空白', { msg: '虛 構 人' }],
-    ['欄位的名稱裡有帳號', { 7654321: 1 }], ['沒列在名單裡的身分證字號', { msg: `id=${['A', '1', '11111', '111'].join('')}` }],
+    ['欄位的名稱裡有帳號', { 7654321: 1 }], ['沒列在名單裡的身分證字號，前面接著別的字', { msg: `ID ${['A', '1', '11111', '111'].join('')}` }], ['沒列在名單裡的身分證字號，中間有空白', { msg: ['A1', '1111', '1111'].join(' ') }],
+    ['沒列在名單裡的身分證字號', { msg: `id=${['A', '1', '11111', '111'].join('')}` }],
   ] as [string, Json][]) {
     test(`換不乾淨的整次不存：${name}`, async () => {
       const { result, fetches, rows } = await store(row);
@@ -76,6 +77,11 @@ describe('AC-1-4 真的帳號、身分證字號與姓名', () => {
       assert.deepEqual(rows, []);
     });
   }
+  test('一個帳號是另一個的開頭：長的整個換掉，不會留下尾巴', async () => {
+    const db = await open();
+    recordFetch(db, fetchInput({ query: 'balance', fetchedAt: at(D), rows: [{ a: 'x7654321-99' }] }), [{ real: '7654321', alias: 'short' }, { real: '7654321-99', alias: 'long' }]);
+    assert.equal(all(db, 'SELECT json FROM raw_row')[0]!.json, '{"a":"xlong"}');
+  });
   test('沒給名單、名單太短、代稱裡就有帳號、參數裡看得到帳號：都不存', async () => {
     const db = await open();
     const input = fetchInput({ query: 'balance', fetchedAt: at(D), rows: [{ a: 1 }] });
@@ -98,13 +104,14 @@ test('商品的資料：和上一次一樣就不記，變了才記；寫錯的�
   const db = await open();
   assert.equal(recordSymbol(db, FACT), true);
   assert.equal(recordSymbol(db, { ...FACT, observedDay: '2026-03-05' }), false);
-  assert.equal(recordSymbol(db, { ...FACT, venue: 'TPEX', observedDay: '2026-03-06' }), true);
+  for (const added of [true, false]) assert.equal(recordSymbol(db, { ...FACT, venue: 'TPEX', observedDay: '2026-03-06' }), added);
   for (const bad of [{ venue: 'tw' }, { symbol: '' }, { priceDecimals: 9 }, { priceDecimals: -1 }, { multiplier: 0 }, { currency: 'NT' }, { observedDay: '2026-02-30' }]) assert.throws(() => recordSymbol(db, { ...FACT, ...bad }), TypeError);
 });
 
 test('參數不對的不存：單位不是股、已實現沒有期間、日期不存在、上一層不對、代稱給了別的帳戶、讀不準的大整數', async () => {
   const db = await open();
   const list = record(db, { query: 'realized', from: D, to: D, fetchedAt: at(D), rows: [sale()] });
+  assert.throws(() => recordFetch(db, fetchInput({ query: 'realized_lots', account: 'acct-2', parent: { fetch: list.id, seq: 0 }, fetchedAt: at(D), rows: [] }), IDENTITIES), TypeError);
   const before = count(db, 'fetch');
   const cases: Partial<FetchInput>[] = [
     { query: 'positions', tradingDay: D, unit: 'Common' }, { query: 'positions', tradingDay: D, unit: undefined }, { query: 'positions' }, { query: 'positions', tradingDay: D, purpose: 'manual' },
@@ -115,4 +122,12 @@ test('參數不對的不存：單位不是股、已實現沒有期間、日期�
   ];
   for (const c of cases) assert.throws(() => recordFetch(db, { ...fetchInput({ query: 'balance', fetchedAt: at(D) }), ...c }, IDENTITIES), TypeError, JSON.stringify(c));
   assert.equal(count(db, 'fetch'), before);
+});
+
+test('parseExact：數字照券商寫的字存，超過 2^53 的整數與 .0 都不變；帳號照樣換掉、數字照樣不換', async () => {
+  const db = await open();
+  const text = '{"price":50.0,"big":12345678901234567890,"avg":0.1000,"exp":1e3,"plain":7,"who":"FAKE-ACCT-0001","list":[1.50,null]}';
+  record(db, { query: 'balance', fetchedAt: at(D), rows: [parseExact(text)] });
+  assert.equal(all(db, 'SELECT json FROM raw_row')[0]!.json, text.replace('FAKE-ACCT-0001', 'acct-1'));
+  assert.equal(record(db, { query: 'balance', fetchedAt: at(D, '20:40'), rows: [parseExact(text)] }).stored, 'same');
 });

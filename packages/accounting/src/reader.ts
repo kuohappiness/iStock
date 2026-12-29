@@ -29,6 +29,8 @@ export interface LotRow extends Item {
 export interface SourceReader {
   /** 證券帳戶的幣別。 */
   currency: string;
+  /** 倒推的平倉稅費最多是成交金額的百分之幾、再加多少錢；超過就不合理。每個市場的費率不一樣，加新的市場要各自定。 */
+  closeCostLimit: { percent: number; plus: number };
   positions(rows: readonly FetchRow[]): PositionRow[];
   positionLots(rows: readonly FetchRow[]): LotRow[];
   realized(rows: readonly FetchRow[]): RealizedRow[];

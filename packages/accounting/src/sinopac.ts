@@ -66,6 +66,8 @@ const VOLATILE = new Set(['id', 'dseq', 'seqno']);
 
 export const sinopac: SourceReader = {
   currency: 'TWD',
+  // 💡 台股：手續費 0.1425%（最低 20 元）加證交稅 0.3%，留一倍多的餘裕；多出來的多半是損益裡有明細沒寫的東西。
+  closeCostLimit: { percent: 1, plus: 100 },
   positions: (rows) => rows.map((row): PositionRow => {
     const [kind] = condOf(row);
     return { symbol: symbolOf(row), kind, direction: directionOf(row), quantity: sharesOf(row), avgPrice: priceOf(row), lastPrice: optional(row, 'last_price', PRICE_LIMIT), unrealized: optional(row, 'pnl') };

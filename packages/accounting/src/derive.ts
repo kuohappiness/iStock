@@ -21,8 +21,6 @@ export const CONFIRM_AFTER = 10 * 60 * 1_000_000;
 /** 金額記到小數幾位：新台幣到元（核心格式 1.4），其他的到分。 */
 const AMOUNT_DECIMALS: Readonly<Record<string, number>> = { TWD: 0, JPY: 0 };
 const amountDecimals = (currency: string): number => AMOUNT_DECIMALS[currency] ?? 2;
-/** 💡 倒推的平倉稅費比「成交金額的 1% 加 100」還多就不合理：多半是損益裡有明細沒寫的東西。 */
-const COST_LIMIT = { perHundred: 1, plus: 100n };
 
 interface Fetch {
   id: string; source: string; query: string; account: string; account_type: string; trading_day: string | null; purpose: string; day_from: string | null; day_to: string | null;
@@ -138,7 +136,7 @@ interface Closing extends RealizedRow { id: string; lots: LotRow[] | undefined; 
 interface Holding extends PositionRow { lots: LotRow[] | undefined; problem: string | undefined }
 interface Snapshot { fetch: Fetch; day: string; holdings: Holding[]; complete: boolean }
 
-type Check = { what: string; day: string; item?: { symbol: string; kind: Kind; direction: Direction } | undefined; expected?: number | undefined; actual?: number | undefined; unit?: 'share' | 'amount' | undefined; reason: string; ref?: string | undefined };
+type Check = { what: string; day: string; item?: { symbol: string; kind: Kind; direction: Direction } | undefined; expected?: number | undefined; actual?: number | undefined; unit?: 'share' | 'amount' | undefined; reason: string; /** 哪一筆平倉。 */ closing?: string | undefined; /** 哪一次查詢：重查就會變，不算進編號。 */ fetch?: string | undefined };
 
 function deriveAccount(ctx: Context): void {
   const { account, reader, put } = ctx;
@@ -150,12 +148,12 @@ function deriveAccount(ctx: Context): void {
   const check = (c: Check): void => {
     const instrument = c.item ? instrumentOf(c.item.symbol, c.day).instrument : null;
     // 差多少也算進編號：標過「處理了」之後數字又變的，是另一件事。
-    const itemId = id('check', account, c.what, c.day, c.item ? itemKey(c.item) : '', c.expected ?? '', c.actual ?? '', c.reason, c.ref ?? '');
+    const itemId = id('check', account, c.what, c.day, c.item ? itemKey(c.item) : '', c.expected ?? '', c.actual ?? '', c.reason, c.closing ?? '');
     if (checked.has(itemId)) return;
     checked.add(itemId);
     put('check_item', {
       item_id: itemId, what: c.what, day: c.day, account, instrument, kind: c.item?.kind ?? null, direction: c.item?.direction ?? null,
-      expected: c.expected ?? null, actual: c.actual ?? null, unit: c.unit ?? null, reason: c.reason, ref_id: c.ref ?? null,
+      expected: c.expected ?? null, actual: c.actual ?? null, unit: c.unit ?? null, reason: c.reason, ref_id: c.closing ?? c.fetch ?? null,
     });
   };
 
@@ -163,9 +161,9 @@ function deriveAccount(ctx: Context): void {
   for (const [day, state] of [...coveredDays].sort(([a], [b]) => compare(a, b))) put('covered_day', { account, what: 'realized', day, state: state.state, late: 0, fetch_id: state.fetch });
   for (const c of closings) {
     const { instrument, priceDecimals } = instrumentOf(c.symbol, c.closeDay);
-    const cost = c.lots ? closeCost(c, c.lots) : undefined;
-    if (cost && 'problem' in cost) check({ what: 'close_cost', day: c.closeDay, item: c, actual: cost.value === undefined ? undefined : toScaled(cost.value, decimals), unit: 'amount', reason: cost.problem, ref: c.id });
-    if (!c.lots) check({ what: 'realized_lots', day: c.closeDay, item: c, expected: c.quantity, unit: 'share', reason: c.problem ?? 'missing', ref: c.id });
+    const cost = c.lots ? closeCost(c, c.lots, reader.closeCostLimit) : undefined;
+    if (cost && 'problem' in cost) check({ what: 'close_cost', day: c.closeDay, item: c, actual: cost.value === undefined ? undefined : toScaled(cost.value, decimals), unit: 'amount', reason: cost.problem, closing: c.id });
+    if (!c.lots) check({ what: 'realized_lots', day: c.closeDay, item: c, expected: c.quantity, unit: 'share', reason: c.problem ?? 'missing', closing: c.id });
     put('realized', {
       realized_id: c.id, close_day: c.closeDay, account, instrument, kind: c.kind, direction: c.direction, price: scaled(c.price, priceDecimals), quantity: c.quantity, pnl: scaled(c.pnl, decimals),
       return_ratio: c.returnRatio ?? null, close_cost: cost && 'value' in cost && !('problem' in cost) ? amount(cost.value) : null, day_trade_quantity: dayTradeQuantity(c), currency, order_no: c.orderNo ?? null, lots_complete: flag(c.lots !== undefined),
@@ -293,7 +291,7 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
   for (const p of pending) {
     const days = [...p.days].sort();
     for (const day of days) if (!coveredDays.has(day)) coveredDays.set(day, { state: 'suspicious', fetch: p.fetch.id });
-    check({ what: 'realized', day: days.at(-1)!, expected: p.expected, actual: p.actual, reason: p.reason, ref: p.fetch.id });
+    check({ what: 'realized', day: days.at(-1)!, expected: p.expected, actual: p.actual, reason: p.reason, fetch: p.fetch.id });
   }
 
   // 明細掛回哪一筆：從明細那次的清單讀出那一筆的內容與序號，再和採用的比。
@@ -351,7 +349,7 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
 }
 
 /** 平倉時的手續費與稅，一格合計：毛利 − 損益 − 明細寫的手續費、稅、利息、借券費。 */
-function closeCost(c: Closing, lots: readonly LotRow[]): { value: Decimal } | { problem: string; value: Decimal | undefined } {
+function closeCost(c: Closing, lots: readonly LotRow[], limit: SourceReader['closeCostLimit']): { value: Decimal } | { problem: string; value: Decimal | undefined } {
   const opened = sum(lots.map((lot) => times(lot.price, lot.quantity)));
   const closed = times(c.price, c.quantity);
   const gross = c.direction === 'long' ? subtract(closed, opened) : subtract(opened, closed);
@@ -366,7 +364,7 @@ function closeCost(c: Closing, lots: readonly LotRow[]): { value: Decimal } | { 
   if (isNegative(value)) return { problem: 'negative', value };
   // 除權息的補償有沒有算進損益，官方沒寫。
   if (lots.some((lot) => lot.exDividend && !isZero(lot.exDividend))) return { problem: 'ex_dividend', value };
-  if (greater(value, add({ n: closed.n * BigInt(COST_LIMIT.perHundred), s: closed.s + 2 }, { n: COST_LIMIT.plus, s: 0 }))) return { problem: 'too_big', value };
+  if (greater(value, add({ n: closed.n * BigInt(limit.percent), s: closed.s + 2 }, { n: BigInt(limit.plus), s: 0 }))) return { problem: 'too_big', value };
   return { value };
 }
 
@@ -427,7 +425,7 @@ function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: 
   for (const [day, p] of [...problems].sort(([a], [b]) => compare(a, b))) {
     if (chosen.has(day)) continue;
     ctx.put('covered_day', { account: ctx.account, what: 'positions', day, state: 'suspicious', late: flag(p.fetch.purpose === 'late'), fetch_id: p.fetch.id });
-    check({ what: 'positions', day, expected: p.count, actual: p.count === undefined ? undefined : 0, reason: p.reason, ref: p.fetch.id });
+    check({ what: 'positions', day, expected: p.count, actual: p.count === undefined ? undefined : 0, reason: p.reason, fetch: p.fetch.id });
   }
   return [...chosen.values()].sort((a, b) => compare(a.day, b.day));
 }
@@ -443,7 +441,7 @@ function reconcile(before: Snapshot, now: Snapshot, closings: readonly Closing[]
     const [held, holding, closed] = [mine(before.holdings), mine(now.holdings), mine(between)];
     // 明細不齊就不知道這段期間建立了多少：那幾筆已經各自列進 check_item。
     if (holding.some((h) => !h.lots) || closed.some((c) => !c.lots)) continue;
-    const lots = [...holding.flatMap((h) => h.lots!), ...closed.flatMap((c) => c.lots!)].filter((lot) => lot.openDay > before.day && lot.openDay <= now.day);
+    const lots = [...holding.flatMap((h) => h.lots!), ...closed.flatMap((c) => c.lots!)].filter((lot) => lot.openDay > before.day);
     // 0 元的批不是買來的（配股）：留在差額裡，讓使用者確認。
     const free = total(lots.filter((lot) => isZero(lot.price)));
     const expected = total(held) + total(lots) - free - total(closed);

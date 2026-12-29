@@ -2,7 +2,8 @@
 // 資料夾准不准放（不在 git 的工作樹裡這類）由呼叫的人先檢查。
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { backup, DatabaseSync } from 'node:sqlite';
+import { backup } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { hashRows } from './raw.ts';
 import { rebuildInside } from './derive.ts';
 import { AccountingFormatError, inTransaction, openAccounting, openReadOnly, readFormatVersion, VIEW_NAMES } from './schema.ts';
@@ -23,10 +24,8 @@ function writeAtomically(path: string, write: (temporary: string) => void): void
 export function exportDatabase(db: DatabaseSync, path: string): void {
   if (existsSync(path)) throw new Error('要匯出的檔已經在了，不蓋掉');
   writeAtomically(path, (temporary) => {
+    // VACUUM INTO 寫出來的不用 WAL：放在唯讀的地方也打得開，也不會多出 -wal、-shm 兩個檔。
     db.prepare('VACUUM INTO ?').run(temporary);
-    // 副本不用 WAL：放在唯讀的地方也打得開，也不會多出 -wal、-shm 兩個檔。
-    const copy = new DatabaseSync(temporary);
-    try { copy.exec('PRAGMA journal_mode = DELETE'); } finally { copy.close(); }
   });
 }
 

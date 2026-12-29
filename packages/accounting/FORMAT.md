@@ -40,7 +40,11 @@ for month, currency, pnl in db.execute("""
 
 ### `v_trade`：一次買或一次賣（交易流水）
 
-別的軟體最常要的形狀。同一天、同價、同一種的買進（融券是賣出）合成一列：券商沒有給能分開的編號。配股不是買賣，不在這裡。
+別的軟體最常要的形狀。用之前先知道三件事：
+
+- **平倉那一邊的 `fee`、`tax` 是空的**：券商沒給。直接加總會少算成本，要算成本請加上 `v_realized` 的 `close_cost`；損益直接用 `v_realized` 的 `pnl`。
+- **一列不等於一次下單**：建立的那一邊，同一天、同價、同一種的買進（融券是賣出）合成一列，因為券商沒有給能分開的編號。拿它數交易次數會少算；`trade_part` 看得到是從哪幾批合起來的。
+- 配股不是買賣，不在這裡（在 `v_open_lot`，價格是 0）。
 
 | 欄位 | 意思 |
 |---|---|
@@ -63,7 +67,7 @@ for month, currency, pnl in db.execute("""
 | `price` | 平倉的價格 |
 | `pnl` | 券商算的損益，已經扣掉手續費、稅與利息 |
 | `return_ratio` | 券商算的報酬率，是比例（`0.05` 是 5%） |
-| `close_cost` | 平倉時的手續費加稅，**是倒推出來的**：毛利 − 損益 − 明細寫的費用。算不出合理的數字就是空的，原因在 `v_check_item` |
+| `close_cost` | 平倉時的手續費加稅，**是倒推出來的**：毛利 − 損益 − 明細寫的費用。算不出合理的數字就是空的，原因與算出來的數字在 `v_check_item` |
 | `day_trade_quantity` | 其中多少股是當沖 |
 | `lots_complete` | 有沒有配到的每一批（`v_closed_lot`） |
 
@@ -113,7 +117,7 @@ for month, currency, pnl in db.execute("""
 | 欄位 | 意思 |
 |---|---|
 | `item_id` | 編號。差的數字變了就是另一件事、另一個編號 |
-| `what` | `quantity` 前一次的庫存加建立、減平倉，不等於這一次的；`realized`、`positions` 查到的沒有採用；`realized_lots`、`position_lots` 明細沒有或不對；`close_cost` 平倉的稅費倒推不出來 |
+| `what` | `quantity` 前一次的庫存加建立、減平倉，不等於這一次的；`realized`、`positions` 查到的沒有採用；`realized_lots`、`position_lots` 明細沒有或不對；`close_cost` 平倉的稅費倒推不出合理的數字，算出來的寫在 `actual` |
 | `day` | 哪一天 |
 | `expected`、`actual`、`unit` | 應該是多少、實際多少；`unit` 是 `share`（股）或 `amount`（幣別的最小單位，新台幣是元）。`realized`、`positions` 的是筆數，沒有 `unit` |
 | `reason` | 猜的原因，見下面 |
@@ -133,7 +137,7 @@ for month, currency, pnl in db.execute("""
 | 表 | 一列是什麼 | 欄位 |
 |---|---|---|
 | `fetch` | 查一次 | `id`；`source` 來源；`query` 哪一種查詢；`account`；`account_type`（`securities`、`futures`、`foreign`）；`trading_day` 算哪一天收盤後的；`purpose`（`daily`、`late`、`backfill`、`manual`）；`day_from`、`day_to`、`unit` 查的條件；`parent_fetch`、`parent_seq` 明細屬於哪一次清單的第幾筆；`fetched_at`；`client_version`；`status`（`ok`、`failed`、`rejected` 換不乾淨帳號所以沒存）；`error`；`row_count`；`content_hash` 每一筆的 JSON 用換行接起來的 SHA-256；`same_as` 內容和哪一次相同（那就不重複存每一筆） |
-| `raw_row` | 回應裡的一筆 | `fetch_id`；`seq` 第幾筆（從 0 算）；`json` 原樣，只有真的帳號、身分證字號、姓名換成代稱 |
+| `raw_row` | 回應裡的一筆 | `fetch_id`；`seq` 第幾筆（從 0 算）；`json` 原樣，數字照券商寫的字，只有真的帳號、身分證字號、姓名換成代稱 |
 | `symbol_fact` | 查到一個代號是什麼 | `id`、`source`、`symbol`、`venue`（查不到是空的）、`name`、`currency`、`price_decimals`、`quantity_decimals`、`multiplier`、`observed_day`、`observed_at` |
 
 ### 整理層：只從原始層算出來，可以整個刪掉重算
@@ -147,7 +151,7 @@ for month, currency, pnl in db.execute("""
 | `position_day`、`open_lot`、`realized`、`closed_lot`、`trade`、`check_item` | 和同名的檢視表一樣 | — |
 | `trade_part` | 一次買賣是從哪幾筆算出來的 | `trade_id`、`part_no`；`what` 是 `realized`、`closed_lot` 或 `open_lot`，`ref_id`、`lot_no` 指到那一列（批已經不見的指不到）；`quantity` 加起來等於那次買賣的股數 |
 
-**怎麼認得是同一筆**：平倉用帳戶、平倉日、代號、種類、價格、股數、損益，全部一樣的再加序號；批用帳戶、代號、種類、建立日、價格加序號。都不用書號。
+**怎麼認得是同一筆**：平倉用帳戶、平倉日、代號、種類、價格、股數、損益，全部一樣的再加序號；批用帳戶、代號、種類、建立日、價格加序號；一次建立用帳戶、代號、種類、建立日、價格。都不用書號、剩下的股數與查詢的編號，所以同一筆買進賣掉一部分、明細晚幾天才補齊、整個重算，編號都不變。`check_item` 的編號另外算進差的數字與原因。**改編號的算法等於改格式**：使用者的標記與別的軟體的筆記都指到這些編號。
 
 ### 使用者自己寫的：重算與重抓都不碰
 

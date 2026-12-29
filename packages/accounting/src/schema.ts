@@ -315,7 +315,6 @@ export async function openAccounting(path: string, options: OpenOptions): Promis
     }
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA synchronous = FULL');
-    db.exec('PRAGMA foreign_keys = ON');
     return { db, backupPath };
   } catch (error) { db.close(); throw error; }
 }

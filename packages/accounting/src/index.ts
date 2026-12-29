@@ -4,6 +4,7 @@ export { AccountingFormatError, FORMAT_NAME, FORMAT_VERSION, openAccounting, ope
 export type { OpenedAccounting, OpenOptions } from './schema.ts';
 export { QUERIES, recordFetch, recordSymbol, setCheckState } from './raw.ts';
 export type { AccountType, FetchInput, Purpose, Query, Recorded, SymbolFact } from './raw.ts';
+export { parseExact } from './redact.ts';
 export type { Identity, Json } from './redact.ts';
 export { CONFIRM_AFTER, rebuild } from './derive.ts';
 export { exportCsv, exportDatabase, importDatabase, ImportError } from './transfer.ts';

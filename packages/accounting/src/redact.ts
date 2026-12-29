@@ -30,6 +30,15 @@ export function reveals(text: string, identities: readonly Identity[]): boolean 
   return identities.some(({ real }) => plain.includes(loose(real))) || NATIONAL_ID.test(text.normalize('NFKC').toUpperCase()) || NATIONAL_ID.test(plain);
 }
 
+/** 用 JSON.rawJSON 包起來的數字：印回去是券商原本寫的那幾個字。TypeScript 的型別還沒有這兩個函式。 */
+const raw = JSON as typeof JSON & { rawJSON(text: string): Json; isRawJSON(value: unknown): boolean };
+
+/**
+ * 把券商回應的原文讀進來，數字照原文的寫法留著：一般的 JSON.parse 會把 1000.0 變成 1000、把超過 2^53 的整數改掉，存了就救不回來。
+ * 收集的程式用這個讀回應，再交給 recordFetch。
+ */
+export const parseExact = (text: string): Json => JSON.parse(text, (_key, value: Json, context?: { source?: string }) => (typeof value === 'number' && context?.source !== undefined && String(value) !== context.source ? raw.rawJSON(context.source) : value)) as Json;
+
 export type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 
 /** 換好的一筆一筆；換不乾淨是 undefined。 */
@@ -47,6 +56,7 @@ export function redactRows(rows: readonly Json[], identities: readonly Identity[
   };
   const walk = (value: Json): Json => {
     if (typeof value === 'string') return replace(value);
+    if (raw.isRawJSON(value)) return value;
     if (Array.isArray(value)) return value.map(walk);
     if (typeof value === 'object' && value !== null) {
       return Object.fromEntries(Object.entries(value).map(([key, inner]) => {
@@ -57,7 +67,7 @@ export function redactRows(rows: readonly Json[], identities: readonly Identity[
     }
     // 讀進來就已經不準的大整數，存了也是錯的。
     if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError('回應裡有不是數字的數字');
-    if (typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)) throw new TypeError('回應裡有大到讀不準的整數');
+    if (typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)) throw new TypeError('回應裡有大到讀不準的整數：要用 parseExact 讀');
     return value;
   };
   const out = rows.map(walk);
