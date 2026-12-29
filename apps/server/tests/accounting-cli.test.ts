@@ -39,12 +39,12 @@ test('accounting-auto、accounting-status：印代稱、日期、個數與原因
   clock.now = at('2026-12-28T12:00');
   let got = await cli(['accounting-auto', 'on']);
   assert.equal(got.code, 0, got.err);
-  assert.match(got.out, /^每天自動收集帳務：開著\n還沒跑過\n下一次：2026-12-28 20:30/);
-  clock.now = at('2026-12-28T20:30');
+  assert.match(got.out, /^每天自動收集帳務：開著\n還沒跑過\n下一次：2026-12-28 20:00/);
+  clock.now = at('2026-12-28T20:00');
   await kit.tick();
   got = await cli(['accounting-status']);
-  assert.match(got.out, /上次：2026-12-28 20:30｜成功｜\d+ 次查詢/);
-  assert.match(got.out, /sinopac-S1（證券）｜最後查到 2026-12-28 20:30\n {2}存了幾天：餘額 1 天（到 2026-12-28）、交割款 1 天（到 2026-12-28）、庫存 1 天（到 2026-12-28）\n {2}沒有缺的日子\n {2}已實現：2022-12-01 到 2026-12-28 都查過｜往回補：補完了/);
+  assert.match(got.out, /上次：2026-12-28 20:00｜成功｜\d+ 次查詢/);
+  assert.match(got.out, /sinopac-S1（證券）｜最後查到 2026-12-28 20:00\n {2}存了幾天：餘額 1 天（到 2026-12-28）、交割款 1 天（到 2026-12-28）、庫存 1 天（到 2026-12-28）\n {2}沒有缺的日子\n {2}已實現：2022-12-01 到 2026-12-28 都查過｜往回補：補完了/);
   for (const secret of ['7654321', '8801', '57000', '1234567', '虛構']) assert.ok(!got.out.includes(secret), secret);
   assert.match((await cli(['accounting-auto', 'off'])).out, /^每天自動收集帳務：關著\n上次/);
   got = await cli(['accounting-backfill']);
@@ -95,8 +95,8 @@ test('accounting-export、accounting-import：印個數，不印路徑、代號�
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const args of [['accounting-export'], ['accounting-import'], ['accounting-export', dir, dir], ['accounting-import', dir, '--csv'], ['accounting-status', '--csv']]) assert.equal((await s.cli(args)).code, 2, args.join(' '));
   let got = await old.cli(['accounting-export', dir, '--csv']);
-  assert.match(got.out, /^匯出好了：你給的資料夾裡多了一層 istock-accounting-20261228-203000，裡面 \d+ 個檔\n裡面是真的持股與金額/);
-  const file = join(dir, 'istock-accounting-20261228-203000', 'accounting.sqlite');
+  assert.match(got.out, /^匯出好了：你給的資料夾裡多了一層 istock-accounting-20261228-200000，裡面 \d+ 個檔\n裡面是真的持股與金額/);
+  const file = join(dir, 'istock-accounting-20261228-200000', 'accounting.sqlite');
   for (const answer of ['', 'y\n']) {
     got = await s.cli(['accounting-import', file], answer);
     assert.deepEqual([got.code, got.out.trim()], [1, '沒有匯入，什麼都沒改']);

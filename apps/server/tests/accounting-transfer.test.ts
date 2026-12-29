@@ -20,7 +20,7 @@ const ANCHOR = 'sinopac-accounting.database';
 async function machine(t: Parameters<typeof collectKit>[0], day = '2026-12-28') {
   const s = await collectKit(t);
   s.fake.accounts = s.fake.accounts.filter(only('S'));
-  s.clock.now = at(`${day}T20:30`);
+  s.clock.now = at(`${day}T20:00`);
   await s.on();
   await s.tick();
   return s;
@@ -39,7 +39,7 @@ test('AC-2-6 匯出：完整的副本與 CSV 放在新建的一層；git 的工�
   const s = await machine(t);
   const dir = folder(t);
   const got = await exportTo(s, dir, true);
-  assert.deepEqual([got.folder, got.files], ['istock-accounting-20261228-203000', readdirSync(join(dir, got.folder)).length]);
+  assert.deepEqual([got.folder, got.files], ['istock-accounting-20261228-200000', readdirSync(join(dir, got.folder)).length]);
   assert.ok(readdirSync(join(dir, got.folder)).includes('v_realized.csv'));
   const copy = new DatabaseSync(join(dir, got.folder, 'accounting.sqlite'), { readOnly: true });
   try {
@@ -99,7 +99,7 @@ test('AC-2-8 匯入到全新的一台：先確認代稱才收集，之後接著�
   assert.deepEqual(readdirSync(join(s.dataDir, 'accounting')).filter((n) => !n.startsWith('accounting.sqlite')), [], '空的資料庫不用備份，沒有留下暫存');
   await s.restart({ supported: true });
   await s.on();
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   assert.equal(s.children.length, 0, '沒確認就不登入');
   const { accept } = await s.confirming();

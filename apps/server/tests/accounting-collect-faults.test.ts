@@ -17,16 +17,16 @@ test('可疑的：已實現變少、庫存變空，10 分鐘後用同樣的條�
   assert.equal(s.query("SELECT COUNT(*) FROM realized WHERE close_day = '2026-12-28'")[0], '1');
   const { closed } = s.fake;
   s.fake.closed = closed.slice(1);
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   let [account] = (await s.status()).accounts;
   assert.equal(account!.suspicious, 1);
   assert.equal(s.query("SELECT COUNT(*) FROM realized WHERE close_day = '2026-12-28'")[0], '1', '先不採用');
   const from = s.fake.requests.length;
-  s.clock.now = at('2026-12-29T20:39');
+  s.clock.now = at('2026-12-29T20:09');
   await s.tick();
   assert.equal(s.asked(from).length, 0);
-  s.clock.now = at('2026-12-29T20:41');
+  s.clock.now = at('2026-12-29T20:11');
   await s.tick();
   assert.deepEqual(s.asked(from).filter((a) => a.what !== 'profit_loss_detail').map((a) => [a.what, a.begin_date, a.end_date]), [['profit_loss', '2026-12-15', '2026-12-29']]);
   [account] = (await s.status()).accounts;
@@ -34,7 +34,7 @@ test('可疑的：已實現變少、庫存變空，10 分鐘後用同樣的條�
   assert.equal(s.query("SELECT COUNT(*) FROM realized WHERE close_day = '2026-12-28'")[0], '0', '兩次一樣才採用');
   // 庫存突然變空、已實現看不到對應的平倉：查兩次還是不採用，不會一直登入。
   s.fake.soldOut = true;
-  s.clock.now = at('2026-12-30T20:30');
+  s.clock.now = at('2026-12-30T20:00');
   const before = s.children.length;
   await s.until('2026-12-30T23:59');
   assert.equal(s.children.length - before, 3, '一次每天的、最多再查兩次');
@@ -55,13 +55,13 @@ test('第一次先核對價格寫法：兩邊不一樣就不往回補、每天�
   assert.deepEqual([status.hold, status.prices, status.accounts[0]!.backfill], [true, { same: 0, near: 1, other: 0 }, 'more']);
   assert.match(statusLines(status).join('\n'), /寫法不同 1/);
   assert.equal(s.query("SELECT COUNT(*) FROM fetch WHERE purpose = 'backfill'")[0], '0');
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   assert.equal(s.query("SELECT COUNT(*) FROM fetch WHERE purpose = 'backfill'")[0], '0');
   assert.equal(s.query(DATED).length, 2);
   s.clock.now = at('2026-12-30T12:00');
   await s.call('accounting-backfill');
-  s.clock.now = at('2026-12-30T20:30');
+  s.clock.now = at('2026-12-30T20:00');
   await s.tick();
   status = await s.status();
   assert.deepEqual([status.hold, status.accounts[0]!.backfill], [false, 'done']);
@@ -73,11 +73,11 @@ test('往回補：券商一直拒絕更早的，三個晚上之後就當成不�
   await s.on();
   s.fake.override = (path, b) => { if (path.endsWith('/profit_loss')) { if (String(b.begin_date) < '2026-10-01') throw 400; } return undefined; };
   s.fake.fail.set('/api/v1/portfolio/profit_loss_detail', { status: 500, times: 1 });
-  for (const day of ['2026-12-28', '2026-12-29', '2026-12-30']) { s.clock.now = at(`${day}T20:30`); await s.until(`${day}T23:30`, 10); }
+  for (const day of ['2026-12-28', '2026-12-29', '2026-12-30']) { s.clock.now = at(`${day}T20:00`); await s.until(`${day}T23:30`, 10); }
   const [account] = (await s.status()).accounts;
   assert.deepEqual([account!.realized?.from, account!.backfill, account!.missingLots], ['2026-10-01', 'limit', 0]);
   const count = s.children.length;
-  s.clock.now = at('2026-12-31T20:30');
+  s.clock.now = at('2026-12-31T20:00');
   await s.until('2026-12-31T23:30', 10);
   assert.equal(s.children.length, count + 1, '之後只有每天的那一次');
 });
@@ -120,7 +120,7 @@ test('開關：沒驗過的平台、沒有金鑰都打不開；關掉就停下�
   assert.equal(s.children.length, 1);
   // 自己關掉的不算失敗：再打開馬上接著查。
   s.fake.hang.clear();
-  s.clock.now = at('2026-12-28T20:31');
+  s.clock.now = at('2026-12-28T20:01');
   await s.call('accounting-auto', { on: true });
   await s.idle();
   assert.deepEqual([s.children.length, (await s.status()).last?.reason], [2, 'ok']);
@@ -132,7 +132,7 @@ test('開關：沒驗過的平台、沒有金鑰都打不開；關掉就停下�
 
 test('查到的時候已經不是那一天的：過了 15:00 才回來的期貨庫存、過了午夜才回來的餘額都不存，記成太晚', async (t) => {
   const s = await collectKit(t);
-  s.clock.now = at('2026-12-24T20:30');
+  s.clock.now = at('2026-12-24T20:00');
   await s.on();
   await s.tick();
   s.clock.now = at('2026-12-28T14:56');
@@ -160,7 +160,7 @@ test('往回補一個晚上最多一個鐘頭：時間到了今晚就停，下�
   assert.equal(await from(), '2026-07-01', '10 分鐘一個月，補了 6 個月');
   await s.until('2026-12-28T23:59');
   assert.deepEqual([s.children.length, await from()], [1, '2026-07-01']);
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   assert.equal(await from(), '2026-01-01');
 });
@@ -190,7 +190,7 @@ test('明細：連續 3 筆查不到就先不查了、之後再試；內容一�
   assert.deepEqual(s.asked(from).filter((a) => a.what === 'position_detail').map((a) => a.detail_id), [1, 2, 3, 4, 5]);
   assert.equal((await s.status()).accounts[0]!.kinds.find((k) => k.kind === 'positions')!.days, 1);
   const again = s.fake.requests.length;
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   assert.equal((await s.status()).accounts[0]!.missingLots, 0);
   assert.deepEqual(s.asked(Math.min(from, again)).filter((a) => a.what === 'profit_loss_detail').map((a) => a.detail_id), [0, 1], '兩筆分不出誰是誰，一起查');
@@ -200,13 +200,13 @@ test('餘額帶著錯誤訊息的不算查到；停了三個月、第一段就�
   const s = await collectKit(t);
   s.fake.accounts = s.fake.accounts.filter(only('S'));
   await s.on();
-  s.clock.now = at('2026-09-30T20:30');
+  s.clock.now = at('2026-09-30T20:00');
   s.fake.override = (path) => (path.endsWith('/account_balance') ? { acc_balance: 0, date: '', errmsg: 'account 7654321 not ready' } : undefined);
   await s.tick();
   const [account] = (await s.status()).accounts;
   assert.deepEqual([account!.kinds[0]!.days, account!.realized!.through], [0, '2026-09-30']);
   assert.ok(!s.logs.join('').includes('not ready') && !s.files(`${s.dataDir}/accounting`).includes('not ready'));
-  s.clock.now = at('2026-12-28T20:30');
+  s.clock.now = at('2026-12-28T20:00');
   s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && b.begin_date === '2026-10-01') throw 500; return undefined; };
   const from = s.fake.requests.length;
   await s.tick();
@@ -228,7 +228,7 @@ test('狀態不說「沒有缺」：晚上才開的期貨帳戶、整晚查不�
   const s = await collectKit(t);
   await s.on();
   s.fake.override = (path, b) => { if (path.endsWith('/account_balance') && b.account_type === 'H') throw 500; return undefined; };
-  for (const day of ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24']) { s.clock.now = at(`${day}T20:30`); await s.tick(); }
+  for (const day of ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24']) { s.clock.now = at(`${day}T20:00`); await s.tick(); }
   const status = await s.status();
   const [f, h] = [status.accounts.find((a) => a.type === 'F')!, status.accounts.find((a) => a.type === 'H')!];
   assert.deepEqual(f.missing.map((m) => m.day), ['2026-12-24', '2026-12-23', '2026-12-22'], '第一天晚上才第一次看到這個帳戶，不算');
@@ -249,11 +249,11 @@ test('往回補被拒絕：不同的月份、中間補得過去的不算；同�
   let refuse = '';
   s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && b.begin_date === refuse) { refuse = ''; throw 400; } return undefined; };
   for (const [day, month] of [['2026-12-21', '2026-08-01'], ['2026-12-22', '2026-05-01'], ['2026-12-23', '2026-02-01']] as const) {
-    s.clock.now = at(`${day}T20:30`);
+    s.clock.now = at(`${day}T20:00`);
     refuse = month;
     await s.tick();
     // 同一晚再試就補得過去，但只補到下一個要拒絕的月份以前。
-    s.clock.now = at(`${day}T20:51`);
+    s.clock.now = at(`${day}T20:21`);
     refuse = day === '2026-12-21' ? '2026-05-01' : day === '2026-12-22' ? '2026-02-01' : '';
     await s.tick();
   }
@@ -264,7 +264,7 @@ test('伺服器剛開、問不到看盤那支有幾條連線：先等，不登�
   const s = await collectKit(t);
   s.fake.accounts = s.fake.accounts.filter(only('S'));
   await s.on();
-  s.clock.now = at('2026-12-28T20:40');
+  s.clock.now = at('2026-12-28T20:10');
   s.links.count = () => undefined;
   s.begin();
   await new Promise((r) => setTimeout(r, 50));
@@ -285,7 +285,7 @@ test('整晚連線都滿：隔天寫的原因是連線，不是沒開', async (t
   await s.on();
   await s.tick();
   s.links.count = () => 5;
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.until('2026-12-30T10:00', 30);
   assert.deepEqual((await s.status()).accounts[0]!.missing[0], { day: '2026-12-29', kinds: ['balance', 'settlements', 'positions'].map((kind) => ({ kind, reason: 'connections' })) });
 });
@@ -306,10 +306,10 @@ test('某一種一直不回：下一次排到最後，別的種類、別的帳�
   const rows = ['8811', '8812', '8813'].map((code): (typeof s.fake.closed)[0] => [{ ...s.fake.closed[0]![0], code }, [{ ...s.fake.closed[0]![1][0], code }]]);
   s.fake.closed = [s.fake.closed[0]!, ...rows.map(([r, l]): (typeof s.fake.closed)[0] => [{ ...r, date: '2026-12-29' }, l]), ...s.fake.closed.slice(1)];
   s.fake.stuck = (path, b) => path.endsWith('/profit_loss_detail') && b.detail_id === 2;
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   assert.deepEqual(s.query("SELECT i.symbol, r.lots_complete FROM realized r JOIN instrument i ON i.instrument = r.instrument WHERE close_day = '2026-12-29' ORDER BY 1"), ['8811 1', '8812 0', '8813 0']);
-  s.clock.now = at('2026-12-30T20:30');
+  s.clock.now = at('2026-12-30T20:00');
   await s.tick();
   assert.deepEqual(s.query("SELECT i.symbol, r.lots_complete FROM realized r JOIN instrument i ON i.instrument = r.instrument WHERE close_day = '2026-12-29' ORDER BY 1"), ['8811 1', '8812 0', '8813 1']);
   status = await s.status();
@@ -324,7 +324,7 @@ test('對照裡有、登入後沒看到的帳戶：一段只登入一次，狀�
   s.clock.now = at('2026-12-29T14:45');
   const before = s.children.length;
   await s.until('2026-12-30T08:45');
-  assert.equal(s.children.length - before, 3, '14:45、20:30、隔天早上各一次');
+  assert.equal(s.children.length - before, 3, '14:45、20:00、隔天早上各一次');
   const status = await s.status();
   assert.deepEqual(status.accounts.find((a) => a.type === 'F')!.missing[0], { day: '2026-12-29', kinds: [{ kind: 'margin', reason: 'notListed' }, { kind: 'positions', reason: 'notListed' }] });
   assert.deepEqual(s.query(DATED).at(-1), '2026-12-29 balance positions settlements');
@@ -347,7 +347,7 @@ test('可疑的，晚上和隔天早上合起來最多再查兩次', async (t) =
   await s.on();
   await s.tick();
   s.fake.soldOut = true;
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   const before = s.children.length;
   await s.until('2026-12-30T08:45');
   assert.equal(s.children.length - before, 3);
@@ -368,7 +368,7 @@ test('庫存整批看不懂：原文存了就不再重查，狀態寫看不懂�
   const { writeFileSync } = await import('node:fs');
   for (const f of readdirSync(`${s.dataDir}/accounting`)) if (f.startsWith('accounting.sqlite')) writeFileSync(`${s.dataDir}/accounting/${f}`, 'not a database at all'.repeat(100));
   const logged = () => s.logs.filter((l) => l.includes('accounting.db-failed')).length;
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   for (let i = 0; i < 20; i++) { await s.tick(); s.clock.now += 30_000; }
   assert.equal(logged(), 2, '10 分鐘裡兩次');
 });
@@ -377,7 +377,7 @@ test('餘額上寫的日期不是那一天、交割款是空的：照存，狀�
   const s = await collectKit(t);
   s.fake.accounts = s.fake.accounts.filter(only('S'));
   await s.on();
-  s.fake.today = () => '2026-12-24 20:30:01';
+  s.fake.today = () => '2026-12-24 20:00:01';
   s.fake.override = (path) => (path.endsWith('/settlements') ? [] : undefined);
   await s.tick();
   const status = await s.status();
@@ -441,7 +441,7 @@ test('兩種都卡住過：輪流問，不會只問前面那一種；逾時的�
   const night = async (day: string, always: keyof typeof names, first: keyof typeof names) => {
     let once = true;
     s.fake.stuck = (path) => path.endsWith(names[always]) || (path.endsWith(names[first]) && once && !(once = false));
-    s.clock.now = at(`${day}T20:30`);
+    s.clock.now = at(`${day}T20:00`);
     await s.until(`${day}T21:10`);
     assert.deepEqual(s.query(`SELECT DISTINCT query FROM fetch WHERE trading_day = '${day}' ORDER BY 1`), [first, 'positions'].sort());
     assert.deepEqual((await s.status()).accounts[0]!.failing, [{ kind: always, reason: 'timeout' }]);
@@ -449,7 +449,7 @@ test('兩種都卡住過：輪流問，不會只問前面那一種；逾時的�
   await night('2026-12-28', 'balance', 'settlements');
   // 上一晚的都查到了再來一次，換另一種一直不回。
   s.fake.stuck = undefined;
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   await night('2026-12-30', 'settlements', 'balance');
 });
@@ -480,7 +480,7 @@ test('往回補：一個帳戶查不到，別的照補，明細也照補', async
   const missing = () => s.query("SELECT DISTINCT substr(close_day, 1, 7) FROM realized WHERE lots_complete = 0 ORDER BY 1");
   assert.deepEqual(missing(), ['2024-12']);
   s.fake.failDetails.clear();
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   assert.deepEqual(missing(), []);
 });
@@ -497,10 +497,10 @@ test('平倉明細的補查：一個月一直不回，下一次別的月份先�
   // 2026-10 有兩筆，別的月份只有一筆：清單問的是哪個月，看最後一次清單。
   let month = '';
   s.fake.stuck = (path, b) => { if (path.endsWith('/profit_loss')) month = String(b.begin_date).slice(0, 7); return path.endsWith('/profit_loss_detail') && month === '2026-10'; };
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   await s.tick();
   assert.deepEqual(missing(), ['2024-12', '2026-10']);
-  s.clock.now = at('2026-12-30T20:30');
+  s.clock.now = at('2026-12-30T20:00');
   await s.tick();
   assert.deepEqual(missing(), ['2026-10']);
 });
@@ -514,7 +514,7 @@ test('交割款天天是空的：狀態只列一行；登入後先沒看到、�
   await s.tick();
   s.fake.override = (path) => (path.endsWith('/settlements') ? [] : undefined);
   s.fake.accounts = all.filter(only('F'));
-  s.clock.now = at('2026-12-29T20:30');
+  s.clock.now = at('2026-12-29T20:00');
   s.fake.fail.set('/api/v1/portfolio/profit_loss', { status: 500, times: 1 });
   await s.tick();
   assert.equal((await s.status()).accounts.find((a) => a.type === 'S')!.failing.length, 4);
@@ -525,7 +525,7 @@ test('交割款天天是空的：狀態只列一行；登入後先沒看到、�
   await s.until('2026-12-29T21:10');
   let status = await s.status();
   assert.deepEqual([status.accounts.find((a) => a.type === 'S')!.failing, s.query(DATED).at(-1)], [[], '2026-12-29 balance positions settlements']);
-  s.clock.now = at('2026-12-30T20:30');
+  s.clock.now = at('2026-12-30T20:00');
   await s.tick();
   status = await s.status();
   assert.deepEqual(status.changes.map((c) => `${c.type} ${c.field} ${c.why} ${c.day}`), ['S date undefined 2026-12-28', 'S date empty 2026-12-29']);
@@ -555,13 +555,13 @@ test('往回補：最近三個月的明細一直查不到，更早的下一次�
   assert.equal(await missing(), 4);
   assert.deepEqual((await s.status()).accounts.find((a) => a.type === 'S')!.failing.filter((f) => f.reason === 'timeout'), [], '往回補卡住不算每天的沒查到');
   s.fake.failDetails.delete('ShortSelling');
-  for (const day of ['2026-12-29', '2026-12-30']) { s.clock.now = at(`${day}T20:30`); await s.tick(); }
+  for (const day of ['2026-12-29', '2026-12-30']) { s.clock.now = at(`${day}T20:00`); await s.tick(); }
   assert.equal(await missing(), 3);
   // 都好了：卡住的紀錄清掉。
   s.fake.stuck = undefined;
   s.fake.failDetails.clear();
   await s.until('2026-12-30T21:30');
-  s.clock.now = at('2026-12-31T20:30');
+  s.clock.now = at('2026-12-31T20:00');
   await s.tick();
   assert.deepEqual([await missing(), (JSON.parse(readFileSync(s.stateFile, 'utf8')) as { stalled: string[] }).stalled], [0, []]);
 });

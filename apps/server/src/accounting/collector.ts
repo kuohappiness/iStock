@@ -25,7 +25,7 @@ import { removeLeft, wait } from './command.ts';
 import type { AccountingGate } from './command.ts';
 import { AccountingDbError, openAccountingDb } from './db.ts';
 import type { AccountingDb } from './db.ts';
-import { at, backfillNext, dayOf, dueKinds, nextTry, realizedRanges, recheckDue, retryAt, slotAt, usDay } from './schedule.ts';
+import { at, backfillNext, DAILY_FROM, dayOf, dueKinds, nextTry, realizedRanges, recheckDue, retryAt, slotAt, usDay } from './schedule.ts';
 import type { Attempts, Days, DueKind, Slot } from './schedule.ts';
 import type { AccountType } from './shape.ts';
 import { createTransfer } from './transfer.ts';
@@ -516,14 +516,14 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     // 晚上沒查到、隔天早上不再問的（複委託的餘額）也列：同一天的兩段一起看，後來查到了的不列。
     const lastDay = Object.keys(saved.tried).filter((id) => /\/(daily|late)$/.test(id)).sort().at(-1)?.slice(0, 10);
     const failedOf = (what: string) => (lastDay && saved.tried[`${lastDay}/${what}`]?.failed) || {};
-    const savedSince = (kind: string) => (kind === 'realized' ? p.realized !== undefined && p.realized.next > lastDay! : have.some((h) => h.kind === kind && h.days.has((type === 'H' && us && usDay(at(lastDay!, '20:30'), us)) || lastDay!)));
+    const savedSince = (kind: string) => (kind === 'realized' ? p.realized !== undefined && p.realized.next > lastDay! : have.some((h) => h.kind === kind && h.days.has((type === 'H' && us && usDay(at(lastDay!, DAILY_FROM), us)) || lastDay!)));
     const failing = Object.entries({ ...failedOf('daily'), ...failedOf('late') }).filter(([key]) => key.startsWith(`${p.account}/`)).map(([key, reason]) => ({ kind: key.slice(p.account.length + 1) as DueKind, reason })).filter((f) => f.reason === 'details' || !savedSince(f.kind));
     const missing: AccountStatus['missing'] = [];
     let missingDays = 0;
     if (type !== 'H' && days) {
       const pending = slot ? dueKinds(slot, type, p, now, us) : [];
       // 今天的還沒到時間就不算缺；正在補的那一天，還補得到的那幾種也不算。
-      const last = type === 'F' ? (now >= at(dayOf(now), '15:00') ? dayOf(now) : days.previous(dayOf(now))) : now >= at(dayOf(now), '20:30') ? dayOf(now) : days.previous(dayOf(now));
+      const last = type === 'F' ? (now >= at(dayOf(now), '15:00') ? dayOf(now) : days.previous(dayOf(now))) : now >= at(dayOf(now), DAILY_FROM) ? dayOf(now) : days.previous(dayOf(now));
       for (let day = days.isOpen(last) ? last : days.previous(last); day >= all[0]!; day = days.previous(day)) {
         const gone = have.filter((h) => !h.days.has(day) && !(slot?.day === day && pending.includes(h.kind)));
         if (!gone.length) continue;
@@ -550,8 +550,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       if (next !== undefined) return Math.max(next, now);
     }
     const today = dayOf(now);
-    const day = tw.isOpen(today) && now < at(today, '20:30') ? today : tw.next(today);
-    return at(day, '20:30');
+    const day = tw.isOpen(today) && now < at(today, DAILY_FROM) ? today : tw.next(today);
+    return at(day, DAILY_FROM);
   };
   const backfillError = () => {
     const last = Object.keys(saved.tried).filter((id) => id.endsWith('/backfill')).sort().at(-1);
