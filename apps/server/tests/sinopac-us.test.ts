@@ -474,6 +474,10 @@ test('歷史 1 分 K：四個時段都要、時間當 UTC、標在開始的時�
   assert.deepEqual(await twins([1, 1, 2]), [[1, 1, 1], [3, 3, 3]]);
   assert.deepEqual(await twins(['PreMarket', 'PreMarket', 'Regular']), [[1, 1, 1], [3, 3, 3]]);
   assert.equal((await twins([1, 0, 0])).length, 3);
+  // 剛好在交界的（09:30 結束，開始在盤前）：照開始的時間看是哪一段
+  s.us.kbars = { datetime: ['2026-12-01 14:30:00', '2026-12-01 14:30:00'], Open: [1, 2], High: [1, 2], Low: [1, 2], Close: [1, 2], Volume: [1, 2], Amount: [1, 2], Session: [2, 1] };
+  const edge = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-01', end: '2026-12-01' });
+  assert.deepEqual(edge.ok && edge.value.map((b) => b.volume), [2]);
   // 休市日（2026-11-26 感恩節）來源照樣給的不放
   s.us.kbars = { datetime: ['2026-11-25 15:01:00', '2026-11-26 15:01:00'], Open: [1, 1], High: [1, 1], Low: [1, 1], Close: [1, 1], Volume: [1, 1], Amount: [1, 1], Session: [0, 0] };
   const holiday = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-11-25', end: '2026-11-26' });
