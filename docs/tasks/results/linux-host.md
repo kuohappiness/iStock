@@ -253,7 +253,7 @@
 - 更新只回答「開始做了」，要好幾分鐘，做到哪看狀態；盤中先回 `market-open`，面板問過使用者再送一次。
 - 裝置改名是筆電面板自己記的，主機不管。
 - 搬家（整份資料庫換掉）與它的許可沒有做：現在沒有這個動作，所以一律拒絕，第 5 段切換要用時再做。
-- **真的金鑰一律拒收**：存金鑰的動作做好、用假的值測過，擋的地方在 `manager/wiring.ts` 的 `secretRefusal`。第 4 段的閘做好後換成照轉給伺服器、由它決定；打開只能在主機的終端機，清單上不放。
+- **真的金鑰一律拒收**：存金鑰的動作做好、用假的值測過。第 4 段的閘進來之後，3b 改成照轉給伺服器、由它決定；打開只能在主機的終端機，清單上不放。
 
 #### 給面板的用法
 
@@ -265,16 +265,20 @@
 
 | 動作 | 內容 | 結果、可能的 `code` |
 |---|---|---|
-| `status` | — | `version`、`ready`、`want`（`on`、`off`、`standby`）、`server`（`off`、`starting`、`running`、`stopping`、`waiting`）、`since`、`crashes`、`hold`（`boot` 等 90 秒、`clock` 等時鐘）、`updating`、`lastUpdate`（`{at, to}` 或 `{at, error}`，`to` 是空的表示已經最新）、`problem`、`unproven`、`failed`、`failedWhy`、`inUse`、`supportEnds`、`supportEndsSoon` |
-| `start`、`stop`、`standby` | — | 停與待命停好了才回答，最久約 1 分半。`in-use`：另一台在用，不能開 |
-| `in-use` | `using` | 筆電那一份開著時每 30 秒說一次 `true`；停好了說 `false` |
+| `status` | — | `version`、`ready`、`want`（`on`、`off`、`standby`）、`server`（`off`、`starting`、`running`、`stopping`、`waiting`）、`since`、`crashes`、`hold`（`boot` 等 90 秒、`clock` 等時鐘）、`updating`、`lastUpdate`（`{at, to}` 或 `{at, error}`，`to` 是空的表示已經最新）、`problem`、`unproven`、`failed`、`failedWhy`、`inUse`、`supportEnds`、`supportEndsSoon`；3b 加的 `generation`（這一台的資料是第幾代，讀不出來是空的）、`newest`（聽過最新的一代）、`keyGate`（`{kind}` 是 `closed`、`trial`、`open`，准不准存券商的金鑰） |
+| `start`、`stop`、`standby` | — | 停與待命停好了才回答，最久約 1 分半。`in-use`：另一台在用，不能開；`old-data`：另一台的資料比較新，要先放進來 |
+| `in-use` | `using`、`generation` | 筆電那一份開著時每 30 秒說一次 `true`；停好了說 `false`。`generation` 是筆電那一份的資料第幾代 |
 | `update` | `anytime` | 只說開始了。`market-open`：盤中，問過再送 `anytime: true`；`not-now` |
 | `pair-device` | — | `{host, code}`。`server-off`、`not-serving` |
 | `devices` | — | `[{id, label, createdAt, lastSeenAt, revoked}]`，時間是微秒。`server-off` |
 | `revoke-device` | `id` | `no-device`：沒有這台，或早就撤銷了 |
-| `set-secret` | `name`、`value` | 名稱只收券商的四個與 K 棒上傳的那一個。現在一律 `no-keys` |
+| `set-secret` | `name`、`value` | 名稱只收券商的四個與 K 棒上傳的那一個。收不收由伺服器決定，不收時 `failed`、`error` 是伺服器說的原因；`server-off` |
 | `logs`；`log` | —；`name` | 檔名的清單；檔案的內容（不是 JSON，有 `Content-Length`）。`no-file` |
 | `kbars`；`kbar` | —；`name` | `manifest.json` 的原文，還沒有是空的；檔案的內容。`no-file` |
+| `user-data` | — | 主機的資料有多少東西、什麼時候改的（[3b 的表](#給面板的用法資料包)），還沒有是空的 |
+| `export` | — | 資料包的檔（不是 JSON，有 `Content-Length`），伺服器開著也可以。`no-data` |
+| `import`、`import-discard` | 資料包的檔，`Content-Type: application/octet-stream`，最多 64 MB | `{generation}`。伺服器要先待命：`server-on`、`in-use`、`not-now`；`old-generation`：比主機聽過的舊，問過使用者才用 `import-discard`；`not-package`、`too-new` |
+| `use-this-data` | — | `{generation}`。用主機自己的，放棄別台比較新的；`server-on`、`in-use`、`not-now`、`no-data` |
 | `support-ends` | `day`（`YYYY-MM-DD` 或空的） | 記下主機哪一天停止安全更新 |
 | `panels`；`revoke-panel` | —；`id` | `[{id, createdAt, lastSeenAt}]`，時間是毫秒。`no-panel` |
 
@@ -299,7 +303,55 @@
 
 送審之後改的（沒有再送審）：修第 2 輪的那一個 commit，另外改壞 15 種全部擋下。
 
-還沒做的：帳務資料庫換回備份時，寫出換下來的那一份有哪幾天的資料（[backlog 技術債](../../backlog.md#技術債)），和 3b 的帳務合併一起做。
+還沒做的：帳務資料庫換回備份時，寫出換下來的那一份有哪幾天的資料（[backlog 技術債](../../backlog.md#技術債)），3c 顯示更新的結果時一起做。
+
+### 3b 使用者資料包
+
+2026-12-29。**還沒有畫面**（3c 做），也還沒在主機上用過。
+
+做了什麼：
+
+- **資料包**：一個只留「跟著人走」那幾張表的 `userdata.sqlite`（自選股、備註、提醒、畫線、個人設定、自己標的休市日），清掉的內容不會留在檔裡。新加的表格沒有選邊，測試就會失敗。
+- **放進來**：伺服器要停著。先備份原本的（`backups/userdata-before-generation<N>.sqlite`，留 3 份），在一個交易裡整份換掉，中途斷電不是舊的就是新的。裝置、推播、網址、補資料的進度、查詢的帳都不動。配對過的裝置下次連上會重拿整份。
+- **哪一份是新的**：每放進來一次、或說「就用這一台的」一次，世代就變成兩邊最大的加一。比較舊的不收，要明說放棄。
+- **主機**：記得聽過最新的是第幾代；自己的比較舊就不開，停電回來、換回上一版還原成舊資料之後也一樣，會改成待命。另一台壞了拿不回來時，在主機的終端機用 `./istock use-this-data`。
+- **換過來那天不查 K 線歷史**：記號跟著查詢的帳存，重開照樣，換日恢復。商品清單與快照照查。
+- **存金鑰**照轉給伺服器，由第 4 段的閘決定；狀態多一欄說現在准不准。
+
+規格沒寫、這次定的：
+
+- 換回主機的那一天，主機也不查歷史：兩邊的額度合起來算，主機也不知道筆電用了多少。缺的 K 棒換日之後照平常的做法補。
+- 群組與提醒的版本號變得比這一台原本的都大，畫線與設定換新的身分：裝置照舊畫面做的修改會被擋下，不會蓋掉放進來的。
+- 資料庫壞到讀不出世代時照樣開，由伺服器說哪裡壞：不然看起來像「另一台比較新」。
+- 主機上放資料包的上限是 64 MB。
+
+#### 給面板的用法：資料包
+
+主機那一邊用[上面的動作](#給面板的用法)。電腦這一邊用 `istock-admin`，直接讀寫伺服器的資料夾，加 `--json` 時印一行 `{ok: true, result}` 或 `{ok: false, code, error}`，沒做成的結束代碼是 1。
+
+| 指令 | 做什麼 |
+|---|---|
+| `user-data [檔] --json` | 這一台（或那個資料包）的 `{generation, format, exportedAt, changedAt, groups, instruments, notes, alerts, drawings, settings, closedDays}`，時間是毫秒；還沒有資料時 `result` 是空的。接手前用它比「會少掉什麼」 |
+| `user-data-export <檔> --json` | 做一個資料包，伺服器開著也可以。檔不能已經有（`exists`） |
+| `user-data-import <檔> --newest <世代> [--discard] --json` | 放進這一台。`--newest` 給主機的 `newest` 與 `generation` 比較大的那個。`old-generation`、`running`、`not-package`、`too-new` |
+| `user-data-keep --newest <世代> --json` | 用這一台的，放棄別台比較新的 |
+
+3c 要做的：
+
+- 伺服器的資料夾一般帳號讀不到，這幾個指令要用提高權限的一次動作跑。
+- **開電腦這一份之前，由面板先比世代**：伺服器自己不擋。主機連得到就問 `status` 的 `generation`、`newest`，連不到就用面板記得的；自己的比較舊就先放資料包。
+- 接手：主機待命 → `export`（連不到就用最新的備份）→ `user-data-import` → 啟動 → 每 30 秒 `in-use`。換回：停這一份 → `user-data-export` → `in-use` 說 `false` → `import` → `start`。
+- 每天的備份檔要記得是第幾代，不拿舊的蓋掉新的。
+
+**在雲端的 Docker 跑過**：真的容器裡經管理介面拿資料包、電腦這邊用 `istock-admin` 接手並加一組自選股、主機強制結束再起來（維持待命，按開始說 `old-data`）、舊的放不進去、新的放進去之後那一組在。Tailscale 的狀態檔是假的，經 8443 轉送的那一段 3a 試過、這次沒有再試。Docker 的檢查有一項看時機會誤報（還沒登入 Tailscale 時拒絕的代碼有兩種），一起改了。
+
+**測試**：`user-package.test.ts`（兩個真的資料庫檔之間搬，含每一種舊格式、壞檔、做到一半失敗）、`manager-wiring.test.ts`（接手 → 改自選股 → 主機停電回來 → 換回）、`manager-panel.test.ts`（經 HTTP 上傳、撤銷與斷線）、`scheduler.test.ts`（換過來那天）。原有測試的預期值：`in-use` 多一欄、動作清單多五個、存金鑰從一律拒絕改成照轉，其他沒改。
+
+**Windows 走得到的**：`istock-admin` 的四個新指令；伺服器開起來時多看一次「剛換過來」的記號（沒有用過資料包就沒有這個記號，行為不變）。
+
+**改壞檢驗**（送審前自己做）：108 種，第一輪存活 31 種：補了測試或拿掉多餘的程式，再對改過的地方跑 19 種，全部擋下。剩下的是要等 30 秒、10 分鐘的時限，與改了沒有差別的。
+
+還沒做的：帳務資料庫的備份（還沒談定要不要加密）；電腦當備援時不上傳 K 棒（第 5 段）。
 
 ## 第 4 段：永豐程式在 Linux 上跑
 
