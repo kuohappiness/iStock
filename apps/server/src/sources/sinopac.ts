@@ -40,6 +40,7 @@ import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@istock/sdk';
 import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/model';
 import type { MarketDays } from '@istock/model';
+import { countDrops } from './drops.ts';
 import { createAccountingProbe } from '../accounting/command.ts';
 import type { AccountingGate, AccountingProbe, AccountingProbeOptions } from '../accounting/command.ts';
 import { ACCOUNT_PREFIX, DATABASE_NAME } from '../accounting/accounts.ts';
@@ -206,7 +207,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   const outages: [number, number][] = [];
   let downSince: number | undefined = 0;
   /** 連上之後斷過幾次（帳務探針跑的前後各看一次）。 */
-  let drops = 0;
+  const drops = countDrops();
   let accounting: AccountingProbe | undefined;
   let collector: AccountingCollector | undefined;
   const measureDir = join(options.dataDir, 'measure');
@@ -234,7 +235,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       const track = (data: MarketData) => {
         if (data.type === 'sourceStatus') {
           if (data.state === 'connected' && downSince !== undefined) { outages.push([downSince, systemNow()]); downSince = undefined; }
-          else if (data.state !== 'connected' && downSince === undefined) { downSince = systemNow(); drops++; }
+          else if (data.state !== 'connected' && downSince === undefined) downSince = systemNow();
+          drops.seen(data.state === 'connected');
         }
         emit(data);
       };
@@ -324,15 +326,15 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       /** 帳務那支看到下單鎖沒開：同一個程式，看盤那支也不能再用。 */
       const onUnlocked = () => { if (keyGate) shutGate(host.log); };
       const connections = async () => { const got = await source?.usage(); return got?.ok ? got.value.connections : undefined; };
+      const market = () => ({ pid: source?.state.kind === 'process' && source.state.process.kind === 'running' ? source.state.process.pid : undefined, connected: downSince === undefined, drops: drops.count });
       const probe = accounting = createAccountingProbe({
         gate, dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), store: (name, value) => host.vault().set(name, value), log: host.log,
-        market: () => ({ pid: source?.state.kind === 'process' && source.state.process.kind === 'running' ? source.state.process.pid : undefined, connected: downSince === undefined, drops }),
-        connections, onUnlocked, ...options.accounting,
+        market, connections, onUnlocked, ...options.accounting,
       });
       host.onStop(() => probe.close());
-      // 每天自動收集帳務（../accounting/collector.ts）：和探針共用一把鎖；行情那邊只看它是不是被券商限流。
+      // 每天自動收集帳務（../accounting/collector.ts）：和探針共用一把鎖；行情那邊只看它是不是被券商限流、有沒有斷線。
       const daily = collector = createAccountingCollector({
-        dataDir: options.dataDir, platform: options.platform, get supported() { return accountingReady(); }, vault: () => host.vault(), log: host.log, gate, ready: () => probe.begin(), connections,
+        dataDir: options.dataDir, platform: options.platform, get supported() { return accountingReady(); }, vault: () => host.vault(), log: host.log, gate, ready: () => probe.begin(), market, connections,
         marketLimited: () => host.core.status().scheduler?.halted?.reason === 'rateLimited',
         days: { tw: options.tw?.days ?? marketDays('TWSE'), futures: options.futures?.days ?? marketDays('TAIFEX'), us: options.us?.days ?? marketDays('US') },
         instruments: () => host.core.instrumentList(), onUnlocked, ...options.accounting,

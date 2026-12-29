@@ -8,7 +8,6 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { ACCOUNTING_SECRETS, cleanupAccounting, openAccountingSession } from '@istock/adapter-sinopac';
 import type { AccountingOpenFailure, AccountingSession, AccountingSessionOptions } from '@istock/adapter-sinopac';
 import type { AccountProgress } from '@istock/accounting';
@@ -19,14 +18,16 @@ import type { Logger } from '../core/log.ts';
 import type { Platform } from '../platform/index.ts';
 import { DATABASE_NAME, identitiesOf, knownAccounts, matchAccounts, readAccounts, sameAccount, saveAccount, SOURCE, typeOf, unconfirmed } from './accounts.ts';
 import type { AccountVault, BrokerAccounts, KnownAccount, Selector } from './accounts.ts';
-import { createCollect, isRefused, parseReply, runBackfill, Stop } from './collect.ts';
+import { createCollect, isRefused, parseReply, PERISHABLE, runBackfill, Stop } from './collect.ts';
 import type { Account, BackfillResult, FieldChange, StopReason } from './collect.ts';
 import { removeLeft, wait } from './command.ts';
-import type { AccountingGate } from './command.ts';
+import type { AccountingGate, MarketState } from './command.ts';
 import { AccountingDbError, openAccountingDb } from './db.ts';
 import type { AccountingDb } from './db.ts';
 import { ACCOUNTING_FOLDER, DATABASE_FILE, SETTINGS_FILE } from './files.ts';
-import { at, backfillNext, DAILY_FROM, dayOf, dueKinds, nextTry, realizedRanges, recheckDue, retryAt, slotAt, usDay } from './schedule.ts';
+import { watchPauses } from './pauses.ts';
+import type { Pauses } from './pauses.ts';
+import { at, backfillNext, DAILY_FROM, dayOf, dueKinds, marketBy, nextTry, realizedRanges, recheckDue, retryAt, slotAt, usDay } from './schedule.ts';
 import type { Attempts, Days, DueKind, Slot } from './schedule.ts';
 import type { AccountType } from './shape.ts';
 import { createTransfer } from './transfer.ts';
@@ -34,7 +35,7 @@ import { createTransfer } from './transfer.ts';
 /** 沒收成的原因。前面幾種是這裡判斷的，其他的是開 shioaji 與查詢時的（accounting.ts、collect.ts）。 */
 export type RunReason = 'ok' | 'some' | 'otherAccounts' | 'noAccounts' | 'accounts' | 'vault' | 'identity' | 'db' | 'error' | StopReason | AccountingOpenFailure;
 type Tried = Attempts & { /** 代稱/哪一種 → 錯誤的代碼。 */ failed?: Record<string, string> };
-interface LastRun { at: number; slot: string; reason: RunReason; detail?: string; seconds: number; requests: number; connections?: { before?: number | undefined; after?: number | undefined }; /** 這段時間伺服器的主執行緒最久停頓多少毫秒。 */ pauseMs?: number }
+interface LastRun { at: number; slot: string; reason: RunReason; detail?: string; seconds: number; requests: number; /** 這段時間（到登出後 30 秒）看盤那支斷了幾次。 */ marketDrops?: number; /** 這段時間伺服器的主執行緒停頓多久、在哪一步。 */ pauses?: Pauses }
 interface Saved {
   v: 1;
   on: boolean;
@@ -51,6 +52,8 @@ interface Saved {
   changes: (FieldChange & { day: string })[];
   /** 被限流的那天不再查。 */
   limited?: string;
+  /** 收集時看盤斷線：哪一晚、幾次、幾點以前不再登入。每天的、往回補、可疑再查都看它。 */
+  dropped?: { night: string; n: number; until: number };
   /** 登入後一個認得的帳戶都沒有。 */
   other?: boolean;
   last?: LastRun;
@@ -70,7 +73,9 @@ export interface CollectorServerOptions {
   onUnlocked?: (() => void) | undefined;
   /** 上次留下的帳務 shioaji 清完了（探針的 begin）。 */
   ready(): Promise<void>;
-  /** 看盤那支問到的：這個人現在在永豐那邊有幾條連線；問不到是 undefined。 */
+  /** 看盤那支現在連著沒、從伺服器啟動到現在斷過幾次。沒連上就先等，收集途中斷了就停下來。 */
+  market(): Pick<MarketState, 'connected' | 'drops'>;
+  /** 看盤那支問到的：這個人現在在永豐那邊有幾條連線；問不到是 undefined。回報的數字可能少算，只當第一道，靠不住。 */
   connections(): Promise<number | undefined>;
   /** 行情那邊因為券商說超過限制而停著。 */
   marketLimited(): boolean;
@@ -101,6 +106,9 @@ const MAX_CONNECTIONS = 4;
 const CONNECTIONS_WAIT_MS = 5 * MINUTE;
 /** 💡 伺服器剛開的這段時間，問不到看盤那支有幾條連線就先等（它正在登入，舊的連線也可能還沒退）；過了還問不到就照跑。 */
 const MARKET_START_MS = 5 * MINUTE;
+/** 💡 收集時看盤那支斷線了：至少隔多久才再登入；同一晚斷了幾次就不再試（可能是我們每次登入都把它擠掉）。 */
+const MARKET_DROPPED_MS = 15 * MINUTE;
+const MARKET_DROPPED_MAX = 3;
 const DB_RETRY_MS = 5 * MINUTE;
 /** 登出後多久看連線退回去了沒。 */
 const CONNECTIONS_AFTER_MS = 30_000;
@@ -129,7 +137,7 @@ export interface AccountStatus {
   /** 最近一次每天的收集，哪幾種沒查到、為什麼。 */
   failing: { kind: DueKind; reason: string }[];
   suspicious: number; missingLots: number; unknownVenue: number; unreadable: number;
-  checks: AccountProgress['checks'];
+  checks: AccountProgress['checks']; clues: AccountProgress['clues'];
 }
 export interface CollectStatus {
   supported: boolean; on: boolean; hasKey: boolean;
@@ -139,6 +147,8 @@ export interface CollectStatus {
   /** 該跑、但先等著的原因。 */
   waiting: 'connections' | 'market' | 'probe' | 'marketLimited' | undefined;
   limited: boolean;
+  /** 收集時看盤斷了太多次，這一晚不再登入。 */
+  droppedOut: boolean;
   /** 要先確認的代稱；other 是登入後看到的帳戶都不認得。 */
   confirm: string[]; other: boolean;
   hold: boolean; prices: Saved['prices'];
@@ -262,6 +272,15 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     return backfillOpen(slot, now) ? { slot, what: 'backfill', recheck: false } : undefined;
   };
 
+  const nightOf = (slot: Slot) => (slot.kind === 'close' ? slot.id : slot.day);
+  const marketHit = (slot: Slot) => {
+    const night = nightOf(slot);
+    saved.dropped = { night, n: (saved.dropped?.night === night ? saved.dropped.n : 0) + 1, until: nowMs() + MARKET_DROPPED_MS };
+    log.warn('accounting.market-dropped', { times: saved.dropped.n });
+  };
+  /** 這一晚斷太多次，不再登入。 */
+  const droppedOut = (slot: Slot) => saved.dropped?.night === nightOf(slot) && saved.dropped.n >= MARKET_DROPPED_MAX;
+
   /** 先等一下。整段都在等的，那一天缺的原因就是它。 */
   const waitFor = (reason: NonNullable<CollectStatus['waiting']>, ms: number, { slot, what }: Plan) => {
     waiting = { reason, until: nowMs() + ms };
@@ -293,7 +312,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   };
 
   interface Outcome { reason: RunReason; detail?: string; requests: number; failed: Record<string, string>; /** 登入後看得到的帳戶、查成功的「代稱/哪一種」。 */ listed?: readonly string[]; fine?: ReadonlySet<string>; backfill?: BackfillResult | undefined }
-  const work = async ({ slot, what }: Plan, session: AccountingSession, db: AccountingDb, signal: AbortSignal, say: (text: string) => void): Promise<Outcome> => {
+  const work = async ({ slot, what }: Plan, session: AccountingSession, db: AccountingDb, signal: AbortSignal, marketDropped: () => boolean, say: (text: string) => void): Promise<Outcome> => {
     const none = { requests: 0, failed: {} };
     say('查帳戶');
     const list = await accountList(session);
@@ -303,9 +322,12 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (!matched.ok) { if (matched.reason === 'otherAccounts') saved.other = true; return { ...none, reason: matched.reason }; }
     const { accounts } = matched;
     const stalled = new Set(saved.stalled);
+    // 庫存平常隔天早上還補得到；期貨那一段沒有下一次，同一晚第二次斷線時也不能再指望下一次。
+    const lastChance = slot.kind === 'close' || saved.dropped?.night === nightOf(slot);
+    const keep = (kind: string) => PERISHABLE.has(kind) || (kind === 'positions' && lastChance);
     const seen = new Set<string>();
     const collect = createCollect({
-      client: session.client, db, identities: identitiesOf(accounts, list.people), alive: session.alive, signal, now: nowMs, sleep,
+      client: session.client, db, identities: identitiesOf(accounts, list.people), alive: session.alive, marketDropped, keep, signal, now: nowMs, sleep,
       stalled,
       firstId: async () => {
         if (first !== undefined) return undefined;
@@ -331,7 +353,9 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const outcome = (reason: RunReason, backfill?: BackfillResult): Outcome => {
       const { done, again, current, failed } = collect.out;
       const hung = (backfill?.stopped ?? reason) === 'timeout';
-      saved.stalled = [...saved.stalled.filter((k) => !done.has(k) && !again.has(k) && k !== current), ...[...again].filter((k) => k !== current), ...(hung ? [current] : [])];
+      // 看盤斷線停在這裡的，不是它查好了：卡住過的記號留著。
+      const passed = (backfill?.stopped ?? reason) === 'marketDropped' ? undefined : current;
+      saved.stalled = [...saved.stalled.filter((k) => !done.has(k) && !again.has(k) && k !== passed), ...[...again].filter((k) => k !== current), ...(hung ? [current] : [])];
       if (hung && !backfill) failed.set(current, 'timeout');
       // 這次看過的種類以這次為準：修好了、券商改回來了就不再列。
       const old = saved.changes;
@@ -350,13 +374,21 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
           ...accounts.map((account) => ({ account, only: undefined as string | undefined })),
           ...saved.stalled.flatMap((key) => accounts.filter((a) => key.startsWith(`${a.alias}/`)).map((account) => ({ account, only: key.slice(account.alias.length + 1) }))),
         ];
+        let dropped: Stop | undefined;
         for (const { account, only } of turns) {
           const now = nowMs();
           const kinds = openKinds(slot, account.alias, account.type, now, true).filter((kind) => (only === undefined ? !stalled.has(`${account.alias}/${kind}`) : kind === only));
           if (only !== undefined && !kinds.length) continue;
           say(`${account.alias}：每天的`);
-          await collect.daily(slot, account, kinds, realizedRanges(now, tw, progressOf(account.alias)?.realized?.next), us ? usDay(now, us) : undefined, only !== undefined ? [] : recheckNow(slot, account.alias, now));
+          try {
+            await collect.daily(slot, account, kinds, realizedRanges(now, tw, progressOf(account.alias)?.realized?.next), us ? usDay(now, us) : undefined, only !== undefined || dropped ? [] : recheckNow(slot, account.alias, now));
+          } catch (error) {
+            // 看盤斷線了：別的帳戶也先查完補不回來的，再停。
+            if (!(error instanceof Stop) || error.reason !== 'marketDropped') throw error;
+            dropped = error;
+          }
         }
+        if (dropped) throw dropped;
       }
       say('整理');
       await db.call('rebuild', undefined);
@@ -389,7 +421,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (kept) for (const key of fine ?? []) delete kept[key];
     if (what === 'collect') {
       const before = saved.tried[slot.id];
-      const rechecks = (before?.rechecks ?? 0) + (recheck ? 1 : 0);
+      const rechecks = (before?.rechecks ?? 0) + (recheck && reason !== 'marketDropped' ? 1 : 0);
       // 這次沒查成功的原因都留著：再試也一樣的，這一段才不會又去試；過了時間不再問的，狀態才寫得出來。
       const all = { ...Object.fromEntries(Object.entries(before?.failed ?? {}).filter(([key, error]) => !(error === 'notListed' && listed?.includes(key.slice(0, key.indexOf('/')))))), ...failed };
       saved.tried[slot.id] = { n: 0, nextAt: now + MINUTE, reason, rechecks, ...(Object.keys(all).length ? { failed: all } : {}) };
@@ -420,15 +452,16 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const startedAt = nowMs();
     const before = await links(signal);
     if (signal.aborted) return;
+    if (!options.market().connected && startedAt < marketBy(plan.slot)) { waitFor('market', MINUTE, plan); return; }
     if (before === undefined && beganAt !== undefined && startedAt - beganAt < MARKET_START_MS) { waitFor('market', MINUTE, plan); return; }
     if (before !== undefined && before >= MAX_CONNECTIONS) { waitFor('connections', CONNECTIONS_WAIT_MS, plan); log.info('accounting.collect-wait', { reason: 'connections' }); return; }
     let outcome: Outcome = { reason: 'error', requests: 0, failed: {} };
     let db: AccountingDb | undefined;
     let session: AccountingSession | undefined;
-    let after: number | undefined;
     let blocked = false;
-    const pauses = monitorEventLoopDelay({ resolution: 20 });
-    pauses.enable();
+    const { drops } = options.market();
+    const dropped = () => options.market().drops - drops;
+    const pauses = watchPauses();
     try {
       say('打開資料庫');
       db = await openAccountingDb(dbFile, options.platform.preparePrivateDir);
@@ -438,17 +471,20 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       blocked = toConfirm().length > 0;
       say('啟動帳務的 shioaji、登入');
       const opened = blocked ? { ok: false as const, reason: 'cancelled' as const } : await open(signal);
-      if (opened.ok) { session = opened.session; outcome = await work(plan, session, db, signal, say); } else outcome = { ...outcome, reason: opened.reason, ...('detail' in opened && opened.detail ? { detail: opened.detail } : {}) };
+      pauses.step('query');
+      if (opened.ok) { session = opened.session; outcome = await work(plan, session, db, signal, () => dropped() > 0, say); } else outcome = { ...outcome, reason: opened.reason, ...('detail' in opened && opened.detail ? { detail: opened.detail } : {}) };
     } catch (error) {
       if (error instanceof AccountingDbError) { dbError = error.code; outcome = { ...outcome, reason: 'db', detail: error.code }; }
       // 只記種類：訊息可能帶內容。
       else log.warn('accounting.collect-error', { name: error instanceof Error ? error.name : 'unknown' });
     } finally {
+      if (dropped() > 0) marketHit(plan.slot);
       say('關掉帳務的 shioaji、登出');
+      pauses.step('close');
       await session?.close();
       if (!(await removeLeft(shioajiDir))) log.warn('accounting.remove-failed');
       await db?.close();
-      pauses.disable();
+      pauses.stop();
     }
     if (blocked) return;
     // 伺服器要停、使用者關掉的，不算失敗：下次重新算缺什麼。
@@ -456,12 +492,12 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (session && !signal.aborted) {
       say('看永豐那邊的連線退回去了沒');
       await sleep(CONNECTIONS_AFTER_MS, signal);
-      after = await links(signal);
+      const after = await links(signal);
       if (before !== undefined && after !== undefined && after > before) log.warn('accounting.connections-left', { before, after });
     }
     const seconds = Math.round((performance.now() - began) / 1000);
-    saved.last = { at: startedAt, slot: plan.what === 'backfill' ? `${plan.slot.day}/backfill` : plan.slot.id, reason: signal.aborted ? 'cancelled' : (plan.what === 'collect' ? saved.tried[plan.slot.id]?.reason as RunReason | undefined : undefined) ?? outcome.reason, ...(outcome.detail ? { detail: outcome.detail } : {}), seconds, requests: outcome.requests, ...(before === undefined && after === undefined ? {} : { connections: { before, after } }), pauseMs: Math.round(pauses.max / 1e6) };
-    log.info('accounting.collect', { slot: saved.last.slot, reason: saved.last.reason, requests: outcome.requests, failed: Object.keys(outcome.failed).length, backfill: outcome.backfill?.end ?? null, seconds, pauseMs: saved.last.pauseMs });
+    saved.last = { at: startedAt, slot: plan.what === 'backfill' ? `${plan.slot.day}/backfill` : plan.slot.id, reason: signal.aborted ? 'cancelled' : (plan.what === 'collect' ? saved.tried[plan.slot.id]?.reason as RunReason | undefined : undefined) ?? outcome.reason, ...(outcome.detail ? { detail: outcome.detail } : {}), seconds, requests: outcome.requests, marketDrops: dropped(), pauses: pauses.seen };
+    log.info('accounting.collect', { slot: saved.last.slot, reason: saved.last.reason, requests: outcome.requests, failed: Object.keys(outcome.failed).length, backfill: outcome.backfill?.end ?? null, seconds, marketDrops: dropped(), pauseMs: pauses.seen.max });
     save();
   };
 
@@ -486,7 +522,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const tick = async (): Promise<void> => {
     if (closed || !saved.on || !options.supported || job || !hasKey()) return;
     const now = nowMs();
-    if (!slotAt(now, tw, futures) || saved.limited === dayOf(now) || saved.other) return;
+    const slot = slotAt(now, tw, futures);
+    if (!slot || droppedOut(slot) || now < (saved.dropped?.until ?? 0) || saved.limited === dayOf(now) || saved.other) return;
     if (waiting && now < waiting.until) return;
     if (!progress && now >= dbRetryAt) await readDb();
     if (!progress || job || closed || !saved.on || toConfirm().length) return;
@@ -545,15 +582,15 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       alias: p.account, type, lastAt: p.lastFetchedAt, kinds: have.map(({ kind, days: d }) => ({ kind, days: d.size, last: [...d].sort().at(-1) })), missing, missingDays, failing,
       realized: r && { from: r.from, through: new Date(Date.parse(`${r.next}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10), gap: r.next <= tw.previous(dayOf(now)) },
       backfill: !r ? 'none' : !backfillNext(r) ? 'done' : refusedOut(p.account) ? 'limit' : 'more',
-      suspicious: p.recheck.length, missingLots: p.missingLots.length, unknownVenue: p.unknownVenue, unreadable: p.unreadable, checks: p.checks,
+      suspicious: p.recheck.length, missingLots: p.missingLots.length, unknownVenue: p.unknownVenue, unreadable: p.unreadable, checks: p.checks, clues: p.clues,
     };
   };
   const nextRun = (now: number): number | undefined => {
     if (!saved.on || !options.supported) return undefined;
     const slot = slotAt(now, tw, futures);
-    if (slot && slot.kind !== 'close') {
+    if (slot && slot.kind !== 'close' && !droppedOut(slot)) {
       const next = anyOpen(slot, now) ? nextTry(slot, saved.tried[slot.id]) : undefined;
-      if (next !== undefined) return Math.max(next, now);
+      if (next !== undefined) return Math.max(next, now, saved.dropped?.until ?? 0);
     }
     const today = dayOf(now);
     const day = tw.isOpen(today) && now < at(today, DAILY_FROM) ? today : tw.next(today);
@@ -564,12 +601,13 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const reason = last && saved.tried[last]!.reason;
     return reason && !['done', 'later', 'prices', 'ok'].includes(reason) ? reason : undefined;
   };
+  const droppedOutAt = (now: number) => { const slot = slotAt(now, tw, futures); return slot !== undefined && droppedOut(slot); };
   const status = async (): Promise<CollectStatus> => {
     if (!progress && !job) await readDb();
     const now = nowMs();
     return {
       supported: options.supported, on: saved.on, hasKey: hasKey(), broken, running: job && { progress: job.progress, seconds: Math.round((performance.now() - job.startedAt) / 1000) },
-      waiting: waiting && now < waiting.until ? waiting.reason : undefined, limited: saved.limited === dayOf(now),
+      waiting: waiting && now < waiting.until ? waiting.reason : undefined, limited: saved.limited === dayOf(now), droppedOut: droppedOutAt(now),
       confirm: toConfirm(), other: saved.other === true, hold: saved.hold === true, prices: saved.prices, backfillError: backfillError(), changes: saved.changes, last: saved.last, next: nextRun(now), dbError,
       accounts: (progress ?? []).map((p) => accountStatus(p, now)),
       notYet: progress ? mapped().filter((k) => !progressOf(k.alias)).map(({ alias, type }) => ({ alias, type })) : [],

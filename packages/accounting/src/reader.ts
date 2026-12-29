@@ -27,6 +27,8 @@ export interface LotRow extends Item {
 }
 
 export interface CostLimit { perTenThousand: number; plus: number }
+/** 平常的平倉稅費：成交金額的萬分之 from 到萬分之 to、再加多少錢。 */
+export interface UsualCost { from: number; to: number; plus: number }
 export interface SourceReader {
   /** 證券帳戶的幣別。 */
   currency: string;
@@ -36,6 +38,10 @@ export interface SourceReader {
   finalAt(day: string): number;
   /** 倒推的平倉稅費最多是成交金額的萬分之幾、再加多少錢；超過就不合理。每個市場的費率不一樣，加新的市場要各自定。dayTrade 是整筆都是現股當沖的。 */
   closeCostLimit: { normal: CostLimit; dayTrade: CostLimit };
+  /** 只拿來猜對不上的原因（clues.ts），不影響採不採用。 */
+  usualCloseCost(direction: Direction, dayTrade: boolean): UsualCost;
+  /** 代號看起來是哪一種商品：回固定的幾個代碼（clues.ts），不回代號。 */
+  symbolShape(symbol: string): string;
   positions(rows: readonly FetchRow[]): PositionRow[];
   positionLots(rows: readonly FetchRow[]): LotRow[];
   realized(rows: readonly FetchRow[]): RealizedRow[];

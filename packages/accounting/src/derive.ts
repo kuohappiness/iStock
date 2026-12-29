@@ -7,6 +7,8 @@
 // 看不懂、可疑、對不上的都寫一列 check_item，不默默丟掉。
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { costClues, strangerClues } from './clues.ts';
+import type { Clue } from './clues.ts';
 import { add, canonical, greater, isNegative, isZero, subtract, sum, times, toScaled, trim, ZERO } from './decimal.ts';
 import type { Decimal } from './decimal.ts';
 import { Unreadable } from './reader.ts';
@@ -18,6 +20,8 @@ import { sinopac } from './sinopac.ts';
 export const READERS: Readonly<Record<string, SourceReader>> = { sinopac };
 /** 💡 變少、變空的要隔這麼久再查到一樣的才採用（微秒）。 */
 export const CONFIRM_AFTER = 10 * 60 * 1_000_000;
+/** 💡 明細每次都給不同的別種東西：最多查幾次就不再查。 */
+const MAX_ASKED = 5;
 /** 金額記到小數幾位：新台幣到元（核心格式 1.4），其他的到分。 */
 const AMOUNT_DECIMALS: Readonly<Record<string, number>> = { TWD: 0, JPY: 0 };
 const amountDecimals = (currency: string): number => AMOUNT_DECIMALS[currency] ?? 2;
@@ -52,17 +56,21 @@ function scaled(value: Decimal, decimals: number): number {
   return n;
 }
 
+/** 重算時順便看出來的，不存進資料庫：每個帳戶對不上的是哪一種情況（clues.ts）、哪幾個月的平倉明細要再查一次、哪幾筆不用再查。 */
+export type Rebuilt = Record<string, { clues: Clue[]; again: string[]; /** 明細連兩次都是一樣的別種東西（或問了很多次）的平倉：再問也一樣。 */ settled: ReadonlySet<string> }>;
+
 /** 整理層整個重算，在一個交易裡：別的連線看到的不是舊的就是新的，沒有一半的。 */
-export function rebuild(db: DatabaseSync): void {
-  inTransaction(db, () => rebuildInside(db));
+export function rebuild(db: DatabaseSync): Rebuilt {
+  return inTransaction(db, () => rebuildInside(db));
 }
 /** 已經在交易裡的（匯入）用這個。 */
-export function rebuildInside(db: DatabaseSync): void {
+export function rebuildInside(db: DatabaseSync): Rebuilt {
   for (const table of DERIVED_TABLES) db.exec(`DELETE FROM ${table}`);
-  derive(db);
+  return derive(db);
 }
 
-function derive(db: DatabaseSync): void {
+function derive(db: DatabaseSync): Rebuilt {
+  const rebuilt: Rebuilt = {};
   const statements = new Map<string, ReturnType<DatabaseSync['prepare']>>();
   const insert = (table: string, row: Row): void => {
     let statement = statements.get(table);
@@ -88,11 +96,21 @@ function derive(db: DatabaseSync): void {
     if (!covered) continue;
     currencies.add(reader.currency);
     const own = fetches.filter((f) => f.source === source && f.account === account && f.account_type === type);
-    deriveAccount({ source, account, reader, own, rowsOf, instruments, put: (table, row) => out.push({ table, row }) });
+    const clues = new Map<string, Clue>();
+    const again = new Set<string>();
+    const settled = new Set<string>();
+    deriveAccount({
+      source, account, reader, own, rowsOf, instruments, put: (table, row) => out.push({ table, row }), again: (month) => again.add(month), settle: (realized) => settled.add(realized),
+      clue(what, reason, list) {
+        for (const clue of list) { const key = `${what}|${reason}|${clue}`; const c = clues.get(key); if (c) c.count++; else clues.set(key, { what, reason, clue, count: 1 }); }
+      },
+    });
+    rebuilt[account] = { clues: [...clues.values()], again: [...again].sort().reverse(), settled };
   }
   for (const row of instruments.used()) { currencies.add(row.currency as string); insert('instrument', row); }
   for (const currency of [...currencies].sort()) insert('currency', { currency, amount_decimals: amountDecimals(currency) });
   for (const { table, row } of out) insert(table, row);
+  return rebuilt;
 }
 
 // ---- 商品 ----
@@ -138,9 +156,11 @@ function createInstruments(db: DatabaseSync) {
 interface Context {
   source: string; account: string; reader: SourceReader; own: readonly Fetch[];
   rowsOf(f: Fetch): FetchRow[]; instruments: ReturnType<typeof createInstruments>; put(table: string, row: Row): void;
+  /** 對不上的是哪幾種形狀；哪一個月的平倉明細要再查一次。 */
+  clue(what: string, reason: string, clues: readonly string[]): void; again(month: string): void; settle(realizedId: string): void;
 }
 /** 一筆採用的平倉。lots 是 undefined：明細還沒補齊、看不懂或加起來不對。 */
-interface Closing extends RealizedRow { id: string; lots: LotRow[] | undefined; problem: string | undefined }
+interface Closing extends RealizedRow { id: string; lots: LotRow[] | undefined; problem: string | undefined; /** 明細不是同一種東西的：是哪幾種形狀。 */ clues?: string[] | undefined; /** 再查也一樣，不用再查。 */ final?: boolean | undefined }
 interface Holding extends PositionRow { lots: LotRow[] | undefined; problem: string | undefined }
 interface Snapshot { fetch: Fetch; day: string; holdings: Holding[]; complete: boolean; /** 空的，而且沒有平倉可以說明為什麼空：同一天之後查到有東西的就換掉。 */ doubtful: boolean }
 
@@ -170,6 +190,10 @@ function deriveAccount(ctx: Context): void {
   for (const c of closings) {
     const instrument = instrumentOf(c.symbol, c.closeDay);
     const cost = c.lots ? closeCost(c, c.lots, reader.closeCostLimit) : undefined;
+    if (cost && 'problem' in cost) ctx.clue('close_cost', cost.problem, costClues(c, c.lots!, cost.value, reader.usualCloseCost(c.direction, c.kind === 'cash' && c.lots!.every((lot) => lot.openDay === c.closeDay))));
+    if (c.clues) ctx.clue('realized_lots', c.problem!, c.clues);
+    // 掛錯的，再查一次就會好；兩次都一樣，才是券商就這樣給。
+    if (c.clues && !c.final) ctx.again(c.closeDay.slice(0, 7)); else if (c.clues) ctx.settle(c.id);
     if (cost && 'problem' in cost) check({ what: 'close_cost', day: c.closeDay, item: c, actual: cost.value === undefined ? undefined : toScaled(cost.value, decimals), unit: 'amount', reason: cost.problem, ref: c.id });
     if (!c.lots) check({ what: 'realized_lots', day: c.closeDay, item: c, expected: c.quantity, unit: 'share', reason: c.problem ?? 'missing', ref: c.id });
     put('realized', {
@@ -220,6 +244,14 @@ function deriveAccount(ctx: Context): void {
     }
   }
   deriveTrades(ctx, closings, snapshots, coveredDays, check, amount);
+
+  // 找不到市場的那幾檔：代號像哪一種、最近一次平倉離最後一次查詢多久（沒平倉過的是還有庫存）。
+  const thisYear = Number(reader.dayAt(Math.max(...ctx.own.map((f) => f.fetched_at))).slice(0, 4));
+  const lately = (day: string) => { const years = thisYear - Number(day.slice(0, 4)); return years < 1 ? 'closed_this_year' : years <= 5 ? 'closed_5_years' : 'closed_older'; };
+  const unknown = new Map<string, string>();
+  for (const s of snapshots) for (const h of s.holdings) if (instrumentOf(h.symbol, s.day).startsWith('UNKNOWN:')) unknown.set(h.symbol, 'never_closed');
+  for (const c of closings) if (instrumentOf(c.symbol, c.closeDay).startsWith('UNKNOWN:')) unknown.set(c.symbol, lately(c.closeDay));
+  for (const [symbol, last] of unknown) ctx.clue('venue', 'unknown', [reader.symbolShape(symbol), last]);
 }
 
 const lotKey = (lot: LotRow): string => `${itemKey(lot)}|${lot.openDay}|${canonical(lot.price)}`;
@@ -334,14 +366,24 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
   };
   /** 平倉的內容 → 哪一次清單 → 序號 → 明細（比較晚的蓋掉比較早的；不對的不蓋掉對的）。 */
   const details = new Map<string, Map<string, Map<number, LotRow[] | string>>>();
+  /** 同一筆平倉的明細查過幾次；不是同一種東西的，最後一次長什麼樣子。 */
+  const asked = new Map<string, { times: number; text?: string; repeated?: boolean; clues?: (times: number) => string[] }>();
   for (const f of own) {
     if (f.query !== 'realized_lots') continue;
     const parent = parentRows(f.parent_fetch!)?.[f.parent_seq!];
     if (!parent) continue;
+    const tried = asked.get(`${parent.key}|${parent.n}`) ?? { times: 0 };
+    asked.set(`${parent.key}|${parent.n}`, tried);
+    tried.times++;
     let lots: LotRow[] | string;
     try {
       if (f.unit !== 'Share') throw new Unreadable('unit');
-      lots = matchLots(parent.row, reader.realizedLots(rowsOf(f)));
+      const read = reader.realizedLots(rowsOf(f));
+      lots = matchLots(parent.row, read);
+      const text = JSON.stringify(rowsOf(f).map((r) => reader.stable(r)));
+      tried.repeated = text === tried.text;
+      tried.text = text;
+      if (lots === 'other_item') tried.clues = (times) => strangerClues(parent.row, read, parentRows(f.parent_fetch!)!.map((p) => p.row), times);
       if (typeof lots !== 'string' && lots.some((lot) => lot.openDay > parent.row.closeDay)) lots = 'open_day';
     } catch (error) {
       if (!(error instanceof Unreadable)) throw error;
@@ -365,7 +407,11 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
       for (const list of details.get(key)?.values() ?? []) if (good(list) >= good(best)) best = list;
       same.forEach((row, i) => {
         const lots = best.get(i + 1);
-        closings.push({ ...row, id: id('realized', ctx.account, key, i + 1), lots: Array.isArray(lots) ? lots : undefined, problem: Array.isArray(lots) ? undefined : lots ?? 'missing' });
+        const tried = lots === 'other_item' ? asked.get(`${key}|${i + 1}`) : undefined;
+        closings.push({
+          ...row, id: id('realized', ctx.account, key, i + 1), lots: Array.isArray(lots) ? lots : undefined, problem: Array.isArray(lots) ? undefined : lots ?? 'missing',
+          clues: tried?.clues?.(tried.times), final: tried && (tried.repeated === true || tried.times >= MAX_ASKED),
+        });
       });
     }
   }

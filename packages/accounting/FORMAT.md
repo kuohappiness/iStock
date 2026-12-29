@@ -127,7 +127,7 @@ for month, currency, pnl in db.execute("""
 | `ref_id` | 相關的 `realized_id`、`trade_id`，或原始層的哪一次查詢 |
 | `handled`、`note` | 使用者標過處理了沒、寫的備註 |
 
-`reason`：`stock_dividend` 多出來的是 0 元的批（配股）；`more`、`less` 多了、少了；`realized_missing` 那幾天的已實現沒查到；`fewer` 有一檔的筆數比之前少；`empty` 整個帳戶是空的；`too_early` 還沒收盤就查的庫存；`lot_changed` 批不見了，多半是換了價格、種類或建立日（減資、融資變現股、券商改了均價），那時 `v_trade` 會多一列；`missing` 還沒查到明細；`other_item` 明細是別檔的；`quantity` 明細的股數加起來不對；`open_day` 建立日比平倉日或庫存那天晚；`direction_unknown` 現股當沖可能是先賣後買；`negative`、`too_big`、`fee_missing`、`ex_dividend` 倒推出負的、大得不合理、明細沒寫費用、有除權息補償；`unreadable_…` 回應裡的那個欄位看不懂。
+`reason`：`stock_dividend` 多出來的是 0 元的批（配股）；`more`、`less` 多了、少了；`realized_missing` 那幾天的已實現沒查到；`fewer` 有一檔的筆數比之前少；`empty` 整個帳戶是空的；`too_early` 還沒收盤就查的庫存；`lot_changed` 批不見了，多半是換了價格、種類或建立日（減資、融資變現股、券商改了均價），那時 `v_trade` 會多一列；`missing` 還沒查到明細；`other_item` 明細是別檔的，或別種的（清單寫現股、明細寫融資）；`quantity` 明細的股數加起來不對；`open_day` 建立日比平倉日或庫存那天晚；`direction_unknown` 現股當沖可能是先賣後買；`negative`、`too_big`、`fee_missing`、`ex_dividend` 倒推出負的、大得不合理、明細沒寫費用、有除權息補償；`unreadable_…` 回應裡的那個欄位看不懂。
 
 ## 底下的表
 

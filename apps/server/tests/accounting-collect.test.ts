@@ -1,10 +1,10 @@
 // 帳務每天的收集（src/accounting/ 的 collector、collect、db；docs/tasks/accounting.md 第 2 段的 AC-2-1～2-9）：假時鐘、假的帳務 shioaji（虛構帳務），真的資料庫與子程序。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { confirmLines, statusLines } from '../src/accounting/collect-report.ts';
-import { at, collectKit } from './support/collect-kit.ts';
+import { alive, at, collectKit } from './support/collect-kit.ts';
 import { FAKE_PERSON } from './support/fake-accounting.ts';
 
 const DATED = "SELECT trading_day, group_concat(query, ' ') FROM (SELECT DISTINCT trading_day, query FROM fetch WHERE account = 'sinopac-S1' AND status = 'ok' AND trading_day IS NOT NULL ORDER BY query) GROUP BY trading_day ORDER BY trading_day";
@@ -164,6 +164,242 @@ test('AC-2-4 不擠掉看盤：連線快滿了就等、不算失敗；和探針�
   const status = await s.status();
   assert.deepEqual([s.children.length, status.waiting, status.last?.reason], [1, undefined, 'ok']);
   assert.equal(s.gate.holder, undefined, '跑完放開');
+});
+
+test('AC-2-3 明細寫的是融資、清單寫的是現股：也算對不上，整輪重來；一直一樣才照存', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.fake.closed = s.fake.closed.slice(0, 1);
+  await s.on();
+  const wrong = [{ ...s.fake.closed[0]![1][0], cond: 'MarginTrading' }];
+  let times = 0;
+  s.fake.override = (path) => (path.endsWith('/profit_loss_detail') && ++times === 1 ? wrong : undefined);
+  await s.tick();
+  assert.equal(times, 2);
+  assert.deepEqual(s.query('SELECT lots_complete FROM realized'), ['1'], '第一輪的沒有存');
+  assert.deepEqual((await s.status()).accounts[0]!.clues.filter((c) => c.what === 'realized_lots'), []);
+});
+
+test('AC-2-3 明細一直是別種東西：補明細時再查一次；兩次都一樣就不再查，狀態寫是哪一種情況', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.fake.closed = s.fake.closed.slice(0, 1);
+  await s.on();
+  const { closed } = s.fake;
+  // 一直一樣地對不上：這一次就照存。
+  s.fake.closed = [[closed[0]![0], [{ ...closed[0]![1][0], cond: 'MarginTrading' }]]];
+  s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && String(b.begin_date) < '2026-12-01') throw 500; return undefined; };
+  await s.tick();
+  const details = () => s.asked().filter((a) => a.what === 'profit_loss_detail').length;
+  const text = async () => statusLines(await s.status()).join('\n');
+  assert.equal(details(), 4, '收集時兩輪，補明細時再兩輪');
+  assert.match(await text(), /平倉的明細（明細是別種東西）1：清單寫現股、明細寫融資 1、整份都不同 1、股數一樣 1、查過兩次以上 1/);
+  await s.until('2026-12-28T23:59');
+  s.clock.now = at('2026-12-29T20:00');
+  await s.tick();
+  assert.equal(details(), 4, '隔天重查最近 10 天的清單，也不再查這一筆的明細');
+  assert.doesNotMatch(await text(), /8801|57,?000|550,?806/);
+});
+
+test('AC-2-4 收集途中看盤斷線：馬上停下來登出、狀態寫出來，至少 15 分鐘後再試，存好的不重查；登出之後才斷的只記下來', async (t) => {
+  let after = 0;
+  const s = await collectKit(t, { sleep: async (ms) => { if (ms === 30_000) s.links.drops += after; } });
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.links.drops = 3; // 收集以前斷過的不算
+  await s.on();
+  s.fake.override = (path) => { if (path.endsWith('/position_detail')) s.links.drops = 4; return undefined; };
+  await s.tick();
+  let status = await s.status();
+  assert.deepEqual([s.asked().map((a) => a.what), status.last?.reason, status.last?.marketDrops], [['account_balance', 'settlements', 'position_unit', 'position_detail'], 'marketDropped', 1]);
+  assert.equal(s.children.length, 1);
+  assert.ok(!alive(s.children[0]!), '登出了');
+  assert.equal(status.next, at('2026-12-28T20:15'));
+  assert.match(statusLines(status).join('\n'), /看盤那邊斷線，先停下來登出.*看盤斷線 1 次/);
+  s.fake.override = undefined;
+  const from = s.asked().length;
+  await s.until('2026-12-28T20:15');
+  assert.equal(s.children.length, 1);
+  after = 2;
+  await s.tick();
+  status = await s.status();
+  assert.deepEqual([status.last?.reason, status.last?.marketDrops], ['ok', 2]);
+  assert.deepEqual(s.asked().slice(from).slice(0, 2).map((a) => a.what), ['position_unit', 'position_detail'], '餘額與交割款不重查');
+  assert.deepEqual(s.query(DATED), ['2026-12-28 balance positions settlements']);
+});
+
+test('AC-2-4 往回補的時候看盤斷線：每天的那一份算成功，往回補 20 分鐘後接著', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && b.begin_date === '2026-10-01') s.links.drops = 1; return undefined; };
+  await s.tick();
+  const status = await s.status();
+  assert.deepEqual([status.last?.reason, status.last?.marketDrops, status.backfillError], ['ok', 1, 'marketDropped']);
+  const from = s.asked().length;
+  s.fake.override = undefined;
+  await s.until('2026-12-28T20:20');
+  assert.equal(s.asked().length, from);
+  await s.tick();
+  assert.equal(s.asked()[from]!.begin_date, '2026-10-01');
+  assert.equal((await s.status()).accounts[0]!.backfill, 'done');
+});
+
+test('AC-2-4 每次登入都把看盤擠斷：每個帳戶的餘額、交割款先存好才停；同一晚 3 次就不再登入，隔天晚上才再試', async (t) => {
+  const s = await collectKit(t);
+  await s.on();
+  s.onSpawn = () => { s.links.drops++; };
+  const runs: string[] = [];
+  const watch = async (to: string) => { for (; s.clock.now < at(to); s.clock.now += 30_000) { const n = s.children.length; await s.tick(); if (s.children.length > n) runs.push(new Date(s.clock.now + 8 * 3_600_000).toISOString().slice(11, 16)); } };
+  await watch('2026-12-28T20:14');
+  const { accounts } = await s.status();
+  assert.deepEqual(accounts.filter((a) => a.type !== 'F').map((a) => a.kinds.filter((k) => k.kind !== 'positions').map((k) => k.days)), [[1, 1], [1, 1]]);
+  assert.ok(s.asked().every((a) => ['account_balance', 'settlements'].includes(a.what)), '別種的還沒查就停了');
+  assert.equal((await s.status()).next, at('2026-12-28T20:15'));
+  await s.restart();
+  await watch('2026-12-28T23:00');
+  assert.equal(runs.length, 3);
+  assert.equal(runs[0], '20:00');
+  assert.ok(runs[1]! >= '20:15' && runs[2]! >= '20:30', runs.join());
+  assert.equal((await s.status()).next, at('2026-12-29T20:00'));
+  assert.match(statusLines(await s.status()).join('\n'), /收集時看盤一直斷線，這一晚不再查/);
+  assert.deepEqual((await s.status()).accounts.filter((a) => a.type !== 'F').map((a) => a.kinds.find((k) => k.kind === 'positions')!.days), [1, 1], '第 2 次斷線時庫存也先存好：這一晚不會再查了');
+  s.clock.now = at('2026-12-29T00:00');
+  await watch('2026-12-29T00:05');
+  s.clock.now = at('2026-12-29T07:00');
+  await watch('2026-12-29T07:05');
+  assert.equal(runs.length, 3, '隔天早上也算同一晚');
+  s.clock.now = at('2026-12-29T20:00');
+  await s.tick();
+  assert.equal((await s.status()).last?.reason, 'marketDropped');
+  s.onSpawn = undefined;
+  s.clock.now = at('2026-12-29T20:16');
+  await s.tick();
+  assert.equal((await s.status()).last?.reason, 'ok', '新的一晚重新數');
+});
+
+test('AC-2-4 往回補沒補完的晚上看盤斷線：每天的、往回補、跨午夜，都要等 15 分鐘', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && String(b.begin_date) < '2026-12-01') throw 500; return undefined; };
+  await s.tick();
+  assert.equal((await s.status()).accounts[0]!.backfill, 'more');
+  s.fake.override = undefined;
+  s.clock.now = at('2026-12-29T23:58');
+  const n = s.children.length;
+  s.onSpawn = () => { s.links.drops++; };
+  await s.tick();
+  assert.equal(s.children.length, n + 1);
+  for (; s.clock.now < at('2026-12-30T00:13'); s.clock.now += 30_000) await s.tick();
+  assert.equal(s.children.length, n + 1);
+  await s.tick();
+  assert.equal(s.children.length, n + 2);
+});
+
+test('AC-2-4 看盤沒連上就先等，最晚等到 23:00：再等當天的就存不到了', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.links.connected = false;
+  await s.on();
+  await s.until('2026-12-28T22:55');
+  await s.tick();
+  const status = await s.status();
+  assert.deepEqual([s.children.length, status.waiting], [0, 'market']);
+  assert.match(statusLines(status).join('\n'), /看盤那邊還沒連上，等它先接好/);
+  await s.until('2026-12-28T23:01', 1);
+  assert.deepEqual([s.children.length, (await s.status()).last?.reason], [1, 'ok']);
+  // 接上了就不用等。
+  s.links.connected = true;
+  s.clock.now = at('2026-12-29T20:00');
+  await s.tick();
+  assert.equal(s.children.length, 2);
+});
+
+test('AC-2-4 期貨帳戶 14:45 那一段每次都把看盤擠斷：保證金與庫存照樣存得到', async (t) => {
+  const s = await collectKit(t);
+  await s.on();
+  await s.tick(); // 晚上登入過，才知道有期貨帳戶
+  s.onSpawn = () => { s.links.drops++; };
+  s.clock.now = at('2026-12-29T14:45');
+  await s.tick();
+  assert.deepEqual(s.query("SELECT DISTINCT query FROM fetch WHERE account_type = 'futures' AND trading_day = '2026-12-29' AND status = 'ok' ORDER BY query"), ['margin', 'positions']);
+  assert.ok(Number(s.query("SELECT COUNT(*) FROM fetch d JOIN fetch p ON p.id = d.parent_fetch WHERE d.query = 'position_lots' AND p.account_type = 'futures' AND p.trading_day = '2026-12-29'")[0]) > 0);
+  assert.equal((await s.status()).last?.marketDrops, 1);
+});
+
+test('AC-2-4 為了可疑再查而登入、還沒查就斷線：不用掉再查的次數；資料庫出錯時斷的也要等 15 分鐘', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  await s.tick();
+  s.fake.closed = s.fake.closed.slice(1);
+  s.clock.now = at('2026-12-29T20:00');
+  await s.tick();
+  assert.equal((await s.status()).accounts[0]!.suspicious, 1);
+  s.onSpawn = () => { s.links.drops++; };
+  await s.until('2026-12-29T20:40');
+  s.onSpawn = undefined;
+  await s.until('2026-12-29T21:30');
+  assert.equal((await s.status()).accounts[0]!.suspicious, 0);
+
+  const b = await collectKit(t);
+  b.fake.accounts = b.fake.accounts.filter(only('S'));
+  await b.on();
+  b.onSpawn = () => { b.links.drops++; };
+  const set = b.vault.set.bind(b.vault);
+  b.vault.set = async (name, value) => { if (name === 'sinopac-accounting.database') throw new Error('vault'); await set(name, value); };
+  await b.tick();
+  b.vault.set = set;
+  assert.deepEqual([b.children.length, (await b.status()).last?.reason], [1, 'error']);
+  await b.until('2026-12-28T20:15');
+  assert.equal(b.children.length, 1);
+});
+
+test('AC-2-4 問連線數的時候看盤斷了：不登入；卡住過的那一種，還沒查就因為斷線停下來，下次照樣排最後', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  s.links.count = () => { s.links.connected = false; return 1; };
+  await s.tick();
+  assert.deepEqual([s.children.length, (await s.status()).waiting], [0, 'market']);
+  s.links.count = () => 1;
+  s.links.connected = true;
+  const stalled = () => (JSON.parse(readFileSync(s.stateFile, 'utf8')) as { stalled: string[] }).stalled;
+  writeFileSync(s.stateFile, JSON.stringify({ ...JSON.parse(readFileSync(s.stateFile, 'utf8')) as object, stalled: ['sinopac-S1/positions'] }));
+  await s.restart();
+  s.fake.override = (path) => { if (path.endsWith('/profit_loss')) s.links.drops = 1; return undefined; };
+  s.clock.now += 60_000;
+  await s.tick();
+  assert.equal((await s.status()).last?.reason, 'marketDropped');
+  assert.deepEqual(stalled(), ['sinopac-S1/positions']);
+});
+
+test('AC-2-3 同一種的不同寫法（現股與餘額交割）不算對不上，不會每晚查兩輪', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.fake.closed = s.fake.closed.slice(0, 1);
+  s.fake.closed = [[s.fake.closed[0]![0], [{ ...s.fake.closed[0]![1][0], cond: 'Netting' }]]];
+  await s.on();
+  await s.tick();
+  assert.equal(s.asked().filter((a) => a.what === 'profit_loss_detail').length, 1);
+  assert.deepEqual(s.query('SELECT lots_complete FROM realized'), ['1']);
+});
+
+test('AC-2-4 伺服器停頓：狀態寫停在啟動、查詢還是關掉的時候', async (t) => {
+  const block = (ms: number) => { for (const until = performance.now() + ms; performance.now() < until;); };
+  const s = await collectKit(t);
+  const platform = s.options.session!.platform!;
+  s.options.session!.platform = { ...platform, kill: (pid) => { block(400); platform.kill(pid); } };
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.fake.closed = [];
+  await s.on();
+  s.fake.override = (path) => { if (path.endsWith('/settlements')) block(400); return undefined; };
+  s.onSpawn = () => block(400);
+  await s.tick();
+  const { last } = await s.status();
+  const { open, query, close } = last!.pauses!.long;
+  assert.ok(open! >= 1 && query! >= 1 && close! >= 1 && last!.pauses!.max >= 300, JSON.stringify(last!.pauses));
+  assert.match(statusLines(await s.status()).join('\n'), /伺服器最久停頓 \d+ 毫秒；超過 200 毫秒的：啟動時 \d+ 次、查詢時 \d+ 次、關掉時 \d+ 次/);
 });
 
 test('AC-2-4 帳務被限流（429）：今天不再查，過了午夜才補', async (t) => {
