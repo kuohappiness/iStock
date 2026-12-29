@@ -2,14 +2,17 @@
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { readSupportEnds } from '../src/platform/linux/host-facts.ts';
 import { allowKeyTrial, createKeyGate, readKeyGate } from '../src/platform/linux/key-gate.ts';
 import { askManager, listenControl } from '../src/platform/linux/manager/control.ts';
 import type { Launch } from '../src/platform/linux/manager/launch.ts';
+import { layoutArgs } from '../src/platform/linux/manager/layout.ts';
 import { SECRET_NAMES } from '../src/platform/linux/manager/panel-actions.ts';
 import { createSwitch } from '../src/platform/linux/manager/switch.ts';
 import type { SwitchOptions } from '../src/platform/linux/manager/switch.ts';
@@ -49,7 +52,7 @@ async function wired(t: TestContext, change: Partial<SwitchOptions> = {}) {
     state: () => ({ ready: true, usable: at.usable, problem: '有問題', launch: at.launch }),
   };
   const wiring = wire(wires);
-  const run = async (name: string, args: Record<string, unknown> = {}, body = Readable.from([])) => { try { return { ok: await wiring.panel[name]!.run(args, body) as any }; } catch (error) { return { code: (error as { code?: string }).code, error: (error as Error).message }; } };
+  const run = async (name: string, args: Record<string, unknown> = {}, body = Readable.from([]), allowed = () => true) => { try { return { ok: await wiring.panel[name]!.run(args, body, allowed) as any }; } catch (error) { return { code: (error as { code?: string }).code, error: (error as Error).message }; } };
   const control = join(app, 'control.sock');
   const server = await listenControl(control, wiring.control);
   t.after(() => { server.close(); });
@@ -278,7 +281,7 @@ test('主機停電：筆電接手、改自選股；主機回來發現自己比�
   assert.equal((await w.run('import', {}, Readable.from([fs.readFileSync(daily)]))).code, 'old-generation', '舊的那一份放不回來');
 
   const back = file('laptop.sqlite');
-  exportPackage(laptop, back, Date.now());
+  await exportPackage(laptop, back, Date.now());
   assert.deepEqual((await w.run('import', {}, Readable.from([fs.readFileSync(back)]))).ok, { generation: 2 });
   assert.deepEqual(await group(w.data), ['原本的', '接手時加的'].sort());
   assert.deepEqual(await w.run('start'), { ok: undefined });
@@ -305,7 +308,7 @@ test('主機重開時自己比較舊（或換回上一版還原成舊的）：�
   const wiring = wire({ ...w.wires, power: again });
   assert.ok(!fs.existsSync(join(w.data, 'user-data-transfer')), '上次收到一半的清掉');
   assert.equal(again.want, 'on');
-  await again.resume();
+  await again.resume({ waitMs: 60_000 }); // 已經知道比較舊的不用等
   assert.deepEqual([again.want, again.server.state], ['standby', 'off']);
   assert.match(said.join(), /待命，不開伺服器：另一台的資料比較新/);
   assert.deepEqual(await wiring.control['use-this-data']!(''), { generation: 5 });
@@ -320,7 +323,7 @@ test('放資料包：另一台在用、還在安裝時不做；太大的、不�
   const from = tempDir(t);
   await group(from, '別台的');
   const path = join(tempDir(t), 'p.sqlite');
-  exportPackage(from, path, Date.now());
+  await exportPackage(from, path, Date.now());
   const put = (name: string, body: Buffer = fs.readFileSync(path)) => w.run(name, {}, Readable.from([body]));
   assert.equal((await put('import')).code, 'not-now');
   w.at.usable = true;
@@ -377,4 +380,68 @@ test('等著要開的時候不換資料；資料庫壞了照樣開，由伺服�
   await w.run('in-use', { using: false, generation: 2 });
   assert.equal((await w.run('status')).ok.generation, null);
   assert.deepEqual(await w.run('start'), { ok: undefined });
+});
+
+test('聽到另一台比較新的時候：開著的待命，正在等著要開的時間到了也不開；換資料排隊的時候面板被撤銷就不換', linux, async (t) => {
+  const w = await wired(t);
+  w.at.usable = true;
+  await group(w.data, '這一台的');
+  await w.power.start();
+  assert.ok(await running(w));
+  await w.run('in-use', { using: false, generation: 0 });
+  assert.equal(w.power.server.state, 'running', '沒有比較新的照常開著');
+  await w.run('in-use', { using: false, generation: 1 });
+  assert.deepEqual([w.power.want, w.power.server.state], ['standby', 'off']);
+
+  // 停電回來等 90 秒的時候才聽到。
+  const waiting = await wired(t);
+  waiting.at.usable = true;
+  await group(waiting.data, '這一台的');
+  await waiting.power.resume({ waitMs: 200 });
+  assert.equal(waiting.power.hold, 'boot');
+  void waiting.wiring.panel['in-use']!.run({ using: false, generation: 1 }, Readable.from([]), () => true);
+  await new Promise((resolve) => { setTimeout(resolve, 500); });
+  assert.deepEqual([waiting.power.want, waiting.power.server.state], ['standby', 'off']);
+  // 沒有經過「在用」就變成不能開的（例如主機自己改了資料）也一樣。
+  const later = await wired(t);
+  await later.power.resume({ waitMs: 200 });
+  later.power.guard(() => { throw new Error('不能開'); });
+  await new Promise((resolve) => { setTimeout(resolve, 500); });
+  assert.deepEqual([later.power.want, later.power.server.state], ['standby', 'off']);
+
+  const from = tempDir(t);
+  await group(from, '別台的');
+  const path = join(tempDir(t), 'p.sqlite');
+  await exportPackage(from, path, Date.now());
+  assert.equal((await w.run('import-discard', {}, Readable.from([fs.readFileSync(path)]), () => false)).code, 'revoked');
+  assert.deepEqual(await group(w.data), ['這一台的']);
+  assert.equal((await w.run('import', {}, Readable.from([fs.readFileSync(path)]))).code, 'old-generation');
+});
+
+test('記不進別台是第幾代（空間滿了）、那個檔不見了：照樣做；自己比聽過的新就開得起來', linux, async (t) => {
+  const w = await wired(t);
+  w.at.usable = true;
+  await group(w.data, '這一台的');
+  fs.mkdirSync(join(w.app, 'newest-data.json.tmp'));
+  assert.deepEqual(await w.run('in-use', { using: false, generation: 3 }), { ok: undefined });
+  assert.equal((await w.run('start')).code, 'old-data');
+  assert.deepEqual((await w.run('use-this-data')).ok, { generation: 4 });
+  const again = wire({ ...w.wires, power: createSwitch(w.options) });
+  assert.deepEqual(((await again.panel.status!.run({}, Readable.from([]), () => true)) as { generation: number; newest: number }).newest, 0);
+  await again.control.start!('');
+  assert.equal(((await again.panel.status!.run({}, Readable.from([]), () => true)) as { want: string }).want, 'on');
+  await again.control.stop!('');
+});
+
+test('伺服器自己結束、等著再開的時候不換資料；主機的終端機不讓人繞過管家放', linux, async (t) => {
+  const w = await wired(t, { args: ['-e', 'process.exit(1)'], healthy: () => Promise.resolve(false), backoffMs: [60_000] });
+  w.at.usable = true;
+  await group(w.data, '這一台的');
+  await w.power.start();
+  assert.ok(await until(() => w.power.server.state === 'waiting'));
+  assert.equal((await w.run('use-this-data')).code, 'server-on');
+  const cli = (...args: string[]) => spawnSync(process.execPath, [fileURLToPath(new URL('../src/platform/linux/manager/cli.ts', import.meta.url)), ...layoutArgs(w.layout), '--', ...args], { encoding: 'utf8' });
+  for (const args of [['admin', 'user-data-import', 'x', '--newest', '0'], ['admin', 'user-data-keep', '--newest', '0']]) assert.match(cli(...args).stderr, /use-this-data/);
+  const asked = cli('use-this-data');
+  assert.deepEqual([asked.status, /加 --yes/.test(asked.stderr)], [1, true], '不在終端機裡不會自己做');
 });

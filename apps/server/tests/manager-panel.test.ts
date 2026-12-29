@@ -36,7 +36,7 @@ const leftOpen = (dir: string) => fs.readdirSync('/proc/self/fd').flatMap((fd) =
 interface Reply { status: number; body: any; raw: Buffer; headers: IncomingMessage['headers'] }
 interface Sending { key?: string; method?: string; headers?: Record<string, string | undefined>; raw?: string | Buffer }
 
-async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, now?: () => number) {
+async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, now?: () => number, bodyMs?: number) {
   const make = (mode: number) => { const dir = tempDir(t); fs.chmodSync(dir, mode); return dir; };
   const [app, data, sockets, serve] = [make(0o700), make(0o700), make(0o750), make(0o755)];
   const socketPath = join(sockets, 'manager.sock');
@@ -59,21 +59,26 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
     server: { state: 'off' } as Switch['server'], check: () => {}, guard(check: () => void) { power.check = check; },
     start: async () => { power.check(); did.push('start'); power.want = 'on'; }, stop: async () => { did.push('stop'); power.want = 'off'; }, standby: async () => { did.push('standby'); power.want = 'standby'; },
   };
-  const inUse = createInUse({ power, log: say, heard: (generation) => { heard.push(generation); }, tick: () => clock.tick });
+  const inUse = createInUse({ power, log: say, heard: (generation) => { heard.push(generation); return false; }, tick: () => clock.tick });
   const received: Buffer[] = [];
+  const still: boolean[] = [];
+  /** 收完之後排隊等多久。 */
+  const slow = { now: Promise.resolve() };
   const userData: PanelActionOptions['userData'] = {
     info: async () => null, send: async () => { throw new ActionError('no-data', '還沒有使用者的資料'); }, keep: async () => { did.push('keep'); return { generation: 9 }; },
-    take: async (body, discard) => {
+    take: async (body, discard, allowed) => {
       did.push(`take ${discard}`);
       const chunks: Buffer[] = [];
       for await (const chunk of body) chunks.push(chunk as Buffer);
       received.push(Buffer.concat(chunks));
+      await slow.now;
+      still.push(allowed());
       return { generation: 3 };
     },
   };
   const off = async () => { throw new ActionError('server-off', '伺服器沒有開著'); };
   const server = await listenPanel({
-    socketDir: sockets, serveStatusDir: serve, keys, log: say, tick: () => clock.tick,
+    socketDir: sockets, serveStatusDir: serve, keys, log: say, tick: () => clock.tick, ...(bodyMs ? { bodyMs } : {}),
     actions: panelActions({
       status: () => ({ server: 'off' }), power, inUse, updater: { refusal: () => undefined, update: async (anytime) => { did.push(`update ${anytime}`); return { to: null }; } }, marketOpen: async () => false,
       devices: createHostDevices({ dataDir: data, stopped: () => true, ask: off }), pairDevice: off, ask: off,
@@ -96,7 +101,7 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
     asked.end(raw ?? (args === undefined ? undefined : JSON.stringify(args)));
   });
   const pair = async () => { const { status, body } = await send('/pair', { code: keys.newCode() }); assert.equal(status, 200); return body.result as { id: string; key: string }; };
-  return { app, data, sockets, socketPath, file, log, did, clock, keys, power, inUse, heard, received, send, pair, serving };
+  return { app, data, sockets, socketPath, file, log, did, clock, keys, power, inUse, heard, received, still, slow, server, send, pair, serving };
 }
 
 test('沒有對的鑰匙就什麼都不說：路徑在不在、有沒有配對過、伺服器開著沒，答的都一字不差', linux, async (t) => {
@@ -490,6 +495,30 @@ test('放資料包進來：整個檔原封不動交過去，不是檔的不收�
   two.asked.destroy();
   assert.ok(await until(() => p.log.filter((line) => /放進使用者資料包：沒有做/.test(line)).length === 2), p.log.join('\n'));
   assert.equal(p.received.length, 2, '不完整的沒有當成收完');
+  assert.deepEqual(p.still, [true, true]);
+  // 收完了、排隊等著放的時候被撤銷。
+  let go = () => { /* 還沒開始等 */ };
+  p.slow.now = new Promise((resolve) => { go = resolve; });
+  const queued = p.send('/import', undefined, { key: b.key, headers: file, raw: 'x' }).catch(() => 'cut');
+  assert.ok(await until(() => p.received.length === 3));
+  p.keys.revoke(b.id);
+  go();
+  assert.equal(await queued, 'cut');
+  assert.deepEqual(p.still, [true, true, false]);
+});
+
+test('慢慢送的：一般的內容過了時限就切斷，沒有鑰匙的也一樣；整個檔慢一點沒關係；回答很慢不算', linux, async (t) => {
+  const p = await panel(t, { power: { start: async () => undefined, stop: () => new Promise((resolve) => { setTimeout(resolve, 400); }), standby: async () => undefined } }, undefined, 150);
+  const { key } = await p.pair();
+  const slow = (path: string, type: string) => new Promise((resolve) => {
+    const asked = request({ socketPath: p.socketPath, path, method: 'POST', agent: false, headers: { Host: 'localhost', 'X-Forwarded-Host': `${HOST}:8443`, 'Content-Type': type, Authorization: `Bearer ${key}`, 'Content-Length': '2' } }, (response) => { response.resume(); resolve(response.statusCode); });
+    asked.on('error', () => { resolve('cut'); });
+    asked.write('{');
+    setTimeout(() => { asked.end('}'); }, 400);
+  });
+  assert.deepEqual(await Promise.all([slow('/pair', 'application/json'), slow('/status', 'application/json'), slow('/import', 'application/octet-stream')]), ['cut', 'cut', 200]);
+  assert.equal((await p.send('/stop', {}, { key })).status, 200, '停止要等停乾淨');
+  assert.equal(p.server.requestTimeout, 600_000, '整個檔最多 10 分鐘');
 });
 
 test('裝置：伺服器停著也列得出來、撤銷得了，下次開伺服器就不能用；資料的格式不一樣不動；開著就問伺服器', linux, async (t) => {

@@ -29,9 +29,9 @@ export interface PanelAction {
   args?: Record<string, (value: unknown) => boolean>;
   /** 只是看，或面板自己一直做的：做好了不記，沒做成才記。 */
   quiet?: true;
-  /** 內容是一個檔（application/octet-stream），交給 run 的 body 自己讀；沒有 args。 */
+  /** 內容是一個檔（application/octet-stream），交給 run 的 body 自己讀；沒有 args。allowed 問這個面板還能不能用：收檔要好一陣子。 */
   file?: true;
-  run(args: Record<string, unknown>, body: Readable): unknown;
+  run(args: Record<string, unknown>, body: Readable, allowed: () => boolean): unknown;
 }
 export type PanelActions = Readonly<Record<string, PanelAction>>;
 
@@ -84,8 +84,8 @@ export function panelActions({ status, power, inUse, updater, marketOpen, device
     // 使用者資料包（storage/user-package.ts）。放進來與改用這一台的，伺服器都要停著。
     'user-data': { title: '看使用者的資料', quiet: true, run: () => userData.info() },
     export: { title: '拿使用者資料包', run: () => userData.send() },
-    import: { title: '放進使用者資料包', file: true, run: (_, body) => userData.take(body, false) },
-    'import-discard': { title: '放進使用者資料包，放棄比較新的改動', file: true, run: (_, body) => userData.take(body, true) },
+    import: { title: '放進使用者資料包', file: true, run: (_, body, allowed) => userData.take(body, false, allowed) },
+    'import-discard': { title: '放進使用者資料包，放棄蓋掉的改動', file: true, run: (_, body, allowed) => userData.take(body, true, allowed) },
     'use-this-data': { title: '用這一台的資料，放棄另一台比較新的改動', run: () => userData.keep() },
 
     logs: { title: '列出 log', quiet: true, run: () => files.logs() },

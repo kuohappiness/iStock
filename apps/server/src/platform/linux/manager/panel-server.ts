@@ -20,8 +20,7 @@ import { PANEL_PORT, privateHostFrom } from './serve-host.ts';
 
 /** 一把金鑰最多 4,096 個字，夠寬。 */
 const BODY_MAX = 32 * 1024;
-/** 內容多久要送完：一般的、整個檔的。 */
-const BODY_MS = 30_000;
+/** 整個檔多久要送完。 */
 const FILE_MS = 10 * 60_000;
 /** 同一個位址：這段時間內鑰匙錯這麼多次，就先不看它的鑰匙。 */
 export const WRONG_MAX = 20;
@@ -30,6 +29,8 @@ export const WRONG_WINDOW_MS = 10 * 60_000;
 const SOURCES_MAX = 100;
 
 export interface PanelServerOptions {
+  /** 一般的內容多久（毫秒）要送完。測試才改。 */
+  bodyMs?: number;
   /** 和轉接的容器共用的資料夾。 */
   socketDir: string;
   serveStatusDir: string;
@@ -56,11 +57,11 @@ function blocked(headers: IncomingMessage['headers'], socketDir: string, serveSt
 }
 
 /** 讀內容：太長、不是 JSON 物件是 undefined；沒有內容當成 {}。 */
-async function readArgs(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+async function readArgs(req: IncomingMessage, limitMs: number): Promise<Record<string, unknown> | undefined> {
   if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) return undefined;
   const chunks: Buffer[] = [];
   let size = 0;
-  const late = setTimeout(() => { req.destroy(); }, BODY_MS);
+  const late = setTimeout(() => { req.destroy(); }, limitMs);
   try {
     // 太長時不切斷連線，才回得了原因。
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -72,7 +73,7 @@ async function readArgs(req: IncomingMessage): Promise<Record<string, unknown> |
   return size ? parseObject(Buffer.concat(chunks).toString('utf8')) : {};
 }
 
-export function createPanelServer({ socketDir, serveStatusDir, keys, actions, log, tick = () => performance.now() }: PanelServerOptions): Server {
+export function createPanelServer({ socketDir, serveStatusDir, keys, actions, log, tick = () => performance.now(), bodyMs = 30_000 }: PanelServerOptions): Server {
   /** 正在送、正在收的檔案：面板被撤銷時切斷。 */
   const sending = new Map<ServerResponse, string>();
   keys.onRevoke(() => {
@@ -117,7 +118,7 @@ export function createPanelServer({ socketDir, serveStatusDir, keys, actions, lo
     const name = req.method === 'POST' && req.url?.startsWith('/') ? req.url.slice(1) : '';
 
     if (name === 'pair') {
-      const args = await readArgs(req);
+      const args = await readArgs(req, bodyMs);
       const paired = args && keys.pair(args.code);
       if (!paired) { answer(res, 401, no); return; }
       wrong.delete(wrongOf(req).source);
@@ -140,7 +141,7 @@ export function createPanelServer({ socketDir, serveStatusDir, keys, actions, lo
     const action = Object.hasOwn(actions, name) ? actions[name]! : undefined;
     if (!action) { log('面板：沒有這個動作'); answer(res, 404, { ...no, code: 'no-action', error: '主機沒有這個動作：主機或面板的版本太舊' }); return; }
     const say = (result: string) => { log(`面板：${action.title}：${result}`); };
-    const args = action.file ? (req.headers['content-type'] === 'application/octet-stream' ? {} : undefined) : await readArgs(req);
+    const args = action.file ? (req.headers['content-type'] === 'application/octet-stream' ? {} : undefined) : await readArgs(req, bodyMs);
     const names = Object.keys(action.args ?? {});
     if (!args || Object.keys(args).length !== names.length || !names.every((one) => action.args![one]!(args[one]))) {
       say('內容不對，沒有做');
@@ -151,7 +152,7 @@ export function createPanelServer({ socketDir, serveStatusDir, keys, actions, lo
     if (!keys.find(key)) { answer(res, 401, no); return; }
     let result: unknown;
     if (action.file) sending.set(res, panel.id);
-    try { result = await action.run(args, req); } catch (error) {
+    try { result = await action.run(args, req, () => keys.find(key) !== undefined); } catch (error) {
       const code = error instanceof ActionError ? error.code : (error as { code?: unknown }).code;
       // 作業系統的錯誤只說代碼：文字裡有路徑。
       const text = typeof code === 'string' && !(error instanceof ActionError) ? `沒有做成（${code}）` : error instanceof Error ? error.message : '沒有做成';

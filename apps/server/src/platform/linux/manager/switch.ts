@@ -66,14 +66,25 @@ export function createSwitch(options: SwitchOptions): Switch {
   };
   const setWant = (value: Want) => { want = value; writeAtomic(wantFile, JSON.stringify({ want })); };
 
+  const checks: (() => void)[] = [];
+  const guard = () => { for (const check of checks) check(); };
+
   let opening: AbortController | undefined;
   let hold: Hold | undefined;
   const cancel = () => { opening?.abort(); opening = undefined; hold = undefined; };
-  const begin = () => { options.beforeStart?.(); server.start(); };
+  /** 不能開就待命。等著要開的時候情況會變（另一台說它在用、它的資料比較新），真的要開時再問一次。 */
+  const allowed = () => {
+    try { guard(); return true; } catch (error) {
+      log(`待命，不開伺服器：${error instanceof Error ? error.message : '不明的錯誤'}`);
+      try { setWant('standby'); } catch { /* 記不進去：下次重開再問一次 */ }
+      return false;
+    }
+  };
+  const begin = () => { if (!allowed()) return; options.beforeStart?.(); server.start(); };
   /** 開伺服器；要先等的話在背景等，期間按停止、待命就不開了。 */
   const open = ({ waitMs = 0, trusted = false } = {}) => {
     cancel();
-    if (!options.ready() || ending || server.state !== 'off') return;
+    if (!options.ready() || ending || server.state !== 'off' || !allowed()) return;
     const { clockReady } = options;
     if (!waitMs && (trusted || !clockReady)) { begin(); return; }
     const mine = opening = new AbortController();
@@ -112,9 +123,6 @@ export function createSwitch(options: SwitchOptions): Switch {
       if (!saved) throw new Error('停好了，但是記不進去（可能空間滿了）：主機重開之後會自己開起來');
     });
   };
-  const checks: (() => void)[] = [];
-  const guard = () => { for (const check of checks) check(); };
-
   return {
     get want() { return want; },
     get hold() { return hold; },
@@ -133,13 +141,7 @@ export function createSwitch(options: SwitchOptions): Switch {
     stop: () => rest('off'),
     standby: () => rest('standby'),
     resume: (how) => inTurn(() => {
-      if (want !== 'on') { log(`上次是${want === 'off' ? '關著' : '待命'}的，先不開伺服器`); return; }
-      try { guard(); } catch (error) {
-        log(`待命，不開伺服器：${error instanceof Error ? error.message : '不明的錯誤'}`);
-        try { setWant('standby'); } catch { /* 記不進去：下次重開再問一次 */ }
-        return;
-      }
-      open(how);
+      if (want === 'on') open(how); else log(`上次是${want === 'off' ? '關著' : '待命'}的，先不開伺服器`);
     }),
     swap: (work) => inTurn(async () => {
       const wasOn = server.state !== 'off';

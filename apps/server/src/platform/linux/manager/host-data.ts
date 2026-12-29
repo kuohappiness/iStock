@@ -16,12 +16,12 @@ export interface HostData {
   state(): { generation: number | null; newest: number };
   /** 有多少東西、什麼時候改的；還沒有資料是 null。 */
   info(): Promise<UserDataInfo | null>;
-  /** 聽到別台的資料是第幾代。 */
-  heard(generation: number): void;
+  /** 聽到別台的資料是第幾代；回這一台是不是比較舊。 */
+  heard(generation: number): boolean;
   /** 做一個資料包，伺服器開著也可以。 */
   send(): Promise<SendFile>;
-  /** 收一個資料包放進來；伺服器要停著。discard：這一台或別台有比較新的也放進來。 */
-  take(body: Readable, discard: boolean): Promise<{ generation: number }>;
+  /** 收一個資料包放進來；伺服器要停著。discard：這一台或別台有比較新的也放進來。輪到它的時候 allowed 不是 true 就不做（送的面板被撤銷了）。 */
+  take(body: Readable, discard: boolean, allowed: () => boolean): Promise<{ generation: number }>;
   /** 就用這一台的資料，放棄別台比較新的改動；伺服器要停著。 */
   keep(): Promise<{ generation: number }>;
 }
@@ -42,20 +42,22 @@ const load = () => import('../../../storage/user-package.ts');
 export function createHostData({ dataDir, file, power, refusal, log }: HostDataOptions): HostData {
   let newest = 0;
   try { const saved = parseObject(readFileSync(file, 'utf8'))?.newest; if (isGeneration(saved)) newest = saved; } catch { /* 還沒聽說過 */ }
-  const heard = (generation: number) => {
-    if (generation <= newest) return;
-    newest = generation;
-    // 記不進去也先照這個：重開之後面板會再說。
-    try { writeAtomic(file, JSON.stringify({ newest })); } catch { log('記不進去另一台的資料是第幾代，可能空間滿了'); }
-  };
   const state = () => {
     let generation: number | null = null;
     try { generation = generationOf(dataDir); } catch { /* 壞了：伺服器開的時候會說 */ }
     return { generation, newest };
   };
+  const older = () => { const { generation } = state(); return generation !== null && generation < newest; };
+  const heard = (generation: number) => {
+    if (generation > newest) {
+      newest = generation;
+      // 記不進去也先照這個：重開之後面板會再說。
+      try { writeAtomic(file, JSON.stringify({ newest })); } catch { log('記不進去另一台的資料是第幾代，可能空間滿了'); }
+    }
+    return older();
+  };
   power.guard(() => {
-    const { generation } = state();
-    if (generation !== null && generation < newest) throw new ActionError('old-data', '另一台的資料比較新：先把那一邊的資料放進來，或說就用這一台的（./istock use-this-data）');
+    if (older()) throw new ActionError('old-data', '另一台的資料比較新：先把那一邊的資料放進來，或說就用這一台的（./istock use-this-data）');
   });
 
   const folder = join(dataDir, 'user-data-transfer');
@@ -65,10 +67,11 @@ export function createHostData({ dataDir, file, power, refusal, log }: HostDataO
   const temporary = () => { mkdirSync(folder, { recursive: true }); return join(folder, `${++count}.sqlite`); };
 
   /** 換資料：輪到的時候才看能不能做，伺服器要關著。 */
-  const change = async (work: () => Promise<number>) => {
+  const change = async (work: () => Promise<number>, allowed = () => true) => {
     const generation = await power.whileOff(async () => {
       const refused = refusal();
       if (refused) throw refused;
+      if (!allowed()) throw new ActionError('revoked', '這個控制面板被撤銷了');
       try { return await work(); } catch (error) {
         const { UserDataError } = await load();
         throw error instanceof UserDataError ? new ActionError(error.code === 'running' ? 'server-on' : error.code, error.message) : error;
@@ -86,7 +89,7 @@ export function createHostData({ dataDir, file, power, refusal, log }: HostDataO
     async send() {
       const { exportPackage, UserDataError } = await load();
       const path = temporary();
-      try { exportPackage(dataDir, path, Date.now()); } catch (error) { throw error instanceof UserDataError ? new ActionError(error.code, error.message) : error; }
+      try { await exportPackage(dataDir, path, Date.now()); } catch (error) { throw error instanceof UserDataError ? new ActionError(error.code, error.message) : error; }
       const fd = openSync(path, 'r');
       try {
         // 開好就刪：送完、送到一半斷線都不會留下。
@@ -94,7 +97,7 @@ export function createHostData({ dataDir, file, power, refusal, log }: HostDataO
         return new SendFile(fd, fstatSync(fd).size);
       } catch (error) { closeSync(fd); throw error; }
     },
-    async take(body, discard) {
+    async take(body, discard, allowed) {
       const { importPackage, PACKAGE_MAX } = await load();
       const path = temporary();
       try {
@@ -107,7 +110,7 @@ export function createHostData({ dataDir, file, power, refusal, log }: HostDataO
             yield chunk;
           }
         }, createWriteStream(path, { fd: openSync(path, 'wx') }));
-        return await change(() => importPackage({ dataDir, file: path, newest, discard, now: Date.now() }));
+        return await change(() => importPackage({ dataDir, file: path, newest, discard, now: Date.now() }), allowed);
       } finally { rmSync(path, { force: true }); }
     },
     keep: () => change(async () => (await load()).keepOwnUserData(dataDir, newest, Date.now())),
