@@ -252,6 +252,13 @@ test('加密的檔壞到認不出來、又還沒有前一晚的：有鑰匙就�
     assert.match(await text(s), /帳務檔壞了/);
     assert.equal(readFileSync(s.dbFile, 'latin1'), bytes);
   }
+  // 原本就沒加密的壞了：照舊，不產生鑰匙。
+  const plain = await plainKit(t);
+  await collect(plain);
+  writeFileSync(plain.dbFile, 'x'.repeat(100));
+  await plain.restart();
+  await text(plain);
+  assert.equal(plain.vault.get(FILE_KEY), undefined);
 });
 
 test('退回上一版時換下來的帳務檔：狀態寫出有哪幾天是現在沒有的；合併回來之後不用重新確認帳戶、也不再提', async (t) => {
