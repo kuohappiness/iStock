@@ -7,7 +7,7 @@
 // - 時間都是 UTC：推播的 exchange_datetime 是 epoch 微秒或 ISO 文字，快照的 ts 是奈秒，歷史 K 的 datetime 是沒有時區的 UTC 文字、標在 K 棒結束。
 // - 量是股，不用乘。成交訂 `Tick`（精簡版）：零股不送，累計量照樣含（STREAMING.md〈US Quotes〉）。
 // - 哪些成交算價格見 countsAsPrice。
-// - 交易日照市場規則（美東 21:00 起算隔天的）；來源自己在美東 20:00 換日，中間那一小時沒有盤。
+// - 交易日照市場規則（美東 21:00 起算隔天的）；來源自己在美東 20:00 以後換日（20:01 看過還沒換，幾點換待核對），20:00～21:00 沒有盤。
 // - 參考價是前一個交易日的正規盤收盤。來源的 reference 屬於 reference_date 的下一個交易日，而且已經扣掉配息；我們的漲跌要和收盤比（D-020 第 4 點），
 //   所以和快照推出來的前收差不多（SPLIT_RATIO 以內）就用前收，差很多的是分割，用來源的。
 //   商品檔每天台北 17:30 左右才換（夜盤 10:00 就開了）：還沒換時先給快照推出來的前收（early），核心先用、之後再問。
@@ -160,7 +160,7 @@ export function toUsBook(b: WireUsBidAsk, id: InstrumentId, now: Micros, warning
 interface UsRow { ts: Micros; tradingDay: TradingDay; idle: boolean; before: boolean; post: boolean; previousClose: number | undefined; regularLast: number | undefined }
 /**
  * 盤前與夜盤：開高低是 0、close 是前一天的收盤（MARKET_DATA.md〈US Snapshots〉）。正規盤開了之後 close 是今天的，前收是 close 減漲跌。
- * 開高低是 0、寫的交易日又比資料時間的晚：來源已經換日（美東 20:00，我們 21:00），或那一天還沒有成交，時間才停在前一天的；
+ * 開高低是 0、寫的交易日又比資料時間的晚：來源已經換日（我們是美東 21:00），或那一天還沒有成交，時間才停在前一天的；
  * 照它寫的那一天算，close 是前收。照時間算的話，剛收的盤會被當成今天的前收。
  * 隔天休市的那一晚（來源可能照樣有夜盤）不屬於我們的任何一天：不用，不能當成前一個交易日的（會蓋掉那一天的收盤）。
  */
