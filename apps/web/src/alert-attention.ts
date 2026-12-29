@@ -13,7 +13,7 @@ export function createAttention(): Attention {
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   let text: string | undefined;
   let count = 0;
-  let badge = 0;
+  let badge: number | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   const away = () => document.visibilityState === 'hidden' || !document.hasFocus();
   const setBadge = (n: number) => {
@@ -34,6 +34,7 @@ export function createAttention(): Attention {
   window.addEventListener('focus', sync);
   window.addEventListener('blur', sync);
   document.addEventListener('visibilitychange', sync);
+  sync(); // 上次關掉 App 時留在圖示上的數字先清掉
   return {
     set(next, n = 0) { text = next; count = n; sync(); },
     dispose() {

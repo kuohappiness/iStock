@@ -31,6 +31,8 @@ async function open(options: BrowserContextOptions): Promise<{ context: BrowserC
   await opened.page.addInitScript(() => {
     const w = window as unknown as { notes: number };
     w.notes = 0;
+    const Real = window.AudioContext;
+    window.AudioContext = class extends Real { constructor() { super(); (window as unknown as { audio: AudioContext }).audio = this; } };
     const start = OscillatorNode.prototype.start;
     OscillatorNode.prototype.start = function (this: OscillatorNode, when?: number) { w.notes++; start.call(this, when); };
   });
@@ -53,6 +55,7 @@ const cards = (p = page) => p.locator('.alert-toast-desk:visible');
 const count = (n: number, p = page) => p.waitForFunction((want) => [...document.querySelectorAll<HTMLElement>('.alert-toast-desk')].filter((e) => e.offsetParent !== null || e.getClientRects().length).length === want, n, { timeout: 5000 });
 const names = (p = page) => cards(p).locator('.at-name').allTextContents();
 const notes = (p = page) => p.evaluate(() => (window as unknown as { notes: number }).notes);
+const audioState = (p = page) => p.evaluate(() => (window as unknown as { audio?: AudioContext }).audio?.state);
 /** 剛跳出來的 0.35 秒不收點擊；提示音 3 秒內只響一次。 */
 const settle = (ms = 400, p = page) => p.waitForTimeout(ms);
 
@@ -103,24 +106,26 @@ test('連著五則：最新的在最上面、看得到三張、寫還有 2 則�
   await count(0);
 });
 
-test('正要點 × 時新的擠進來：剛跳出來的那一張不會被關掉', async () => {
+test('正要點 × 時新的擠進來：不管點到哪一張都不關；等一下再點才算', async () => {
   push('A001', 10_000);
-  await count(1);
-  await settle();
-  const x = (await cards().first().locator('.at-close').boundingBox())!;
-  await page.mouse.move(x.x + x.width / 2, x.y + x.height / 2);
   push('A002', 10_000);
   await count(2);
+  await settle();
+  // 游標放在一號（下面那一張）的 × 上，三號擠進來之後那裡變成二號
+  const x = (await cards().nth(1).locator('.at-close').boundingBox())!;
+  await page.mouse.move(x.x + x.width / 2, x.y + x.height / 2);
+  push('A003', 10_000);
+  await count(3);
   await page.mouse.click(x.x + x.width / 2, x.y + x.height / 2);
-  assert.equal(await cards().count(), 2, '太快的點擊不算');
+  assert.deepEqual(await names(), ['模擬三號', '模擬二號', '模擬一號'], '太快的點擊不算');
   await settle();
   await page.mouse.click(x.x + x.width / 2, x.y + x.height / 2);
-  assert.match((await cards().first().textContent()) ?? '', /模擬一號/);
+  assert.deepEqual(await names(), ['模擬三號', '模擬一號']);
   await page.keyboard.press('Escape');
   await count(0);
 });
 
-test('Esc：先收開著的選單、搜尋，再按一次才全部關閉提示；在框裡打字時不關', async () => {
+test('Esc：先收開著的選單、搜尋，再按一次才全部關閉提示；在框裡打字時不關；焦點在拉桿、有別的東西展開著都關得掉', async () => {
   push('A001', 10_000);
   push('A002', 10_000);
   await count(2);
@@ -137,8 +142,45 @@ test('Esc：先收開著的選單、搜尋，再按一次才全部關閉提示�
   await page.keyboard.press('Escape');
   await page.locator('dialog.palette[open]').waitFor({ state: 'detached' });
   assert.equal(await cards().count(), 2, '這一下只收搜尋');
+  // 選了兩檔：第一下取消選取
+  const row = (id: string) => page.locator(`[data-panel="watchlist"] tr[data-instrument="SIM:${id}"]`);
+  await row('A004').click({ modifiers: ['Control'] });
+  await row('A005').click({ modifiers: ['Control'] });
+  await page.keyboard.press('Escape');
+  assert.equal(await cards().count(), 2, '這一下只取消選取');
+  // 在框裡打字（自選股「新增個股」）
+  await page.evaluate(() => { const i = document.createElement('input'); i.id = 'typing'; document.body.append(i); i.focus(); });
+  await page.keyboard.press('Escape');
+  assert.equal(await cards().count(), 2, '打字時不關');
+  await page.evaluate(() => { const i = document.querySelector<HTMLInputElement>('#typing')!; i.type = 'range'; i.focus(); });
   await page.keyboard.press('Escape');
   await count(0);
+  await page.evaluate(() => {
+    document.querySelector('#typing')!.remove();
+    // 展開著、但不收 Esc 的東西（畫線工具列的「⋯」這種）不會讓提示一直關不掉
+    const b = document.createElement('button');
+    b.id = 'stuck';
+    b.textContent = '展開';
+    b.setAttribute('aria-expanded', 'true');
+    document.body.append(b);
+  });
+  push('A001', 10_000);
+  await count(1);
+  await page.keyboard.press('Escape');
+  await count(0);
+  await page.evaluate(() => document.querySelector('#stuck')!.remove());
+});
+
+test('點 × 不搶焦點：原本在哪裡，關掉之後接著用', async () => {
+  push('A001', 10_000);
+  await count(1);
+  await settle();
+  await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A002"]').click();
+  const focus = () => page.evaluate(() => document.activeElement?.className);
+  const was = await focus();
+  await cards().first().locator('.at-close').click();
+  await count(0);
+  assert.equal(await focus(), was);
 });
 
 test('人不在這個視窗：標題換成那一則，回來就換回去；提示一直留著，動了滑鼠才開始算 30 秒', async () => {
@@ -163,7 +205,39 @@ test('人不在這個視窗：標題換成那一則，回來就換回去；提�
   assert.equal(await cards().count(), 1);
   await page.clock.runFor(1500);
   assert.equal(await cards().count(), 0, '動了滑鼠 30 秒後自己收');
+  // 被擠到第四張的不算時間，補上來才開始算；開著搜尋時也不算
+  await settle(3000);
+  for (const id of ['A001', 'A002', 'A003', 'A004']) push(id, 10_000);
+  await count(3);
+  await page.mouse.move(720, 520);
+  await page.clock.runFor(20_000);
+  push('A005', 10_000); // 二號被擠下去
+  await count(3);
+  await page.clock.runFor(10_500);
+  assert.deepEqual(await names(), ['模擬五號', '模擬二號', '模擬一號'], '三號、四號到時間收掉，補上來的還在');
+  await page.keyboard.press('Control+k');
+  await page.locator('dialog.palette[open]').waitFor();
+  await page.keyboard.type('A00');
+  await page.clock.runFor(40_000);
+  assert.equal(await page.locator('.alert-toast-desk').count(), 3, '搜尋蓋著時不算');
+  await page.keyboard.press('Escape');
+  await page.mouse.move(740, 540);
+  await page.clock.runFor(30_500);
+  await count(0);
   await page.clock.resume();
+});
+
+test('視窗在背景時斷線：一分多鐘後自己重連', async () => {
+  await reload();
+  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }));
+  const old = socket!;
+  await old.close();
+  await page.clock.runFor(50_000);
+  assert.equal(socket, old, '還沒到一分鐘');
+  await page.clock.runFor(45_000);
+  for (let i = 0; i < 50 && socket === old; i++) await settle(100);
+  assert.notEqual(socket, old);
+  await page.locator('.pt-status[data-device="open"]').waitFor({ state: 'attached' });
 });
 
 test('設定頁關掉提示音就不響、提示照樣跳；「試聽」照樣響；重新整理後記得', async () => {
@@ -185,33 +259,71 @@ test('設定頁關掉提示音就不響、提示照樣跳；「試聽」照樣�
   await page.locator('.topbar .brand').click();
 });
 
-test('瀏覽器不准出聲（還沒點過頁面）：提示寫出來；點了頁面那行字就不見，下一則照樣響', async () => {
-  await page.addInitScript(() => {
-    // 照瀏覽器的規則：使用者點過之前 resume() 一直等著
-    const real = AudioContext.prototype.resume;
-    let touched = false;
-    const waiting: (() => void)[] = [];
-    Object.defineProperty(AudioContext.prototype, 'state', { get(this: { fake?: string }) { return this.fake ?? 'suspended'; } });
-    AudioContext.prototype.resume = async function (this: AudioContext & { fake?: string }) {
-      if (!touched) await new Promise<void>((r) => waiting.push(r));
-      await real.call(this);
-      this.fake = 'running';
-    };
-    const suspend = AudioContext.prototype.suspend;
-    AudioContext.prototype.suspend = async function (this: AudioContext & { fake?: string }) { await suspend.call(this); this.fake = 'suspended'; };
-    window.addEventListener('pointerdown', () => { touched = true; for (const r of waiting.splice(0)) r(); }, true);
-  });
-  await reload();
-  push('A001', 10_000);
-  await count(1);
-  await page.locator('.ad-mute').waitFor({ state: 'visible' });
-  assert.equal(await notes(), 0);
-  await page.locator('.topbar').click({ position: { x: 300, y: 20 } });
-  await page.locator('.ad-mute').waitFor({ state: 'hidden' });
-  push('A002', 10_000);
-  await count(2);
-  await page.waitForFunction((n) => (window as unknown as { notes: number }).notes === n, CHIME);
-  assert.deepEqual(errors, []);
+/** 換成照著規則走的假音效：點過頁面才准、打開要多久（毫秒）。 */
+const fakeAudio = (p: Page, needTouch: boolean, delay: number) => p.addInitScript(([touch, ms]) => {
+  type Fake = AudioContext & { fake?: string };
+  const proto = window.AudioContext.prototype;
+  const base = Object.getPrototypeOf(proto) as AudioContext;
+  let touched = !touch;
+  const waiting: (() => void)[] = [];
+  Object.defineProperty(proto, 'state', { configurable: true, get(this: Fake) { return this.fake ?? 'suspended'; } });
+  proto.resume = async function (this: Fake) {
+    if (!touched) await new Promise<void>((r) => waiting.push(r));
+    await new Promise((r) => setTimeout(r, ms as number));
+    await base.resume.call(this);
+    this.fake = 'running';
+  };
+  proto.suspend = async function (this: Fake) { await base.suspend.call(this); this.fake = 'suspended'; };
+  window.addEventListener('pointerdown', () => { touched = true; for (const r of waiting.splice(0)) r(); }, true);
+}, [needTouch, delay] as const);
+
+test('瀏覽器不准出聲（還沒點過頁面）：提示寫出來；馬上點頁面就補響、那行字不見，響完停住音效', async () => {
+  const { context: c, page: q, errors: e } = await open(VIEW);
+  try {
+    await fakeAudio(q, true, 0);
+    await reload(q);
+    push('A001', 10_000);
+    await count(1, q);
+    await q.locator('.ad-mute').waitFor({ state: 'visible' });
+    assert.equal(await notes(q), 0);
+    await q.locator('.topbar').click({ position: { x: 300, y: 20 } });
+    await q.locator('.ad-mute').waitFor({ state: 'hidden' });
+    assert.equal(await notes(q), CHIME, '補響一次');
+    assert.equal(await audioState(q), 'running');
+    await settle(3100, q);
+    assert.equal(await audioState(q), 'suspended', '響完停住');
+    push('A002', 10_000);
+    await count(2, q);
+    await q.waitForFunction((n) => (window as unknown as { notes: number }).notes === n, CHIME * 2);
+    // 隔太久才點：不補響
+    await reload(q);
+    push('A003', 10_000);
+    await q.locator('.ad-mute').waitFor({ state: 'visible' });
+    await settle(5200, q);
+    await q.locator('.topbar').click({ position: { x: 300, y: 20 } });
+    await q.locator('.ad-mute').waitFor({ state: 'hidden' });
+    await settle(200, q);
+    assert.equal(await notes(q), 0);
+    assert.equal(await audioState(q), 'suspended');
+    assert.deepEqual(e, []);
+  } finally {
+    await c.close();
+  }
+});
+
+test('音效裝置醒得慢（0.8 秒）：晚一點照樣響，不會漏掉，也不會留著那行字', async () => {
+  const { context: c, page: q } = await open(VIEW);
+  try {
+    await fakeAudio(q, false, 800);
+    await reload(q);
+    push('A001', 10_000);
+    await q.waitForFunction((n) => (window as unknown as { notes: number }).notes === n, CHIME, { timeout: 5000 });
+    await q.locator('.ad-mute').waitFor({ state: 'hidden' });
+    await settle(2600, q);
+    assert.equal(await audioState(q), 'suspended');
+  } finally {
+    await c.close();
+  }
 });
 
 test('提示音的波形：聽得到、不破音、1.9 秒內收完', async () => {
@@ -230,6 +342,20 @@ test('提示音的波形：聽得到、不破音、1.9 秒內收完', async () =
   assert.equal(tail, 0);
 });
 
+test('1280 寬：壓成一行放在頂端一行裡，不蓋到 K 線的股價', async () => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await reload();
+  push('A001', 10_000);
+  await count(1);
+  await settle();
+  const card = (await cards().first().boundingBox())!;
+  const price = (await page.locator('[data-panel="kline"] .kl-title > .kl-last').boundingBox())!;
+  assert.ok(card.y >= 0 && card.y + card.height <= price.y, `${JSON.stringify(card)}，股價 ${JSON.stringify(price)}`);
+  await page.keyboard.press('Escape');
+  await count(0);
+  assert.deepEqual(errors, []);
+});
+
 test('iPad：同一種提示，手指左右滑掉也行，× 夠大', async () => {
   const { deviceScaleFactor: _scale, viewport: _view, defaultBrowserType: _type, ...ipad } = devices['iPad Pro 11 landscape'];
   const pad = await open({ ...ipad, viewport: { width: 1180, height: 820 }, colorScheme: 'dark', serviceWorkers: 'block' });
@@ -242,6 +368,9 @@ test('iPad：同一種提示，手指左右滑掉也行，× 夠大', async () =
     await settle(400, p);
     const x = (await cards(p).first().locator('.at-close').boundingBox())!;
     assert.ok(x.width >= 44 && x.height >= 44, `× ${x.width}×${x.height}`);
+    const price = (await p.locator('[data-panel="kline"] .kl-title > .kl-last').boundingBox())!;
+    const top = (await cards(p).first().boundingBox())!;
+    assert.ok(top.y + top.height <= price.y, `不蓋到股價（${JSON.stringify(top)}，${JSON.stringify(price)}）`);
     const box = (await cards(p).first().boundingBox())!;
     const cdp = await pad.context.newCDPSession(p);
     const y = box.y + box.height / 2;

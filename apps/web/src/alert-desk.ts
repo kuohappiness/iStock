@@ -12,7 +12,7 @@ import { playAlertSound, unlockAlertSound } from './alert-sound.ts';
 
 export const MAX_CARDS = 3;
 export const AFTER_ACTIVE_MS = 30_000;
-/** 💡 剛跳出來的這麼久之內不收點擊：正要點下面那一張時新的擠進來，不會關錯（毫秒）。 */
+/** 💡 清單自己動了（新的擠進來、到時間收掉）之後這麼久之內不收點擊：正要點的那一張被推走，不會關錯（毫秒）。 */
 const GUARD_MS = 350;
 
 export interface DeskAlertDeps {
@@ -24,11 +24,13 @@ export interface DeskAlertDeps {
 
 interface Card { element: HTMLElement; label: string; timer: ReturnType<typeof setTimeout> | undefined }
 
-/** Esc 是給別人的：開著對話框、選單或展開的清單，或正在打字。要在它們收起來之前看（capture）。 */
-const escapeTaken = (e: KeyboardEvent): boolean => e.isComposing
-  || !!(e.target as Element | null)?.closest?.('input:not([type="checkbox"], [type="radio"]), textarea, select, [contenteditable="true"]')
-  // 收著的搜尋裡，輸入框也一直標著展開：看得到的才算
-  || [...document.querySelectorAll('dialog[open], [role="menu"], [aria-expanded="true"]')].some((el) => el.getClientRects().length > 0);
+/** 正在打字：Esc 是取消那個框的。拉桿、勾選框、下拉選單不算。 */
+const typing = (e: KeyboardEvent): boolean => e.isComposing
+  || !!(e.target as Element | null)?.closest?.('input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="button"]), textarea, [contenteditable="true"]');
+const dialogOpen = (): boolean => !!document.querySelector('dialog[open]');
+/** 開著的選單與展開的清單（收著的搜尋裡，輸入框也一直標著展開：看得到的才算）。 */
+const isOpen = (el: Element): boolean => el.matches('[role="menu"], [aria-expanded="true"]') && el.getClientRects().length > 0;
+const openThings = (): Element[] => [...document.querySelectorAll('[role="menu"], [aria-expanded="true"]')].filter(isOpen);
 
 export function createDeskAlerts(deps: DeskAlertDeps): { element: HTMLElement; dispose(): void } {
   const root = document.createElement('div');
@@ -58,8 +60,15 @@ export function createDeskAlerts(deps: DeskAlertDeps): { element: HTMLElement; d
   const visible = () => cards.slice(0, MAX_CARDS);
   const attention = createAttention();
 
+  let movedAt = -Infinity;
+  const guarded = (run: () => void) => () => { if (performance.now() - movedAt >= GUARD_MS) run(); };
+
   const sync = () => {
-    cards.forEach((c, i) => { c.element.hidden = i >= MAX_CARDS; });
+    cards.forEach((c, i) => {
+      c.element.hidden = i >= MAX_CARDS;
+      // 被擠到看不見的不算時間，補上來再重算
+      if (c.element.hidden) { clearTimeout(c.timer); c.timer = undefined; }
+    });
     const rest = cards.length - MAX_CARDS;
     more.textContent = rest > 0 ? `還有 ${rest} 則` : '';
     closeAll.hidden = cards.length < 2;
@@ -75,11 +84,19 @@ export function createDeskAlerts(deps: DeskAlertDeps): { element: HTMLElement; d
     sync();
   };
 
+  const expire = (c: Card) => {
+    // 這時人走了、或對話框蓋著：不收，等人回來再重算
+    if (document.visibilityState !== 'visible' || dialogOpen()) { c.timer = undefined; sync(); return; }
+    movedAt = performance.now();
+    drop([c]);
+  };
+
   // 看得到的提示裡有還沒開始算時間的，才聽滑鼠與鍵盤
   let watching = false;
   const onActive = () => {
-    if (document.visibilityState !== 'visible') return;
-    for (const c of visible()) c.timer ??= setTimeout(() => drop([c]), AFTER_ACTIVE_MS);
+    // 對話框開著時提示在暗幕底下、點不到：關掉再算
+    if (document.visibilityState !== 'visible' || dialogOpen()) return;
+    for (const c of visible()) c.timer ??= setTimeout(() => expire(c), AFTER_ACTIVE_MS);
     watchActivity(false);
   };
   const ACTIVITY = ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const;
@@ -108,8 +125,6 @@ export function createDeskAlerts(deps: DeskAlertDeps): { element: HTMLElement; d
     close.setAttribute('aria-label', `關閉 ${what.name} 的提示`);
     element.append(text.element, view, close);
     const card: Card = { element, label: `${what.name} ${what.cond}`, timer: undefined };
-    const born = performance.now();
-    const guarded = (run: () => void) => () => { if (performance.now() - born >= GUARD_MS) run(); };
     view.addEventListener('click', guarded(() => { drop([card]); deps.open(e.instrument!); }));
     close.addEventListener('click', guarded(() => drop([card])));
     attachSwipe(element, () => drop([card]), true);
@@ -117,18 +132,27 @@ export function createDeskAlerts(deps: DeskAlertDeps): { element: HTMLElement; d
     root.prepend(element);
   };
 
-  closeAll.addEventListener('click', () => drop(cards));
+  closeAll.addEventListener('click', guarded(() => drop(cards)));
+  // 滑鼠點了不搶焦點：原本在自選股用上下鍵、在畫線的，關掉提示後接著用
+  root.addEventListener('mousedown', (e) => e.preventDefault());
+  // Esc 先給別人：按下去之前先記著開著什麼（capture），輪到這裡時有東西收起來了，這一下就是它的
+  let before: Element[] = [];
   let taken = false;
-  const beforeEscape = (e: KeyboardEvent) => { if (e.key === 'Escape') taken = escapeTaken(e); };
+  const beforeEscape = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || !cards.length) return;
+    taken = typing(e) || dialogOpen();
+    before = openThings();
+  };
   const onEscape = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' && !taken && !e.defaultPrevented && cards.length) drop(cards);
+    if (e.key === 'Escape' && cards.length && !taken && !e.defaultPrevented && before.every((el) => el.isConnected && isOpen(el))) drop(cards);
   };
   window.addEventListener('keydown', beforeEscape, true);
   window.addEventListener('keydown', onEscape);
 
-  const offUnlock = unlockAlertSound(() => { mute.hidden = true; sync(); });
+  const offUnlock = unlockAlertSound(() => { if (!mute.hidden) { mute.hidden = true; sync(); } });
   const off = watchTriggers(deps.alerts, (events) => {
     events.forEach(add);
+    movedAt = performance.now();
     sync();
     void playAlertSound().then((r) => {
       if (r === 'quiet') return;

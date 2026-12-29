@@ -50,6 +50,24 @@ test('電腦：在背景時斷線，一分鐘到一分半之間重連；連不�
   mock.timers.reset();
 });
 
+test('在前景時斷線：一秒到一秒半就重連（電腦、手機一樣）', () => {
+  for (const retryHidden of [true, false]) {
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    FakeSocket.made = [];
+    page.visibilityState = 'visible';
+    const c = new Connection(events, () => 0, retryHidden);
+    c.start();
+    FakeSocket.made[0]!.hello();
+    FakeSocket.made[0]!.drop();
+    mock.timers.tick(999);
+    assert.equal(FakeSocket.made.length, 1);
+    mock.timers.tick(502);
+    assert.equal(FakeSocket.made.length, 2);
+    c.stop();
+    mock.timers.reset();
+  }
+});
+
 test('手機：在背景時斷線不重試，切回前景才連', () => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const c = dropWhileHidden(false);

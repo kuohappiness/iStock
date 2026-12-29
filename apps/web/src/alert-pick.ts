@@ -6,16 +6,18 @@ export function newTriggers(events: readonly AlertEvent[], after: number): Alert
   return events.filter((e) => e.kind === 'trigger' && e.id > after && e.instrument).sort((a, b) => a.id - b.id);
 }
 
-/** 盯著提醒的紀錄，有新的觸發就叫（舊的在前）。第一次拿到清單時就有的不算：開 App 之前觸發的不跳，看數字就好。 */
+/** 盯著提醒的紀錄，有新的觸發就叫（舊的在前）。第一次拿到清單時就有的不算：開 App 之前觸發的不跳，看數字就好；
+ *  還在拿清單時推來的是剛發生的，照樣跳。 */
 export function watchTriggers(alerts: Pick<AlertAccess, 'events' | 'state' | 'onChange'>, onNew: (events: AlertEvent[]) => void): () => void {
   let last: number | undefined;
+  /** 清單還沒到時看得到的，都是推來的。 */
+  const early = new Set<number>();
   const check = () => {
-    if (alerts.state() !== 'ready') return;
     const events = alerts.events();
+    if (alerts.state() !== 'ready') { if (last === undefined) for (const e of events) early.add(e.id); return; }
     const after = last;
     last = events.reduce((m, e) => Math.max(m, e.id), after ?? 0);
-    if (after === undefined) return;
-    const fresh = newTriggers(events, after);
+    const fresh = after === undefined ? newTriggers(events.filter((e) => early.has(e.id)), 0) : newTriggers(events, after);
     if (fresh.length) onNew(fresh);
   };
   const off = alerts.onChange(check);

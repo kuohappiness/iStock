@@ -6,8 +6,12 @@
 const STORE = 'istock.alert.sound';
 /** 💡 連著好幾則觸發時，這麼久之內只響一次（毫秒）。 */
 export const QUIET_MS = 3000;
-/** 💡 等聲音打開最多多久，超過當成瀏覽器不准（毫秒）。 */
+/** 💡 等聲音打開多久還沒好，就先告訴使用者沒有出聲（毫秒）。 */
 const START_MS = 500;
+/** 💡 音效裝置醒得慢、或使用者晚一點才點頁面：離觸發這麼久之內打開的照樣補響，再久就不響了（毫秒）。 */
+const LATE_MS = 5000;
+/** 💡 等上一次停好最多多久（毫秒）。 */
+const REST_MS = 300;
 /** 每一聲：幾秒時敲、多高（Hz）。高的一聲接低的一聲，兩遍。 */
 const NOTES: readonly (readonly [at: number, hz: number])[] = [[0, 1318.5], [0.22, 1046.5], [0.8, 1318.5], [1.02, 1046.5]];
 /** 整段多長（秒）。 */
@@ -45,64 +49,88 @@ let busyUntil = 0;
 let lastPlayed = -Infinity;
 let idle: ReturnType<typeof setTimeout> | undefined;
 /** 正在停住：等停好再打開，不然剛排進去的聲音會跟著停掉。 */
-let resting: Promise<void> | undefined;
+let resting: Promise<unknown> | undefined;
+let opening: Promise<boolean> | undefined;
+/** 要響、還沒響的那一次是什麼時候要的。 */
+let wanted: number | undefined;
+/** 瀏覽器可能要等使用者點一下才准出聲。 */
+let locked = true;
+let onOpened = () => {};
 
-/** 打開聲音，回報真的打開了沒有。瀏覽器不准時 resume() 會一直等到使用者點頁面，所以自己限時。 */
-async function start(): Promise<AudioContext | undefined> {
-  try { ctx ??= new AudioContext(); } catch { return undefined; }
-  const c = ctx;
-  if (resting) await resting; // 沒有就不等：Safari 要在點的當下叫 resume()
-  if (c.state !== 'running') {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([c.resume().catch(() => undefined), new Promise((r) => { timer = setTimeout(r, START_MS); })]);
-    clearTimeout(timer);
+const wait = (ms: number) => new Promise<false>((r) => { setTimeout(() => r(false), ms); });
+
+/** 打開聲音。瀏覽器不准時會一直等到使用者點頁面；打開的那一刻把還沒響的補響（opened）。 */
+function open(): Promise<boolean> {
+  if (opening) return opening;
+  clearTimeout(idle);
+  const now = (async () => {
+    try {
+      ctx ??= new AudioContext();
+      // 沒在停就不等：Safari 要在點的當下叫 resume()
+      const stopping = resting;
+      if (stopping) { await Promise.race([stopping, wait(REST_MS)]); resting = undefined; }
+      if (stopping || ctx.state !== 'running') await ctx.resume();
+    } catch { return false; }
+    if (ctx.state !== 'running') return false;
+    opened(ctx);
+    return true;
+  })();
+  opening = now;
+  void now.then(() => { opening = undefined; });
+  return now;
+}
+
+function opened(c: AudioContext): void {
+  const now = performance.now();
+  const ring = wanted !== undefined && now - wanted <= LATE_MS;
+  wanted = undefined;
+  locked = false;
+  if (ring) {
+    scheduleChime(c, c.currentTime + 0.05);
+    lastPlayed = now;
+    busyUntil = now + (CHIME_SECONDS + 0.3) * 1000;
   }
-  return c.state === 'running' ? c : undefined;
-}
-
-/** 這一段響完就停住。 */
-function rest(): void {
+  // 響完（沒有要響的就馬上）停住
   clearTimeout(idle);
-  idle = setTimeout(() => { resting = ctx?.suspend().catch(() => undefined).finally(() => { resting = undefined; }); }, Math.max(0, busyUntil - performance.now()));
+  idle = setTimeout(() => {
+    const done = c.suspend().catch(() => undefined).then(() => { if (resting === done) resting = undefined; });
+    resting = done;
+  }, Math.max(0, busyUntil - now));
+  onOpened();
 }
 
+/** 響一次；START_MS 內沒打開回 false，之後才打開的話，離現在還不久就補響。 */
 async function ring(): Promise<boolean> {
-  clearTimeout(idle);
-  const c = await start();
-  if (!c) return false;
-  scheduleChime(c, c.currentTime + 0.05);
-  busyUntil = performance.now() + (CHIME_SECONDS + 0.3) * 1000;
-  rest();
-  return true;
+  wanted = performance.now();
+  if (await Promise.race([open(), wait(START_MS)])) return true;
+  if (wanted === undefined) return true; // 剛好在逾時的那一刻響了
+  locked = true;
+  return false;
 }
 
 /** 到價了：響一次。 */
 export async function playAlertSound(): Promise<PlayResult> {
   if (!soundOn()) return 'off';
-  const now = performance.now();
-  if (now - lastPlayed < QUIET_MS) return 'quiet';
-  lastPlayed = now;
-  if (await ring()) return 'played';
-  lastPlayed = -Infinity;
-  return 'blocked';
+  if (performance.now() - lastPlayed < QUIET_MS) return 'quiet';
+  return (await ring()) ? 'played' : 'blocked';
 }
 
 /** 設定頁的「試聽」：關著也響。 */
 export const testAlertSound = (): Promise<boolean> => ring();
 
-/** 第一次點頁面或按鍵時先把聲音打開（之後觸發時才響得了）；打開了就叫 onUnlock。開關關著時不碰。 */
-export function unlockAlertSound(onUnlock: () => void): () => void {
+/** 使用者點頁面或按鍵時先把聲音打開（之後觸發時才響得了；被電話之類的中斷過也靠這裡打開）；打開了就叫 fn。開關關著時不碰。 */
+export function unlockAlertSound(fn: () => void): () => void {
   const events = ['pointerdown', 'pointerup', 'keydown'] as const;
-  const stop = () => { for (const name of events) window.removeEventListener(name, tryOpen, true); };
   const tryOpen = () => {
-    if (!soundOn()) return;
-    void start().then((c) => {
-      if (!c) return;
-      stop();
-      rest();
-      onUnlock();
-    });
+    if (!locked || !soundOn()) return;
+    // 前一次 resume() 可能還在等：在點的當下再叫一次才算數
+    if (opening) void ctx?.resume().catch(() => undefined);
+    void open();
   };
+  onOpened = fn;
   for (const name of events) window.addEventListener(name, tryOpen, { capture: true, passive: true });
-  return stop;
+  return () => {
+    onOpened = () => {};
+    for (const name of events) window.removeEventListener(name, tryOpen, true);
+  };
 }

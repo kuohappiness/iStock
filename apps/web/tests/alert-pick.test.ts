@@ -22,7 +22,6 @@ test('盯著紀錄：第一次拿到清單時就有的不跳；之後新的跳�
   let fire = () => {};
   const got: number[][] = [];
   const off = watchTriggers({ events: () => events, state: () => state, onChange: (fn) => { fire = fn; return () => { fire = () => {}; }; } }, (e) => got.push(ids(e)));
-  events = [ev(9, 'trigger')];
   fire(); // 還沒拿到清單
   state = 'ready';
   events = [ev(10, 'trigger'), ev(9, 'trigger')];
@@ -39,6 +38,19 @@ test('盯著紀錄：第一次拿到清單時就有的不跳；之後新的跳�
   events = [ev(15, 'trigger'), ...events];
   fire();
   assert.equal(got.length, 2);
+});
+
+test('還在拿清單時推來的是剛發生的：清單到了照樣跳，之前的不跳', () => {
+  let events: AlertEvent[] = [ev(8, 'trigger')];
+  let state: 'loading' | 'ready' = 'loading';
+  let fire = () => {};
+  const got: number[][] = [];
+  watchTriggers({ events: () => events, state: () => state, onChange: (fn) => { fire = fn; return () => {}; } }, (e) => got.push(ids(e)));
+  state = 'ready';
+  events = [ev(8, 'trigger'), ev(7, 'trigger')];
+  fire();
+  fire();
+  assert.deepEqual(got, [[8]]);
 });
 
 test('清單本來是空的：第一則也跳', () => {
