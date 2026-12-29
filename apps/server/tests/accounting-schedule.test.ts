@@ -10,7 +10,7 @@ import type { Slot } from '../src/accounting/schedule.ts';
 const at = (text: string) => Date.parse(`${text}:00+08:00`);
 const [tw, futures, us] = [marketDays('TWSE'), marketDays('TAIFEX'), marketDays('US')];
 const slot = (text: string): Slot | undefined => slotAt(at(text), tw, futures);
-const progress = (over: Partial<AccountProgress> = {}): AccountProgress => ({ account: 'sinopac-S1', source: 'sinopac', type: 'securities', days: {}, unsettled: [], realized: undefined, recheck: [], missingLots: [], checks: [], unknownVenue: 0, unreadable: 0, firstFetchedAt: 0, lastFetchedAt: undefined, ...over });
+const progress = (over: Partial<AccountProgress> = {}): AccountProgress => ({ account: 'sinopac-S1', source: 'sinopac', type: 'securities', days: {}, unsettled: [], realized: undefined, recheck: [], missingLots: [], checks: [], unknownVenue: 0, clues: [], unreadable: 0, firstFetchedAt: 0, lastFetchedAt: undefined, ...over });
 
 test('哪個時間在哪一段：交易日 14:45、20:00，過了午夜到下一個交易日 08:45', () => {
   // 2026-12-24 星期四、12-25 休市、12-28 星期一。

@@ -6,6 +6,8 @@ import { OPEN_FAILURES } from './report.ts';
 import type { DueKind } from './schedule.ts';
 import { KIND_NAMES } from './shape.ts';
 import type { AccountType } from './shape.ts';
+import { LONG_MS } from './pauses.ts';
+import type { Step } from './pauses.ts';
 
 const TYPE_NAMES: Readonly<Record<AccountType, string>> = { S: '證券', F: '期貨', H: '複委託' };
 const DUE_NAMES: Readonly<Record<DueKind, string>> = { balance: '餘額', settlements: '交割款', margin: '保證金', positions: '庫存', realized: '已實現' };
@@ -14,11 +16,32 @@ const REASONS: Readonly<Record<string, string>> = {
   ...OPEN_FAILURES, ok: '成功', some: '有的沒查到', cancelled: '中途停下來（伺服器停了或開關關掉）', limited: '券商說查太快了，今天不再查', ended: 'shioaji 自己結束了', timeout: '券商太久沒回應',
   otherAccounts: '登入後看到的帳戶都不認得', noAccounts: '登入後沒有看到帳戶', accounts: '帳戶清單查不到', vault: '帳戶的對照存不進保管處', identity: '回應裡的帳號換不乾淨，沒有存', db: '帳務資料庫打不開或寫不進去',
   notRun: '沒有查（伺服器沒開，或開關關著）', suspicious: '可疑，沒有採用', lots_missing: '有的明細沒查到', details: '有的明細沒查到', tooLate: '太晚查到，已經不是那一天的', errmsg: '券商回錯誤訊息', shape: '回應的格式看不懂', format: '回應的格式看不懂',
-  notListed: '登入後沒看到這個帳戶', connections: '券商那邊的連線一直很滿，先讓給看盤', market: '等看盤那邊接好', probe: 'accounting-probe 一直在跑', marketLimited: '看盤那邊被券商限流，兩邊都停',
+  marketDropped: '看盤那邊斷線，先停下來登出', notListed: '登入後沒看到這個帳戶', connections: '券商那邊的連線一直很滿，先讓給看盤', market: '等看盤那邊接好', probe: 'accounting-probe 一直在跑', marketLimited: '看盤那邊被券商限流，兩邊都停',
   later: '今晚的時間到了，下一個晚上接著補', done: '補完了', prices: '價格寫法不一樣，停著',
 };
 export const reasonText = (reason: string): string => (Object.hasOwn(REASONS, reason) ? REASONS[reason]! : /^http-\d{3}$/.test(reason) ? `券商回 HTTP ${reason.slice(5)}` : '其他錯誤');
 const CHECKS: Readonly<Record<string, string>> = { close_cost: '平倉稅費', realized: '已實現', realized_lots: '平倉的明細', positions: '庫存', position_lots: '庫存的明細', quantity: '股數', open_lots: '買進的批' };
+const CHECK_REASONS: Readonly<Record<string, string>> = {
+  missing: '還沒查到', other_item: '明細是別種東西', quantity: '股數加起來不對', open_day: '買進日比較晚', negative: '倒推出負的', ex_dividend: '有除權息', too_big: '倒推出來太大', fee_missing: '明細沒寫費用', direction_unknown: '可能先賣後買', unknown: '',
+};
+const KIND = { cash: '現股', margin: '融資', short: '融券', sbl_short: '借券賣出' } as const;
+/** 對不上的是哪一種情況（packages/accounting 的 clues.ts）。 */
+const CLUES: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(Object.entries(KIND).flatMap(([a, from]) => [[`kind_${a}`, from], ...Object.entries(KIND).map(([b, to]) => [`as_${a}_${b}`, `清單寫${from}、明細寫${to}`])])),
+  day_trade: '當沖', part_day_trade: '一部分當沖', free_lot: '有 0 元的批', dividend: '有除權息金額', dividend_negative: '除權息金額是負的', interest: '有利息',
+  size_tiny: '差 5 元以內', size_fee: '差成交額 0.5% 以內', size_some: '差成交額 0.5%～5%', size_big: '差成交額 5% 以上',
+  fits_as_is: '照現在的算法就合理', fits_dividend_added: '加上除權息就合理', fits_dividend_removed: '減掉除權息就合理', fits_without_interest: '不扣利息就合理', fits_without_fees: '不扣明細的費用就合理',
+  fits_lot_cost: '改用明細的成本就合理', fits_lot_cost_without_fees: '改用明細的成本、不扣費用就合理', fits_interest_income: '利息當成收入就合理', fits_reversed: '當成先賣後買就合理', fits_none: '哪一種算法都不合理',
+  other_symbol: '代號不同', all_lots: '整份都不同', some_lots: '只有幾批不同', quantity_same: '股數一樣', quantity_differs: '股數也不同', fits_other_row: '剛好是清單的另一筆', asked_once: '只查過一次、會再查', asked_again: '查過兩次以上',
+  symbol_stock: '像一般股票', symbol_etf: '像 ETF', symbol_warrant: '像權證', symbol_bond: '像可轉債', symbol_other: '其他代號', closed_this_year: '最後賣在今年', closed_5_years: '最後賣在 5 年內', closed_older: '更早以前賣的', never_closed: '還沒賣過',
+};
+const clueText = (clue: string): string => (Object.hasOwn(CLUES, clue) ? CLUES[clue]! : '其他');
+/** 每一種情況各幾件，分開數：同一件會數在好幾種裡。 */
+const cluesOf = (a: AccountStatus, what: string, reason: string): string => {
+  const list = a.clues.filter((c) => c.what === what && c.reason === reason).map((c) => ({ text: clueText(c.clue), count: c.count }));
+  return list.length ? `：${list.map((c) => `${c.text} ${c.count}`).join('、')}` : '';
+};
+const STEPS: Readonly<Record<Step, string>> = { open: '啟動', query: '查詢', close: '關掉' };
 const taipei = (ms: number) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 16).replace('T', ' ');
 const name = (alias: string, type: AccountType) => `${alias}（${TYPE_NAMES[type]}）`;
 
@@ -37,9 +60,10 @@ function accountLines(a: AccountStatus): string[] {
   if (a.unreadable) out.push(`  看不懂、沒有採用的：${a.unreadable} 件（原文有存，程式修好之後重算）`);
   if (a.suspicious) out.push(`  可疑、等著再查一次：${a.suspicious} 件`);
   if (a.missingLots) out.push(`  平倉的明細沒查齊的：${a.missingLots} 個月`);
-  if (a.unknownVenue) out.push(`  找不到市場的：${a.unknownVenue} 檔`);
+  if (a.unknownVenue) out.push(`  找不到市場的：${a.unknownVenue} 檔${cluesOf(a, 'venue', 'unknown')}`);
   const checks = a.checks.reduce((n, c) => n + c.count, 0);
-  if (checks) out.push(`  對不上、要看的 ${checks} 件：${a.checks.map((c) => `${CHECKS[c.what] ?? c.what} ${/^[a-z_]+$/.test(c.reason) ? c.reason : '其他'} ${c.count}`).join('、')}`);
+  if (checks) out.push(`  對不上、要看的 ${checks} 件（後面是每一種情況各幾件，分開數的）：`);
+  for (const c of a.checks) out.push(`    ${CHECKS[c.what] ?? c.what}（${(Object.hasOwn(CHECK_REASONS, c.reason) ? CHECK_REASONS[c.reason] : '') || (/^[a-z_]+$/.test(c.reason) ? c.reason : '其他')}）${c.count}${cluesOf(a, c.what, c.reason)}`);
   return out;
 }
 
@@ -51,11 +75,16 @@ export function statusLines(s: CollectStatus): string[] {
   if (s.confirm.length || s.other) out.push(`先不收集：${s.other ? '登入後看到的帳戶都不認得' : `資料庫是搬來的或換過，${s.confirm.join('、')} 還沒確認是哪個帳戶`}。跑 accounting-confirm`);
   if (s.dbError) out.push(`帳務資料庫打不開（${/^\w{1,40}$/.test(s.dbError) ? s.dbError : '其他錯誤'}）`);
   if (s.running) out.push(`正在跑：${s.running.progress}（${s.running.seconds} 秒）`);
-  if (s.waiting) out.push(`先等一下：${{ connections: '券商那邊的連線快滿了，不把看盤的擠掉', market: '伺服器剛開，等看盤那邊先接好', probe: 'accounting-probe 正在跑', marketLimited: '券商說看盤那邊查太快，兩邊都先停' }[s.waiting]}`);
+  if (s.waiting) out.push(`先等一下：${{ connections: '券商那邊的連線快滿了，不把看盤的擠掉', market: '看盤那邊還沒連上，等它先接好', probe: 'accounting-probe 正在跑', marketLimited: '券商說看盤那邊查太快，兩邊都先停' }[s.waiting]}`);
   if (s.limited) out.push('今天被券商限流，不再查');
+  if (s.droppedOut) out.push('收集時看盤一直斷線，這一晚不再查');
   const l = s.last;
   if (l) {
-    out.push(`上次：${taipei(l.at)}｜${reasonText(l.reason)}${l.detail && /^[\w、 ]{1,80}$/.test(l.detail) ? `（${l.detail}）` : ''}｜${l.requests} 次查詢、${l.seconds} 秒${l.connections ? `｜券商那邊的連線：之前 ${l.connections.before ?? '—'}、之後 ${l.connections.after ?? '—'}` : ''}${l.pauseMs === undefined ? '' : `｜伺服器最久停頓 ${l.pauseMs} 毫秒`}`);
+    out.push(`上次：${taipei(l.at)}｜${reasonText(l.reason)}${l.detail && /^[\w、 ]{1,80}$/.test(l.detail) ? `（${l.detail}）` : ''}｜${l.requests} 次查詢、${l.seconds} 秒${l.marketDrops === undefined ? '' : `｜看盤斷線 ${l.marketDrops} 次`}`);
+    if (l.pauses) {
+      const long = Object.entries(l.pauses.long).map(([step, n]) => `${STEPS[step as Step]}時 ${n} 次`);
+      out.push(`  伺服器最久停頓 ${l.pauses.max} 毫秒；超過 ${LONG_MS} 毫秒的：${long.length ? long.join('、') : '沒有'}`);
+    }
     // 金鑰過期時，shioaji 登入不了就自己結束。
     if (l.reason === 'exited' || l.reason === 'timeout') out.push('  連著好幾天都這樣的話，先看帳務的金鑰是不是過期了');
   } else out.push('還沒跑過');

@@ -801,12 +801,18 @@ test('AC-2-4 每天的帳務收集接在伺服器上：另外開一支、只用�
   await assert.rejects(async () => commands['accounting-probe']!({ action: 'start', run: 'test' }), /每天的帳務收集正在跑/);
   let status: CollectStatus;
   do { await new Promise((r) => setTimeout(r, 20)); status = await commands['accounting-status']!({}) as CollectStatus; } while (status.running);
-  assert.deepEqual([status.last?.reason, status.accounts.length, typeof status.last?.connections?.before], ['ok', 3, 'number']);
+  assert.deepEqual([status.last?.reason, status.accounts.length, status.last?.marketDrops], ['ok', 3, 0]);
   assert.ok(before !== undefined && pid() === before, '看盤那支沒有重啟');
   assert.equal(states().length, seen, '沒有斷線、重連');
   assert.deepEqual([fake.requests.filter((r) => r.path.startsWith('/api/v1/portfolio/')), books.violations], [[], []]);
   const checks = await commands['check-source']!({}) as { name: string; ok: boolean }[];
   assert.equal(checks.find((c) => c.name.startsWith('權限：帳務資料庫的資料夾'))?.ok, true);
+  // 隔天收集到一半，看盤那支斷線：停下來。
+  now = Date.parse('2026-12-29T20:30:00+08:00');
+  books.override = (path) => { if (path.endsWith('/settlements')) { books.override = undefined; fake.dropStreams(); } return undefined; };
+  await commands['accounting-auto']!({ on: true });
+  do { await new Promise((r) => setTimeout(r, 20)); status = await commands['accounting-status']!({}) as CollectStatus; } while (status.running);
+  assert.deepEqual([status.last?.reason, status.last?.marketDrops], ['marketDropped', 1]);
   for (const stop of stopHooks) await stop();
 });
 
@@ -1158,12 +1164,13 @@ test('閘：帳務查到一半關上，查的那一支停下來（探針、每�
     let looking = false;
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
-    const { vault, commands, stopHooks } = await setup(t, {
+    const { vault, commands, emitted, stopHooks } = await setup(t, {
       keyGate, production: true, core: { status: () => ({}), instrumentList: () => [] } as unknown as Core,
       accounting: { tickMs: 3_600_000, nowMs: () => Date.parse('2026-12-28T20:30:00+08:00'), session: { readEnv: () => undefined, execArgv: [], platform: { ...sinopacPlatform(), listeners: async () => { looking = true; await held; return []; } } } },
     });
     await vault.set(ACCOUNTING_SECRETS.apiKey, 'fake-accounting-key');
     await vault.set(ACCOUNTING_SECRETS.secretKey, 'fake-accounting-secret');
+    await until(() => emitted.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
     await commands[what === 'probe' ? 'accounting-probe' : 'accounting-auto']!(what === 'probe' ? { action: 'start', run: 'test' } : { on: true });
     await until(() => looking);
     keyGate.now = 'closed';

@@ -45,11 +45,11 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
   const clock = { now: at('2026-12-28T20:00') };
   const sleeps: number[] = [];
   fake.today = () => new Date(clock.now + 8 * 3_600_000).toISOString().slice(0, 10);
-  const links = { count: (): number | undefined => 1 };
+  const links = { count: (): number | undefined => 1, /** 看盤那支斷過幾次。 */ drops: 0, connected: true };
   const gate: AccountingGate = {};
   const script = `require('fs').writeFileSync(process.env.SJ_LOG_DIR + '/shioaji.log', 'login ${FAKE_PERSON.person_id} 7654321 ok'); setInterval(() => {}, 1000)`;
   const options: CollectorServerOptions = {
-    dataDir, platform: currentPlatform(), supported: true, vault: () => vault, log, gate, ready: async () => {}, connections: async () => links.count(), marketLimited: () => false,
+    dataDir, platform: currentPlatform(), supported: true, vault: () => vault, log, gate, ready: async () => {}, market: () => ({ connected: links.connected, drops: links.drops }), connections: async () => links.count(), marketLimited: () => false,
     days: { tw: marketDays('TWSE'), futures: marketDays('TAIFEX'), us: marketDays('US') },
     instruments: () => [{ symbol: '8801', venue: 'TWSE', name: '虛構一', currency: 'TWD', priceDecimals: 2 }, { symbol: '8802', venue: 'TPEX', name: '虛構二', currency: 'TWD', priceDecimals: 2 }],
     nowMs: () => clock.now, sleep: async (ms) => { sleeps.push(ms); }, tickMs: 3_600_000,
