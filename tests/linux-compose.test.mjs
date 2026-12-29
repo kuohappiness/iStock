@@ -83,6 +83,18 @@ test('每個服務的帳號、網路、特權、看得到的地方，剛好是�
   });
 });
 
+test('容器的名稱、用什麼程式開、健康檢查多久一次', () => {
+  const start = ({ container_name: name, entrypoint }) => [name, ...entrypoint.map((part) => (part.includes('\n') ? '…' : part))].join(' ');
+  assert.deepEqual(Object.values(compose.services).map(start), [
+    'istock-prepare sh -c …', 'istock-tailscale sh -c … istock-tailscale …', 'istock-forward sh -c …', 'istock bash -c … istock …', 'istock-builder bash -c … istock-builder …',
+  ]);
+  const { test: command, ...times } = compose.services.tailscale.healthcheck;
+  assert.deepEqual(command.slice(0, 3), ['CMD', 'sh', '-c']);
+  // 伺服器把超過 150 秒沒更新的狀態檔當成查詢失敗。
+  assert.deepEqual(times, { interval: '60s', timeout: '30s', retries: '3' });
+  assert.equal(compose.services.istock.working_dir, '/app');
+});
+
 test('每個服務都唯讀、拿掉特權、鎖定映像，沒有別的設定混進來', () => {
   const allowed = new Set(['image', 'platform', 'container_name', 'user', 'group_add', 'networks', 'network_mode', 'read_only', 'cap_drop', 'cap_add', 'security_opt', 'restart', 'tmpfs', 'environment', 'volumes', 'healthcheck', 'entrypoint', 'stop_grace_period', 'working_dir']);
   for (const [name, service] of Object.entries(compose.services)) {

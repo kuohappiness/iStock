@@ -65,8 +65,10 @@ if (taken.length) {
 
 const folder = mkdtempSync(join(tmpdir(), 'istock-host-check-'));
 const { bytes, commit } = snapshot(folder);
+/** main 現在的最新提交。 */
+let latest = commit;
 const web = createServer((request, response) => {
-  if (request.url === '/api/commits/main') response.end(commit);
+  if (request.url === '/api/commits/main') response.end(latest);
   else if (request.url === `/tar/${commit}`) response.end(bytes);
   else { response.statusCode = 404; response.end(); }
 });
@@ -112,6 +114,8 @@ try {
     return serverIs('開著')();
   });
   console.log(`第一次安裝到伺服器開好：${Math.round((Date.now() - started) / 1000)} 秒`);
+  // 之後 main 又有新的（這裡下載不到）：重開照舊用裝好的那一版，不會自己換。
+  latest = 'f'.repeat(40);
 
   // 權限：看容器裡真的有沒有，不只看檔裡寫了什麼。
   const users = { istock: '10001', 'istock-builder': '10003', 'istock-tailscale': '10002' };
@@ -194,6 +198,8 @@ try {
   docker('start', 'istock');
   await until('斷電之後自己回來', 120_000, serverIs('開著'));
   check('強制結束容器之後自己回來', true);
+  check('重開照舊用裝好的那一版', command('status').text.includes(`版本：${commit.slice(0, 7)}`), command('status').text);
+  check('builder 只打包過一次', attempt('logs', 'istock-builder').text.split('開始打包').length === 2);
   const lines = (text) => text.split('\n').filter((l) => l.startsWith('istock')).join('、');
   console.log(`儲存區：${lines(docker('system', 'df', '-v', '--format', '{{range .Volumes}}{{.Name}} {{.Size}}\n{{end}}'))}`);
   console.log(`記憶體：${lines(docker('stats', '--no-stream', '--format', '{{.Name}} {{.MemUsage}}'))}`);

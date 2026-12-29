@@ -220,7 +220,7 @@ const LONG = 'setInterval(() => {}, 1000)';
 
 test('開起來、好了、停好：狀態跟著走，重複叫沒有第二份', linux, async (t) => {
   let healthy = false;
-  const { supervisor } = supervised(t, LONG, { healthy: () => Promise.resolve(healthy) });
+  const { supervisor, log } = supervised(t, LONG, { healthy: () => Promise.resolve(healthy) });
   assert.equal(await supervisor.stop(), 'stopped');
   assert.equal(supervisor.state, 'off');
   supervisor.start();
@@ -235,20 +235,40 @@ test('開起來、好了、停好：狀態跟著走，重複叫沒有第二份',
   assert.deepEqual(await Promise.all([a, b]), ['stopped', 'stopped']);
   assert.deepEqual([supervisor.state, supervisor.pid, supervisor.since, supervisor.crashes], ['off', undefined, undefined, 0]);
   assert.throws(() => process.kill(pid!, 0));
+  assert.ok(!log.some((text) => /強制結束/.test(text)), '自己停的，不是等到時間到');
   supervisor.start();
   assert.ok(await until(() => supervisor.state === 'running'));
 });
 
-test('自己結束了就再開，間隔拉長；等的時候叫停就不再開', linux, async (t) => {
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+test('自己結束了就再開，間隔拉長；重新按開始，間隔從頭算', linux, async (t) => {
   const { supervisor, log } = supervised(t, 'process.exit(3)', { backoffMs: [30, 90, 60_000], healthy: () => Promise.resolve(false) });
   supervisor.start();
   assert.ok(await until(() => supervisor.crashes === 3));
   assert.match(log[0]!, /結束代碼 3/);
-  await until(() => supervisor.state === 'waiting');
+  await pause(400);
+  assert.deepEqual([supervisor.crashes, supervisor.state], [3, 'waiting'], '第三次之後要等很久');
   assert.equal(await supervisor.stop(), 'stopped');
-  assert.equal(supervisor.state, 'off');
-  await new Promise((resolve) => { setTimeout(resolve, 200); });
-  assert.equal(supervisor.crashes, 3);
+  supervisor.start();
+  assert.ok(await until(() => supervisor.crashes === 6));
+});
+
+test('等著再開、或還在清上一次留下的程序時叫停：不會自己又開起來', linux, async (t) => {
+  const waiting = supervised(t, 'process.exit(3)', { backoffMs: [200], healthy: () => Promise.reject(new Error('還沒好')) });
+  waiting.supervisor.start();
+  assert.ok(await until(() => waiting.supervisor.state === 'waiting'));
+  assert.equal(await waiting.supervisor.stop(), 'stopped');
+
+  let left = [999_999];
+  const clearing = supervised(t, 'process.exit(3)', { backoffMs: [20], strays: () => left, strayMs: 5000, kill: () => {} });
+  clearing.supervisor.start();
+  assert.ok(await until(() => clearing.supervisor.crashes === 1));
+  const stop = clearing.supervisor.stop();
+  left = [];
+  assert.equal(await stop, 'stopped');
+  await pause(500);
+  for (const { supervisor } of [waiting, clearing]) assert.deepEqual([supervisor.state, supervisor.crashes], ['off', 1]);
 });
 
 test('跑得夠久才結束的，間隔從頭算', linux, async (t) => {
@@ -300,16 +320,28 @@ test('伺服器留下的程序：先請它結束、再強制結束；清不掉�
 
 test('控制通道：只認列出來的動作；資料夾只有自己進得去', linux, async (t) => {
   const path = join(tempDir(t), 'sub', 'control.sock');
+  // 上次留下的：資料夾太寬、同名的檔還在。
+  write(path, '');
+  fs.chmodSync(join(path, '..'), 0o755);
   const server = await listenControl(path, { status: () => ({ a: 1 }), broken: () => { throw new Error('壞了'); } });
   t.after(() => { server.close(); });
   assert.deepEqual([fs.statSync(join(path, '..')).mode & 0o777, fs.statSync(path).mode & 0o777], [0o700, 0o600]);
   assert.deepEqual(await askManager(path, 'status'), { a: 1 });
   await assert.rejects(askManager(path, 'broken'), /壞了/);
   for (const name of ['none', 'toString', '__proto__', '']) await assert.rejects(askManager(path, name), /沒有這個動作/, name);
+  const twice = connect(path);
+  let answers = '';
+  twice.on('data', (d) => { answers += d.toString(); });
+  twice.write('status\n');
+  twice.write('status\n');
+  await new Promise((resolve) => { twice.once('close', resolve); });
+  assert.equal(answers, '{"ok":true,"result":{"a":1}}\n', '一條連線只答一次');
   const flood = connect(path);
+  const started = performance.now();
   flood.on('error', () => {});
   flood.write('x'.repeat(5000));
   await new Promise((resolve) => { flood.once('close', resolve); });
+  assert.ok(performance.now() - started < 5000, '太長的當下就斷，不是等到逾時');
   assert.deepEqual(await askManager(path, 'status'), { a: 1 });
   await assert.rejects(askManager(`${path}.none`, 'status'), /連不上管家/);
 });

@@ -144,4 +144,6 @@
 | 儲存區 | 程式 23 MB、打包區 181 MB（套件的快取，下次更新用） |
 | 映像 | Node 351 MB、Tailscale 197 MB |
 
-**測試**：`tests/linux-compose.test.mjs`（每個服務的帳號、網路、特權、掛載、環境變數各寫一份，拿掉或多出一條就紅）、`apps/server/tests/manager.test.ts`、`container.test.ts` 加 `--clock live`。原有測試的預期值沒有改，只有 CI 的守護測試加上新的 job。
+**測試**：`tests/linux-compose.test.mjs`（每個服務的帳號、網路、特權、掛載、環境變數各寫一份，拿掉或多出一條就紅）、`tests/linux-start.test.mjs`（設轉送與狀態檔的兩支，用假的 `tailscale` 指令）、`apps/server/tests/manager.test.ts`、`container.test.ts` 加 `--clock live`。原有測試的預期值沒有改，只有 CI 的守護測試加上新的 job。
+
+**改壞檢驗**（送審前自己做）：compose 的範本一次刪一行 173 種、管家 70 種、寫死的啟動程式在真的 Docker 上 6 種。第一輪存活 25、14、2 種，補了測試與檢查（容器名稱與啟動方式、健康檢查的間隔、停止與重開的幾種時機、控制通道、builder 只打包一次、重開不換版）。剩 5 種：解壓縮的一個旗標與同時停兩次，改了沒有差別；裝好前先寫進硬碟，要真的斷電才看得出來；停止時等 60 秒的預設值；控制通道一條連線送兩次同樣的要求。
