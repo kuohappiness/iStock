@@ -41,7 +41,7 @@ docs/decisions/D-xxx.md ……… 一條決定一個檔，寫「來自」；索�
 | [`packages/`](../packages/) | 前後端共用的套件：`model/` 是標準資料模型、編碼與解碼、模組說明書的格式，`sdk/` 是模組唯一可以引用的介面；`accounting/` 是帳務資料庫，單獨一份、不引用其他套件（格式見 [`FORMAT.md`](../packages/accounting/FORMAT.md)） | 兩邊都要用的定義與工具；改公開的格式要先看相不相容 | [核心格式](plans/core-formats.md) |
 | [`modules/`](../modules/) | 功能模組：畫面、運算、市場規則、主題，一個模組一個資料夾 | 一份說明書（`manifest.json`）加它的程式；只能引用自己的檔、`packages/sdk` 與自己的 `package.json` 列出的外部套件，測試另外可以用 Node 的內建模組，`pnpm check` 會擋 | [核心格式第 6 節](plans/core-formats.md#6-寫法) |
 | [`adapters/`](../adapters/) | 資料來源的轉接器，一個來源一個資料夾 | 把一個來源換成標準資料的程式與說明書；引用的限制和模組一樣，但程式也可以用 Node 的內建模組 | [quality.md〈接新的外部來源〉](agents/quality.md#接新的外部來源) |
-| [`installer/`](../installer/) | 安裝、啟動、更新伺服器的腳本與說明 | 使用者在自己的電腦上會點、會照著做的 | [安裝說明](../installer/README.md) |
+| [`installer/`](../installer/) | 安裝、啟動、更新伺服器的腳本與說明；`linux/` 是一直開著的 Linux 主機用的容器設定（`compose.yml` 由 `tools/linux-compose.mjs` 產生） | 使用者在自己的電腦上會點、會照著做的 | [安裝說明](../installer/README.md) |
 | [`assets/`](../assets/) | 圖示與字型 | `icons/`、`fonts/` 裡一個 300 KB 以下的圖示、字型檔；其他資料夾不收二進位檔，截圖一律不收 | [D-002](decisions/D-002.md) |
 
 **工具與設定**

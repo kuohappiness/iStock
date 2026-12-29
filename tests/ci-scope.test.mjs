@@ -418,11 +418,11 @@ test('check.yml 的 gate 腳本實測：scope/docs/history 必到且必過，只
       encoding: 'utf8',
     });
   };
-  const allOk = { scope: 'success', docs: 'success', check: 'success', test: 'success', web: 'success', history: 'success', node22: 'success', 'windows-test': 'success', windows: 'success' };
-  const docsFast = { scope: 'success', docs: 'success', check: 'skipped', test: 'skipped', web: 'skipped', history: 'success', node22: 'skipped', 'windows-test': 'skipped', windows: 'skipped' };
+  const allOk = { scope: 'success', docs: 'success', check: 'success', test: 'success', web: 'success', history: 'success', node22: 'success', 'linux-host': 'success', 'windows-test': 'success', windows: 'success' };
+  const docsFast = { scope: 'success', docs: 'success', check: 'skipped', test: 'skipped', web: 'skipped', history: 'success', node22: 'skipped', 'linux-host': 'skipped', 'windows-test': 'skipped', windows: 'skipped' };
 
   assert.equal(runGate('false', allOk).status, 0, '非純文件全部 success 要過');
-  assert.equal(runGate('true', docsFast).status, 0, '純文件跳過六個程式 job 要過');
+  assert.equal(runGate('true', docsFast).status, 0, '純文件跳過七個程式 job 要過');
   assert.equal(runGate('true', allOk).status, 0, '純文件全部 success 也過');
   assert.notEqual(runGate('false', docsFast).status, 0, '非純文件不能接受 skipped');
   assert.notEqual(runGate('', docsFast).status, 0, 'docs_only 空字串不能接受 skipped');
@@ -432,7 +432,7 @@ test('check.yml 的 gate 腳本實測：scope/docs/history 必到且必過，只
   assert.notEqual(runGate('true', { ...docsFast, docs: 'skipped' }).status, 0, 'docs 被跳過要擋');
   assert.notEqual(runGate('true', { ...docsFast, check: 'failure' }).status, 0, '純文件時 check 失敗也要擋');
   assert.notEqual(runGate('false', { ...allOk, windows: 'cancelled' }).status, 0, '任一 job 被取消要擋');
-  for (const job of ['check', 'test', 'web', 'node22', 'windows-test', 'windows']) {
+  for (const job of ['check', 'test', 'web', 'node22', 'linux-host', 'windows-test', 'windows']) {
     assert.notEqual(runGate('false', { ...allOk, [job]: 'failure' }).status, 0, `${job} 失敗要擋`);
     assert.notEqual(runGate('false', { ...allOk, [job]: 'skipped' }).status, 0, `${job} 在非純文件時被跳過要擋`);
   }

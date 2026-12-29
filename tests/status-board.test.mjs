@@ -204,8 +204,8 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
   assert.equal((workflow.match(/^\s*permissions:/gm) ?? []).length, 1);
   assert.doesNotMatch(workflow, /continue-on-error/);
-  // 「跳過」也是放寬：只准明列的六個 job 依 scope.outputs.docs_only 跳過，以及 gate 的 if: always()；scope/docs/history 一律不能有 if:。
-  const codeJobs = ['check', 'test', 'web', 'node22', 'windows-test', 'windows'];
+  // 「跳過」也是放寬：只准明列的七個 job 依 scope.outputs.docs_only 跳過，以及 gate 的 if: always()；scope/docs/history 一律不能有 if:。
+  const codeJobs = ['check', 'test', 'web', 'node22', 'linux-host', 'windows-test', 'windows'];
   const skipIf = "if: needs.scope.outputs.docs_only != 'true'";
   assert.deepEqual(workflow.match(/^\s*(?:- )?if:.*$/gm)?.map((line) => line.trim()), [...codeJobs.map(() => skipIf), 'if: always()']);
   for (const alwaysJob of ['scope', 'docs', 'history']) assert.doesNotMatch(jobs[alwaysJob], /^\s*(?:- )?if:/m, alwaysJob);
@@ -229,6 +229,9 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   assert.equal(matrix('test'), 'tz: [UTC, Asia/Taipei, America/New_York]');
   assert.deepEqual(runs(jobs.test), [...install, 'pnpm test']);
   assert.match(jobs.test, /^ {6}- run: pnpm test\n {8}env:\n {10}TZ: \$\{\{ matrix\.tz \}\}$/m);
+  // linux-host：Linux 主機那一份在真的 Docker 上整套跑一次。
+  assert.match(jobs['linux-host'], /^ {4}runs-on: ubuntu-latest$/m);
+  assert.deepEqual(runs(jobs['linux-host']), ['node tools/toolchain.mjs install node >> "$GITHUB_PATH"', 'node tools/linux-host-check.mjs']);
   // windows-test、windows：真的在 Windows 上、用 bash（pipefail）；一台跑測試，一台跑檢查、只裝正式套件的乾淨部署、自我檢查與探針。
   for (const name of ['windows-test', 'windows']) {
     assert.match(jobs[name], /^ {4}runs-on: windows-latest$/m, name);
@@ -256,10 +259,10 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
     '# 伺服器用中文加空白的資料夾跑幾秒、正常關機（開資料庫、寫 log、關機時刪管理通道的通行碼）。',
     'node apps/server/src/main.ts --data-dir "$RUNNER_TEMP/伺服器 資料/istock" --port 0 --vault memory --clock fast --speed 60 --run-for 3',
   ]);
-  // gate：一定會跑；scope/docs/history 必到且 success，只有明列的六個 job 在 docs_only==='true' 時允許 skipped。
+  // gate：一定會跑；scope/docs/history 必到且 success，只有明列的七個 job 在 docs_only==='true' 時允許 skipped。
   assert.match(jobs.gate, /^ {4}if: always\(\)$/m);
   assert.match(jobs.gate, /DOCS_ONLY: \$\{\{ needs\.scope\.outputs\.docs_only \}\}/);
-  assert.match(jobs.gate, /const docsOnly=process\.env\.DOCS_ONLY==='true';const always=\['scope','docs','history'\];const skippable=new Set\(\['check','test','web','node22','windows-test','windows'\]\);const n=JSON\.parse\(process\.env\.NEEDS\);const missing=always\.filter\(\(k\)=>!n\[k\]\);const bad=Object\.entries\(n\)\.filter\(\(\[k,j\]\)=>docsOnly&&skippable\.has\(k\)\?j\.result!=='skipped'&&j\.result!=='success':j\.result!=='success'\);if\(missing\.length\|\|bad\.length\)\{[^}]*process\.exit\(1\)\}/);
+  assert.match(jobs.gate, /const docsOnly=process\.env\.DOCS_ONLY==='true';const always=\['scope','docs','history'\];const skippable=new Set\(\['check','test','web','node22','linux-host','windows-test','windows'\]\);const n=JSON\.parse\(process\.env\.NEEDS\);const missing=always\.filter\(\(k\)=>!n\[k\]\);const bad=Object\.entries\(n\)\.filter\(\(\[k,j\]\)=>docsOnly&&skippable\.has\(k\)\?j\.result!=='skipped'&&j\.result!=='success':j\.result!=='success'\);if\(missing\.length\|\|bad\.length\)\{[^}]*process\.exit\(1\)\}/);
   // pnpm 的指令就是 CI 以為的那幾支。
   const scripts = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).scripts;
   assert.equal(scripts.test, 'node tools/run-tests.mjs');
