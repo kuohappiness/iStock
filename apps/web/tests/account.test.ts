@@ -16,12 +16,13 @@ function kit() {
   const watchers = new Set<{ ids: readonly InstrumentId[]; fn: () => void }>();
   const quotes = new Map<string, HoldingQuote>([['SIM:9101', { tradingDay: '2026-03-05', priceDecimals: 2, last: 5200, referencePrice: 5100 }]]);
   const sent: DeviceMessage[] = [];
+  const masked = { on: true, listeners: new Set<() => void>() };
   const hub = createAccountHub({
     takeHoldings: (fn) => { receive = fn; return (m) => { sent.push(m); return true; }; },
     tradedQuote: (id) => quotes.get(id),
     watch: (ids, fn) => { const w = { ids, fn }; watchers.add(w); return () => { watchers.delete(w); }; },
-  }, (module) => module === 'istock.holdings');
-  return { hub, quotes, sent, watchers, receive: (s: HoldingsState | null) => receive(s), tick: () => { for (const w of [...watchers]) w.fn(); } };
+  }, (module) => module === 'istock.holdings', { masked: () => masked.on, onChange: (fn) => { masked.listeners.add(fn); return () => { masked.listeners.delete(fn); }; } });
+  return { hub, masked, quotes, sent, watchers, receive: (s: HoldingsState | null) => receive(s), tick: () => { for (const w of [...watchers]) w.fn(); } };
 }
 
 test('AC-3-1 說明書沒寫 account.read 的模組拿不到入口', () => {
@@ -36,8 +37,8 @@ test('AC-3-1 拿不拿得到照說明書：寫了 account.read 的才有，真�
   const dir = new URL('../../../modules/', import.meta.url);
   const manifests = readdirSync(dir).filter((d) => existsSync(new URL(`${d}/manifest.json`, dir))).map((d) => JSON.parse(readFileSync(new URL(`${d}/manifest.json`, dir), 'utf8')) as { id: string; permissions?: string[] });
   assert.ok(manifests.length > 5);
-  // 多一個拿得到帳務的模組，要在這裡加上：3b 的庫存面板。
-  assert.deepEqual(manifests.filter((m) => accountReaders(manifests)(m.id)).map((m) => m.id), []);
+  // 多一個拿得到帳務的模組，要在這裡加上，也要加進 AC-3-3 的掃描（e2e/holdings.e2e.ts）。
+  assert.deepEqual(manifests.filter((m) => accountReaders(manifests)(m.id)).map((m) => m.id), ['istock.holdings']);
 });
 
 test('AC-3-5 價格一跳，那一列與合計一起變；沒變時給同一份', () => {
@@ -75,4 +76,28 @@ test('AC-3-7 伺服器說沒有了：清掉、不再看那幾檔；按「更新�
   account.refresh();
   account.cancelRefresh();
   assert.deepEqual(s.sent, [{ type: 'holdings.refresh' }, { type: 'holdings.cancel' }]);
+});
+
+test('AC-3-10 模組看得到現在遮不遮、變了會通知，但打不開', () => {
+  const s = kit();
+  const { privacy } = s.hub.accountFor('istock.holdings')!;
+  let told = 0;
+  const off = privacy.onChange(() => { told++; });
+  assert.equal(privacy.masked(), true);
+  s.masked.on = false;
+  for (const fn of s.masked.listeners) fn();
+  assert.deepEqual([privacy.masked(), told, Object.keys(privacy).sort()], [false, 1, ['masked', 'onChange']]);
+  off();
+  assert.equal(s.masked.listeners.size, 0);
+});
+
+test('眼睛圖示照這台伺服器有沒有帳務出現：只在有變沒有、沒有變有時通知', () => {
+  const s = kit();
+  const seen: boolean[] = [];
+  s.hub.onAvailable(() => { seen.push(s.hub.available()); });
+  assert.equal(s.hub.available(), false);
+  s.receive(state([]));
+  s.receive(state([position()]));
+  s.receive(null);
+  assert.deepEqual(seen, [true, false]);
 });

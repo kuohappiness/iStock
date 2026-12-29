@@ -1,0 +1,27 @@
+{
+  "manifest": 0,
+  "id": "istock.holdings",
+  "name": "庫存",
+  "version": "0.1.0",
+  "description": "自選股的自動群組「庫存」：持有的股票、未實現與今天的損益；看的那一檔有持股時，個股頁多一行",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["panel:holdings", "widget:holding", "group:holdings"],
+  "requires": [
+    { "type": "position", "v": 0, "mode": "snapshot" },
+    { "type": "snapshot", "v": 0, "mode": "snapshot" }
+  ],
+  "provides": {
+    "panels": [
+      { "id": "holdings", "title": "庫存", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+    ],
+    "widgets": [
+      { "id": "holding", "title": "這一檔持有多少", "slot": "instrumentHolding" }
+    ],
+    "groups": [
+      { "id": "holdings", "title": "庫存", "panel": "holdings", "private": true }
+    ]
+  },
+  "permissions": ["account.read"],
+  "entry": { "device": "src/index.ts" }
+}

@@ -73,6 +73,11 @@ input::placeholder { color: var(--muted); }
 .press-hint { position: fixed; z-index: 60; padding: var(--space-xs) var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font-size: var(--fs-sm); white-space: nowrap; pointer-events: none; }
 @media (hover: hover) { .top-icon:hover { color: var(--text); background: none; } }
 .settings-open[aria-current="page"] { color: var(--accent); }
+/* 遮住金額的眼睛（privacy-eye.ts）：手機在群組列最右邊，電腦、iPad 在齒輪左邊；遮住時是重點色 */
+.dt-eye { display: contents; }
+.privacy-eye-phone { position: relative; z-index: 1; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 var(--space-2xs); padding: 0; border: none; border-radius: var(--radius-sm); background: none; color: var(--text); -webkit-tap-highlight-color: transparent; }
+.privacy-eye-phone svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.privacy-eye[aria-pressed="true"] { color: var(--accent); }
 /* 編輯版面時頂端一行下面多一條：加面板、預設版面 */
 .edit-bar { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs) var(--space-xl); border-bottom: 1px solid var(--line); background: var(--panel); font-size: var(--fs-sm); }
 .edit-hint { margin-right: auto; color: var(--muted); }

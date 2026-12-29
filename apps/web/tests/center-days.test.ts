@@ -912,6 +912,35 @@ test('AC-3-1 正在看庫存那一組：WatchlistAccess 的每一個方法都看
   viewer.dispose();
 });
 
+test('AC-3-2 只是滑過的日 K 不存進裝置（自選股裡的才存）；點開時從記憶體存，不重抓；正在滑過載入時點開也存', async (t) => {
+  const put: { instrument: InstrumentId; bytes: ArrayBuffer }[] = [];
+  const cache = { boot: async () => undefined, saveBoot: async () => {}, get: async () => undefined, put: async (e: typeof put[number]) => { put.push(e); }, touch: async () => {}, evict: async () => {}, putActions: async () => {} };
+  const { center } = await open(t, '2026-12-23T10:00:00', undefined, undefined, cache);
+  const wait = () => new Promise((r) => setTimeout(r, 10));
+  assert.equal(center.watchlist.groups().some((g) => g.items.includes(TW)), false, '這一檔不在自選股');
+  center.preload(TW);
+  await wait();
+  assert.deepEqual(put, []);
+  assert.equal((await center.series(TW, '1d', false)).origin, 'memory');
+  assert.deepEqual(put.map((e) => e.instrument), [TW]);
+  await center.series(TW, '1d', false);
+  center.preload(TW);
+  await wait();
+  assert.equal(put.length, 1, '存過的不重存');
+  // 還在載入時就點開
+  const other = await open(t, '2026-12-23T10:00:00', undefined, undefined, cache);
+  other.center.preload(TW);
+  await other.center.series(TW, '1d', false);
+  assert.equal(put.length, 2);
+  // 一般自選股裡的，滑過就存（下次打開先有得畫）
+  const { hostOf } = await import('../src/data/center.ts');
+  const listed = await open(t, '2026-12-23T10:00:00', undefined, undefined, cache);
+  await hostOf(listed.center).autoGroups.start([{ module: 'test.recent', id: 'recent', title: '測試' }], async () => (ctx) => { ctx.setItems([TW]); return { dispose() {} }; }, () => ({}) as never);
+  listed.center.preload(TW);
+  await wait();
+  assert.equal(put.length, 3);
+});
+
 test('一般的自動群組：換上一檔、下一檔照畫面上的順序，不當成 private', async (t) => {
   const { center } = await open(t, '2026-12-23T10:00:00');
   const { hostOf } = await import('../src/data/center.ts');

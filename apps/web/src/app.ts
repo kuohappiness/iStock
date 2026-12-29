@@ -14,6 +14,8 @@ import { Cache, deleteAllCaches, expired } from './data/idb.ts';
 import { BoardNav } from './layout/nav.ts';
 import { Links } from './links.ts';
 import { groupTypes, indicatorList, loadGroup, loadIndicator, readsAccount } from './modules.ts';
+import { createPrivacy } from './privacy.ts';
+import type { PrivacyEnv } from './privacy.ts';
 import { PerfRecorder } from './perf/recorder.ts';
 import { resubscribeIfKeyChanged } from './push.ts';
 import { APPEARANCE_KEY } from './theme.ts';
@@ -48,6 +50,18 @@ export function instrumentFromUrl(url: string, known: (id: string) => boolean): 
     return undefined;
   }
 }
+
+/** 遮住金額的開關要看的（privacy.ts）：進背景、回前景在捕捉階段就叫，比別的程式先遮上。 */
+const privacyEnv = (): PrivacyEnv => ({
+  storage: (() => { try { return localStorage; } catch { return undefined; } })(),
+  hidden: () => document.visibilityState === 'hidden',
+  onVisibility: (fn) => {
+    document.addEventListener('visibilitychange', fn, true);
+    window.addEventListener('pagehide', fn, true);
+    window.addEventListener('pageshow', (e) => { if (e.persisted) fn(); }, true);
+  },
+  onStorage: (fn) => { window.addEventListener('storage', (e) => fn(e.key)); },
+});
 
 function registerServiceWorker(): void {
   if (!('serviceWorker' in navigator) || import.meta.env.DEV) return;
@@ -103,11 +117,12 @@ export async function boot(target: HTMLElement): Promise<void> {
     },
     onIncompatible: () => { document.body.dataset.incompatible = '1'; },
   });
-  const { accountFor } = createAccountHub(center, readsAccount);
+  const privacy = createPrivacy(privacyEnv());
+  const account = createAccountHub(center, readsAccount, privacy);
   // 自動群組（自選股第 5 段）：開 App 時就建好提供者（例如最近看過要一直記），不等自選股面板打開
   void hostOf(center).autoGroups.start(groupTypes, loadGroup, (module) => {
-    const account = accountFor(module);
-    return { data: center, settings: center.settingsFor(module), ...(account ? { account } : {}) };
+    const access = account.accountFor(module);
+    return { data: center, settings: center.settingsFor(module), ...(access ? { account: access } : {}) };
   });
   const recorder = new PerfRecorder({
     marketNow: () => center.now(),
@@ -119,7 +134,7 @@ export async function boot(target: HTMLElement): Promise<void> {
     onBegin: (instrument, input) => { void recorder.begin(instrument, input); },
   });
   const nav = new BoardNav();
-  mount(App, { target, props: { center, accountFor, recorder, links, phone, nav } });
+  mount(App, { target, props: { center, account, privacy, recorder, links, phone, nav } });
   await center.start();
   // 群組還沒選過股票：A 用自選股的第一檔、B 用第二檔。自選股還不夠的時候，加了再選（B 不和 A 選同一檔）。
   const ensure = () => {

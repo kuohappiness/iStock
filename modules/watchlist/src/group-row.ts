@@ -56,6 +56,10 @@ export interface GroupRowActions {
 
 export interface GroupRow {
   readonly element: HTMLElement;
+  /** 最右邊那一格：群組有自己的面板時（setOwned）讓給主程式放東西（PanelContext.mountGroup 的 corner）。 */
+  readonly corner: HTMLElement;
+  /** 這一組有自己的面板：沒有東西可以編輯，編輯圖示收起來、讓出那一格。 */
+  setOwned(on: boolean): void;
   /** 群組名稱與第幾組（從 0 數）、共幾組。 */
   render(name: string, index: number, count: number): void;
   setEditing(on: boolean): void;
@@ -104,7 +108,10 @@ export function createGroupRow(actions: GroupRowActions): GroupRow {
   middle.append(name, dots);
   const edit = icon('wl-grow-edit', '編輯自選股', EDIT_ICON);
   edit.addEventListener('click', () => actions.edit());
-  normal.append(find, middle, edit);
+  const corner = document.createElement('span');
+  corner.className = 'wl-grow-corner';
+  corner.hidden = true;
+  normal.append(find, middle, edit, corner);
   // ---- 編輯時：搜尋加入、完成 ----
   const editing = document.createElement('div');
   editing.className = 'wl-grow-editing';
@@ -143,7 +150,7 @@ export function createGroupRow(actions: GroupRowActions): GroupRow {
   };
   const settle = () => new Promise<void>((done) => { if (motion?.matches) done(); else setTimeout(done, SLIDE_MS); });
   const onDown = (e: PointerEvent) => {
-    if (isEditing || sliding || e.button !== 0 || (e.target as Element).closest('.wl-grow-icon')) return;
+    if (isEditing || sliding || e.button !== 0 || (e.target as Element).closest('.wl-grow-icon, .wl-grow-corner')) return;
     drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, on: false, t: e.timeStamp, x: e.clientX, speed: 0 };
   };
   const onMove = (e: PointerEvent) => {
@@ -208,6 +215,8 @@ export function createGroupRow(actions: GroupRowActions): GroupRow {
 
   return {
     element,
+    corner,
+    setOwned(on) { edit.style.display = on ? 'none' : ''; corner.hidden = !on; },
     render(groupName, i, n) {
       index = i;
       count = n;

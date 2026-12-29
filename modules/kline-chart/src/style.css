@@ -97,7 +97,7 @@
 .kl-dots-menu button { border: none; background: none; text-align: left; padding: var(--space-xs) var(--space-md); font-size: var(--fs-sm); white-space: nowrap; }
 .kl-note { padding: 0 var(--space-xl); display: flex; align-items: center; gap: var(--space-xl); }
 .kl-note > .widget { flex: 1; min-width: 0; }
-.kl-holding { flex: none; }
+.kl-holding { flex: 0 1 auto; min-width: 0; }
 .kl-holding:not(:has(> .widget:not([hidden], :empty))) { display: none; }
 .kl-note:not(:has(button:not([hidden]), .kl-holding > .widget:not([hidden], :empty))) { display: none; }
 .kl-info { position: absolute; top: var(--space-xs); left: var(--space-md); z-index: 3; pointer-events: none; max-width: calc(100% - 100px); }

@@ -10,6 +10,7 @@ export * from '@istock/model';
 // 畫線的格式、交易分鐘軸、基準換算與幾何（@istock/model/drawing）：畫線模組只能引用 @istock/sdk，從這裡拿（畫線第 4 段）。
 export * from '@istock/model/drawing';
 export * from './alert-text.ts';
+export * from './amounts.ts';
 export * from './codes.ts';
 export * from './day-axis.ts';
 export * from './display.ts';
@@ -597,6 +598,14 @@ export interface AccountAccess {
   refresh(): void;
   /** 收集正在跑、還排著的時候取消。 */
   cancelRefresh(): void;
+  /** 金額現在要不要遮住（外殼的眼睛圖示，整台裝置一個開關）。模組只能看，不能打開。股數、均價、市值、損益金額一律用 amounts.ts 的 amountText 寫成字。 */
+  readonly privacy: PrivacyAccess;
+}
+/** 隱私模式（docs/tasks/accounting.md 第 3 段 3b 第 4 點）。 */
+export interface PrivacyAccess {
+  masked(): boolean;
+  /** 遮上、打開時叫，馬上叫（不等下一個畫面：App 進背景之後不會再畫）；裡面要馬上重寫畫面上的金額。 */
+  onChange(listener: () => void): () => void;
 }
 
 export interface PanelContext<Element = object> {
@@ -668,8 +677,9 @@ export interface PanelContext<Element = object> {
   /**
    * 自選股讓出清單那一塊（element），主程式把這一組自己的面板（WatchlistGroupView.panel）放進去；自選股不認得是誰、畫什麼。
    * 換到別的群組、關掉面板前叫 dispose。這一組沒有自己的面板、或不在了，是 undefined。
+   * corner 是手機群組列最右邊讓出來的那一格（自動群組沒有東西可以編輯）：主程式要放東西時放這裡（例如遮住金額的眼睛）。
    */
-  mountGroup?(groupId: string, element: Element): { dispose(): void } | undefined;
+  mountGroup?(groupId: string, element: Element, corner?: Element): { dispose(): void } | undefined;
 }
 
 /** 版面告訴面板現在要不要自己換檔（PanelContext.switcher）。面板不認得版面為什麼收、收了哪一塊。 */

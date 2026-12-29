@@ -256,7 +256,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   keys.className = 'wl-keys';
   keys.append(sortBar);
   // 有自己面板的自動群組（例如庫存）：清單那一塊讓出來，主程式把那個面板放進 own（auto.ts 的 createOwnPanel）
-  const own = createOwnPanel((id, element) => context.mountGroup?.(id, element));
+  const own = createOwnPanel((id, element) => context.mountGroup?.(id, element, groupRow?.corner));
   const foot = document.createElement('div');
   foot.className = 'wl-foot';
   foot.append(message, toast.element, ...(phoneBars ? [phoneBars.bottom] : []));
@@ -463,7 +463,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (rowsAuto) setQuick(false);
     root.classList.toggle('wl-auto', rowsAuto);
     autoBar.render(canCopy(group) ? group : undefined);
-    root.classList.toggle('wl-own-on', own.show(group));
+    const owned = own.show(group);
+    root.classList.toggle('wl-own-on', owned);
+    groupRow?.setOwned(owned);
     // 自動群組不能選取（移除、移到都不行）
     if (rowsAuto && core.selection.size) core.clear();
     // 告訴主程式這個面板在看哪一組：只訂這一組、伺服器把它排在即時名額的前面（自選股第 2 段）
