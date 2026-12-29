@@ -1,8 +1,7 @@
 // istock-admin user-data…（docs/tasks/linux-host.md 3.5）：不經過管理通道，直接讀寫伺服器的資料夾，伺服器停著也能做。
 // 控制面板用 --json：做好了印 {"ok":true,"result":…}，沒做成印 {"ok":false,"code":"…","error":"…"}、結束代碼 1。
-import { existsSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { isGeneration } from '../storage/generation.ts';
+import { isGeneration, present } from '../storage/generation.ts';
 import { exportPackage, importPackage, keepOwnUserData, ownUserData, readPackage, UserDataError } from '../storage/user-package.ts';
 import type { UserDataInfo } from '../storage/user-package.ts';
 import { checkUserDir, cloudSynced } from '../storage/user-dir.ts';
@@ -31,18 +30,18 @@ export function userDataCommand(dataDir: string, command: string, rest: readonly
       const folder = checkUserDir(dirname(file!), '自選股與畫線');
       if (!folder.ok) throw new Error(folder.reason);
       if (cloudSynced(folder.dir)) throw new Error('這個資料夾看起來會同步到雲端硬碟：換一個不會同步的資料夾');
-      const info = exportPackage(dataDir, join(folder.dir, basename(file!)), now);
+      const info = await exportPackage(dataDir, join(folder.dir, basename(file!)), now);
       return { result: info, text: `做好了\n${describe(info)}` };
     }
     // 打錯資料夾時不要在那裡建一份新的。
-    if (!existsSync(dataDir)) throw new UserDataError('no-data', '找不到伺服器的資料夾');
+    if (!present(dataDir)) throw new UserDataError('no-data', '找不到伺服器的資料夾');
     const generation = await (command === 'user-data-import'
-      ? importPackage({ dataDir, file: file!, newest: known ?? 0, discard: discard === true, now })
+      ? importPackage({ dataDir, file: file!, newest: known!, discard: discard === true, now })
       : keepOwnUserData(dataDir, known!, now));
     return { result: { generation }, text: `${command === 'user-data-import' ? '放進來了，原本的備份在伺服器資料夾的 backups' : '之後以這一台的為準'}；現在是第 ${generation} 代` };
   };
 
-  const right = { 'user-data': known === undefined, 'user-data-export': file !== undefined && known === undefined, 'user-data-import': file !== undefined, 'user-data-keep': file === undefined && known !== undefined };
+  const right = { 'user-data': known === undefined, 'user-data-export': file !== undefined && known === undefined, 'user-data-import': file !== undefined && known !== undefined, 'user-data-keep': file === undefined && known !== undefined };
   if (!Object.hasOwn(right, command) || !right[command as keyof typeof right]) return undefined;
   return work().then(({ result, text }) => { console.log(json ? JSON.stringify({ ok: true, result }) : text); return 0; }, (error: unknown) => {
     const code = (error as { code?: unknown }).code;

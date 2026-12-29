@@ -79,9 +79,9 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
                        這一台（或那個資料包）是第幾代、什麼時候改的、有幾組自選股幾條線；只印個數與時間
   user-data-export <檔> [--json]
                        做一個資料包；檔不能已經有，不能放在 git 的工作樹裡、會同步到雲端硬碟的資料夾
-  user-data-import <檔> [--newest <世代>] [--discard] [--json]
-                       把資料包放進這一台，整份換掉（先備份原本的）；伺服器要先停。--newest 是另一台的第幾代；
-                       比較舊的不收，--discard 是放棄比較新的改動
+  user-data-import <檔> --newest <世代> [--discard] [--json]
+                       把資料包放進這一台，整份換掉（先備份原本的）；伺服器要先停。--newest 是另一台的第幾代，
+                       沒聽說過寫 0；會蓋掉比較新的、或只有這一台有的改動時不收，--discard 是放棄它們
   user-data-keep --newest <世代> [--json]
                        用這一台的，放棄另一台比較新的改動；伺服器要先停
 帳務（docs/tasks/accounting.md；只印個數、日期、類別與欄位名稱，不印金額、股數、代號與帳號）：

@@ -512,7 +512,16 @@ export function createCore(options: CoreOptions): Core {
         clear: () => storage.clearHalt(adapter.source),
       },
       ledger: { load: () => storage.loadLedger(adapter.source), save: (ledger) => storage.saveLedger(ledger) },
-      tookOver: { load: async () => (await storage.getSetting(TOOK_OVER_SETTING)) !== undefined, clear: () => storage.setSetting(TOOK_OVER_SETTING, undefined) },
+      tookOver: {
+        // 換過來之後隔了一天以上才開的不算。
+        load: async () => {
+          const at = await storage.getSetting(TOOK_OVER_SETTING);
+          if (at === undefined || calendar.tradingDayAt(venue, Number(at)) === day) return at !== undefined;
+          await storage.setSetting(TOOK_OVER_SETTING, undefined);
+          return false;
+        },
+        clear: () => storage.setSetting(TOOK_OVER_SETTING, undefined),
+      },
     });
     await scheduler.start();
   };
