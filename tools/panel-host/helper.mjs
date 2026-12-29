@@ -1,13 +1,13 @@
 // 控制面板連主機的那一半（docs/tasks/linux-host.md 3.4）：面板叫得到的動作全在 actions，畫面要的樣子全在 state()。
 // - 每 10 秒看一次兩邊。這台電腦的伺服器開著就每 30 秒跟主機說「我在用」；連上時補做：沒撤銷到的裝置、一天一次的備份。
 // - 用模擬行情試跑的主機（source 不是 sinopac）：只管它自己，不說在用、不備份、不換來換去。
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadNames, namesFile, saveNames, shapeDevices } from '../panel-devices.mjs';
 import { createBackups } from './backups.mjs';
 import { createClient, parseAddress } from './client.mjs';
 import { fetchLogs, syncKbars } from './files.mjs';
 import { createFlows } from './flows.mjs';
+import { hostId } from './store.mjs';
 
 export const TICK_MS = 10_000;
 const IN_USE_EVERY_MS = 30_000;
@@ -39,6 +39,8 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
   const flows = createFlows({
     store, local, host: () => client, wait,
     backups: { part: () => backups.part(), keep: (...args) => backups.keep(...args), drop: (...args) => backups.drop(...args), latest: () => backups?.latest() },
+    revokeHost: async () => { await retry('host'); return !store.data.revoke.host.length; },
+    revoked: (ids) => { ids.forEach(forget); drop('pc', ids); },
     settled: () => beat, progress: (text) => { step = text; say(); },
   });
 
@@ -48,24 +50,24 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
     seen = { ...seen, host: undefined, error: undefined };
     if (!host) { client = offline('no-host', '還沒連接主機'); backups = undefined; return; }
     // 每一台主機的備份分開：世代各算各的，不能拿來比。
-    backups = createBackups(join(folder, `backups-${createHash('sha256').update(host.address).digest('hex').slice(0, 8)}`));
+    backups = createBackups(join(folder, `backups-${hostId(host.address).slice(0, 8)}`), now);
     const key = await store.hostKey();
     client = key ? connect({ address: host.address, key }) : offline('key-lost', '解不開存在這台電腦的鑰匙：要重新連接主機');
   };
 
-  const trial = () => seen.host !== undefined && flows.isTrial(seen.host);
-  const lastBackup = () => backups?.list().filter((one) => one.from === 'host').reduce((last, one) => Math.max(last, one.at), 0) || undefined;
+  const trial = () => store.data.trial;
+  const lastBackup = () => backups?.list().filter((one) => one.from === 'host' && one.at <= now()).reduce((last, one) => Math.max(last, one.at), 0) || undefined;
 
   /** 畫面要的全部。時間都是毫秒。 */
   function state() {
-    const { host, holder, pcGeneration, newest, revoke, kbars: synced, logsAt, seenAt } = store.data;
+    const { host, pcGeneration, newest, revoke, kbars: synced, logsAt, seenAt, moving } = store.data;
     if (!host) return { paired: false, pc: seen.pc };
     const at = lastBackup();
     return {
       paired: true, host: seen.host ?? null, error: seen.error ?? null, seenAt: seenAt ?? null, trial: trial(), pc: seen.pc,
-      holder: holder ?? null, pcOld: pcGeneration !== undefined && pcGeneration < newest,
-      doing: flows.doing ?? null, step: step ?? null,
-      backup: { at: at ?? null, late: seen.host !== undefined && !trial() && holder !== 'pc' && now() - (at ?? 0) > LATE_MS },
+      holder: flows.pcHolds() ? 'pc' : 'host', pcOld: pcGeneration !== undefined && pcGeneration < newest,
+      doing: flows.doing ?? null, step: step ?? null, interrupted: flows.doing ? null : moving ?? null,
+      backup: { at: at ?? null, late: seen.host !== undefined && !trial() && !flows.pcHolds() && now() - (at ?? 0) > LATE_MS },
       revoking: { host: revoke.host.length, pc: revoke.pc.length },
       kbars: { dir: synced?.dir ?? null, at: synced?.at ?? null, copied: synced?.copied ?? null, bytes: synced?.bytes ?? null, doing: kbars ?? null },
       logsAt: logsAt ?? null, versions: versions ?? null,
@@ -118,7 +120,11 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
     if (now() - (store.data.seenAt ?? 0) > 60_000) store.save({ seenAt: now() });
     if (changed || versions === 'pc-old') await compareVersions(asked.result.version);
     if (store.data.revoke.host.length) await retry('host');
-    if (trial() || here === 'missing' || here === 'off' || here === 'unknown' || now() - saidAt < IN_USE_EVERY_MS) return;
+    if (trial()) return;
+    // 有一邊好好開著：上次做到一半的不用再提。
+    if (store.data.moving && (here === 'running' || asked.result.server === 'running')) store.save({ moving: undefined });
+    if (here === 'off' || here === 'missing') await flows.tellNewer(asked.result);
+    if (here === 'missing' || here === 'off' || here === 'unknown' || now() - saidAt < IN_USE_EVERY_MS) return;
     // 不管是不是從面板開的都說：兩份同時登入券商會互相踢掉。
     if ((await client.call('in-use', { using: true, generation: store.data.pcGeneration ?? 0 })).ok) saidAt = now();
   };
@@ -127,12 +133,14 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
     if (flows.doing) return;
     beat ??= look().catch(() => { /* 存不進去、讀不到：下次再看 */ }).finally(() => { beat = undefined; say(); });
     await beat;
-    const due = seen.host !== undefined && !trial() && store.data.holder !== 'pc' && now() - (lastBackup() ?? 0) >= DAY_MS && now() - triedAt >= RETRY_MS;
+    const due = seen.host !== undefined && !trial() && !flows.pcHolds() && now() - (lastBackup() ?? 0) >= DAY_MS && now() - triedAt >= RETRY_MS;
     if (due && !flows.doing) { triedAt = now(); await flows.backUp(); }
   };
 
   /** 做完馬上再看一次，畫面才對。 */
   const then = (work) => async (args) => { const answer = await work(args); await tick(); return answer; };
+  /** 換連接的設定：換到一半、同步到一半時不換。 */
+  const settings = async (name, work) => (kbars ? no('busy', '正在同步 K 棒，等它做完') : flows.one(name, work));
   const listOf = async (side) => {
     const fresh = side === 'host' ? await client.call('devices').then((answer) => (answer.ok && Array.isArray(answer.result) ? answer.result : undefined)) : await local.devices();
     if (fresh) store.save({ devices: { ...store.data.devices, [side]: fresh.map(({ id, label, createdAt, lastSeenAt, revoked }) => ({ id, label, createdAt, lastSeenAt, revoked })) } });
@@ -146,33 +154,36 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
     state: async () => yes(state()),
     look: async () => { await tick(); return yes(state()); },
 
-    /** 用 `./istock panel` 印的網址與配對碼連接。 */
-    connect: then(async ({ address, code }) => {
+    /** 用 `./istock panel` 印的網址與配對碼連接。forgot 是上一台主機上還沒撤銷到、現在不會再補做的有幾台。 */
+    connect: then(({ address, code }) => settings('connect', async () => {
       const right = parseAddress(address);
       if (!right) return no('bad-address', '網址不對：要整個貼上，像 https://…ts.net:8443');
-      if (flows.doing || kbars) return no('busy', '上一件還在做，等它做完');
       if (typeof code !== 'string' || !code.trim() || code.length > 40) return no('bad-code', '要填配對碼');
       const paired = await connect({ address: right }).call('pair', { code: code.trim() });
       if (!paired.ok) return paired.code === 'bad-key' ? no('bad-code', '配對碼不對或過期了：在主機上再產生一次') : paired;
       const { id, key } = paired.result ?? {};
       if (typeof id !== 'string' || typeof key !== 'string') return no('bad-answer', '主機的回答看不懂：主機或電腦的版本可能太舊');
-      const before = store.data.host;
-      // 換了一台主機：記得的世代、清單、待撤銷的都是上一台的。
-      if (before?.address !== right) store.save({ holder: undefined, newest: store.data.pcGeneration ?? 0, revoke: { ...store.data.revoke, host: [] }, devices: { ...store.data.devices, host: undefined } });
+      const { host: before, was = before && hostId(before.address), revoke } = store.data;
+      let forgot = 0;
+      if (was !== hostId(right)) {
+        // 換了一台主機：記得的世代、清單、待撤銷的都是上一台的。
+        forgot = revoke.host.length;
+        store.save({ hostGeneration: undefined, trial: false, newest: store.data.pcGeneration ?? 0, revoke: { ...revoke, host: [] }, devices: { ...store.data.devices, host: undefined } });
+      }
       await store.saveHost({ address: right, key, id });
+      store.save({ was: undefined });
       await load();
-      return yes();
-    }),
+      return yes({ forgot });
+    })),
     /** 不連了：主機那邊也撤銷這個面板。told 是 false 時要到主機的終端機撤銷。 */
-    disconnect: then(async () => {
-      if (flows.doing || kbars) return no('busy', '上一件還在做，等它做完');
+    disconnect: then(() => settings('disconnect', async () => {
       const { host } = store.data;
       if (!host) return yes({ told: true });
       const answer = await client.call('revoke-panel', { id: host.id });
-      store.save({ host: undefined });
+      store.save({ host: undefined, was: hostId(host.address) });
       await load();
       return yes({ told: answer.ok || answer.code === 'bad-key' || answer.code === 'no-panel', id: host.id });
-    }),
+    })),
 
     'take-over': then(({ sure, choice }) => flows.takeOver({ sure: sure === true, choice })),
     'hand-back': then(({ choice }) => flows.handBack({ choice })),
@@ -209,11 +220,13 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
       if (kbars) return no('busy', '正在同步');
       if (!seen.host) return no(seen.error?.code ?? 'unreachable', seen.error?.text ?? '連不到主機');
       if (trial()) return no('trial', '主機還在用模擬行情試跑，K 棒不是真的，不同步');
-      if (store.data.holder === 'pc') return no('pc-holds', '現在用的是這台電腦：換回主機之後再同步');
+      if (flows.doing) return no('busy', '上一件還在做，等它做完');
+      const inUse = () => (flows.pcHolds() || flows.doing === 'take-over' ? no('pc-holds', '現在用的是這台電腦：換回主機之後再同步') : undefined);
+      if (inUse()) return inUse();
       kbars = {};
       say();
       try {
-        const answer = await syncKbars({ client, dir: dir ?? store.data.kbars?.dir ?? '', previous: store.data.kbars, progress: (doing) => { kbars = doing; say(); } });
+        const answer = await syncKbars({ client, dir: dir ?? store.data.kbars?.dir ?? '', previous: store.data.kbars, stop: inUse, progress: (doing) => { kbars = doing; say(); } });
         const { result } = answer;
         if (result) store.save({ kbars: { ...result, removed: undefined, at: answer.ok ? now() : store.data.kbars?.at } });
         return answer.ok ? yes({ copied: result.copied, bytes: result.bytes, removed: result.removed }) : no(answer.code, answer.error);

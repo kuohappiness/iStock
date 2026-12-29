@@ -1,6 +1,7 @@
-// 控制面板記在這台電腦、這個帳號的東西：主機的網址與鑰匙、資料現在在哪一台、最新第幾代、還沒撤銷的裝置、K 棒的資料夾。
+// 控制面板記在這台電腦、這個帳號的東西：主機的網址與鑰匙、兩邊的資料各是第幾代、還沒撤銷的裝置、K 棒的資料夾。
 // %APPDATA%\iStock\host-<服務>.json；鑰匙用 DPAPI 加密（換一個帳號、換一台電腦都解不開）。備份、記錄檔、暫時的檔在
 // %LOCALAPPDATA%\iStock\host-<服務>\。只有一個程式寫（控制面板同一個服務只開一個），先寫暫存檔再換名。
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runDpapi } from '../../apps/server/src/platform/windows/vault.ts';
@@ -16,12 +17,18 @@ export const dpapi = {
 const EMPTY = {
   /** { address, key（加密過的）, id } */
   host: undefined,
-  /** 資料最後放在哪一台：'host'、'pc'；還沒搬過是 undefined。 */
-  holder: undefined,
+  /** 中斷連接時留著上一台是哪一台（網址的雜湊）：再連回同一台，下面記的都還算數。 */
+  was: undefined,
+  /** 主機的資料是第幾代；沒看過是 undefined。 */
+  hostGeneration: undefined,
   /** 這台電腦的資料是第幾代；沒看過是 undefined。 */
   pcGeneration: undefined,
   /** 聽過最新的是第幾代。 */
   newest: 0,
+  /** 上次看到時，主機是不是只用模擬行情試跑。 */
+  trial: false,
+  /** 換到一半的那件事：面板中途被關掉才會留下來。 */
+  moving: undefined,
   /** 還沒撤銷到的裝置。 */
   revoke: { host: [], pc: [] },
   /** 上次看到的裝置清單（那一台關著時用）。 */
@@ -45,7 +52,10 @@ function clean(data) {
   return {
     ...EMPTY,
     host: host && parseAddress(host.address) && typeof host.key === 'string' && typeof host.id === 'string' ? { address: parseAddress(host.address), key: host.key, id: host.id } : undefined,
-    holder: ['host', 'pc'].includes(data?.holder) ? data.holder : undefined,
+    was: /^[0-9a-f]{64}$/.test(data?.was) ? data.was : undefined,
+    hostGeneration: isGeneration(data?.hostGeneration) ? data.hostGeneration : undefined,
+    trial: data?.trial === true,
+    moving: ['take-over', 'hand-back', 'start-pc'].includes(data?.moving) ? data.moving : undefined,
     pcGeneration: isGeneration(data?.pcGeneration) ? data.pcGeneration : undefined,
     newest: isGeneration(data?.newest) ? data.newest : 0,
     revoke: { host: ids(data?.revoke?.host), pc: ids(data?.revoke?.pc) },
@@ -55,6 +65,9 @@ function clean(data) {
     seenAt: time(data?.seenAt),
   };
 }
+
+/** 分得出是不是同一台主機，又看不出網址。 */
+export const hostId = (address) => createHash('sha256').update(address).digest('hex');
 
 /** 兩個位置；少了環境變數（不是 Windows）就丟錯誤。 */
 export function placesFor(service, env) {
@@ -77,10 +90,10 @@ export function openStore({ file, protection = dpapi }) {
   return {
     get data() { return data; },
     save,
-    /** 聽到一個世代：記最大的。 */
-    heard(...generations) {
-      const newest = Math.max(data.newest, ...generations.filter(isGeneration));
-      if (newest > data.newest) save({ newest });
+    /** 主機說它是第幾代、聽過第幾代。試跑的不算數：那不是使用者的資料。 */
+    heard({ generation, newest }, trial) {
+      const next = trial ? { trial } : { trial, hostGeneration: isGeneration(generation) ? generation : data.hostGeneration, newest: Math.max(data.newest, ...[generation, newest].filter(isGeneration)) };
+      if (Object.keys(next).some((name) => next[name] !== data[name])) save(next);
     },
     async saveHost({ address, key, id }) { save({ host: { address, key: await protection.protect(key), id } }); },
     /** 解開鑰匙；解不開（換了帳號、檔被搬過來）是 undefined。 */

@@ -24,8 +24,10 @@ export async function serve({ input, write, create, everyMs = TICK_MS }) {
     last = line;
   });
   await helper.load();
-  const timer = setInterval(() => { void helper.tick(); }, everyMs);
-  void helper.tick();
+  // 看一次沒看成（例如讀不到檔）下次再看，不能讓整個程式結束。
+  const look = () => { helper.tick().catch(() => {}); };
+  const timer = setInterval(look, everyMs);
+  look();
   const working = new Set();
   const answer = async (line) => {
     let asked;

@@ -1,7 +1,7 @@
 // 用系統管理員身分做的那一步（local.mjs 的 elevate 開的）：看、做、放使用者資料包，停著時撤銷裝置，開關服務。
-// 參數是一個 base64url 的 JSON：{ do, service, dataDir, out, file, newest, discard, revoke }。結果寫進 out（{ ok, … }），畫面上什麼都不印。
+// 參數是一個 base64url 的 JSON：{ do, service, dataDir, out, file, left, newest, discard, revoke }。結果寫進 out（{ ok, … }），畫面上什麼都不印。
 //   info  看這台電腦的資料（有 file 的話連資料包一起看）
-//   take  放 file 進來、開伺服器；沒放成時兩邊各有什麼一起回
+//   take  放 file 進來、開伺服器；沒放成時兩邊各有什麼一起回。有 left 時先把這台電腦原本的存成 left，存不下就不放
 //   keep  用這台電腦自己的（比 newest 新一代）、開伺服器
 //   give  停伺服器、做一個資料包存成 file
 //   start 開伺服器
@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { currentPlatform } from '../../apps/server/src/platform/index.ts';
+import { powershellExe } from '../../apps/server/src/platform/windows/system.ts';
 import { checkAdminDataDir } from '../../apps/server/src/storage/data-dir.ts';
 import { revokeStored } from '../../apps/server/src/storage/offline-devices.ts';
 import { exportPackage, importPackage, keepOwnUserData, ownUserData, readPackage, UserDataError } from '../../apps/server/src/storage/user-package.ts';
@@ -20,7 +21,7 @@ const no = (code, error) => ({ ok: false, code, error });
 /** 等服務真的到了那個狀態才算；service 先檢查過。 */
 function control(action, service) {
   const want = action === 'Stop' ? 'Stopped' : 'Running';
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+  const result = spawnSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-Command',
     `try { ${action}-Service -Name ${service} -ErrorAction Stop } catch { exit 2 }; if ((Get-Service -Name ${service}).Status -ne '${want}') { exit 1 }`], { stdio: 'ignore', windowsHide: true });
   return result.status === 0;
 }
@@ -42,11 +43,13 @@ export async function perform(job, { power = control, now = Date.now(), platform
       case 'info': return { ok: true, result: both() };
       case 'take': {
         let generation;
+        const left = job.left !== undefined && ownUserData(dataDir) !== undefined;
+        if (left) await exportPackage(dataDir, job.left, now);
         try { generation = await importPackage({ dataDir, file: job.file, newest: job.newest, discard: job.discard === true, now }); } catch (error) {
           if (error instanceof UserDataError && ['both-changed', 'old-generation'].includes(error.code)) return { ...no(error.code, error.message), ...both() };
           throw error;
         }
-        return { ok: true, result: { generation, ...await start() } };
+        return { ok: true, result: { generation, left, ...await start() } };
       }
       case 'keep': {
         const generation = await keepOwnUserData(dataDir, job.newest, now);

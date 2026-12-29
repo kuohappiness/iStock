@@ -27,8 +27,9 @@ export function filesOf(manifestJson) {
 /**
  * 同步 K 棒：只下載變動的，雜湊對了才換上去、最後才換 manifest，只刪自己放的（kbars-mirror.ts）。
  * previous 是上一次的 { dir, files }；回 { ok, result: { dir, files, copied, bytes, removed } }，沒做完時 result 裡的 files 也要記。
+ * stop 在每個檔之前問一次：回 { code, error } 就不再抓下去。
  */
-export async function syncKbars({ client, dir, previous, progress = () => {} }) {
+export async function syncKbars({ client, dir, previous, progress = () => {}, stop = () => undefined }) {
   const checked = checkMirrorDir(dir);
   if (!checked.ok) return no('bad-folder', checked.reason);
   const answer = await client.call('kbars');
@@ -42,6 +43,7 @@ export async function syncKbars({ client, dir, previous, progress = () => {} }) 
   let stopped;
   const src = async (file, temporary) => {
     // 斷線了就不一個一個等逾時；下次按再接著做。
+    stopped ??= stop();
     if (stopped) throw new MirrorError(stopped.error);
     progress({ name: file.name, copied });
     const got = await client.download('kbar', { name: file.name }, temporary, file.bytes);

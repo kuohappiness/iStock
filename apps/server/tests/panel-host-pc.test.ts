@@ -17,7 +17,7 @@ const load = (name: string) => import(new URL(`../../../tools/${name}`, import.m
 const { createBackups } = await load('panel-host/backups.mjs');
 const { createClient } = await load('panel-host/client.mjs');
 const { perform } = await load('panel-host/elevated.mjs');
-const { createLocal, serviceState } = await load('panel-host/local.mjs');
+const { capture, createLocal, serviceState } = await load('panel-host/local.mjs');
 const { openStore, placesFor } = await load('panel-host/store.mjs');
 const { serve } = await load('panel-host.mjs');
 
@@ -53,8 +53,12 @@ test('提高權限的那一步：放、用自己的、做資料包、撤銷；�
   assert.equal((await run({ do: 'info', file })).result.package.groups, 1);
   const refused = await run({ do: 'take', file });
   assert.deepEqual([refused.code, refused.pc.groups, refused.package.groups, moves], ['both-changed', 1, 1, []]);
-  assert.deepEqual((await run({ do: 'take', file, discard: true, revoke: [id] })).result, { generation: 1, revoked: true, started: true });
+  assert.deepEqual((await run({ do: 'take', file, discard: true, revoke: [id] })).result, { generation: 1, left: false, revoked: true, started: true });
   assert.deepEqual([moves, await revoked(here)], [['Start'], [true]]);
+  // 存不下原本的那一份，就不放。
+  const taken = join(tempDir(t), 'left.sqlite');
+  fs.writeFileSync(taken, '');
+  assert.equal((await run({ do: 'take', file, discard: true, left: taken })).code, 'exists');
   assert.deepEqual((await run({ do: 'keep', newest: 6 })).result, { generation: 7, revoked: true, started: true });
   const out = join(tempDir(t), 'out.sqlite');
   assert.equal((await run({ do: 'give', file: out })).result.generation, 7);
@@ -80,14 +84,15 @@ test('記在電腦的：檔壞了、欄位不對都打得開；換了主機的�
   const protection = { protect: async (text: string) => `x${text}`, unprotect: async (text: string) => text.slice(1) };
   const store = openStore({ file, protection });
   await store.saveHost({ address: HOST, key: 'k', id: 'aa' });
-  store.heard(3, null, 2);
-  store.save({ holder: 'pc', revoke: { host: ['a'.repeat(18)], pc: [] } }); // leak-ok: 自編的裝置代號
+  store.heard({ generation: 3, newest: 2 }, false);
+  store.heard({ generation: 90, newest: 90 }, true);
+  store.save({ moving: 'hand-back', revoke: { host: ['a'.repeat(18)], pc: [] } }); // leak-ok: 自編的裝置代號
   const again = openStore({ file, protection });
-  assert.deepEqual([again.data.newest, again.data.holder, again.data.revoke.host.length, await again.hostKey()], [3, 'pc', 1, 'k']);
+  assert.deepEqual([again.data.newest, again.data.moving, again.data.revoke.host.length, await again.hostKey()], [3, 'hand-back', 1, 'k']);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  fs.writeFileSync(file, JSON.stringify({ ...saved, host: { ...saved.host, address: 'https://example.com:8443' }, newest: 'x', holder: 'me', revoke: { host: 'x', pc: [1, 'zz'] }, kbars: 3 }));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, host: { ...saved.host, address: 'https://example.com:8443' }, newest: 'x', moving: 'me', revoke: { host: 'x', pc: [1, 'zz'] }, kbars: 3 }));
   const odd = openStore({ file, protection }).data;
-  assert.deepEqual([odd.host, odd.newest, odd.holder, odd.revoke, odd.kbars], [undefined, 0, undefined, { host: [], pc: [] }, undefined]);
+  assert.deepEqual([odd.host, odd.newest, odd.moving, odd.revoke, odd.kbars], [undefined, 0, undefined, { host: [], pc: [] }, undefined]);
   fs.writeFileSync(file, 'half');
   assert.equal(openStore({ file, protection }).data.host, undefined);
   assert.throws(() => placesFor('istock', {}), /找不到/);
@@ -97,10 +102,11 @@ test('備份：拿最新的一代、同一代拿最晚的；壞的跳過；上�
   const [here, folder] = [tempDir(t), tempDir(t)];
   await data(here, '這裡');
   fs.writeFileSync(join(folder, 'part-1.sqlite'), 'half');
-  const backups = createBackups(folder);
+  let at = 0;
+  const backups = createBackups(folder, () => at);
   assert.deepEqual([fs.readdirSync(folder), backups.latest()], [[], undefined]);
   const T = 1_796_000_000_000;
-  for (const at of [T + 2, T + 5, T + 3]) { const part = backups.part(); await exportPackage(here, part, at); backups.keep(part, 'host'); }
+  for (at of [T + 2, T + 5, T + 3]) { const part = backups.part(); await exportPackage(here, part, T * 2); backups.keep(part, 'host'); }
   assert.equal(backups.latest().at, T + 5);
   fs.writeFileSync(join(folder, `host-g8-${'9'.repeat(13)}.sqlite`), 'broken');
   assert.equal(backups.latest().at, T + 5);
@@ -177,3 +183,28 @@ test('Windows：installer/istock-host.cmd 接上固定版本的 Node，問得到
   assert.equal(await new Promise((resolve) => { child.on('close', resolve); }), 0);
 });
 
+
+test('撤銷電腦上的裝置：istock-admin 說失敗時看清單，早就撤銷、不在的算做到；時間到被結束的不算成功', async (t) => {
+  const [gone, on] = ['a'.repeat(18), 'b'.repeat(18)]; // leak-ok: 自編的裝置代號
+  let list: unknown = [{ id: gone, revoked: true }, { id: on, revoked: false }];
+  const local = createLocal({ service: 'istock', folder: tempDir(t), env: {}, run: async (_: string, args: string[]) => (args.includes('devices') && list ? { code: 0, stdout: JSON.stringify(list) } : { code: 1, stdout: '' }) });
+  assert.deepEqual([await local.revoke(gone), await local.revoke('c'.repeat(18)), await local.revoke(on)], [true, true, false]); // leak-ok: 自編的裝置代號
+  list = undefined;
+  assert.equal(await local.revoke(gone), false, '問不到就不知道');
+  const said: string[][] = [];
+  const fine = createLocal({ service: 'istock', folder: tempDir(t), env: {}, run: async (_: string, args: string[]) => { said.push(args.slice(1, 3)); return { code: 0, stdout: '{}' }; } });
+  assert.deepEqual([await fine.revoke(on), said], [true, [['revoke', on]]]);
+  assert.notEqual((await capture(join(tempDir(t), '沒有這個程式'), [])).code, 0);
+  assert.notEqual((await capture(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { timeoutMs: 200 })).code, 0);
+});
+
+test('看兩邊的那一次出錯：小程式不能跟著結束，後面的動作照樣回答', async () => {
+  const input = new PassThrough();
+  const lines: string[] = [];
+  let looks = 0;
+  const done = serve({ input, everyMs: 5, write: (line: string) => { lines.push(line); }, create: () => ({ load: async () => {}, tick: async () => { looks++; throw new Error('讀不到'); }, run: async () => ({ ok: true, result: looks }) }) });
+  await new Promise((resolve) => { setTimeout(resolve, 60); });
+  input.end('{"id":1,"cmd":"look"}\n');
+  await done;
+  assert.deepEqual([lines.length, JSON.parse(lines[0]!).ok, looks > 1], [1, true, true]);
+});

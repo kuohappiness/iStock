@@ -70,6 +70,9 @@ export function createLocal({ service, folder, env = process.env, run = capture,
   /** 'running'、'off'、'starting'、'stopping'、'missing'、'unknown'。 */
   const state = async () => serviceState(await run(system32('sc.exe'), ['query', service], { timeoutMs: 10_000 }));
 
+  /** 伺服器開著才問得到；問不到是 undefined。 */
+  const devices = async () => { const list = await admin(['devices']); return Array.isArray(list) ? list : undefined; };
+
   return {
     state,
     /** 開起來、等伺服器回應；先查過服務的 Node 對不對（tools/start-server.mjs）。 */
@@ -82,8 +85,12 @@ export function createLocal({ service, folder, env = process.env, run = capture,
     /** 停掉；盤中也停，要先問過使用者。 */
     stop: async () => (await run(process.execPath, [join(REPO, 'tools', 'stop-server.mjs'), '--service', service, '--yes'])).code === 0,
     elevate,
-    /** 伺服器開著才問得到；問不到是 undefined。 */
-    devices: async () => { const list = await admin(['devices']); return Array.isArray(list) ? list : undefined; },
-    revoke: async (id) => (await admin(['revoke', id])) !== undefined,
+    devices,
+    /** 早就撤銷了、不在清單裡的也算做到：istock-admin 對這兩種回失敗。 */
+    revoke: async (id) => {
+      if (await admin(['revoke', id]) !== undefined) return true;
+      const list = await devices();
+      return list !== undefined && !list.some((one) => one.id === id && !one.revoked);
+    },
   };
 }
