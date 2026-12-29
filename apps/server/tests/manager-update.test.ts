@@ -21,6 +21,7 @@ import { beforeTrial, notCounted, PROVE, watchTrial } from '../src/platform/linu
 import { downloadVersion, latestVersion, proveServer, pruneVersions } from '../src/platform/linux/manager/update.ts';
 import { createUpdater, finishRollback } from '../src/platform/linux/manager/updater.ts';
 import { openTestStorage, tempDir } from './harness.ts';
+import { at, collectKit } from './support/collect-kit.ts';
 import { until } from './server-harness.ts';
 
 const linux = { skip: process.platform === 'linux' ? false : '只在 Linux 跑', timeout: 60_000 };
@@ -52,10 +53,10 @@ const note = (path: string) => { const db = new DatabaseSync(path, { readOnly: t
 
 test('備份與還原：新版升級過格式的才換回備份、換下來的留著；沒升級過的照舊；行情檔收起來不還原', linux, (t) => {
   const dir = tempDir(t);
-  const [user, accounting, market] = ['userdata', 'accounting', 'market'].map((name) => join(dir, `${name}.sqlite`)) as [string, string, string];
-  for (const path of [user, accounting, market]) database(path, 1, '換版前');
+  const [user, market] = ['userdata', 'market'].map((name) => join(dir, `${name}.sqlite`)) as [string, string];
+  for (const path of [user, market]) database(path, 1, '換版前');
   backupUserData(dir, NEW);
-  assert.deepEqual(fs.readdirSync(join(dir, 'update-backups', NEW)).sort(), ['accounting.sqlite', 'formats.json', 'userdata.sqlite']);
+  assert.deepEqual(fs.readdirSync(join(dir, 'update-backups', NEW)).sort(), ['formats.json', 'userdata.sqlite']);
   assert.equal(fs.statSync(join(dir, 'update-backups')).mode & 0o777, 0o700);
 
   database(user, 1, '新版寫的');
@@ -67,7 +68,7 @@ test('備份與還原：新版升級過格式的才換回備份、換下來的�
   // 沒停乾淨時留下的紀錄檔要一起收走：不然會套到還原的檔上。
   fs.writeFileSync(`${user}-wal`, '');
   assert.deepEqual(restoreUserData(dir, NEW).sort(), ['market.sqlite', 'userdata.sqlite']);
-  assert.deepEqual([note(user), note(`${user}.replaced`), note(accounting)], ['換版前', '升級過', '換版前']);
+  assert.deepEqual([note(user), note(`${user}.replaced`)], ['換版前', '升級過']);
   assert.deepEqual([fs.existsSync(market), note(`${market}.replaced`), fs.existsSync(`${user}-wal`)], [false, '升級過', false]);
   // 做到一半斷電：再做一次也對，不會把換下來的蓋掉。
   assert.deepEqual(restoreUserData(dir, NEW), ['market.sqlite'], '行情檔不在，沒有東西要收');
@@ -83,6 +84,76 @@ test('備份與還原：新版升級過格式的才換回備份、換下來的�
   fs.rmSync(user);
   assert.ok(restoreUserData(dir, NEW).includes('userdata.sqlite'));
   assert.deepEqual([note(user), note(`${user}.replaced`)], ['換版前', '升級過'], '沒有套到還原的檔上，換下來的也完整');
+});
+
+test('帳務的資料庫與設定也備份、還原，都放在帳務自己的資料夾裡；換版之後才有的不動', linux, (t) => {
+  const dir = tempDir(t);
+  database(join(dir, 'userdata.sqlite'), 1, '換版前');
+  const folder = join(dir, 'accounting');
+  const [accounting, settings] = [join(folder, 'accounting.sqlite'), join(folder, 'state.json')];
+  backupUserData(dir, OLD);
+  fs.mkdirSync(folder, { mode: 0o700 });
+  database(accounting, 1, '換版前');
+  fs.writeFileSync(settings, '{"v":1,"on":true}');
+  assert.deepEqual(restoreUserData(dir, OLD), [], '那次備份時還沒有帳務');
+
+  backupUserData(dir, NEW);
+  assert.deepEqual(fs.readdirSync(join(dir, 'update-backups', NEW)).sort(), ['formats.json', 'userdata.sqlite']);
+  assert.deepEqual(fs.readdirSync(join(folder, 'update-backups', NEW)).sort(), ['accounting.sqlite', 'formats.json', 'state.json']);
+  assert.equal(fs.statSync(join(folder, 'update-backups')).mode & 0o777, 0o700);
+  fs.writeFileSync(settings, '{"v":1,"on":false}');
+  assert.deepEqual(restoreUserData(dir, NEW), [], '格式沒變就留著現在的');
+  database(accounting, 2, '升級過');
+  fs.writeFileSync(settings, '{"v":2,"on":true}');
+  assert.deepEqual(restoreUserData(dir, NEW).sort(), ['accounting.sqlite', 'state.json']);
+  assert.deepEqual([note(accounting), note(`${accounting}.replaced`), fs.readFileSync(settings, 'utf8')], ['換版前', '升級過', '{"v":1,"on":true}']);
+
+  // 設定看不懂：不擋更新，還原時也不動它。
+  fs.writeFileSync(settings, '壞的');
+  backupUserData(dir, OLD);
+  assert.deepEqual(restoreUserData(dir, OLD), []);
+  assert.throws(() => restoreUserData(dir, 'c'.repeat(40)), /ENOENT/, '使用者的資料找不到備份要說出來，不能當成還原好了');
+  // 使用者刪掉帳務之後，備份跟著不見，換回來時也不會冒出來。
+  fs.rmSync(folder, { recursive: true });
+  assert.deepEqual(restoreUserData(dir, NEW), []);
+  assert.equal(fs.existsSync(folder), false);
+});
+
+test('換版期間收集到的帳務：格式沒變時退回照樣在；格式變了才換回備份，新版那一份留著，舊版當天再收一次', linux, async (t) => {
+  const s = await collectKit(t);
+  database(join(s.dataDir, 'userdata.sqlite'), 1, '換版前');
+  const days = () => s.query("SELECT DISTINCT trading_day FROM fetch WHERE account = 'sinopac-S1' AND query = 'balance' AND status = 'ok' ORDER BY 1");
+  await s.on();
+  s.clock.now = at('2026-12-24T20:30');
+  await s.tick();
+  assert.deepEqual(days(), ['2026-12-24']);
+  await s.restart();
+  backupUserData(s.dataDir, NEW);
+  // 新版在 12-28 收了一天，然後被判定開不好。
+  s.clock.now = at('2026-12-28T20:30');
+  await s.tick();
+  assert.deepEqual(days(), ['2026-12-24', '2026-12-28']);
+  await s.restart();
+  assert.deepEqual(restoreUserData(s.dataDir, NEW), []);
+  assert.deepEqual(days(), ['2026-12-24', '2026-12-28'], '格式沒變：備份不蓋掉後來收集到的');
+
+  const db = new DatabaseSync(s.dbFile);
+  const { value } = db.prepare("SELECT value FROM meta WHERE key = 'formatVersion'").get() as { value: string };
+  db.prepare("UPDATE meta SET value = '99' WHERE key = 'formatVersion'").run();
+  db.close();
+  assert.deepEqual(restoreUserData(s.dataDir, NEW), ['accounting.sqlite']);
+  assert.deepEqual(days(), ['2026-12-24']);
+  assert.equal(s.query("SELECT value FROM meta WHERE key = 'formatVersion'")[0], value);
+  const aside = new DatabaseSync(`${s.dbFile}.replaced`, { readOnly: true });
+  assert.equal(aside.prepare("SELECT count(*) AS n FROM fetch WHERE trading_day = '2026-12-28'").get()!.n as number > 0, true, '新版收到的那一天留在換下來的那一份');
+  aside.close();
+  await s.restart();
+  s.clock.now = at('2026-12-28T20:40');
+  await s.tick();
+  assert.deepEqual(days(), ['2026-12-24', '2026-12-28'], '舊版看資料庫裡沒有，當天再收一次');
+  // 使用者刪掉帳務：備份與換下來的那一份都在同一個資料夾，跟著不見。
+  await s.call('accounting-delete', { sure: true });
+  assert.equal(fs.existsSync(join(s.dataDir, 'accounting')), false);
 });
 
 test('收起來收到一半斷電：主檔最先收，剩下的下一次收完；更早以前換下來的紀錄不留', linux, (t) => {
