@@ -326,7 +326,7 @@ test('狀態檔不見或停止更新：5 分鐘內擋；一開始就沒有：從
   }
 });
 
-test('狀態檔不是一般的檔（捷徑、具名管道）、太大、時間在未來：都算查詢失敗，不會讀到別的檔、不會卡住', only, (t) => {
+test('狀態檔不是一般的檔（捷徑、具名管道）、太大、時間在未來：都算查詢失敗，不會讀到別的檔、不會卡住', only, async (t) => {
   const p = places(t);
   const file = join(p.status, SERVE_STATUS_FILE);
   const failed = (detail: string) => assert.deepEqual(readContainerServeStatus(p.status, Date.now()), { kind: 'failed', detail });
@@ -360,9 +360,21 @@ test('狀態檔不是一般的檔（捷徑、具名管道）、太大、時間�
   assert.equal(ahead(SERVE_ERROR_FILE, 0).kind, 'ok', '同時寫的聽查到的');
   // 每 30 秒讀一次、一直開著：讀完要把檔關掉。
   const opened = fs.readdirSync('/proc/self/fd').length;
-  for (let i = 0; i < 50; i++) readContainerServeStatus(p.status, now * 1000);
-  assert.ok(fs.readdirSync('/proc/self/fd').length < opened + 50, '開過的檔沒有關');
+  for (let i = 0; i < 50; i++) { readContainerServeStatus(p.status, now * 1000); readContainerServeStatus(p.status, (now - 60) * 1000); }
+  assert.ok(fs.readdirSync('/proc/self/fd').length < opened + 50, '開過的檔沒有關（讀得好的、時間不對的）');
   assert.deepEqual(readContainerServeStatus(p.status, (now + 200) * 1000), { kind: 'failed', detail: '狀態檔 200 秒沒有更新' });
+  // 錯誤的檔也照樣檢查：太大、管道、在但開不了，都不能當成沒有錯誤。
+  const err = join(p.status, SERVE_ERROR_FILE);
+  fs.writeFileSync(err, ''.padEnd(256 * 1024 + 1));
+  failed('狀態檔不是一般的檔，或太大');
+  fs.rmSync(err);
+  spawnSync('mkfifo', [err]);
+  failed('狀態檔不是一般的檔，或太大');
+  fs.rmSync(err);
+  const blocker = createServer();
+  await new Promise<void>((resolve) => blocker.listen(err, resolve));
+  failed('讀不到狀態檔');
+  await new Promise((resolve) => blocker.close(resolve));
   // 轉接的那邊查不到時寫的錯誤：比較新就算失敗。
   fs.utimesSync(file, Date.now() / 1000 - 60, Date.now() / 1000 - 60);
   fs.writeFileSync(join(p.status, SERVE_ERROR_FILE), 'not running\n');
@@ -421,6 +433,7 @@ for (const [what, code, damage] of DAMAGES) {
     const doctor = await admin.call('doctor', {}) as { name: string; ok: boolean; detail: string }[];
     assert.deepEqual(doctor.find((c) => c.name === '保管處'), { name: '保管處', ok: false, detail: `打不開（${code}）` });
     await assert.rejects(admin.call('set-secret', { name: 'sinopac.api-key', value: 'new-value' }), new RegExp(`保管處打不開（${code}），不能存`));
+    await assert.rejects(admin.call('secrets', {}), new RegExp(`保管處打不開（${code}），看不到存了什麼`));
     assert.deepEqual(look(), before, '兩個檔都沒有動');
 
     await s.log.flush();
@@ -441,8 +454,9 @@ test('打不開保管處、錯誤沒有代碼：照樣不啟動來源；要用�
   const { platform } = deploy(p);
   let started = 0;
   const ran: string[] = [];
-  const names = ['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'finlab-login-start', 'kbars-publish', 'check-secrets-last'];
-  const commands = () => Object.fromEntries(names.map((name) => [name, () => { ran.push(name); return {}; }]));
+  const names = ['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'finlab-login-start', 'kbars-publish', 'check-secrets-last', 'check-source'];
+  const blocked = names.slice(0, 6);
+  const commands = () => Object.fromEntries(names.map((name) => [name, (args: Record<string, unknown>) => { ran.push(name); return args; }]));
   const s = await start(t, p, {
     onSourceStart: () => { started++; },
     platform: { queryServe: platform.queryServe, createVault: () => ({ ...createMemoryVault(), load: () => Promise.reject(new Error('test')) }) },
@@ -451,9 +465,9 @@ test('打不開保管處、錯誤沒有代碼：照樣不啟動來源；要用�
   assert.deepEqual([started, s.core.status().sourceBlocked], [0, 'VAULT_IO']);
   const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
-  for (const name of names.slice(0, -1)) await assert.rejects(admin.call(name, {}), /保管處打不開（VAULT_IO）/, name);
-  await admin.call('check-secrets-last', {});
-  assert.deepEqual(ran, ['check-secrets-last']);
+  for (const name of blocked) await assert.rejects(admin.call(name, {}), /保管處打不開（VAULT_IO）/, name);
+  for (const name of names.slice(6)) await admin.call(name, {});
+  assert.deepEqual(ran, names.slice(6), '查原因的指令照做');
   await s.stop('test');
   // 打得開時照做。
   const q = places(t);
@@ -461,8 +475,8 @@ test('打不開保管處、錯誤沒有代碼：照樣不啟動來源；要用�
   const ok = await start(t, q, { server: { commands } });
   const again = await connectTestAdmin(ok);
   t.after(() => again.close());
-  await again.call('check-secrets', {});
-  assert.deepEqual(ran, ['check-secrets-last', 'check-secrets']);
+  assert.deepEqual(await again.call('kbars-publish', { repo: 'a/b' }), { repo: 'a/b' }, '參數照樣傳下去');
+  assert.equal(ran.at(-1), 'kbars-publish');
 });
 
 test('保管處打得開：來源照常啟動，存的值拿得到、重開還在；推播私鑰存在加密的檔裡；啟動之後鑰匙檔不見，存金鑰說得出代碼', only, async (t) => {

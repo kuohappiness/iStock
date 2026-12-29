@@ -409,7 +409,11 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       }
       return { saved: true };
     },
-    secrets: () => ({ names: vault!.names() }),
+    secrets: () => {
+      // 沒打開的保管處問起來是空的，會讓人以為金鑰不見了。
+      if (vaultFailure !== undefined) throw new AdminError(`保管處打不開（${vaultFailure}），看不到存了什麼`);
+      return { names: vault!.names() };
+    },
     // 裝置上傳的效能紀錄：每台最新的那一份的摘要（和裝置的效能紀錄頁用同一份程式算，5-13）。不帶股票代號（上傳時檢查過）。
     perf: async () => {
       const list = await readdir(perfDir).catch(() => [] as string[]);
