@@ -131,9 +131,9 @@ const command = (...args) => attempt('exec', 'istock', '/app/istock', ...args);
 const update = () => new Promise((resolve) => { execFile('docker', ['exec', 'istock', '/app/istock', 'update', '--yes'], { encoding: 'utf8', timeout: 300_000 }, (error, stdout, stderr) => resolve({ code: error ? error.code ?? 1 : 0, text: `${stdout}${stderr}`.trim() })); });
 const serverIs = (text) => () => command('status').text.includes(`伺服器：${text}`);
 const serverPid = () => sh('istock', `for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^[^ ]*node .*src/main.ts --deployment' && basename $p; done`).text;
-/** 用某個帳號連一次伺服器的 socket，回 HTTP 的狀態或錯誤代碼。 */
-const knock = (user) => attempt('run', '--rm', '--network', 'none', '--user', user, '-v', 'istock-sockets:/run/istock:ro', IMAGES.NODE_IMAGE, 'node', '-e',
-  "require('http').get({ socketPath: '/run/istock/server.sock', path: '/' }, (r) => { console.log(r.statusCode); process.exit(); }).on('error', (e) => console.log(e.code))").text;
+/** 用某個帳號連一次伺服器（或管家）的 socket，回 HTTP 的狀態或錯誤代碼。 */
+const knock = (user, socket = 'server.sock') => attempt('run', '--rm', '--network', 'none', '--user', user, '-v', 'istock-sockets:/run/istock:ro', IMAGES.NODE_IMAGE, 'node', '-e',
+  `require('http').get({ socketPath: '/run/istock/${socket}', path: '/' }, (r) => { console.log(r.statusCode); process.exit(); }).on('error', (e) => console.log(e.code))`).text;
 const inspect = (name) => JSON.parse(docker('inspect', name))[0];
 
 /** 第一次安裝之後：權限、互相看不看得到、開關、當掉。 */
@@ -180,6 +180,9 @@ async function checkInstall() {
   // socket：轉接的那個帳號連得到，別的帳號連不到。
   check('tailscale 的帳號經 socket 連得到伺服器', /^\d{3}$/.test(knock('10002:10010')), knock('10002:10010'));
   check('別的帳號連不到', knock('10003:10003') === 'EACCES', knock('10003:10003'));
+  // 還沒登入 Tailscale：管理介面開著，但轉送的狀態不對，一律不給用。
+  const manager = 'manager.sock';
+  check('給控制面板的 socket：tailscale 的帳號連得到、還沒登入時不給用，別的帳號連不到', knock('10002:10010', manager) === '503' && knock('10003:10003', manager) === 'EACCES', knock('10002:10010', manager));
   check('tailscale 的帳號放不了自己的 socket', attempt('run', '--rm', '--network', 'none', '--user', '10002:10010', '-v', 'istock-sockets:/run/istock', IMAGES.NODE_IMAGE, 'touch', '/run/istock/probe').text.includes('Permission denied'));
 
   const dist = `/app/versions/${commit}/apps/web/dist`;
@@ -195,6 +198,10 @@ async function checkInstall() {
   const pair = command('pair');
   check('還沒登入 Tailscale 時配對說得出原因', pair.code === 1 && pair.text.includes('Tailscale 還沒登入'), pair.text);
 
+  const panel = command('panel');
+  check('還沒登入 Tailscale 時面板的配對碼說得出原因', panel.code === 1 && panel.text.includes('Tailscale 還沒登入'), panel.text);
+  check('面板的指令：一個都沒有配對、撤銷不到、寫錯的不收', command('panels').text.includes('還沒有配對過') && command('revoke-panel', 'all').code === 1 && command('revoke-panel', '../x').code === 2, command('panels').text);
+
   // 伺服器當掉：自己回來。
   const first = serverPid();
   sh('istock', `kill -9 ${first}`);
@@ -209,6 +216,7 @@ async function checkInstall() {
   sh('istock', '(sleep 4321 &)');
   check('停得下來', command('stop').text.includes('停好了'));
   check('停了之後沒有留下伺服器與它的孤兒', serverPid() === '' && serverIs('關著')() && !sh('istock', "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done").text.split('\n').some((l) => l.startsWith('sleep 4321')));
+  check('伺服器停著，給控制面板的 socket 照樣回答', knock('10002:10010') === 'ENOENT' && knock('10002:10010', manager) === '503', `${knock('10002:10010')}｜${knock('10002:10010', manager)}`);
   docker('restart', '-t', '90', 'istock');
   await until('管家回來', 60_000, () => command('status').code === 0);
   await nap(5000);
@@ -286,7 +294,7 @@ async function checkUpdate() {
     const tries = logs.split(`開始，版本 ${version.slice(0, 7)}`).length - 1;
     check(`${name}：試兩次之後換回上一版，開得起來`, command('status').text.includes(`版本：${commit.slice(0, 7)}`) && versions() === commit && more(tries), `試了 ${tries} 次，管家開過 ${before}→${starts()} 次｜${versions()}｜${userdata()}`);
   };
-  await comesBack('新版的伺服器一開就當掉', changed({ 'apps/server/src/main.ts': (text) => `throw new Error('壞了');\n${text}` }), (tries) => tries === 2 && userdata() === JSON.stringify(['換版前', format]));
+  await comesBack('新版的伺服器一開就當掉', changed({ 'apps/server/src/main.ts': (text) => `throw new Error('壞了');\n${text}` }), (tries) => tries === 2 && userdata() === JSON.stringify(['換版前', format]) && command('status').text.includes('伺服器開了又自己結束'));
   // 管家自己壞掉，而且壞掉之前已經把資料的格式升級、改過內容。
   const breaks = `import { DatabaseSync } from 'node:sqlite';
 const broken = new DatabaseSync('/data/userdata.sqlite');

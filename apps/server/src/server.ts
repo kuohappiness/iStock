@@ -141,6 +141,8 @@ export interface ServerOptions {
    * 所以打不開保管處時伺服器照樣啟動、只不啟動來源，原因寫在 istock-admin status 與 App。
    */
   deviceSocket?: DeviceSocket | undefined;
+  /** Linux 部署：主機的作業系統哪一天停止安全更新，快到或過了才有；連上時告訴裝置。 */
+  hostSupportEnds?: (() => string | undefined) | undefined;
   /** 本機的名字，交給 log 照字面換掉。沒給就用 localIdentities(dataDir)（資料夾、家目錄、電腦名稱、使用者名稱）。 */
   identities?: readonly string[];
   /** 'memory' 只准在只開模擬行情時用（測試與開發）。 */
@@ -610,6 +612,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     privateHost: () => privateHost,
     marketNow: () => options.clock.now(),
     webRoot: options.webRoot,
+    hostSupportEnds: options.hostSupportEnds,
     rolls: async (id) => {
       // 看代碼的市場，不看商品清單：剛開機、清單還沒有期貨時 K 棒照樣給，裝置要知道這裡有換月
       const { venue } = parseInstrumentId(id);

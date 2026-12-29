@@ -281,6 +281,8 @@ export interface ConnectionState {
   market: string | null;
   /** 伺服器沒有啟動來源的原因（代碼）：重開伺服器之前不會自己好；照常啟動時沒有。 */
   sourceBlocked?: string | undefined;
+  /** 伺服器那台主機的作業系統哪一天（YYYY-MM-DD）停止安全更新；快到或過了才有。 */
+  hostSupportEnds?: string | undefined;
 }
 
 /** 裝置上的資料中心給面板的介面。 */

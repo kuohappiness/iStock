@@ -265,8 +265,9 @@ export interface WatchlistAlways { count: number; over: number }
 export interface MarketDayInfo { market: string; tradingDay: TradingDay; from: Micros; to: Micros; revision: number; history?: number }
 export interface StreamPosition { stream: string; generation: string; seq: number }
 
+/** hello 的 hostSupportEnds：伺服器那台主機的作業系統哪一天（YYYY-MM-DD）停止安全更新，到期前六個月起才帶。 */
 export type ServerMessage =
-  | { type: 'hello'; protocol: number; tradingDay: TradingDay | null; now: Micros; source: SourceStatus['state'] | null; market: string | null; sourceBlocked?: string; others?: MarketDayInfo[] }
+  | { type: 'hello'; protocol: number; tradingDay: TradingDay | null; now: Micros; source: SourceStatus['state'] | null; market: string | null; sourceBlocked?: string; hostSupportEnds?: string; others?: MarketDayInfo[] }
   | { type: 'source'; state: SourceStatus['state'] }
   | { type: 'subscribed'; streams: StreamPosition[] }
   | { type: 'data'; stream: string; generation: string; data: Trade | Book | Bar | Snapshot | SourceStatus }

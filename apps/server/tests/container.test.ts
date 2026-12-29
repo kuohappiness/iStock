@@ -15,6 +15,7 @@ import { FUNNEL_INTERVAL_MS, createFunnelGuard, judgeServeStatus } from '../src/
 import { createContainerDeployment, currentPlatform } from '../src/platform/index.ts';
 import type { DeviceSocket } from '../src/platform/index.ts';
 import { listeningTcpPorts, noTcpPorts, readContainerServeStatus } from '../src/platform/linux/container.ts';
+import { saveSupportEnds } from '../src/platform/linux/host-facts.ts';
 import { createFileVault } from '../src/platform/linux/vault.ts';
 import { SERVE_ERROR_FILE, SERVE_STATUS_FILE } from '../src/platform/shared.ts';
 import { PRIVATE_HOST_SETTING } from '../src/server.ts';
@@ -49,13 +50,13 @@ const writeStatus = (p: Places, text: string) => fs.writeFileSync(join(p.status,
 const deploy = (p: Places) => createContainerDeployment({ dataDir: p.data, keyDir: p.keys, socketDir: p.sockets, serveStatusDir: p.status });
 
 async function start(t: TestContext, p: Places, options: TestServerOptions = {}) {
-  const { platform, deviceSocket } = deploy(p);
+  const { platform, deviceSocket, supportEnds } = deploy(p);
   if (!fs.existsSync(join(p.data, 'market.sqlite'))) {
     const storage = await openStorage({ dir: p.data });
     await storage.setSetting(PRIVATE_HOST_SETTING, PRIVATE_HOST);
     await storage.close();
   }
-  return startServer(t, { dir: p.data, platform: { createVault: platform.createVault, vaultFile: platform.vaultFile, queryServe: platform.queryServe }, realSource: true, ...options, server: { deviceSocket, vault: 'platform', serveStatusDir: p.status, ...options.server } });
+  return startServer(t, { dir: p.data, platform: { createVault: platform.createVault, vaultFile: platform.vaultFile, queryServe: platform.queryServe }, realSource: true, ...options, server: { deviceSocket, hostSupportEnds: supportEnds, vault: 'platform', serveStatusDir: p.status, ...options.server } });
 }
 
 const logs = (p: Places) => fs.readdirSync(join(p.data, 'logs')).map((f) => fs.readFileSync(join(p.data, 'logs', f), 'utf8')).join('\n');
@@ -93,7 +94,14 @@ test('對裝置只開 Unix socket：配對、資料、WebSocket 都通，伺服�
   assert.equal(ws.status, 101);
   const hello = await ws.waitFor((m) => m.type === 'hello');
   assert.equal(hello.source, 'connected');
-  assert.ok(!('sourceBlocked' in hello), '照常啟動時不帶原因');
+  assert.ok(!('sourceBlocked' in hello) && !('hostSupportEnds' in hello), '照常啟動時不帶原因，也沒有要提醒的');
+  // 主機的作業系統快停止安全更新：之後連上的裝置就收得到，不用重開伺服器。
+  saveSupportEnds(p.data, '2020-01-31');
+  const reminded = await wsConnect(p.socket, { headers: { Cookie: cookie } });
+  assert.equal((await reminded.waitFor((m) => m.type === 'hello')).hostSupportEnds, '2020-01-31');
+  saveSupportEnds(p.data, '2099-12-31');
+  const early = await wsConnect(p.socket, { headers: { Cookie: cookie } });
+  assert.ok(!('hostSupportEnds' in await early.waitFor((m) => m.type === 'hello')), '還早就不說');
   // 撤銷照樣切得斷（Unix socket 送不出 RST，走一般的關閉）。
   await s.devices.revokeAll();
   await ws.waitClosed('撤銷之後');
@@ -593,6 +601,14 @@ test('真的用參數啟動：沒有開 TCP 埠、開了 socket；強制結束�
   assert.equal((await request(p.socket, { path: '/' })).status, 421);
   const admin = await connectTestAdmin({ admin: { endpoint: currentPlatform().adminEndpoint(p.data), keyFile: adminKeyFile(p.data) } });
   await assert.rejects(admin.call('sim.clock', { action: 'status' }), /不能控制/, '行情時鐘跟著系統時間');
+  // 主機快停止安全更新：真的這樣啟動時，連上的裝置收得到。
+  saveSupportEnds(p.data, '2020-01-31');
+  await admin.call('set-host', { host: PRIVATE_HOST });
+  const { code } = await admin.call('pair') as { code: string };
+  const paired = await request(p.socket, { method: 'POST', path: '/api/pair', headers: { 'Content-Type': 'application/json', Origin: `https://${PRIVATE_HOST}` }, body: JSON.stringify({ code }) });
+  const ws = await wsConnect(p.socket, { headers: { Cookie: String(paired.headers['set-cookie']).split(';')[0] } });
+  assert.equal((await ws.waitFor((m) => m.type === 'hello')).hostSupportEnds, '2020-01-31');
+  ws.socket.destroy();
   admin.close();
   second.child.kill('SIGTERM');
   assert.equal(await second.exited, 0);

@@ -26,6 +26,8 @@ export interface Switch {
   readonly want: Want;
   readonly hold: Hold | undefined;
   readonly server: Supervisor;
+  /** 按開始之前要先過的檢查，不能開就丟出原因。按的時候問一次，輪到它的時候再問一次：排隊的時候情況會變。 */
+  guard(check: () => void): void;
   /** 使用者按開始。 */
   start(): Promise<void>;
   /** 使用者按停止；停乾淨了才回來。 */
@@ -96,16 +98,30 @@ export function createSwitch(options: SwitchOptions): Switch {
     return false;
   };
 
-  const rest = (value: 'off' | 'standby') => inTurn(async () => {
-    setWant(value);
-    if (!(await close())) throw new Error('有程序清不掉，整個容器會重開；重開後維持關著');
-  });
+  const rest = (value: 'off' | 'standby') => {
+    // 馬上記，不等前面的做完：前面是換版的話會直接結束，重開之後要照這個。
+    try { setWant(value); } catch { /* 下面再記一次 */ }
+    return inTurn(async () => {
+      let saved = true;
+      try { setWant(value); } catch { saved = false; }
+      // 記不進去也要停。
+      if (!(await close())) throw new Error(`有程序清不掉，整個容器會重開；重開後${saved ? '維持關著' : '可能又會開起來'}`);
+      if (!saved) throw new Error('停好了，但是記不進去（可能空間滿了）：主機重開之後會自己開起來');
+    });
+  };
+  let guard = () => { /* 沒有要查的 */ };
 
   return {
     get want() { return want; },
     get hold() { return hold; },
     server,
-    start: () => inTurn(() => { setWant('on'); open(); }),
+    guard: (check) => { guard = check; },
+    start: async () => {
+      guard();
+      // 和停止、待命一樣馬上記：換版結束時照最後按的那一個。
+      try { setWant('on'); } catch { /* 輪到時再記一次，記不進去就說 */ }
+      await inTurn(() => { guard(); setWant('on'); open(); });
+    },
     stop: () => rest('off'),
     standby: () => rest('standby'),
     resume: (how) => inTurn(() => { if (want === 'on') open(how); else log(`上次是${want === 'off' ? '關著' : '待命'}的，先不開伺服器`); }),

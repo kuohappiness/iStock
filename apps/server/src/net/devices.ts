@@ -6,21 +6,21 @@
 // - 裝置的名稱由伺服器照 User-Agent 與「是不是主畫面 App」產生（例如「iPhone Safari」「iPhone 主畫面 App」），不收使用者打的字：
 //   名稱會印在 istock-admin 的輸出，不能帶人名（AGENTS.md〈底線〉）。
 // - 撤銷馬上生效：記憶體裡的表先拿掉（之後的請求都是 401），再存進資料庫；告訴聽的人（關 WebSocket、刪推播、取消排著的通知）。
-import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { localParts } from '@istock/model';
 import type { Micros } from '@istock/model';
 import type { Logger } from '../core/log.ts';
 import type { Storage } from '../storage/storage.ts';
 import type { DeviceRecord } from '../storage/userdata-db.ts';
+import { createPairingCodes } from './pairing-code.ts';
+
+export { CODE_ALPHABET, CODE_LENGTH } from './pairing-code.ts';
 
 export const COOKIE_NAME = '__Host-istock';
 /** 400 天（瀏覽器允許的上限）。 */
 export const COOKIE_MAX_AGE = 34_560_000;
 export const cookieFor = (key: string) => `${COOKIE_NAME}=${key}; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Strict; Path=/`;
 
-/** 不會看錯的字：拿掉 0 O 1 I L。 */
-export const CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
-export const CODE_LENGTH = 8;
 const DAY_MICROS = 24 * 3600 * 1_000_000;
 
 export interface DeviceInfo {
@@ -103,14 +103,12 @@ const info = (record: DeviceRecord): DeviceInfo => ({ id: record.id, label: reco
 
 export function createDeviceRegistry(options: DeviceRegistryOptions): DeviceRegistry {
   const { storage, systemNow, log } = options;
-  const codeTtl = options.codeTtlMicros ?? 5 * 60 * 1_000_000;
-  const maxFailures = options.maxCodeFailures ?? 5;
+  const codes = createPairingCodes({ now: systemNow, ttl: options.codeTtlMicros ?? 5 * 60 * 1_000_000, ...(options.maxCodeFailures === undefined ? {} : { maxFailures: options.maxCodeFailures }) });
   const expiry = options.keyExpiryMicros ?? 400 * DAY_MICROS;
   /** 鑰匙的雜湊（十六進位）→ 裝置；只放沒撤銷的。 */
   const byHash = new Map<string, DeviceRecord>();
   const all = new Map<string, DeviceRecord>();
   const listeners = new Set<(ids: string[]) => void>();
-  let code: { value: string; expiresAt: Micros; failures: number } | undefined;
 
   const today = (micros: Micros) => localParts(micros, 'TWSE').day;
 
@@ -143,32 +141,19 @@ export function createDeviceRegistry(options: DeviceRegistryOptions): DeviceRegi
     },
 
     createPairingCode() {
-      let value = '';
-      for (let i = 0; i < CODE_LENGTH; i++) value += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
-      code = { value, expiresAt: systemNow() + codeTtl, failures: 0 };
+      const created = codes.create();
       log?.info('devices.code-created');
-      return { code: value, expiresAt: code.expiresAt };
+      return created;
     },
 
     async pair(input, label) {
-      const now = systemNow();
-      const current = code;
-      if (!current || now >= current.expiresAt) {
-        code = undefined;
-        log?.info('devices.pair-rejected', { reason: current ? 'expired' : 'none' });
-        return { ok: false };
-      }
-      const given = Buffer.from(typeof input === 'string' ? input.trim().toUpperCase().slice(0, 64) : '', 'utf8');
-      const expected = Buffer.from(current.value, 'utf8');
-      const match = given.length === expected.length && timingSafeEqual(given, expected);
-      if (!match) {
-        current.failures++;
-        if (current.failures >= maxFailures) code = undefined;
-        log?.info('devices.pair-rejected', { reason: 'wrong', failures: current.failures, voided: code === undefined });
-        return { ok: false };
-      }
       // 用過就作廢（就算之後存檔失敗）。
-      code = undefined;
+      const used = codes.use(input);
+      if (!used.ok) {
+        log?.info('devices.pair-rejected', used.reason === 'wrong' ? { reason: 'wrong', failures: used.failures, voided: used.voided } : { reason: used.reason });
+        return { ok: false };
+      }
+      const now = systemNow();
       const key = randomBytes(32).toString('base64url');
       // 代號用十六進位：base64url 有 1/64 的機會以 `-` 開頭，istock-admin revoke 會把它當成選項（R1-S2）。
       const record: DeviceRecord = { id: randomBytes(9).toString('hex'), label, keyHash: hashKey(key), createdAt: now, lastSeenAt: now };
@@ -218,7 +203,7 @@ export function createDeviceRegistry(options: DeviceRegistryOptions): DeviceRegi
 
     async revokeAll() {
       // 還有效的配對碼一起作廢；正在存檔的那一台由 pair 看 revokeAllRound 撤銷（R1-S1）。
-      code = undefined;
+      codes.clear();
       revokeAllRound++;
       const at = systemNow();
       const ids = [...all.values()].filter((r) => r.revokedAt === undefined).map((r) => r.id);
@@ -234,6 +219,6 @@ export function createDeviceRegistry(options: DeviceRegistryOptions): DeviceRegi
       return () => listeners.delete(listener);
     },
 
-    secrets: () => (code ? [code.value] : []),
+    secrets: () => (codes.current ? [codes.current] : []),
   };
 }

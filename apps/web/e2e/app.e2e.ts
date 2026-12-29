@@ -426,6 +426,27 @@ test('預設版面：左欄 1600 寬時 256、窄的（iPad 直放 820）200、K
   }
 });
 
+test('設定頁：主機的作業系統快停止安全更新時，最上面寫出日期；平常沒有這一段', async () => {
+  const note = (p: Page) => p.getByTestId('host-support-ends');
+  await page.goto('/#/settings');
+  await page.getByTestId('appearance').waitFor();
+  assert.equal(await note(page).count(), 0);
+  const { context: own, page: p, errors: errs } = await pairedPage(browser, server, DESKTOP);
+  try {
+    await p.routeWebSocket('**/ws', (ws) => {
+      const upstream = ws.connectToServer();
+      upstream.onMessage((data) => { ws.send(typeof data === 'string' && data.startsWith('{"type":"hello"') ? JSON.stringify({ ...JSON.parse(data), hostSupportEnds: '2031-05-01' }) : data); });
+    });
+    await p.goto('/#/settings');
+    await p.reload();
+    await note(p).waitFor();
+    assert.match(await note(p).innerText(), /2031-05-01 起不再有安全更新/);
+    assert.deepEqual(errs, []);
+  } finally {
+    await own.close();
+  }
+});
+
 test('執行時沒有錯誤', () => {
   assert.deepEqual(errors, []);
 });

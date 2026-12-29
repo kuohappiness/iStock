@@ -12,8 +12,8 @@ export interface TrialOptions extends Omit<ProveOptions, 'server'> {
   get(): Launch | undefined;
   save(next: Launch): void;
   server: Pick<Supervisor, 'state' | 'crashes'>;
-  /** 停好、以失敗結束整個容器。 */
-  giveUp(): Promise<void>;
+  /** 停好、以失敗結束整個容器；why 記下來給換回來的那一版說。 */
+  giveUp(why: string): Promise<void>;
   log(text: string): void;
 }
 
@@ -40,6 +40,7 @@ export async function watchTrial({ get, save, server, giveUp, log, ...times }: T
       await nap(times.pollMs);
       continue;
     }
+    const { crashes } = server;
     const good = await proveServer({ server, ...times });
     if (good === undefined) { await nap(times.pollMs); continue; }
     if (good) {
@@ -48,7 +49,7 @@ export async function watchTrial({ get, save, server, giveUp, log, ...times }: T
       return;
     }
     log('新版的伺服器沒有開好');
-    await giveUp();
+    await giveUp(server.crashes > crashes || server.state === 'waiting' ? '伺服器開了又自己結束' : '伺服器太久沒有回答');
     return;
   }
 }
