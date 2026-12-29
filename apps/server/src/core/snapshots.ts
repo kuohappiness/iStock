@@ -14,7 +14,7 @@
 //   最後一次刷新回來的那一份（每次刷新後存）。所以查成功的那天最多 12 次（啟動那一次加上 11 個時段），重開幾次都一樣；
 //   查失敗的時段每重開一次會再查一次（帳退回去了，見下一點），有預算擋著。
 // - 查到一半沒查完（來源回失敗、逾時、預算不夠、正常關機）：帳退回上一個時段，重開時同一個時段再查；這一次執行裡不馬上重查
-//   （等下一個時段）。被強制結束時退不回去，那個時段算查過了（服務一直重啟也不會一直重查）。
+//   （等下一個時段）。例外是啟動那一次遇到來源還沒連上（幾乎都是，登入要幾秒）：💡 30 秒、1 分鐘、2 分鐘後各再試一次，不然要等到下一個時段。被強制結束時退不回去，那個時段算查過了（服務一直重啟也不會一直重查）。
 //   收盤後那一份（13:45）沒拿到時，💡 14:15、14:45，之後每小時的 45 分到 23:45 再試（拿到了就不用）。「收盤後那一份拿到了」
 //   和「這個時段試過」分開記在帳上：查詢卡住時正常關機（帳上留著 13:45 試過）、14:45 之後才啟動而啟動那一次失敗，之後照樣有時段
 //   再查（第 3 段第四輪審查 R4-S2）。只排到當天的 23:45：過了午夜，來源的那一份是不是還是前一天收盤的不確定。
@@ -26,11 +26,15 @@
 //   試撮之後一直沒有真的成交（最後幾秒撤單、冷門股）也不能整天掛著：行情時鐘過了開盤後的時段（09:05），09:00 以前的試撮價拿掉；
 //   過了收盤後的時段（13:45），之前的都拿掉（獨立查核第 1 輪 1）。一天有好幾段的市場，每一段照自己的開盤、收盤算。拿掉試撮價時快照的 ts 不往回退（裝置不收比手上舊的快照）。
 //   存起來的那一份放回來時不留試撮價（重開之前的，可能已經開盤了；下一筆試撮幾秒內就到）。
+// - 今天的開高低不靠查詢也補得回來：重開時（fillFromMinutes）用資料庫裡今天的 1 分 K、缺的那一段補好時用補回來的那幾根。
+//   最高、最低取兩邊的極值；開盤價只有不知道、或是從中途的第一筆成交當成的才換成比較早的那一根的（來源的快照給的不動）。
+//   不補的話，查詢都被流量預算擋下時，盤中重開之後，整天的開高低只從重開後的成交算起。
 // - 有盤外時段的市場（美股，docs/tasks/us-stocks.md 第 1 段第 3 點）：盤外的成交只改最新價（last）與累計量，開高低只算正規盤；
 //   正規盤的最新價另外記在 regularLast，盤後停在收盤價。收盤那一筆比盤後的第一筆晚到、時間又比較早時，照樣改 regularLast 與開高低，
 //   不動最新價。不屬於任何一段的（休市的那一晚）不用。沒有盤外的市場沒有 regularLast，全部照舊。
 import { localParts, localToMicros, marketDays, MICROS_PER_MINUTE } from '@istock/sdk';
-import type { Adapter, Book, InstrumentDay, InstrumentId, MarketDays, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
+import type { Adapter, Bar, Book, InstrumentDay, InstrumentId, MarketDays, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
+import { inSessions } from './daily.ts';
 import type { QueryOutcome, Scheduler, SnapshotSlots } from './scheduler.ts';
 import type { Logger } from './log.ts';
 
@@ -40,6 +44,9 @@ export const SNAPSHOT_BATCH = 500;
 const BYTES_PER_SNAPSHOT = 300;
 /** 每一段盤中幾分鐘刷新一次（使用規範：盤中不要反覆用快照當即時行情）。 */
 const REFRESH_EVERY = 30;
+
+/** 💡 啟動時來源還沒連上、沒查成：隔多久再試（行情時鐘），試完這幾次就等下一個時段。 */
+const DISCONNECTED_RETRY = [30_000_000, MICROS_PER_MINUTE, 2 * MICROS_PER_MINUTE];
 
 /**
  * 一個交易日裡排好的刷新時間：💡 每一段開盤前 15 分鐘（還沒換日的不算）、開盤後 5 分鐘，之後每 30 分鐘到收盤前 25 分鐘，
@@ -118,6 +125,8 @@ export interface SnapshotStore {
   setInstruments(instruments: readonly InstrumentId[]): void;
   /** 放回存起來的那一份（重開時；別的交易日的不用）。always：手上的比較新也照放（手上只有參考價）。 */
   restore(snapshots: readonly Snapshot[], always?: boolean): void;
+  /** 用今天的 1 分 K（照時間排；不是今天的、盤外的不看）補開高低，不碰來源（見檔頭）。還沒有成交價的連成交價與量一起補。 */
+  fillFromMinutes(instrument: InstrumentId, minutes: readonly Bar[]): void;
   applyTrade(trade: Trade): void;
   applyBook(book: Book): void;
   /** 把有變的送出去（每檔每秒最多 4 次由呼叫的時機決定）。 */
@@ -135,6 +144,8 @@ export interface SnapshotStore {
   query(instruments: readonly InstrumentId[]): Promise<{ fresh: ReadonlyMap<InstrumentId, Micros>; answered: ReadonlySet<InstrumentId> } | undefined>;
   get(instrument: InstrumentId): Snapshot | undefined;
   all(): Snapshot[];
+  /** 手上的是哪一個交易日的（reset 之後）。 */
+  readonly tradingDay: TradingDay | undefined;
   readonly version: number;
   /** 最近一次刷新成功的那個時段（行情時鐘）；重開之後還沒刷新過是 undefined。裝置用它判斷只有快照的那幾檔多舊（5a）。 */
   readonly refreshedAt: Micros | undefined;
@@ -152,6 +163,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   const trialTs = new Map<InstrumentId, Micros>();
   /** 每一檔手上 regularLast 的時間（有盤外時段的市場）。 */
   const regularTs = new Map<InstrumentId, Micros>();
+  /** 開盤價是自己從第一筆成交（或 1 分 K）當成的那幾檔，與它的時間：中途才開始收的不是真的開盤價，有更早的就換。來源給的不在這裡。 */
+  const openedAt = new Map<InstrumentId, Micros>();
   const references = new Map<InstrumentId, number>();
   const dirty = new Set<InstrumentId>();
   let instruments: InstrumentId[] = [];
@@ -161,6 +174,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let refreshCount = 0;
   let doneSlot = -Infinity;
   let running: Promise<number> | undefined;
+  /** 啟動時來源還沒連上、沒查成的那個時段：試過幾次、什麼時候再試。 */
+  let unreached: { slot: Micros; tries: number; at: Micros } | undefined;
   /** 只查幾檔的那幾次（idle 等它們）。 */
   const queries = new Set<Promise<unknown>>();
   let queryCount = 0;
@@ -191,6 +206,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     if (!keepTrade) tradeTs.set(id, incoming.ts);
     if (!keepBook) bookTs.set(id, incoming.ts);
     const next = merge(current, incoming, keepTrade, keepBook);
+    if (incoming.open !== undefined || next.open === undefined) openedAt.delete(id);
     // 試撮價留著，除非合起來的那一份有量、成交的時間比試撮新（已經開盤或收盤了）。來源的那一份不帶試撮價。
     delete next.trialPrice;
     const trial = current?.trialPrice;
@@ -286,6 +302,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     if (regular) {
       regularTs.set(id, trade.ts);
       next.regularLast = trade.price;
+      if (current.open === undefined) openedAt.set(id, trade.ts);
       next.open = current.open ?? trade.price;
       next.high = Math.max(current.high ?? trade.price, trade.price);
       next.low = Math.min(current.low ?? trade.price, trade.price);
@@ -312,11 +329,14 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     }
   };
 
-  const refresh = (slot: Micros): Promise<number> => {
+  /** starting：啟動那一次（與它的重試）現在的行情時鐘；排好的時段不給，沒查成就等下一個。 */
+  const refresh = (slot: Micros, starting?: Micros): Promise<number> => {
     if (running) return running;
     // 還沒有商品清單（來源還沒起來）：什麼都查不到，這個時段不算刷新過，清單到了再查。
     if (!instruments.length && !snapshots.size) return Promise.resolve(0);
     doneSlot = Math.max(doneSlot, slot);
+    const tries = unreached?.slot === slot ? unreached.tries : 0;
+    unreached = undefined;
     running = (async () => {
       // 先記下這個時段（存進帳）再查：查到一半被強制結束，重開也算刷新過。
       const previous = options.scheduler.lastSnapshotSlot;
@@ -337,6 +357,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
           options.log?.warn('snapshots.refresh-skipped', { reason: outcome.reason, code: outcome.code, done: count });
           // 沒查完：帳退回上一個時段（重開時再查；收盤後那一份還有備用的時段）。
           failed = true;
+          const wait = starting !== undefined && outcome.reason === 'failed' && outcome.code === 'disconnected' ? DISCONNECTED_RETRY[tries] : undefined;
+          if (wait !== undefined) unreached = { slot, tries: tries + 1, at: starting! + wait };
           break;
         }
         for (const incoming of outcome.value) {
@@ -376,6 +398,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       bookTs.clear();
       regularTs.clear();
       trialTs.clear();
+      openedAt.clear();
+      unreached = undefined;
       dirty.clear();
       references.clear();
       doneSlot = -Infinity;
@@ -409,17 +433,50 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       for (const snapshot of list) {
         // 換日時放的「只有參考價」的那一份比存起來的舊，照樣換成存起來的。
         const existing = snapshots.get(snapshot.instrument);
-        if (snapshot.tradingDay !== tradingDay || (!always && existing && existing.ts >= snapshot.ts)) continue;
+        if (snapshot.tradingDay !== tradingDay) continue;
+        // 手上只有參考價的（盤中重開後才重新問到商品清單，時間比存著的新）：一樣放回來，留著新問到的參考價與時間（裝置不收比手上舊的）。
+        const bare = existing !== undefined && existing.last === undefined && existing.volume === 0;
+        if (!always && existing && !bare && existing.ts >= snapshot.ts) continue;
         const restored: Snapshot = { ...snapshot, source: 'core' };
+        if (!always && bare && existing.ts > snapshot.ts) { restored.ts = existing.ts; restored.referencePrice = existing.referencePrice; }
         // 試撮價不放回來（重開之前的，可能已經開盤了；見檔頭）
         delete restored.trialPrice;
         trialTs.delete(snapshot.instrument);
+        openedAt.delete(snapshot.instrument);
         snapshots.set(snapshot.instrument, restored);
         // 存起來的只有一個 ts（兩者裡晚的）：成交與五檔都當成那個時間。
         tradeTs.set(snapshot.instrument, snapshot.ts);
         bookTs.set(snapshot.instrument, snapshot.ts);
         if (snapshot.regularLast !== undefined) regularTs.set(snapshot.instrument, Math.min(snapshot.ts, days.regular(snapshot.tradingDay).at(-1)!.end)); // 收盤那一筆可能還沒到
       }
+    },
+    fillFromMinutes(instrument, minutes) {
+      if (tradingDay === undefined) return;
+      const sessions = days.regular(tradingDay);
+      const bars = minutes.filter((b) => b.instrument === instrument && b.interval === '1m' && b.tradingDay === tradingDay && inSessions(b.start, sessions));
+      const first = bars[0];
+      if (!first) return;
+      const last = bars.at(-1)!;
+      const current = base(instrument, last.ts);
+      if (!current) return;
+      const next: Snapshot = {
+        ...current, source: 'core',
+        high: Math.max(current.high ?? -Infinity, ...bars.map((b) => b.high)),
+        low: Math.min(current.low ?? Infinity, ...bars.map((b) => b.low)),
+      };
+      const guessed = openedAt.get(instrument);
+      if (current.open === undefined || (guessed !== undefined && first.start < guessed)) {
+        next.open = first.open;
+        openedAt.set(instrument, first.start);
+      }
+      if (current.last === undefined && !days.hasExtended) {
+        next.last = last.close;
+        next.volume = Math.max(current.volume, bars.reduce((sum, b) => sum + b.volume, 0));
+        next.ts = Math.max(current.ts, last.ts);
+        tradeTs.set(instrument, Math.max(tradeTs.get(instrument) ?? -Infinity, last.ts));
+      }
+      if (next.open === current.open && next.high === current.high && next.low === current.low && next.last === current.last) return;
+      set(next);
     },
     applyTrade(trade) {
       if ((trade.session ?? 'regular') !== 'regular') return;
@@ -430,6 +487,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       // 刷新回來的快照比這一筆新：這一筆已經算在裡面了。
       if (current.source !== 'core' && trade.ts < current.ts) return;
       tradeTs.set(trade.instrument, trade.ts);
+      if (current.open === undefined) openedAt.set(trade.instrument, trade.ts);
       const next: Snapshot = {
         ...current, source: 'core', ts: Math.max(current.ts, trade.ts), last: trade.price,
         open: current.open ?? trade.price,
@@ -472,6 +530,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       let due: Micros | undefined;
       for (const slot of slots()) if (slot <= now) due = slot;
       if (due !== undefined && !slotDone(due)) void refresh(due);
+      else if (unreached && now >= unreached.at) void refresh(unreached.slot, now);
     },
     refresh(now) {
       if (tradingDay === undefined) return Promise.resolve(0);
@@ -481,7 +540,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         doneSlot = Math.max(doneSlot, slot);
         return Promise.resolve(0);
       }
-      return refresh(slot);
+      return refresh(slot, now);
     },
     query(ids) {
       const day = tradingDay;
@@ -517,6 +576,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     },
     get: (instrument) => snapshots.get(instrument),
     all: () => [...snapshots.values()],
+    get tradingDay() { return tradingDay; },
     get version() { return version; },
     get refreshedAt() { return refreshedAt; },
     get refreshCount() { return refreshCount; },

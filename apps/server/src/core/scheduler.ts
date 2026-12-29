@@ -13,6 +13,9 @@
 // - 每日流量看兩份帳取大的：來源回報的已用（可能晚更新）與自己記的（每次送出時加上估計值）。來源的用量讀不到時，上限照官方最低的一級
 //   （💡 500 MB）算，之後每次要送之前、隔 💡 60 秒以上就再讀一次。換日時讀一次；之後要因為流量被拒絕時，隔 60 秒以上也先再讀一次、
 //   照新的再判斷（換日那一刻來源回報的可能還是前一天的用量）；別的查詢正在讀時等它讀完再判斷；自己記的帳已經超過的不讀（讀了也一樣）。
+// - 來源早上沒有歸零（2026-12-29 基準機：過了中午還是前一天的往上加）：換日後隔 60 秒以上再讀到的還沒有變少，前一天用掉的就不算進
+//   今天的兩成、五成，只算今天多出來的；連同前一天的，最多用到來源上限的 💡 八成（使用者 2026-12-29 選）。之後讀到變少（來源歸零了），
+//   就照來源回報的全部算。前一天最後讀到多少、有沒有在扣，跟著帳存起來，重開照樣。
 // - 每次查詢 💡 30 秒沒回就逾時：等它的人拿到失敗（timeout），同樣的請求可以再送。轉接器沒有取消，原本的呼叫照樣跑到底；
 //   晚到的結果丟掉，只看它是不是「超過限制」或該有資料卻是空的（是的話照樣停掉）。流量在送出時就記在帳上，晚到也不會少算。
 // - 讀用量也最多等同樣久：沒回就當成這一次讀不到（照上一次讀到的，或最低一級），晚到的丟掉。查詢的結果不等讀用量（送完在背景讀）：
@@ -37,6 +40,8 @@ export interface SchedulerLimits {
    * 來源每個交易日早上才重新計算流量，半夜以後用的也算在同一天，不會吃掉隔天盤中的那一份。
    */
   afterCloseBytesFraction: number;
+  /** 來源早上沒有歸零時，連同前一天用掉的，最多用到上限的幾成（見檔頭）。 */
+  totalBytesFraction: number;
   /** 有自己上限的市場（SchedulerOptions.capped），一個市場最多用一天的 K 線歷史次數、每日流量預算的幾成。 */
   cappedHistoryFraction: number;
   cappedBytesFraction: number;
@@ -51,7 +56,7 @@ export interface SchedulerLimits {
 }
 
 export const DEFAULT_LIMITS: SchedulerLimits = {
-  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5,
+  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5, totalBytesFraction: 0.8,
   // 💡 美股一天最多 27 次（台北 14:00 以前的才算次數）、流量預算的四分之一（最低一級時收盤以前 25 MB、收盤後 62 MB）。
   cappedHistoryFraction: 0.5, cappedBytesFraction: 0.25, intradayBackfillPerInstrument: 10,
   fallbackLimitBytes: 500_000_000, usageRetryMs: 60_000, queryTimeoutMs: 30_000,
@@ -115,6 +120,8 @@ export interface SchedulerStatus {
   historyAfterClose: number;
   /** 來源回報的已用、自己記的、上限與這裡用的預算。 */
   usedBytes?: number | undefined;
+  /** 來源回報的已用裡，前一天留下來、沒有歸零的（不算進今天的預算）；有歸零時沒有這一欄。 */
+  carriedBytes?: number | undefined;
   ledgerBytes: number;
   limitBytes?: number | undefined;
   budgetBytes?: number | undefined;
@@ -162,6 +169,8 @@ export interface Scheduler extends SnapshotSlots {
   /** 換到新的交易日：前一天的帳歸零；停掉的狀態是之前的交易日的就恢復。 */
   newTradingDay(day: TradingDay): Promise<void>;
   status(): SchedulerStatus;
+  /** 再送一個估計 estimateBytes 的，每日流量夠不夠；share 是只用到預算的幾成（預設全部）。 */
+  bytesLeft(estimateBytes: number, share?: number): boolean;
   /** 停掉的話是 true。 */
   readonly halted: boolean;
   /**
@@ -223,12 +232,38 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
 
   const limitBytes = () => usage?.limitBytes ?? limits.fallbackLimitBytes;
   const budgetBytes = () => Math.floor(limitBytes() * Math.max(limits.dailyBytesFraction, afterClose() ? limits.afterCloseBytesFraction : 0));
-  /** 已用：來源回報的（加上還在路上的）與自己記的，取大的。 */
-  const usedBytes = () => Math.max((usage?.bytes ?? 0) + reserved, ledger.bytes);
+  /** 今天已用：來源回報的（扣掉前一天沒歸零的，加上還在路上的）與自己記的，取大的。 */
+  const usedBytes = () => Math.max((usage?.bytes ?? 0) - (ledger.carried ?? 0) + reserved, ledger.bytes);
+  const bytesLeft = (estimate: number, share = 1) => usedBytes() + estimate <= budgetBytes() * share
+    // 連同前一天沒歸零的，另外有一個上限。
+    && (ledger.carried === undefined || ledger.carried + usedBytes() + estimate <= limitBytes() * limits.totalBytesFraction);
+
+  /** 這一次執行從什麼時候開始算這一個交易日（系統時鐘）：換日那一刻讀到的可能還是前一天的，隔 usageRetryMs 再讀到的才算來源沒歸零。 */
+  let dayBegan = options.systemNow();
+  /** 讀到來源的用量（readAt 是送出去的時間）：看它有沒有歸零（見檔頭）。 */
+  const noteUsage = (next: SourceUsage, readAt: Micros) => {
+    usage = next;
+    // 換日之前送出去、換日之後才回來的：是前一天的用量。
+    if (readAt < dayBegan) { ledger.previousUsed = next.bytes; return; }
+    if (ledger.previousUsed !== undefined || ledger.carried !== undefined) {
+      // 比上一次讀到的少：來源歸零了，之後全部算今天的。
+      if (next.bytes < Math.max(ledger.previousUsed ?? 0, ledger.reported ?? 0)) {
+        delete ledger.previousUsed;
+        delete ledger.carried;
+      } else if (ledger.previousUsed !== undefined && readAt - dayBegan >= limits.usageRetryMs * 1000) {
+        if (ledger.previousUsed > 0) {
+          ledger.carried = ledger.previousUsed;
+          options.log?.warn('scheduler.usage-carried', { source: options.source, carried: ledger.carried, used: next.bytes });
+        }
+        delete ledger.previousUsed;
+      }
+    }
+    ledger.reported = next.bytes;
+  };
 
   const readUsage = () => {
     usageReading ??= new Promise<void>((resolve) => {
-      usageReadAt = options.systemNow();
+      const readAt = usageReadAt = options.systemNow();
       let done = false;
       const finish = () => { if (done) return false; done = true; timers.clearTimeout(handle); resolve(); return true; };
       const handle = timers.setTimeout(() => {
@@ -236,7 +271,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       }, limits.queryTimeoutMs);
       options.usage().then((result) => {
         if (done) return;
-        if (result.ok) usage = result.value;
+        if (result.ok) noteUsage(result.value, readAt);
         else options.log?.warn('scheduler.usage-failed', { source: options.source, code: result.error.code });
         finish();
       }, (error: unknown) => {
@@ -292,7 +327,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     if (share && request.kind === 'history.bar' && !afterClose() && share.history >= cappedHistory) return { ok: false, reason: 'budget', code: 'marketHistory' };
     if (share && share.bytes + request.estimateBytes > budgetBytes() * limits.cappedBytesFraction) return { ok: false, reason: 'budget', code: 'marketBytes' };
     if (request.intradayBackfill && (backfillsOf(request.market)[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
-    if (usedBytes() + request.estimateBytes > budgetBytes()) return { ok: false, reason: 'budget', code: 'dailyBytes' };
+    if (!bytesLeft(request.estimateBytes)) return { ok: false, reason: 'budget', code: 'dailyBytes' };
     return undefined;
   };
 
@@ -407,7 +442,10 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       // 同一個交易日的帳接著算（重開之前送過的照樣算）；前一天的不算。
       if (book && book.source === options.source && book.tradingDay === tradingDay) ledger = book;
       // 別的市場的那幾格照它自己的交易日算，不跟著主要市場歸零。
-      else if (book?.markets && book.source === options.source) ledger.markets = book.markets;
+      else if (book && book.source === options.source) {
+        if (book.markets) ledger.markets = book.markets;
+        if (book.reported !== undefined) ledger.previousUsed = book.reported;
+      }
       await readUsage();
     },
 
@@ -455,7 +493,9 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     async newTradingDay(day) {
       if (day <= tradingDay) return;
       tradingDay = day;
-      ledger = { ...fresh(day), recent: ledger.recent, ...(ledger.markets ? { markets: ledger.markets } : {}) };
+      const { reported } = ledger;
+      ledger = { ...fresh(day), recent: ledger.recent, ...(ledger.markets ? { markets: ledger.markets } : {}), ...(reported === undefined ? {} : { previousUsed: reported }) };
+      dayBegan = options.systemNow();
       if (halted && halted.tradingDay < day) {
         options.log?.info('scheduler.resumed', { source: options.source, tradingDay: day });
         halted = undefined;
@@ -471,10 +511,11 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
 
     status: () => ({
       halted, tradingDay, historyToday: ledger.history, historyAfterClose: ledger.historyAfterClose ?? 0, sentToday: ledger.sent, queued: queue.length,
-      usedBytes: usage?.bytes, ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
+      usedBytes: usage?.bytes, ...(ledger.carried === undefined ? {} : { carriedBytes: ledger.carried }), ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
       ...(ledger.shares ? { shares: structuredClone(ledger.shares) } : {}),
     }),
     get halted() { return halted !== undefined; },
+    bytesLeft,
     spareBackfill: (instrument, market) => (afterClose() || (ledger.history < limits.historyPerDay / 2 && (shareOf(market)?.history ?? 0) < cappedHistory / 2)) && (backfillsOf(market)[instrument] ?? 0) + 1 < limits.intradayBackfillPerInstrument,
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
     markSnapshotSlot(slot) { ledger.snapshotSlot = slot; return keepLedger(); },

@@ -392,6 +392,10 @@ export interface LedgerRecord {
   tradingDay: TradingDay;
   /** 自己記的：今天送出去的查詢估計的流量合計（位元組）。 */
   bytes: number;
+  /** 來源的用量（core/scheduler.ts 檔頭〈來源早上沒有歸零〉）：今天最後讀到的、前一天最後讀到的（還不知道有沒有歸零）、確定沒歸零要扣掉的。 */
+  reported?: number | undefined;
+  previousUsed?: number | undefined;
+  carried?: number | undefined;
   /** 今天送出去的 K 線歷史的次數（收盤以前的）、全部的次數。 */
   history: number;
   sent: number;
@@ -891,6 +895,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         recent: Array.isArray(value.recent) ? value.recent.filter((t): t is number => typeof t === 'number') : [],
       };
       if (value.historyAfterClose !== undefined) ledger.historyAfterClose = count(value.historyAfterClose);
+      for (const key of ['reported', 'previousUsed', 'carried'] as const) if (value[key] !== undefined) ledger[key] = count(value[key]);
       const slots = (from: Partial<MarketLedger>, to: LedgerRecord | MarketLedger) => {
         if (typeof from.snapshotSlot === 'number') to.snapshotSlot = from.snapshotSlot;
         if (from.closingFetched === true) to.closingFetched = true;

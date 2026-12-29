@@ -193,8 +193,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       const s = scheduler.status();
       if (s.halted) return 'halted';
       if (s.budgetBytes === undefined) return 'noBudget';
-      const used = Math.max(s.usedBytes ?? 0, s.ledgerBytes);
-      return used + estimate > s.budgetBytes * BUDGET_SHARE ? 'budget' : undefined;
+      return scheduler.bytesLeft(estimate, BUDGET_SHARE) ? undefined : 'budget';
     };
     /** 不用查來源就知道要停的（每一檔都看，沒東西要查時也不空轉）。 */
     const quickStop = (): string | undefined => (stopping ? 'stopping' : !inWindow() ? 'time' : undefined);
@@ -486,7 +485,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
           running, auto: (await host.storage.getSetting(AUTO_SETTING)) === 'on', last: last ?? null,
           cost: { bytesPerStockDay: cost.stockDays ? Math.round(cost.bytes / cost.stockDays) : null, stockDays: cost.stockDays, estimate: dayBytes(cost) },
           backfill: { ...backfill, retry: backfill.retry?.length ?? 0, keepFrom: minuteKeepFrom(host.core.tradingDay ?? localParts(now(), 'TWSE').day) },
-          scheduler: { historyToday: s.historyToday, historyAfterClose: s.historyAfterClose, usedBytes: s.usedBytes ?? null, ledgerBytes: s.ledgerBytes, budgetBytes: s.budgetBytes ?? null, limitBytes: s.limitBytes ?? null },
+          scheduler: { historyToday: s.historyToday, historyAfterClose: s.historyAfterClose, usedBytes: s.usedBytes ?? null, carriedBytes: s.carriedBytes ?? null, ledgerBytes: s.ledgerBytes, budgetBytes: s.budgetBytes ?? null, limitBytes: s.limitBytes ?? null },
         };
       },
     },

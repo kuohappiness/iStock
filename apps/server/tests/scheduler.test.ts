@@ -633,3 +633,117 @@ test('3-8 等別的查詢再讀用量的時候停掉：兩個都回失敗、不�
   assert.deepEqual(await second, { ok: false, reason: 'failed', code: 'stopped' });
   assert.equal(s.results.length, 0);
 });
+
+// 每日上限 100,000：盤中兩成 20,000、連同前一天沒歸零的最多八成 80,000。
+const reportOf = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000, remainingBytes: 100_000 - bytes } });
+
+test('來源早上沒有歸零：換日 60 秒後讀到的還是前一天的，就只算今天多出來的兩成；連同前一天的最多八成；後來歸零了照全部的算', async () => {
+  const source = { bytes: 0 };
+  const s = setup({}, { windowCount: 50 }, memoryHalts(), { usage: async () => reportOf(source.bytes) });
+  await s.scheduler.start();
+  source.bytes = 30_000;
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  let n = 0;
+  const ask = async (count: number) => { const o = s.snapshot([...ids.slice(0, count - 1), `x${n++}`]); await s.run(3); return o; };
+  await s.history(ids[0]!);
+  await s.run(3);
+  assert.equal(s.scheduler.status().usedBytes, 30_000, '前一天最後讀到的');
+  await s.scheduler.newTradingDay('2026-12-02');
+  assert.deepEqual(await ask(1), { ok: false, reason: 'budget', code: 'dailyBytes' }, '剛換日：可能只是還沒換，先不放行');
+  await s.run(61, 1000);
+  assert.notEqual((await ask(1) as { code?: string }).code, 'dailyBytes', '隔 60 秒再讀還是沒歸零：放行');
+  assert.equal(s.scheduler.status().carriedBytes, 30_000);
+  // 今天多出來的到兩成就停。
+  source.bytes = 49_900;
+  await ask(1);
+  assert.deepEqual(await ask(1), { ok: false, reason: 'budget', code: 'dailyBytes' });
+  assert.equal(s.scheduler.bytesLeft(50), true);
+  assert.equal(s.scheduler.bytesLeft(50, 0.9), false, '只用到幾成的照幾成算');
+  // 歸零：前一天的不再扣。
+  source.bytes = 1_000;
+  await s.run(61, 1000);
+  assert.notEqual((await ask(1) as { code?: string }).code, 'dailyBytes');
+  assert.equal(s.scheduler.status().carriedBytes, undefined);
+  assert.equal(s.scheduler.bytesLeft(18_000), true);
+  assert.equal(s.scheduler.bytesLeft(19_500), false);
+});
+
+test('來源早上沒有歸零、前一天用得很多：今天的兩成還沒用完，總量到八成一樣停', async () => {
+  const source = { bytes: 70_000 };
+  const s = setup({}, { windowCount: 50 }, memoryHalts(), { usage: async () => reportOf(source.bytes) });
+  await s.scheduler.start();
+  await s.scheduler.newTradingDay('2026-12-02');
+  await s.run(61, 1000);
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const first = s.snapshot([ids[0]!]);
+  await s.run(3);
+  assert.equal((await first).ok, true);
+  assert.equal(s.scheduler.bytesLeft(9_000), true);
+  assert.equal(s.scheduler.bytesLeft(10_001), false);
+});
+
+test('來源早上沒有歸零：前一天最後讀到的存在帳裡，換日前後重開都接著算；重開後又讀到變少就不扣', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t), flushEveryMs: 5 });
+  const ledger: LedgerStore = { load: () => storage.loadLedger('sim'), save: (l) => storage.saveLedger(l) };
+  const day1 = setup({}, { windowCount: 50 }, memoryHalts(), { ledger, usage: async () => reportOf(40_000) });
+  await day1.scheduler.start();
+  await day1.scheduler.markSnapshotSlot(1);
+  // 隔天才重開：存著的是前一天的帳。
+  const boot = (bytes: number) => {
+    const clock = createClock({ kind: 'manual', day: '2026-12-02' }) as ManualClock;
+    clock.set(at('10:00:00', '2026-12-02'));
+    const timers = manualTimers(() => clock.now());
+    const scheduler = createScheduler({ source: 'sim', systemNow: () => clock.now(), timers, tradingDay: '2026-12-02', usage: async () => reportOf(bytes), halts: memoryHalts(), ledger });
+    const ask = async (key: string) => {
+      const o = scheduler.request<number[]>({ kind: 'snapshot', key, estimateBytes: 100, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [1] }) });
+      for (let i = 0; i < 20; i++) { clock.advance(100_000); timers.fire(); await new Promise((r) => setImmediate(r)); }
+      return o;
+    };
+    return { clock, scheduler, ask };
+  };
+  const a = boot(40_000);
+  await a.scheduler.start();
+  assert.equal((await a.ask('a1')).ok, false);
+  a.clock.advance(61_000_000);
+  assert.equal((await a.ask('a2')).ok, true);
+  assert.equal(a.scheduler.status().carriedBytes, 40_000);
+  await a.scheduler.markSnapshotSlot(2);
+  // 同一天又重開：已經知道沒歸零，不用再等。
+  const b = boot(40_500);
+  await b.scheduler.start();
+  assert.equal(b.scheduler.status().carriedBytes, 40_000);
+  assert.equal((await b.ask('b1')).ok, true);
+  // 又重開時來源已經歸零。
+  const c = boot(300);
+  await c.scheduler.start();
+  assert.equal(c.scheduler.status().carriedBytes, undefined);
+  assert.equal((await c.ask('c1')).ok, true);
+});
+
+test('來源早上沒有歸零：換日前送出去、換日後才回來的用量是前一天最後的，照它扣', async () => {
+  const pending: ((r: AdapterResult<SourceUsage>) => void)[] = [];
+  let hold = false;
+  const s = setup({}, { windowCount: 50 }, memoryHalts(), { usage: () => (hold ? new Promise((resolve) => { pending.push(resolve); }) : Promise.resolve(reportOf(10_000))) });
+  await s.scheduler.start();
+  hold = true;
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const last = s.snapshot([ids[0]!]);
+  await s.run(3);
+  assert.equal((await last).ok, true);
+  assert.equal(pending.length, 1, '前一天最後一次查完在讀用量');
+  const rolled = s.scheduler.newTradingDay('2026-12-02');
+  await s.run(1);
+  pending.shift()!(reportOf(35_000));
+  await s.run(1);
+  hold = false;
+  pending.shift()!(reportOf(35_000));
+  await rolled;
+  hold = true;
+  await s.run(61, 1000);
+  const ask = s.snapshot([ids[1]!]);
+  await s.run(1);
+  pending.shift()!(reportOf(35_000));
+  await s.run(3);
+  assert.equal((await ask).ok, true);
+  assert.equal(s.scheduler.status().carriedBytes, 35_000);
+});
