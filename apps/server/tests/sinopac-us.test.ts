@@ -261,7 +261,8 @@ test('買賣價送出去時出錯：只丟那一筆，別檔與之後的照送�
   const got: string[] = [];
   let bad = true;
   let stopped = false;
-  const s = await setup(t, undefined, { emit: (d) => { s.received.push(d); if (d.type === 'trade') { s.adapter.stop(); stopped = true; } if (d.type !== 'book') return; assert.ok(!stopped, '停掉之後又送'); if (bad && d.instrument === SPY) throw new Error('測試'); got.push(`${d.instrument}|${d.bids[0]!.size}`); } });
+  const logged: string[] = [];
+  const s = await setup(t, undefined, { log: { info() {}, warn: (event, fields) => { logged.push(`${event} ${JSON.stringify(fields)}`); } }, emit: (d) => { s.received.push(d); if (d.type === 'trade') { s.adapter.stop(); stopped = true; } if (d.type !== 'book') return; assert.ok(!stopped, '停掉之後又送'); if (bad && d.instrument === SPY) throw new Error('測試'); got.push(`${d.instrument}|${d.bids[0]!.size}`); } });
   s.adapter.start();
   await connected(s);
   for (const id of [SPY, BRK]) await s.adapter.subscribe(id, 'book');
@@ -271,6 +272,9 @@ test('買賣價送出去時出錯：只丟那一筆，別檔與之後的照送�
   s.fake.send('bidask_stk_us', quote(now, { bid_volume: [1] }));
   s.fake.send('bidask_stk_us', quote(now, { code: 'BRK.A', bid_volume: [2] }));
   await until(() => got.length === 1 && s.warned('us.book-failed') === 1);
+  s.fake.send('bidask_stk_us', quote(now, { bid_volume: [9] }));
+  await until(() => s.warned('us.book-failed') === 2);
+  assert.deepEqual(logged, ['sinopac.us-book {"state":"failed"}'], '只寫一次');
   bad = false;
   s.fake.send('bidask_stk_us', quote(now, { bid_volume: [3] }));
   await until(() => got.length === 2);
@@ -281,7 +285,7 @@ test('買賣價送出去時出錯：只丟那一筆，別檔與之後的照送�
   s.fake.send('tick_stk_us', tick(now));
   await until(() => stopped);
   await new Promise((r) => setTimeout(r, 20));
-  assert.ok(s.warned('us.book-failed') === 1, '停掉之後沒有再換算');
+  assert.ok(s.warned('us.book-failed') === 2, '停掉之後沒有再換算');
 });
 
 test('斷線再接回：台股先重送、美股排最後；美股訂不到不擋台股連上，之後自己再試，訂到了說美股從那時起斷過', async (t) => {
