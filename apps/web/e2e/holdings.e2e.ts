@@ -625,6 +625,8 @@ test('手機個股頁那一行：金額再長也不切掉（四位數股價、�
     await phoneGroup(page, '庫存');
     await page.locator('.wl-grow .privacy-eye').tap();
     await page.locator('.hd-row[data-instrument="SIM:A001"]').tap();
+    // 個股頁點了之後才顯示；還藏著的時候 innerText 照樣讀得到字，量到的寬是 0
+    await page.locator('.phone-quote .hd-one').waitFor();
     // 模擬的股價是三位數：把價格框撐到四位數那麼寬
     await page.locator('.phone-quote .qt-left').evaluate((e) => { (e as HTMLElement).style.minWidth = '176px'; });
     for (const [gain, quantity] of [[-1_234_567, 5000], [98_765_432, 123_456], [987_654_321, 1_234_567]] as const) {
