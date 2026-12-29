@@ -86,6 +86,8 @@ export interface AccountingGate { holder?: 'probe' | 'collect' | 'confirm' | und
 export interface AccountingProbeOptions {
   dataDir: string;
   gate?: AccountingGate | undefined;
+  /** 帳務那支說下單鎖沒開（它自己已經關掉、登出）。 */
+  onUnlocked?: (() => void) | undefined;
   platform: Pick<Platform, 'preparePrivateDir' | 'measure'>;
   /** 伺服器的保管處：讀、存。 */
   secret(name: string): string | undefined;
@@ -105,7 +107,9 @@ export interface AccountingProbe {
   command: AdminCommand;
   /** 清掉上次伺服器當掉時留下的程序、它的檔、過期的雜湊。管理通道開好之後才叫（確定沒有另一個伺服器在用這個資料夾）。 */
   begin(): Promise<void>;
-  /** 伺服器要停了：停下正在跑的、關掉帳務的 shioaji。 */
+  /** 停下正在跑的、關掉帳務的 shioaji（不再准許用帳務的金鑰時）；沒在跑就不動。 */
+  halt(): Promise<void>;
+  /** 伺服器要停了：和 halt 一樣，之後也不再開。 */
   close(): Promise<void>;
 }
 
@@ -263,6 +267,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
       const opened = await openAccountingSession({ secret: options.secret, dir, today: () => taipei(nowMs()).slice(0, 10), log: options.log, signal, ...options.session });
       result.startSeconds = seconds();
       if (!opened.ok) {
+        if (opened.reason === 'unlocked') options.onUnlocked?.();
         result.failure = { reason: opened.reason, ...(opened.detail ? { detail: opened.detail } : {}), ...(opened.exit ? { exit: opened.exit } : {}) };
       } else {
         const { session } = opened;
@@ -372,8 +377,18 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     })();
   };
 
+  const halt = async () => {
+    if (!running) return;
+    running.stop.abort();
+    // 保底：第一次下載程式時停不下來，不讓它拖住伺服器關機（留下的程序下次啟動時清）。
+    let wait: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([running.done, new Promise<void>((resolve) => { wait = setTimeout(resolve, CLOSE_MS); })]);
+    clearTimeout(wait);
+  };
+
   return {
     begin,
+    halt,
     command: (args): ProbeStatus => {
       tidy();
       if (args.action === 'start') {
@@ -386,12 +401,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     async close() {
       closed = true;
       clearInterval(expiring);
-      if (!running) return;
-      running.stop.abort();
-      // 保底：第一次下載程式時停不下來，不讓它拖住伺服器關機（留下的程序下次啟動時清）。
-      let wait: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([running.done, new Promise<void>((resolve) => { wait = setTimeout(resolve, CLOSE_MS); })]);
-      clearTimeout(wait);
+      await halt();
     },
   };
 }

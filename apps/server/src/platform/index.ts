@@ -7,7 +7,7 @@ import type { Platform } from './types.ts';
 export { createContainerDeployment } from './linux/container.ts';
 export type { ContainerDeployment } from './linux/container.ts';
 
-export type { DeviceSocket, MeasurePlatform, Platform, ProcessSample, Sampler } from './types.ts';
+export type { DeviceSocket, KeyGate, KeyGateState, MeasurePlatform, Platform, ProcessSample, Sampler } from './types.ts';
 export { linux, windows };
 
 export const currentPlatform = (): Platform => (process.platform === 'win32' ? windows : linux);

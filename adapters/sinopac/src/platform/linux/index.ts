@@ -1,5 +1,7 @@
-// Linux（雲端與 CI；之後的 Linux 部署要明確的設定才打開，現在不寫）。
-import { chmodSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+// Linux：雲端、CI，與裝在一直開著的 Linux 主機的那一份（docs/tasks/linux-host.md 第 4 段）。
+import { spawnSync } from 'node:child_process';
+import { chmodSync, closeSync, constants, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeSync } from 'node:fs';
+import { join } from 'node:path';
 import type { SinopacPlatform } from '../types.ts';
 
 export const linux: SinopacPlatform = {
@@ -20,6 +22,32 @@ export const linux: SinopacPlatform = {
   },
   kill(pid) { try { process.kill(pid, 'SIGKILL'); } catch { /* 已經不在 */ } },
   baseEnv: () => ({}),
+  privateDir: (dir) => { chmodSync(dir, 0o700); },
+  oneShotStdin(text, dir) {
+    const path = join(dir, 'stdin.fifo');
+    rmSync(path, { force: true }); // 上次剛好在這裡被強制結束留下的（裡面沒有東西）
+    let both: number | undefined;
+    let fd: number | undefined;
+    try {
+      // Node 沒有 mkfifo。文字不經過這個程序。
+      const made = spawnSync('mkfifo', ['-m', '600', path], { env: { PATH: '/usr/bin:/bin' }, stdio: 'ignore', timeout: 5_000 });
+      if (made.status !== 0) throw Object.assign(new Error('mkfifo'), { code: (made.error as NodeJS.ErrnoException | undefined)?.code ?? 'MKFIFO' });
+      // 整段先寫進 FIFO 的緩衝區、關掉寫的那一端，才交給子程序：不用等它來讀；它沒讀就結束的話，跟著 FIFO 一起不見。
+      // 讀寫一起開不用等另一端；檔名馬上刪掉，讀的那一端從已經開好的這個再開（不帶 O_NONBLOCK：那會跟著交給子程序）。
+      both = openSync(path, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+      rmSync(path);
+      fd = openSync(`/proc/self/fd/${both}`, constants.O_RDONLY);
+      if (writeSync(both, text) !== Buffer.byteLength(text)) throw Object.assign(new Error('fifo'), { code: 'SHORT_WRITE' });
+      const reader = fd;
+      return { fd: reader, close: () => closeSync(reader) };
+    } catch (error) {
+      if (fd !== undefined) closeSync(fd);
+      rmSync(path, { force: true });
+      throw error;
+    } finally {
+      if (both !== undefined) closeSync(both);
+    }
+  },
   async listeners(port) {
     // /proc/net/tcp(6) 找狀態是 LISTEN（0A）、本機埠是 port 的 socket 的 inode，再從每個程序的 fd 找誰拿著它。
     const inodes = new Map<string, string>();

@@ -455,3 +455,68 @@ test('換日重新登入：重啟 shioaji 時丟錯（結束程序失敗）→ �
   assert.equal(source.relogin(), false);
   assert.deepEqual(infos.filter((l) => l.event === 'sinopac.relogin').map((l) => l.fields?.action), ['restart-failed']);
 });
+
+test('不准用真的金鑰時（Linux 部署的閘）：不下載、不看金鑰、不啟動，告訴核心 down；准了自己啟動；下載到一半關上也不啟動', async (t) => {
+  let ok = false;
+  const asked: string[] = [];
+  const bad: ShioajiPin = { url: 'https://example.invalid/x.whl', wheelSha256: '0'.repeat(64), member: 'x', fileName: 'shioaji-fake', binarySha256: '0'.repeat(64) };
+  const closed = await setup(t, { allowed: () => ok, allowedPollMs: 10, pin: bad, download: async () => { asked.push('download'); return new Uint8Array([1]); }, secret: (name) => { asked.push(name); return 'x'; } });
+  closed.source.start();
+  await until(() => closed.source.state.kind === 'notAllowed');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(asked.length, 0);
+  assert.deepEqual(closed.emitted.flatMap((d) => (d.type === 'sourceStatus' ? [`${d.venue} ${d.state}`] : [])), ['TWSE down', 'TPEX down'], '只說一次');
+  assert.equal(closed.warnings.filter((w) => w.event === 'sinopac.not-allowed').length, 1);
+  ok = true;
+  await until(() => closed.source.state.kind === 'binary');
+  assert.ok(asked.includes('download'));
+
+  // 看第一次時准、之後不准：第一次過了之後才關上。
+  let looks = 0;
+  const halfway = await setup(t, { allowed: () => looks++ === 0, allowedPollMs: 60_000 });
+  halfway.source.start();
+  await until(() => halfway.source.state.kind === 'notAllowed');
+  assert.equal(halfway.spawned(), 0);
+});
+
+test('准不准預設每幾秒看一次；關上之後馬上停伺服器，也等登出做完', async (t) => {
+  let ok = true;
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const s = await setup(t, { allowed: () => ok });
+  s.source.start();
+  await until(() => s.source.listener.kind === 'ok');
+  ok = false;
+  t.mock.timers.tick(3_000);
+  assert.equal(s.source.state.kind, 'notAllowed');
+  t.mock.timers.reset();
+  s.logoutCode.script = 'setTimeout(() => {}, 300)';
+  await s.source.close();
+  assert.deepEqual(s.logouts.map((l) => [l.mainAlive, l.child.exitCode]), [[false, 0]]);
+});
+
+test('停下之前問的下單鎖，停下之後才回來：不算，不會記到下一個 shioaji 上', async (t) => {
+  let asked = 0;
+  let answer!: (r: Response) => void;
+  const s = await setup(t, { production: true, fetch: ((url: string) => { if (!String(url).endsWith('/api/v1/info')) return Promise.reject(new Error('x')); asked++; return new Promise<Response>((r) => { answer = r; }); }) as typeof fetch });
+  s.source.start();
+  await until(() => asked === 1);
+  const info = () => new Response(JSON.stringify({ simulation: true, agent_harness: { enabled: false } }));
+  s.source.stop();
+  answer(info());
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual([s.source.adapter.mode, s.source.adapter.unlocked, s.source.adapter.harness], ['unknown', false, '']);
+  // 對照：沒停的時候算；模式不對時也看得出鎖沒開。
+  s.source.start();
+  await until(() => asked === 2);
+  answer(info());
+  await until(() => s.source.adapter.unlocked);
+  assert.equal(s.source.adapter.mode, 'mismatch');
+  // 看到過就記著：在伺服器來看之前，下一次問到別的（連不到、鎖有開）不會蓋掉。
+  for (const [n, body] of [[3, null], [4, { simulation: false, agent_harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } }]] as const) {
+    const subscribed = s.source.subscribe('TWSE:0000' as Parameters<typeof s.source.subscribe>[0], 'trade');
+    await until(() => asked === n);
+    answer(new Response(JSON.stringify(body)));
+    await subscribed;
+    assert.equal(s.source.adapter.unlocked, true);
+  }
+});
