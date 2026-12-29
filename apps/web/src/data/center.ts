@@ -803,7 +803,7 @@ export class DataCenter implements DeviceData {
           else void this.#ensureInstruments().catch(() => undefined);
           if (changed) void this.#reloadSnapshots().catch(() => undefined);
         }
-        this.#setState({ device: 'open', source: m.source, market: m.market });
+        this.#setState({ device: 'open', source: m.source, market: m.market, sourceBlocked: m.sourceBlocked });
         this.#receiptsDue = true;
         return;
       case 'pong':

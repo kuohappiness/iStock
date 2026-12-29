@@ -447,7 +447,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           // 8-3：權限用 SID 比對（platform.checkPrivate）。
           const recordings = join(repoRoot, '.local', 'recordings');
           for (const [name, path, kind] of [
-            ['伺服器的資料夾', options.dataDir, 'dir'], ['保管處', join(options.dataDir, 'vault.json'), 'file'],
+            ['伺服器的資料夾', options.dataDir, 'dir'], ['保管處', options.platform.vaultFile(options.dataDir), 'file'],
             ['shioaji 的資料夾（SJ_HOME_PATH 與 log）', dir, 'dir'], ['SJ_HOME_PATH', s.dirs.home, 'dir'], ['錄行情的資料夾', recordings, 'dir'],
             // 收集過帳務、跑過 accounting-probe 才有。
             ...(existsSync(join(options.dataDir, 'accounting')) ? [['帳務資料庫的資料夾', join(options.dataDir, 'accounting'), 'dir'] as const] : []),
@@ -470,7 +470,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const rssStart = process.memoryUsage.rss();
           let rssPeak = rssStart;
           const measured = (count: number) => { rssPeak = Math.max(rssPeak, process.memoryUsage.rss()); return count; };
-          const vaultFile = join(options.dataDir, 'vault.json');
+          const vaultFile = options.platform.vaultFile(options.dataDir);
           const recordings = join(repoRoot, '.local', 'recordings');
           const home = options.scanRoots?.home ?? homedir();
           const temp = options.scanRoots?.temp ?? tmpdir();

@@ -81,6 +81,8 @@ const EXTENDED_LOOKBACK = 7 * 24 * 60 * MICROS_PER_MINUTE;
 export interface CoreStatus extends MarketDayStatus {
   bootId: string;
   source: SourceStatus['state'] | undefined;
+  /** 沒有啟動來源的原因（代碼）；照常啟動時沒有。 */
+  sourceBlocked?: string;
   scheduler: SchedulerStatus | undefined;
   storage: StorageStats;
   /** 主要市場以外的市場（鍵是市場規則的 id）；只跑一個市場時沒有。 */
@@ -109,6 +111,10 @@ export interface CoreOptions {
   log?: Logger | undefined;
   /** 自己每 50 毫秒跑一次 tick（測試不開，手動呼叫）。 */
   autoTick?: boolean;
+  /**
+   * 要啟動轉接器時問一次：有原因（代碼）就不啟動，來源當成斷線，其他照常（Linux 部署打不開保管處時，docs/tasks/linux-host.md 3.2）。
+   */
+  sourceBlocked?: () => string | undefined;
   /** 兩次 tick 隔多久當成電腦睡著過（到價提醒的中斷，4c）；測試的時鐘一步走很多秒時放大。 */
   sleepGapMicros?: number;
   /** 到價提醒的補查最多等多久（毫秒；預設 10 秒）；測試的時鐘一步走好幾秒、不等真的查詢時放大。 */
@@ -191,6 +197,8 @@ export function createCore(options: CoreOptions): Core {
   let sourceState: SourceStatus['state'] | undefined;
   /** 轉接器最後一次說的狀態。 */
   let adapterState: SourceStatus['state'] | undefined;
+  /** 沒有啟動轉接器的原因（代碼）。 */
+  let blocked: string | undefined;
   /** 最後一筆即時資料的時間（行情時鐘）：判定停了時 K 棒從這裡停收。 */
   let lastLiveTs: Micros | undefined;
   /** 上一次 tick 的系統時鐘與行情時鐘：兩次之間隔太久就是電腦睡著過（見 tick）。 */
@@ -795,7 +803,12 @@ export function createCore(options: CoreOptions): Core {
       // 啟動時刷新一次（算在現在這個時段裡；重開時這個時段已經刷新過就用存起來的那一份）。
       await primary.snapshots.refresh(now);
       if (stopped) return;
-      adapter.start();
+      blocked = options.sourceBlocked?.();
+      if (blocked === undefined) adapter.start();
+      else {
+        log?.warn('core.source-blocked', { source: adapter.source, code: blocked });
+        setSource(sourceStatusAt('down', clock.now()));
+      }
       for (const { day, done } of begun) void done.then(() => (stopped || day.rolling ? undefined : day.snapshots.refresh(clock.now()))).catch(failed(day));
       if (options.autoTick) {
         tickTimer = setInterval(() => { void tick().catch((error: unknown) => log?.error('core.tick-failed', error)); }, 50);
@@ -844,7 +857,7 @@ export function createCore(options: CoreOptions): Core {
     findCodes: (codes) => allDays.flatMap((day) => day.find(codes)),
 
     status: () => ({
-      bootId: bus.bootId, source: sourceState, scheduler: scheduler?.status(), storage: storage.stats(), ...primary.status(),
+      bootId: bus.bootId, source: sourceState, ...(blocked === undefined ? {} : { sourceBlocked: blocked }), scheduler: scheduler?.status(), storage: storage.stats(), ...primary.status(),
       ...(others.size ? { markets: Object.fromEntries(allDays.slice(1).map((day) => [marketOf(day.venue).rules.id, day.status()])) } : {}),
     }),
 

@@ -147,7 +147,7 @@ test('啟動時清單只查一次；重開用各自存的那一份，不再查�
   assert.deepEqual(again.asked.lists, [], '兩個市場都用存起來的');
   assert.deepEqual(again.days(), ['2026-12-01', '2026-12-02']);
   assert.deepEqual(again.core.instrumentList().map((i) => i.instrument), [TW, NIGHT]);
-  assert.equal(again.core.snapshots.get(NIGHT)!.last, undefined, '存起來的快照是 15:05 刷新的那一份（來源回的沒有成交價）');
+  assert.equal(again.core.snapshots.get(NIGHT)!.last, 10_300, '存起來的快照是 15:05 刷新的那一份（來源回的沒有成交價）：用存著的 1 分 K 補');
   await again.walk('2026-12-02T08:00:30');
   await again.core.stop();
   const third = await startTwo(t, '2026-12-02T08:01:30', { dir: h.dir });

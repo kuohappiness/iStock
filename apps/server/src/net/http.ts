@@ -1,4 +1,5 @@
-// 對裝置的 HTTP 與 WebSocket（docs/tasks/skeleton.md 4a 第 1、3 點；D-004 第 7 點）。只聽 127.0.0.1。
+// 對裝置的 HTTP 與 WebSocket（docs/tasks/skeleton.md 4a 第 1、3 點；D-004 第 7 點）。只聽 127.0.0.1；Linux 部署時
+// 改開在 Unix socket 上、不聽任何 TCP 埠（docs/tasks/linux-host.md 3.1）。
 //
 // | 路徑                                                         | 要裝置的鑰匙 |
 // | `/`、`/pair`、`/manifest.webmanifest`、`/sw.js`、`/assets/*`、`/icons/*` | 不用（外殼，沒有資料）|
@@ -9,6 +10,7 @@
 // 每個請求先過同一道檢查，順序固定：
 //   1. Funnel：帶著 Tailscale-Funnel-Request 標頭（任何值）就 403；Funnel 的檢查（funnel.ts）說不能服務就 503。
 //   2. Host 不在允許清單（127.0.0.1:<埠>、localhost:<埠>、管理通道設定的私人網路網址）：421。
+//      Linux 部署時 Host 要剛好是 localhost，X-Forwarded-Host 要是管理通道設定的私人網路網址，本機的寫法都不收。
 //   3. WebSocket 的 Origin 沒帶、是 null、不在允許清單：403。其他請求：不是 GET／HEAD 的，帶了 Origin 就要在允許清單；
 //      Sec-Fetch-Site 是 cross-site、same-site 時，要鑰匙的路徑與不是 GET／HEAD 的一律 403。
 //   4. 要鑰匙的路徑沒有有效的裝置鑰匙：401。
@@ -29,6 +31,7 @@ import { instrumentInfo } from '../core/catalog.ts';
 import type { Core } from '../core/core.ts';
 import type { Logger } from '../core/log.ts';
 import type { Timers } from '../core/scheduler.ts';
+import type { DeviceSocket } from '../platform/index.ts';
 import type { Storage } from '../storage/storage.ts';
 import { isValidInstrument } from '../storage/userdata-db.ts';
 import type { DeviceInfo, DeviceRegistry } from './devices.ts';
@@ -93,6 +96,8 @@ const PLACEHOLDER_SHELL = '<!doctype html><meta charset="utf-8"><title>iStock</t
 
 export interface DeviceServerOptions {
   port: number;
+  /** Linux 部署：開在這個 Unix socket 上，不聽 TCP 埠（port 不用）。 */
+  socket?: DeviceSocket | undefined;
   core: Core;
   storage: Pick<Storage, 'readBarsEncoded' | 'loadCorporateActions'>;
   devices: DeviceRegistry;
@@ -121,7 +126,7 @@ export interface DeviceServerOptions {
 
 export interface DeviceServer {
   readonly server: Server;
-  /** 實際聽的埠（port 給 0 時由系統挑）。 */
+  /** 實際聽的埠（port 給 0 時由系統挑）；開在 Unix socket 上時是 0。 */
   readonly port: number;
   listen(): Promise<void>;
   sessions(): DeviceSession[];
@@ -172,6 +177,11 @@ export interface GuardContext {
   serving: boolean;
   hosts: ReadonlySet<string>;
   origins: ReadonlySet<string>;
+  /**
+   * 開在 Unix socket 上（Linux 部署）：`tailscale serve` 轉給 Unix socket 時 Host 一律是 localhost，原本的網址在 X-Forwarded-Host
+   * （外面帶來的同名標頭會被它蓋掉；docs/tasks/linux-host.md 2.3），所以 hosts 比的是 X-Forwarded-Host。
+   */
+  forwarded?: boolean;
 }
 
 /** 第 1～3 道檢查（Funnel、Host、Origin 與 Sec-Fetch-Site）。通過回 undefined。 */
@@ -179,7 +189,9 @@ export function precheck(input: GuardInput, context: GuardContext): { status: nu
   const { headers } = input;
   if (headers['tailscale-funnel-request'] !== undefined) return { status: 403, reason: 'funnel-header' };
   if (!context.serving) return { status: 503, reason: 'funnel-state' };
-  const host = typeof headers.host === 'string' ? headers.host.toLowerCase() : '';
+  if (context.forwarded && headers.host !== 'localhost') return { status: 421, reason: 'host' };
+  const named = context.forwarded ? headers['x-forwarded-host'] : headers.host;
+  const host = typeof named === 'string' ? named.toLowerCase() : '';
   if (!context.hosts.has(host)) return { status: 421, reason: 'host' };
   const origin = headers.origin;
   const route = routeOf(input.method, input.path);
@@ -194,10 +206,11 @@ export function precheck(input: GuardInput, context: GuardContext): { status: nu
   return undefined;
 }
 
-/** 允許的 Host 與 Origin（私人網路的網址沒設時只有本機）。 */
-export function allowLists(port: number, privateHost: string | undefined): { hosts: Set<string>; origins: Set<string> } {
-  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
-  const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+/** 允許的 Host 與 Origin（私人網路的網址沒設時只有本機；沒有埠的 Linux 部署是一個都沒有）。 */
+export function allowLists(port: number | undefined, privateHost: string | undefined): { hosts: Set<string>; origins: Set<string> } {
+  const local = port === undefined ? [] : [`127.0.0.1:${port}`, `localhost:${port}`];
+  const hosts = new Set(local);
+  const origins = new Set(local.map((host) => `http://${host}`));
   if (privateHost) {
     const host = privateHost.toLowerCase();
     hosts.add(host);
@@ -243,14 +256,14 @@ const parseJson = (buffer: Buffer): unknown => {
 
 export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
   const { core, devices, log } = options;
-  let port = options.port;
+  let port = options.socket ? 0 : options.port;
   const sessions = new Map<string, DeviceSession>();
   /** 正在送的資料回應（撤銷、Funnel 擋下時中止）。 */
   const inflight = new Map<ServerResponse, string>();
   const sockets = new Set<Socket | Duplex>();
   let nextSession = 1;
 
-  const context = (): GuardContext => ({ serving: options.funnel.state.serving, ...allowLists(port, options.privateHost()) });
+  const context = (): GuardContext => ({ serving: options.funnel.state.serving, forwarded: options.socket !== undefined, ...allowLists(options.socket ? undefined : port, options.privateHost()) });
 
   const authenticate = (req: IncomingMessage): { device: DeviceInfo; setCookie?: string | undefined } | undefined => devices.authenticate(req.headers.cookie);
 
@@ -522,8 +535,18 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
   return {
     server,
     get port() { return port; },
-    listen() {
-      return new Promise((resolve, reject) => {
+    async listen() {
+      const { socket } = options;
+      if (socket) {
+        await socket.prepare();
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(socket.path, () => { server.off('error', reject); resolve(); });
+        });
+        socket.secure();
+        return;
+      }
+      await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
         // 只聽 127.0.0.1（D-004 第 7 點）：私人網路經 `tailscale serve` 轉進來。
         server.listen(options.port, '127.0.0.1', () => {

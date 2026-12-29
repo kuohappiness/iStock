@@ -71,6 +71,7 @@ export const windows: Platform = {
     return (dataDir ? readServeStatusFiles(dataDir, Date.now()) : undefined) ?? runServeStatus(installed, timeoutMs);
   },
 
+  vaultFile: (dataDir) => win32.join(dataDir, 'vault.json'),
   createVault: (file) => createDpapiVault(file),
   // rundll32 的 FileProtocolHandler 照預設的瀏覽器打開；網址當成一個參數給、不經過 cmd（網址裡的 & 不會被當成指令）。
   openUrl(url) {

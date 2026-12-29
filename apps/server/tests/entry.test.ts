@@ -17,6 +17,7 @@ import { currentPlatform } from '../src/platform/index.ts';
 import { openStorage } from '../src/storage/storage.ts';
 import { localIdentities, runServer } from '../src/server.ts';
 import type { ServerOptions } from '../src/server.ts';
+import { createMemoryVault } from '../src/vault/vault.ts';
 import { at, manualTimers, tempDir, within } from './harness.ts';
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
@@ -205,6 +206,24 @@ test('進入點把本機的名字交給 log：沒另外給的時候用資料夾�
   const logs = readdirSync(join(dir, 'logs')).map((f) => readFileSync(join(dir, 'logs', f), 'utf8')).join('\n');
   assert.ok(logs.includes('"server.vault-failed"') && logs.includes('is broken'), logs);
   for (const word of words) assert.ok(!logs.includes(word), 'log 裡有本機的名字');
+});
+
+test('保管處讀不出來（load 被拒絕），不是 Linux 部署：整個伺服器不啟動，來源也沒有啟動', async (t) => {
+  const dir = tempDir(t);
+  const o = options(dir);
+  let started = 0;
+  const create = o.createAdapter;
+  o.createAdapter = (...args) => {
+    const adapter = create(...args);
+    return new Proxy(adapter, { get(target, key) { if (key === 'start') started++; const v: unknown = Reflect.get(target, key); return typeof v === 'function' ? (v as () => unknown).bind(target) : v; } });
+  };
+  o.platform = { ...o.platform, createVault: () => ({ ...createMemoryVault(), load: () => Promise.reject(new Error('test')) }) };
+  o.vault = 'platform';
+  assert.deepEqual(await runServer(o), { ok: false, code: 1 });
+  assert.equal(started, 0);
+  const log = events(dir);
+  assert.ok(log.some((e) => e.event === 'server.vault-failed') && !log.some((e) => e.event === 'server.ready'));
+  await lockReleased(dir);
 });
 
 test('main.ts 不再自己組本機的名字：交給 runServer 的預設（開儲存失敗時，log 與畫面上找不到資料夾的名字）', (t) => {

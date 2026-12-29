@@ -2,6 +2,7 @@
 //
 // 伺服器→裝置：
 //   {type:'hello', protocol, tradingDay, now, source, market}  連上時第一則；now 是行情時鐘（裝置用它算資料多舊）；source、market 是來源與市場的狀態
+//     sourceBlocked: 沒有啟動來源的原因（代碼，例如 VAULT_KEY_MISSING；Linux 部署打不開保管處時）；照常啟動時沒有
 //     others:[{market, tradingDay, from, to, revision}]        主要市場以外的市場（期貨）現在的交易日；只跑主要市場時沒有。tradingDay 那一則一樣
 //   {type:'source', state}                                      來源的狀態變了（connected、reconnecting、down）
 //   {type:'subscribed', streams:[{stream, generation, seq}]}    新訂的資料流目前的世代與流水號（在那個世代的第一筆資料之前）
@@ -96,7 +97,7 @@ export interface SessionCore {
   /** 主要市場以外的市場現在的交易日。 */
   marketDays?(): MarketDayInfo[];
   /** 來源與市場的狀態（hello 帶給裝置；之後變了用 source、market.state 推）。 */
-  status?(): { source: string | undefined; market: string };
+  status?(): { source: string | undefined; sourceBlocked?: string; market: string };
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
   setViewingGroups?(device: string, groupIds: readonly string[], instruments?: readonly InstrumentId[]): void;
@@ -472,7 +473,7 @@ export function createSession(options: SessionOptions): DeviceSession {
 
   const state = core.status?.();
   const others = core.marketDays?.();
-  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.announcedDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null, ...(others?.length ? { others } : {}) });
+  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.announcedDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null, ...(state?.sourceBlocked ? { sourceBlocked: state.sourceBlocked } : {}), ...(others?.length ? { others } : {}) });
   if (core.watchlistLive) send({ type: 'watchlist.live', ...core.watchlistLive() });
 
   return {

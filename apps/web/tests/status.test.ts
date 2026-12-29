@@ -12,6 +12,8 @@ const CASES: [string, ConnectionState, TopStatus][] = [
   ['伺服器沒回報來源：照樣算正常', { device: 'open', source: null, market: null }, { text: '即時', tone: 'ok', clock: true }],
   ['斷線', { device: 'closed', source: 'connected', market: 'normal' }, { text: '斷線 · 重新連線中', tone: 'bad', clock: false }],
   ['行情來源斷線', { device: 'open', source: 'down', market: 'normal' }, { text: '行情斷線 · 重新連線中', tone: 'bad', clock: false }],
+  ['伺服器沒有啟動來源：寫代碼，不寫「重新連線中」', { device: 'open', source: 'down', market: 'sourceDown', sourceBlocked: 'VAULT_KEY_MISSING' }, { text: '行情沒有啟動 · VAULT_KEY_MISSING', tone: 'bad', clock: false }],
+  ['伺服器沒有啟動來源、裝置也斷線：先說斷線', { device: 'closed', source: 'down', market: 'sourceDown', sourceBlocked: 'VAULT_KEY_MISSING' }, { text: '斷線 · 重新連線中', tone: 'bad', clock: false }],
   ['市場說來源斷了', { device: 'open', source: 'connected', market: 'sourceDown' }, { text: '行情斷線 · 重新連線中', tone: 'bad', clock: false }],
   ['連線中', { device: 'connecting', source: null, market: null }, { text: '連線中', tone: 'warn', clock: false }],
   ['行情重連中', { device: 'open', source: 'reconnecting', market: 'normal' }, { text: '行情重連中', tone: 'warn', clock: false }],
