@@ -412,6 +412,39 @@ test('盤中重開、全市場的快照整天都查不到：今天的開高低�
   await again.stop();
 });
 
+test('早一點的快照查到過、之後都查不到：盤中、收盤後重開，最新價、量與高低都跟到存著的最後一根 1 分 K', async (t) => {
+  const dir = tempDir(t);
+  const first = await startHarness({ dir, start: at('13:00:00') });
+  const id = first.sim.market.instruments[3]!.id;
+  first.core.setDemand('d1', 'viewing', [id]);
+  await first.settle();
+  const early = first.core.snapshots.get(id)!;
+  assert.ok(early.last !== undefined && early.open !== undefined, '啟動那一次查到了');
+  first.sim.setSnapshotResult('disconnected');
+  await first.advance(at('13:15:00'), 5_000_000);
+  await first.settle();
+  await first.stop();
+  const check = async (h: Awaited<ReturnType<typeof startHarness>>, until: string) => {
+    const { bars } = await h.storage.readBars({ instrument: id, interval: '1m', from: at('13:00:00'), to: at('13:31:00') });
+    const snap = h.core.snapshots.get(id)!;
+    assert.ok(bars.at(-1)!.start >= at(until), '最後幾根存著');
+    assert.equal(snap.last, bars.at(-1)!.close);
+    assert.equal(snap.open, early.open, '來源給的開盤價不動');
+    assert.ok(snap.volume >= early.volume && snap.ts >= at(until));
+    assert.ok(snap.high! >= Math.max(...bars.map((b) => b.high)) && snap.low! <= Math.min(...bars.map((b) => b.low)));
+  };
+  const blocked = { onAdapter: (sim: { setSnapshotResult(result: 'disconnected'): void }) => sim.setSnapshotResult('disconnected') };
+  const again = await startHarness({ dir, start: at('13:16:00'), ...blocked });
+  await check(again, '13:13:00');
+  again.core.setDemand('d1', 'viewing', [id]);
+  await again.advance(at('13:31:00'), 5_000_000);
+  await again.settle();
+  await again.stop();
+  const closed = await startHarness({ dir, start: at('14:05:00'), ...blocked });
+  await check(closed, '13:23:00');
+  await closed.stop();
+});
+
 test('盤中才開始收、全市場的快照查不到：歷史 K 補回缺的那一段之後，開高低也跟著補', async (t) => {
   const h = await startHarness({ dir: tempDir(t), start: at('10:00:00'), onAdapter: (sim) => sim.setSnapshotResult('disconnected') });
   const id = h.sim.market.instruments[3]!.id;
@@ -445,6 +478,16 @@ test('用 1 分 K 補開高低：從中途的第一筆當成的開盤價換成�
   given.restore([{ type: 'snapshot', v: 0, instrument: ID, source: 'core', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000, last: 10100, open: 9950, high: 10100, low: 9940, volume: 5000 }]);
   given.fillFromMinutes(ID, [minute('09:00:00', 9960, 10150, 9900, 10000)]);
   assert.deepEqual(ohl(given.get(ID)), { open: 9950, high: 10150, low: 9900 });
+});
+
+test('用 1 分 K 補成交價：還沒走完的那一根（時間寫在未來）補進來之後，接著的成交照收；比手上成交舊的那一根不換', () => {
+  const s = store();
+  s.fillFromMinutes(ID, [minute('09:59:00', 10000, 10010, 9990, 10000), minute('10:00:00', 10000, 10010, 10000, 10010, { ts: at('10:01:00') })]);
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.ts, s.get(ID)!.volume], [10010, at('10:00:00'), 2000]);
+  s.applyTrade(trade(at('10:00:20'), 10200, 1000, 3000));
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.high], [10200, 10200]);
+  s.fillFromMinutes(ID, [minute('10:00:00', 10000, 10200, 10000, 10100, { ts: at('10:01:00') })]);
+  assert.equal(s.get(ID)!.last, 10200);
 });
 
 test('用 1 分 K 補開高低：從第一筆成交當成的開盤價，刷新回來之後就是來源的，更早的 1 分 K 不再換掉它', async () => {

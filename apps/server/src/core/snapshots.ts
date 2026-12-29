@@ -125,7 +125,7 @@ export interface SnapshotStore {
   setInstruments(instruments: readonly InstrumentId[]): void;
   /** 放回存起來的那一份（重開時；別的交易日的不用）。always：手上的比較新也照放（手上只有參考價）。 */
   restore(snapshots: readonly Snapshot[], always?: boolean): void;
-  /** 用今天的 1 分 K（照時間排；不是今天的、盤外的不看）補開高低，不碰來源（見檔頭）。還沒有成交價的連成交價與量一起補。 */
+  /** 用今天的 1 分 K（照時間排；不是今天的、盤外的不看）補開高低，不碰來源（見檔頭）。還沒有成交價、或成交價比最後一根舊的，連成交價與量一起補。 */
   fillFromMinutes(instrument: InstrumentId, minutes: readonly Bar[]): void;
   applyTrade(trade: Trade): void;
   applyBook(book: Book): void;
@@ -469,11 +469,13 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         next.open = first.open;
         openedAt.set(instrument, first.start);
       }
-      if (current.last === undefined && !days.hasExtended) {
+      // 最後一根整根都比手上的成交新（存著的是早上那一份、之後都沒查到）才換。時間用那一根的開始：來源的歷史 K 寫的是結束的時間，
+      // 還沒走完的那一根會在未來，把接著進來的成交擋掉。
+      if (!days.hasExtended && (current.last === undefined || last.start > (tradeTs.get(instrument) ?? -Infinity))) {
         next.last = last.close;
         next.volume = Math.max(current.volume, bars.reduce((sum, b) => sum + b.volume, 0));
-        next.ts = Math.max(current.ts, last.ts);
-        tradeTs.set(instrument, Math.max(tradeTs.get(instrument) ?? -Infinity, last.ts));
+        next.ts = Math.max(current.ts, last.start);
+        tradeTs.set(instrument, Math.max(tradeTs.get(instrument) ?? -Infinity, last.start));
       }
       if (next.open === current.open && next.high === current.high && next.low === current.low && next.last === current.last) return;
       set(next);

@@ -169,7 +169,7 @@ export interface Scheduler extends SnapshotSlots {
   /** 換到新的交易日：前一天的帳歸零；停掉的狀態是之前的交易日的就恢復。 */
   newTradingDay(day: TradingDay): Promise<void>;
   status(): SchedulerStatus;
-  /** 再送一個估計 estimateBytes 的，每日流量夠不夠；share 是只用到預算的幾成（預設全部）。 */
+  /** 再送一個估計 estimateBytes 的，每日流量夠不夠；share 是只用到預算的幾成（預設全部；小於 1 是不急的，來源沒有歸零時提早停）。 */
   bytesLeft(estimateBytes: number, share?: number): boolean;
   /** 停掉的話是 true。 */
   readonly halted: boolean;
@@ -235,8 +235,8 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   /** 今天已用：來源回報的（扣掉前一天沒歸零的，加上還在路上的）與自己記的，取大的。 */
   const usedBytes = () => Math.max((usage?.bytes ?? 0) - (ledger.carried ?? 0) + reserved, ledger.bytes);
   const bytesLeft = (estimate: number, share = 1) => usedBytes() + estimate <= budgetBytes() * share
-    // 連同前一天沒歸零的，另外有一個上限。
-    && (ledger.carried === undefined || ledger.carried + usedBytes() + estimate <= limitBytes() * limits.totalBytesFraction);
+    // 連同前一天沒歸零的，另外有一個上限；不急的（share 小於 1，1 分 K 的收集）再留一份盤中的給隔天，免得隔天還沒歸零就整天查不到。
+    && (ledger.carried === undefined || ledger.carried + usedBytes() + estimate <= limitBytes() * (limits.totalBytesFraction - (share < 1 ? limits.dailyBytesFraction : 0)));
 
   /** 這一次執行從什麼時候開始算這一個交易日（系統時鐘）：換日那一刻讀到的可能還是前一天的，隔 usageRetryMs 再讀到的才算來源沒歸零。 */
   let dayBegan = options.systemNow();
@@ -444,7 +444,8 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       // 別的市場的那幾格照它自己的交易日算，不跟著主要市場歸零。
       else if (book && book.source === options.source) {
         if (book.markets) ledger.markets = book.markets;
-        if (book.reported !== undefined) ledger.previousUsed = book.reported;
+        const before = book.reported ?? book.previousUsed;
+        if (before !== undefined) ledger.previousUsed = before;
       }
       await readUsage();
     },
@@ -493,8 +494,9 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     async newTradingDay(day) {
       if (day <= tradingDay) return;
       tradingDay = day;
-      const { reported } = ledger;
-      ledger = { ...fresh(day), recent: ledger.recent, ...(ledger.markets ? { markets: ledger.markets } : {}), ...(reported === undefined ? {} : { previousUsed: reported }) };
+      // 今天一次都沒讀到的，照更早那一天的。
+      const before = ledger.reported ?? ledger.previousUsed;
+      ledger = { ...fresh(day), recent: ledger.recent, ...(ledger.markets ? { markets: ledger.markets } : {}), ...(before === undefined ? {} : { previousUsed: before }) };
       dayBegan = options.systemNow();
       if (halted && halted.tradingDay < day) {
         options.log?.info('scheduler.resumed', { source: options.source, tradingDay: day });

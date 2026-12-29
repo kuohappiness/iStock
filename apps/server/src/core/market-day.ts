@@ -369,13 +369,14 @@ export function createMarketDay(deps: MarketDayDeps) {
     }
   };
 
+  const snapshotBook = () => (deps.cacheId === undefined ? deps.scheduler! : deps.scheduler!.market(deps.cacheId));
   const snapshots = createSnapshotStore({
     source: deps.adapter.source,
     venue,
     days: market,
     adapter: { snapshots: (ids) => deps.adapter.snapshots(ids) },
     /** 刷新到哪個時段：每個市場在帳裡自己一格（台股 08:00 換日時，夜盤市場的那一格不歸零）。 */
-    get scheduler() { return deps.cacheId === undefined ? deps.scheduler! : deps.scheduler!.market(deps.cacheId); },
+    get scheduler() { return snapshotBook(); },
     mayBeEmpty: !primary,
     publish: (snapshot) => bus.publish(snapshot),
     persist: (day, list) => storage.saveSnapshots(day, list, deps.cacheId),
@@ -607,8 +608,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     if (deps.now() < sessions[0]!.start) return;
     try {
       const marks = (await storage.watermarks()).filter((m) => m.interval === '1m' && deps.owns(m.instrument) && m.lastStart >= sessions[0]!.start && market.tradingDayOf(m.lastStart) === day);
-      // 收盤後全市場的 1 分 K 都收進來了（約 2,800 檔）：只補還沒有開盤價的，平常那時收盤的快照已經有了，不拖慢開機。
-      const closed = deps.now() >= sessions.at(-1)!.lateEnd;
+      // 收盤後全市場的 1 分 K 都收進來了（約 2,800 檔）：收盤的快照已經拿到的，只補沒有開盤價的，不拖慢開機。
+      const closed = deps.now() >= sessions.at(-1)!.lateEnd && snapshotBook().closingFetched;
       for (const { instrument } of marks) {
         if (closed && snapshots.get(instrument)?.open !== undefined) continue;
         const { bars: minutes } = await storage.readBars({ instrument, interval: '1m', from: sessions[0]!.start, to: sessions.at(-1)!.end });

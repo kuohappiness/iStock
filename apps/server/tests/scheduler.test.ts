@@ -682,6 +682,41 @@ test('來源早上沒有歸零、前一天用得很多：今天的兩成還沒�
   assert.equal(s.scheduler.bytesLeft(10_001), false);
 });
 
+test('來源早上沒有歸零：不急的（1 分 K 的收集）合計到六成就停，留兩成給隔天盤中', async () => {
+  const s = setup({}, { windowCount: 50 }, memoryHalts(), { usage: async () => reportOf(55_000) });
+  await s.scheduler.start();
+  await s.scheduler.newTradingDay('2026-12-02');
+  await s.run(61, 1000);
+  const first = s.snapshot([s.adapter.market.instruments[0]!.id]);
+  await s.run(3);
+  assert.equal((await first).ok, true);
+  assert.equal(s.scheduler.status().carriedBytes, 55_000);
+  assert.deepEqual([s.scheduler.bytesLeft(4_000, 0.9), s.scheduler.bytesLeft(5_001, 0.9), s.scheduler.bytesLeft(5_001)], [true, false, true]);
+});
+
+test('來源早上沒有歸零：換日後整天讀不到用量，再隔一天照更早那一天讀到的算', async (t) => {
+  let fails = false;
+  const storage = await openTestStorage({ dir: tempDir(t), flushEveryMs: 5 });
+  const ledger: LedgerStore = { load: () => storage.loadLedger('sim'), save: (l) => storage.saveLedger(l) };
+  const usage = async () => (fails ? { ok: false as const, error: { code: 'disconnected' as const, message: 'test' } } : reportOf(40_000));
+  const s = setup({}, { windowCount: 50 }, memoryHalts(), { ledger, usage });
+  await s.scheduler.start();
+  fails = true;
+  await s.scheduler.newTradingDay('2026-12-02');
+  await s.scheduler.markSnapshotSlot(1);
+  // 重開在再隔一天。
+  const clock = createClock({ kind: 'manual', day: '2026-12-03' }) as ManualClock;
+  clock.set(at('10:00:00', '2026-12-03'));
+  const again = createScheduler({ source: 'sim', systemNow: () => clock.now(), timers: manualTimers(() => clock.now()), tradingDay: '2026-12-03', usage, halts: memoryHalts(), ledger });
+  await again.start();
+  await again.markSnapshotSlot(1);
+  assert.equal((await storage.loadLedger('sim'))!.previousUsed, 40_000);
+  // 一直開著的也一樣。
+  await s.scheduler.newTradingDay('2026-12-03');
+  await s.scheduler.markSnapshotSlot(2);
+  assert.equal((await storage.loadLedger('sim'))!.previousUsed, 40_000);
+});
+
 test('來源早上沒有歸零：前一天最後讀到的存在帳裡，換日前後重開都接著算；重開後又讀到變少就不扣', async (t) => {
   const storage = await openTestStorage({ dir: tempDir(t), flushEveryMs: 5 });
   const ledger: LedgerStore = { load: () => storage.loadLedger('sim'), save: (l) => storage.saveLedger(l) };
