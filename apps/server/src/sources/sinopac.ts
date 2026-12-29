@@ -48,7 +48,7 @@ import type { AccountingCollector, CollectorServerOptions } from '../accounting/
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
-import type { KeyGate, Platform } from '../platform/index.ts';
+import type { KeyGate, KeyGateState, Platform } from '../platform/index.ts';
 import { openRecording, recordingPath } from '../recording/recorder.ts';
 import { realish } from '../storage/data-dir.ts';
 import type { Recording } from '../recording/recorder.ts';
@@ -854,8 +854,9 @@ export function readScanCost(file: string): { files: number; seconds: number } |
  */
 export async function judgeKeyGate(gate: KeyGate, harness: () => Promise<'locked' | 'unlocked' | 'unknown'>, passed: boolean, shut: () => void): Promise<{ name: string; ok: boolean; detail: string }> {
   const name = '這台主機准許用真的金鑰（下單鎖驗過了）';
+  const closed = (state: KeyGateState, detail: string) => ({ name, ok: false, detail: state.kind === 'closed' && state.unlocked ? '上次看到下單鎖沒開，已經關上：到券商網站作廢放在這台主機的金鑰，先不要再准許' : detail });
   const before = gate.state();
-  if (before.kind === 'closed') return { name, ok: false, detail: before.unlocked ? '上次看到下單鎖沒開，已經關上：到券商網站作廢放在這台主機的金鑰，先不要再准許' : '還沒准許：在主機的終端機跑 ./istock keys allow' };
+  if (before.kind === 'closed') return closed(before, '還沒准許：在主機的終端機跑 ./istock keys allow');
   const lock = await harness();
   if (lock === 'unlocked') {
     shut();
@@ -865,7 +866,7 @@ export async function judgeKeyGate(gate: KeyGate, harness: () => Promise<'locked
   if (lock === 'unknown') return { name, ok: false, detail: '還問不到下單鎖（可能還在登入）：等一兩分鐘再跑一次' };
   if (!passed) return { name, ok: false, detail: '下單鎖開著，但上面有沒通過的：弄好再跑一次。准許驗的時間過了會自己關、停掉來源' };
   try {
-    return gate.pass() ? { name, ok: true, detail: '全部通過，從現在起准許' } : { name, ok: false, detail: '准許驗的時間剛好過了：再跑一次 ./istock keys allow' };
+    return gate.pass() ? { name, ok: true, detail: '全部通過，從現在起准許' } : closed(gate.state(), '准許驗的時間剛好過了：再跑一次 ./istock keys allow');
   } catch { return { name, ok: false, detail: '全部通過，但記不下來（空間滿了？）：弄好再跑一次' }; }
 }
 

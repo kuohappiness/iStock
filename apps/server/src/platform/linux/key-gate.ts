@@ -36,7 +36,8 @@ function judge(fd: number, nowMs: number): KeyGateState & { expired?: true } {
     if (!saved) return { kind: 'closed' };
     if (saved[1] === 'unlocked') return { kind: 'closed', unlocked: true };
     const since = Number(saved[2]);
-    if (since > nowMs + FUTURE_MS) return { kind: 'closed' };
+    // 時間在未來的「驗一次」也算過期（清掉）：不然時鐘走到那一天會自己變回准許。open 不清：可能只是時鐘還沒校正。
+    if (since > nowMs + FUTURE_MS) return saved[1] === 'trial' ? { kind: 'closed', expired: true } : { kind: 'closed' };
     if (saved[1] === 'open') return { kind: 'open' };
     return nowMs < since + TRIAL_MS ? { kind: 'trial', until: since + TRIAL_MS } : { kind: 'closed', expired: true };
   } catch { return { kind: 'closed' }; }

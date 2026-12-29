@@ -130,7 +130,7 @@ export interface SinopacAdapter extends Adapter {
   details(instruments: readonly DetailRequest[]): Promise<AdapterResult<AdapterDetails>>;
   /** 最近一次確認模式的結果。 */
   readonly mode: ModeCheck;
-  /** 這一個 shioaji 說下單鎖沒開；模式不對（mode 是 mismatch）時也看得出來。 */
+  /** 這一個 shioaji 說過下單鎖沒開；模式不對（mode 是 mismatch）時也看得出來。 */
   readonly unlocked: boolean;
   /** 最近一次讀到的下單鎖狀態（describeHarness；還沒讀過是空字串）。 */
   readonly harness: string;
@@ -241,7 +241,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   let mode: ModeCheck = 'unknown';
   let harness = '';
   let modeChecking: Promise<ModeCheck> | undefined;
-  /** 最近一次問到的 /api/v1/info 說下單鎖沒開（不管模式對不對）。 */
+  /** 這一個 shioaji 說過下單鎖沒開（不管模式對不對）；stop() 才清掉，之後問到別的也不蓋掉。 */
   let unlocked = false;
   /** stop() 幾次了：停之前問的，回來時不算。 */
   let stops = 0;
@@ -290,7 +290,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       else mode = harnessLocked(info.value) ? 'ok' : 'unlocked';
       // 連不到時清掉：不印上一個程序的狀態（第 2 輪 N6）。
       harness = mode === 'unreachable' || !info.ok ? '' : describeHarness(info.value);
-      if (mode !== 'unreachable' && info.ok) unlocked = !harnessLocked(info.value);
+      if (mode !== 'unreachable' && info.ok && !harnessLocked(info.value)) unlocked = true;
       if (mode === 'mismatch' || mode === 'unlocked') status('down');
       return mode;
     })().finally(() => { modeChecking = undefined; });

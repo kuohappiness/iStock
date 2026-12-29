@@ -78,6 +78,7 @@ const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-t
 /** 券商的金鑰現在能不能存進來（Linux 部署的 platform.keyGate；沒有這個的照存）。不能存時回原因。 */
 export function keyRefusal(state: KeyGateState | undefined, name: string): string | undefined {
   if (!state || state.kind === 'open' || !/^sinopac/i.test(name)) return undefined;
+  if (state.kind === 'closed' && state.unlocked) return '上次看到下單鎖沒開，已經關上：到券商網站作廢放在這台主機的金鑰，原因查清楚之前不要再存、不要再准許';
   if (state.kind === 'closed') return '這台主機還沒准許存券商的金鑰：先在主機的終端機跑 ./istock keys allow';
   return /^sinopac\./.test(name) ? undefined : '下單鎖還沒驗過，先只存看盤的金鑰（sinopac. 開頭的兩個）：check-source 全部通過之後再存這個';
 }

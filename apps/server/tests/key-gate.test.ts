@@ -93,6 +93,16 @@ test('驗過的那一刻有人關上：關了就是關著；過期的清掉，�
   assert.equal(readKeyGate(dir, started + 1).kind, 'trial', '對照：只是讀不會清掉');
   assert.equal(createKeyGate(dir).state().kind, 'closed');
   assert.equal(readKeyGate(dir, started + 1).kind, 'closed');
+
+  // 時鐘快了的時候准許的：校正之後是不准，走到那一天也不會自己打開。驗過的（open）留著，時鐘校正好就照舊。
+  const later = Date.now() + 10 * 86_400_000;
+  allowKeyTrial(dir, later);
+  assert.equal(createKeyGate(dir).state().kind, 'closed');
+  assert.equal(readKeyGate(dir, later).kind, 'closed');
+  allowKeyTrial(dir, later);
+  passKeyTrial(dir, later);
+  assert.equal(createKeyGate(dir).state().kind, 'closed');
+  assert.equal(readKeyGate(dir, later).kind, 'open');
 });
 
 test('因為下單鎖沒開關上的：留著原因到下次准許；記不下來也照樣關上', only, (t) => {
@@ -136,6 +146,7 @@ test('存金鑰：沒准許時券商的都不收；准許驗一次只收看盤�
   assert.deepEqual(refused(trial), [false, false, true, true, true, true, false]);
   for (const state of [undefined, { kind: 'open' } as const]) assert.deepEqual(refused(state), refused(state).map(() => false));
   assert.match(keyRefusal({ kind: 'closed' }, 'sinopac.api-key')!, /keys allow/);
+  assert.match(keyRefusal({ kind: 'closed', unlocked: true }, 'sinopac.api-key')!, /下單鎖沒開.*作廢.*不要再准許/);
 });
 
 function places(t: TestContext) {

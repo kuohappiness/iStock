@@ -1093,8 +1093,10 @@ test('閘：模式也不對時照樣看得到鎖沒開；帳務那支（探針�
   await until(() => server.source?.state.kind === 'notAllowed');
   assert.deepEqual([keyGate.now, keyGate.unlocked], ['closed', true]);
 
-  const reply = `require('node:http').createServer((q, s) => s.end('{"simulation":false,"agent_harness":{"enabled":false}}')).listen(+process.env.SJ_HTTP_ADDR.split(':')[1], '127.0.0.1')`;
-  for (const what of ['probe', 'collect'] as const) {
+  // 對照：帳務那支因為別的原因開不起來（這裡是說自己是模擬模式），不關。
+  for (const [what, wrong] of [['probe', 'simulation'], ['collect', 'simulation'], ['probe', 'unlocked'], ['collect', 'unlocked']] as const) {
+    const info = wrong === 'unlocked' ? { simulation: false, agent_harness: { enabled: false } } : { simulation: true, agent_harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } };
+    const reply = `require('node:http').createServer((q, s) => s.end('${JSON.stringify(info)}')).listen(+process.env.SJ_HTTP_ADDR.split(':')[1], '127.0.0.1')`;
     const gate = memoryGate('open');
     let pid: number | undefined;
     const free = createServer().listen(0, '127.0.0.1');
@@ -1115,8 +1117,15 @@ test('閘：模式也不對時照樣看得到鎖沒開；帳務那支（探針�
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, 'shioaji-fake'), 'not really a program');
     await s.commands[what === 'probe' ? 'accounting-probe' : 'accounting-auto']!(what === 'probe' ? { action: 'start', run: 'test' } : { on: true });
-    await until(() => s.server.source?.state.kind === 'notAllowed');
-    assert.deepEqual([gate.now, gate.unlocked, gate.calls, alive(pid)], ['closed', true, ['close'], false], what);
+    if (wrong === 'simulation') {
+      let status: { running?: unknown; result?: { failure?: { reason: string } }; last?: { reason: string } };
+      do { await new Promise((r) => setTimeout(r, 10)); status = await s.commands[what === 'probe' ? 'accounting-probe' : 'accounting-status']!({ action: 'status' }) as typeof status; } while (status.running || !(status.result ?? status.last));
+      assert.equal(what === 'probe' ? status.result?.failure?.reason : status.last?.reason, 'simulation');
+      assert.deepEqual([gate.now, gate.calls, s.server.source?.state.kind], ['open', [], 'process'], what);
+    } else {
+      await until(() => s.server.source?.state.kind === 'notAllowed');
+      assert.deepEqual([gate.now, gate.unlocked, gate.calls, alive(pid)], ['closed', true, ['close'], false], what);
+    }
     for (const stop of s.stopHooks) await stop();
   }
 });
@@ -1135,6 +1144,9 @@ test('閘的判斷：下單鎖當場再問；沒開關回去，問不到不准�
   const expired = memoryGate('trial');
   expired.pass = () => false;
   assert.deepEqual(await judge(expired, 'locked', true), [false, 'trial', '准許驗的時間剛好過了']);
+  const meanwhile = memoryGate('trial');
+  meanwhile.pass = () => { meanwhile.close(true); return false; };
+  assert.deepEqual(await judge(meanwhile, 'locked', true), [false, 'closed', '上次看到下單鎖沒開，已經關上']);
   const full = memoryGate('trial');
   full.pass = () => { throw new Error('ENOSPC'); };
   assert.deepEqual(await judge(full, 'locked', true), [false, 'trial', '全部通過，但記不下來（空間滿了？）']);

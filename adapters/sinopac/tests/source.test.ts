@@ -511,4 +511,12 @@ test('停下之前問的下單鎖，停下之後才回來：不算，不會記�
   answer(info());
   await until(() => s.source.adapter.unlocked);
   assert.equal(s.source.adapter.mode, 'mismatch');
+  // 看到過就記著：在伺服器來看之前，下一次問到別的（連不到、鎖有開）不會蓋掉。
+  for (const [n, body] of [[3, null], [4, { simulation: false, agent_harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } }]] as const) {
+    const subscribed = s.source.subscribe('TWSE:0000' as Parameters<typeof s.source.subscribe>[0], 'trade');
+    await until(() => asked === n);
+    answer(new Response(JSON.stringify(body)));
+    await subscribed;
+    assert.equal(s.source.adapter.unlocked, true);
+  }
 });
