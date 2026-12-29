@@ -1242,7 +1242,9 @@ test('標了休市、存著的快照還沒清掉就被強制結束：日期的�
   await h.core.stop();
   const again = await start(t, '2026-12-03T15:20:00', { dir: h.dir, closed: ['2026-12-03'] });
   assert.equal(txDay(again), '2026-12-04');
-  assert.equal(again.core.snapshots.get(TX)?.last, undefined);
+  // 用存著的 1 分 K 補的只有 12-02 那一晚的（改算 12-04），沒有取消的那一晚的 10,900。
+  const kept = again.core.snapshots.get(TX)!;
+  assert.deepEqual([kept.last, kept.open, kept.high, kept.volume], [10_200, 10_000, 10_200, 3]);
   await again.core.stop();
   // 改完了的照常用存著的
   const third = await start(t, '2026-12-03T15:30:00', { dir: h.dir, closed: ['2026-12-03'] });

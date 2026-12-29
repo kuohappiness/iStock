@@ -369,13 +369,14 @@ export function createMarketDay(deps: MarketDayDeps) {
     }
   };
 
+  const snapshotBook = () => (deps.cacheId === undefined ? deps.scheduler! : deps.scheduler!.market(deps.cacheId));
   const snapshots = createSnapshotStore({
     source: deps.adapter.source,
     venue,
     days: market,
     adapter: { snapshots: (ids) => deps.adapter.snapshots(ids) },
     /** 刷新到哪個時段：每個市場在帳裡自己一格（台股 08:00 換日時，夜盤市場的那一格不歸零）。 */
-    get scheduler() { return deps.cacheId === undefined ? deps.scheduler! : deps.scheduler!.market(deps.cacheId); },
+    get scheduler() { return snapshotBook(); },
     mayBeEmpty: !primary,
     publish: (snapshot) => bus.publish(snapshot),
     persist: (day, list) => storage.saveSnapshots(day, list, deps.cacheId),
@@ -595,6 +596,29 @@ export function createMarketDay(deps: MarketDayDeps) {
     if (preparedDay === day) storage.saveInstruments(day, { instruments: [...instruments.values()], days: sourcedDays() }, deps.cacheId).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
   };
 
+  /** 資料庫裡的 1 分 K 照現在的休市日對過了（adopt）：之前不能用，可能是取消的那一晚的、日期卻一樣。 */
+  let adopted = false;
+  /**
+   * 重開：今天的開高低用資料庫裡今天的 1 分 K 補回來（存著的快照是上一次刷新的，那之後的、或當天一直查不到的都不在裡面）。
+   * 快照放回來、adopt 對完都會叫，兩樣都好了的那一次才做。
+   */
+  const fillToday = async (day: TradingDay) => {
+    if (!adopted || snapshots.tradingDay !== day) return;
+    const sessions = market.regular(day);
+    if (deps.now() < sessions[0]!.start) return;
+    try {
+      const marks = (await storage.watermarks()).filter((m) => m.interval === '1m' && deps.owns(m.instrument) && m.lastStart >= sessions[0]!.start && market.tradingDayOf(m.lastStart) === day);
+      // 收盤後全市場的 1 分 K 都收進來了（約 2,800 檔）：收盤的快照已經拿到的，只補沒有開盤價的，不拖慢開機。
+      const closed = deps.now() >= sessions.at(-1)!.lateEnd && snapshotBook().closingFetched;
+      for (const { instrument } of marks) {
+        if (closed && snapshots.get(instrument)?.open !== undefined) continue;
+        const { bars: minutes } = await storage.readBars({ instrument, interval: '1m', from: sessions[0]!.start, to: sessions.at(-1)!.end });
+        if (gone(day)) return;
+        snapshots.fillFromMinutes(instrument, minutes);
+      }
+    } catch (error) { log?.error('core.fill-today-failed', error); }
+  };
+
   /**
    * 開機時來源常常還沒起來（shioaji 要登入、下載商品資料）：清單查不到就隔一段時間再查（30 秒起、加倍、最多 5 分鐘），
    * 查到了把快照換成這一份並告訴連著的裝置，不再整天沒有清單（8-1 實測）。
@@ -616,6 +640,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     const saved = await storage.loadSnapshots(day, deps.cacheId).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; });
     if (gone(day)) return;
     snapshots.restore(saved.filter((s) => deps.owns(s.instrument)));
+    await fillToday(day);
+    if (gone(day)) return;
     deps.announce();
     alertsOnDay(day);
     preparedDay = day;
@@ -835,6 +861,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     const saved = await storage.loadSnapshots(day, deps.cacheId).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; });
     if (gone(day)) return;
     snapshots.restore(saved.filter((s) => deps.owns(s.instrument)));
+    if (first) await fillToday(day);
+    if (gone(day)) return;
     if (snapshots.all().some(openedToday)) marketSeen = true;
     // 到價提醒：漲跌幅照今天的參考價換算、每天重新啟用的重新定邊（啟動時提醒還沒讀進來，start() 讀完再做一次）。
     alertsOnDay(day);
@@ -994,11 +1022,15 @@ export function createMarketDay(deps: MarketDayDeps) {
    * 休市日表多了一天時會有。
    */
   const adopt = async () => {
-    if (!nights || tradingDay === undefined) return;
-    const from = await storage.getMarketMeta(realignKey);
-    const changed = await realign(from);
-    if (from !== undefined && realignFrom === undefined) realigned();
-    if (changed.length) log?.warn('core.day-adopted', { market: deps.cacheId, changed });
+    if (tradingDay === undefined) return;
+    if (nights) {
+      const from = await storage.getMarketMeta(realignKey);
+      const changed = await realign(from);
+      if (from !== undefined && realignFrom === undefined) realigned();
+      if (changed.length) log?.warn('core.day-adopted', { market: deps.cacheId, changed });
+    }
+    adopted = true;
+    await fillToday(tradingDay);
   };
   /** 同上，到價提醒讀進來之後：這一晚響過、記成休市那天的，算今天的。 */
   const adoptAlerts = () => {
@@ -1116,6 +1148,8 @@ export function createMarketDay(deps: MarketDayDeps) {
       if (epoch !== sessionsEpoch) { if (early && backfilling.get(instrument) === mine) bars.earlyFailed(instrument); return; }
       if (bars.tradingDay !== day || (!outcome.ok && outcome.code === 'unwanted')) return;
       const replaced = outcome.ok ? bars.applyHistory(range, outcome.value) : 0;
+      // 缺的那一段（剛訂到、斷線）裡的最高、最低，不用等到下一次刷新。
+      if (outcome.ok) snapshots.fillFromMinutes(instrument, outcome.value);
       // 真的查了（有結果或查詢失敗）才算一次；預算不夠、停掉的沒有查。
       if (afterClose && (outcome.ok || outcome.reason === 'failed')) {
         const done = afterClosed.get(instrument) ?? { tries: 0, failed: false, sent: 0 };

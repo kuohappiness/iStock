@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localTextToMicros } from '@istock/sdk';
-import type { Book, InstrumentDay, Snapshot, Trade } from '@istock/sdk';
+import type { Bar, Book, InstrumentDay, Snapshot, Trade } from '@istock/sdk';
 import { createSnapshotStore, SNAPSHOT_BATCH } from '../src/core/snapshots.ts';
 import type { Scheduler } from '../src/core/scheduler.ts';
 import { at, DAY, startHarness, tempDir } from './harness.ts';
@@ -377,4 +377,186 @@ test('美股的正規盤最新價（regularLast）：來源的快照沒給時，
   s.restore([from('10:00:00', 610, { regularLast: 610, open: 605, high: 612, low: 604 })]);
   s.applyTrade(deal('10:01:00', 620, 11, 'regular'));
   assert.deepEqual([s.get(US)!.last, s.get(US)!.regularLast, s.get(US)!.open, s.get(US)!.high, s.get(US)!.low], [620, 620, 605, 620, 604]);
+});
+
+const ohl = (s: Snapshot | undefined) => s && { open: s.open, high: s.high, low: s.low };
+const minute = (hms: string, open: number, high: number, low: number, close: number, extra: Partial<Bar> = {}): Bar => ({
+  type: 'bar', v: 0, instrument: ID, source: 'core', ts: at(hms) + 50_000_000, interval: '1m', start: at(hms), tradingDay: DAY, open, high, low, close, volume: 1000, final: true, ...extra,
+});
+
+test('盤中重開、全市場的快照整天都查不到：今天的開高低用存著的 1 分 K 補回來，不是從重開後的第一筆重新算', async (t) => {
+  const dir = tempDir(t);
+  const blocked = { onAdapter: (sim: { setSnapshotResult(result: 'disconnected'): void }) => sim.setSnapshotResult('disconnected') };
+  const first = await startHarness({ dir, start: at('08:50:00'), ...blocked });
+  const id = first.sim.market.instruments[3]!.id;
+  first.core.setDemand('d1', 'viewing', [id]);
+  await first.advance(at('10:00:00'), 5_000_000);
+  await first.settle();
+  const before = first.core.snapshots.get(id)!;
+  assert.ok(before.high! > before.low!, '重開之前有高低');
+  await first.stop();
+
+  const again = await startHarness({ dir, start: at('10:01:00'), ...blocked });
+  assert.deepEqual(ohl(again.core.snapshots.get(id)), ohl(before), '還沒有新的成交就補好了');
+  assert.equal(again.core.snapshots.get(id)!.last, before.last);
+  again.core.setDemand('d1', 'viewing', [id]);
+  await again.advance(at('10:04:00'), 1_000_000);
+  again.sim.setSnapshotResult('ok');
+  const asked = await again.sim.snapshots([id]);
+  assert.ok(asked.ok);
+  const truth = asked.value[0]!;
+  const now = again.core.snapshots.get(id)!;
+  assert.equal(now.volume, truth.volume, '重開後收得到成交');
+  assert.equal(now.open, truth.open, '開盤價是 09:00 那一筆的');
+  assert.ok(now.high! >= before.high! && now.low! <= before.low!);
+  await again.stop();
+});
+
+test('早一點的快照查到過、之後都查不到：盤中、收盤後重開，最新價、量與高低都跟到存著的最後一根 1 分 K', async (t) => {
+  const dir = tempDir(t);
+  const first = await startHarness({ dir, start: at('13:00:00') });
+  const id = first.sim.market.instruments[3]!.id;
+  first.core.setDemand('d1', 'viewing', [id]);
+  await first.settle();
+  const early = first.core.snapshots.get(id)!;
+  assert.ok(early.last !== undefined && early.open !== undefined, '啟動那一次查到了');
+  first.sim.setSnapshotResult('disconnected');
+  await first.advance(at('13:15:00'), 5_000_000);
+  await first.settle();
+  await first.stop();
+  const check = async (h: Awaited<ReturnType<typeof startHarness>>, until: string) => {
+    const { bars } = await h.storage.readBars({ instrument: id, interval: '1m', from: at('13:00:00'), to: at('13:31:00') });
+    const snap = h.core.snapshots.get(id)!;
+    assert.ok(bars.at(-1)!.start >= at(until), '最後幾根存著');
+    assert.equal(snap.last, bars.at(-1)!.close);
+    assert.equal(snap.open, early.open, '來源給的開盤價不動');
+    assert.ok(snap.volume >= early.volume && snap.ts >= at(until));
+    assert.ok(snap.high! >= Math.max(...bars.map((b) => b.high)) && snap.low! <= Math.min(...bars.map((b) => b.low)));
+  };
+  const blocked = { onAdapter: (sim: { setSnapshotResult(result: 'disconnected'): void }) => sim.setSnapshotResult('disconnected') };
+  const again = await startHarness({ dir, start: at('13:16:00'), ...blocked });
+  await check(again, '13:13:00');
+  again.core.setDemand('d1', 'viewing', [id]);
+  await again.advance(at('13:31:00'), 5_000_000);
+  await again.settle();
+  await again.stop();
+  const closed = await startHarness({ dir, start: at('14:05:00'), ...blocked });
+  await check(closed, '13:23:00');
+  await closed.stop();
+});
+
+test('盤中才開始收、全市場的快照查不到：歷史 K 補回缺的那一段之後，開高低也跟著補', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('10:00:00'), onAdapter: (sim) => sim.setSnapshotResult('disconnected') });
+  const id = h.sim.market.instruments[3]!.id;
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.advance(at('10:01:00'), 1_000_000);
+  assert.ok(await h.waitFor(() => h.adapterCalls.some((c) => c.kind === 'history' && c.instrument === id)), '補了一次');
+  await h.settle();
+  const history = await h.sim.historyBars({ instrument: id, interval: '1m', start: DAY, end: DAY });
+  assert.ok(history.ok);
+  const snap = h.core.snapshots.get(id)!;
+  assert.equal(snap.open, history.value[0]!.open);
+  const early = history.value.filter((b) => b.start < at('10:00:00'));
+  assert.ok(snap.high! >= Math.max(...early.map((b) => b.high)) && snap.low! <= Math.min(...early.map((b) => b.low)));
+  await h.stop();
+});
+
+test('用 1 分 K 補開高低：從中途的第一筆當成的開盤價換成比較早的；來源給的開盤價不動；別天的、別檔的、盤外的不算', () => {
+  const s = store();
+  s.applyTrade(trade(at('12:15:30'), 10200, 1000, 90_000));
+  s.fillFromMinutes(ID, [
+    minute('08:45:00', 1, 99999, 1, 1), minute('09:00:00', 9900, 10050, 9850, 10000), minute('09:01:00', 10000, 10400, 9990, 10300),
+    minute('10:00:00', 1, 99999, 1, 1, { tradingDay: '2026-11-30' }), minute('10:01:00', 1, 99999, 1, 1, { instrument: 'SIM:T2' }),
+  ]);
+  const snap = s.get(ID)!;
+  assert.deepEqual({ ...ohl(snap), last: snap.last, volume: snap.volume, ts: snap.ts }, { open: 9900, high: 10400, low: 9850, last: 10200, volume: 90_000, ts: at('12:15:30') });
+  // 晚一點才補到的那一段不會把開盤價改晚。
+  s.fillFromMinutes(ID, [minute('11:00:00', 10350, 10500, 10340, 10360)]);
+  assert.deepEqual(ohl(s.get(ID)), { open: 9900, high: 10500, low: 9850 });
+
+  const given = store();
+  given.restore([{ type: 'snapshot', v: 0, instrument: ID, source: 'core', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000, last: 10100, open: 9950, high: 10100, low: 9940, volume: 5000 }]);
+  given.fillFromMinutes(ID, [minute('09:00:00', 9960, 10150, 9900, 10000)]);
+  assert.deepEqual(ohl(given.get(ID)), { open: 9950, high: 10150, low: 9900 });
+});
+
+test('用 1 分 K 補成交價：還沒走完的那一根（時間寫在未來）補進來之後，接著的成交照收；比手上成交舊的那一根不換', () => {
+  const s = store();
+  s.fillFromMinutes(ID, [minute('09:59:00', 10000, 10010, 9990, 10000), minute('10:00:00', 10000, 10010, 10000, 10010, { ts: at('10:01:00') })]);
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.ts, s.get(ID)!.volume], [10010, at('10:00:00'), 2000]);
+  s.applyTrade(trade(at('10:00:20'), 10200, 1000, 3000));
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.high], [10200, 10200]);
+  s.fillFromMinutes(ID, [minute('10:00:00', 10000, 10200, 10000, 10100, { ts: at('10:01:00') })]);
+  assert.equal(s.get(ID)!.last, 10200);
+});
+
+test('用 1 分 K 補成交價：價格剛好一樣，量與時間照樣跟上；量不變少、時間不往回退', () => {
+  const saved = (ts: number, volume: number): Snapshot => ({ type: 'snapshot', v: 0, instrument: ID, source: 'core', ts, tradingDay: DAY, referencePrice: 10000, last: 10000, open: 10000, high: 10100, low: 9900, volume });
+  const s = store();
+  s.restore([saved(at('09:05:10'), 500)]);
+  s.fillFromMinutes(ID, [minute('09:04:00', 10000, 10000, 10000, 10000), minute('13:29:00', 10000, 10000, 10000, 10000)]);
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.volume, s.get(ID)!.ts], [10000, 2000, at('13:29:00')]);
+
+  const partial = store();
+  partial.restore([saved(at('09:05:10'), 90_000)]);
+  partial.applyBook(book(at('13:29:40'), 9990, 10010));
+  assert.equal(partial.get(ID)!.ts, at('13:29:40'));
+  partial.fillFromMinutes(ID, [minute('13:29:00', 10000, 10050, 10000, 10050)]);
+  assert.deepEqual([partial.get(ID)!.last, partial.get(ID)!.volume, partial.get(ID)!.ts], [10050, 90_000, at('13:29:40')]);
+});
+
+test('用 1 分 K 補成交價：試撮之後真的成交過，試撮價拿掉；那一根比試撮早的，試撮價留著', () => {
+  const s = store();
+  s.applyTrade(trade(at('13:20:00'), 10000, 1000, 1000));
+  s.applyTrade({ ...trade(at('13:28:05'), 10400, 1000, 1000), trial: true });
+  assert.equal(s.get(ID)!.trialPrice, 10400);
+  s.fillFromMinutes(ID, [minute('13:24:00', 10000, 10010, 10000, 10010)]);
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.trialPrice], [10010, 10400]);
+  s.fillFromMinutes(ID, [minute('13:29:00', 10350, 10350, 10350, 10350)]);
+  assert.deepEqual([s.get(ID)!.last, s.get(ID)!.trialPrice], [10350, undefined]);
+});
+
+test('用 1 分 K 補開高低：從第一筆成交當成的開盤價，刷新回來之後就是來源的，更早的 1 分 K 不再換掉它', async () => {
+  const s = store([{ type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000, last: 10100, open: 9950, high: 10100, low: 9940, volume: 5000 }]);
+  s.applyTrade(trade(at('10:00:05'), 10100, 1000, 6000));
+  assert.equal(await s.refresh(at('10:00:06')), 1);
+  s.fillFromMinutes(ID, [minute('09:00:00', 9960, 10000, 9945, 10000)]);
+  assert.equal(s.get(ID)!.open, 9950);
+});
+
+test('重開後才問到商品清單（只有參考價的那一份比存著的新）：存著的照樣放回來，時間不往回退、參考價用新問到的；已經有成交的不蓋', () => {
+  const saved: Snapshot = { type: 'snapshot', v: 0, instrument: ID, source: 'core', ts: at('12:05:00'), tradingDay: DAY, referencePrice: 9000, last: 10100, open: 9950, high: 10300, low: 9900, volume: 5000 };
+  const s = store();
+  s.reset(DAY, [{ ...day, ts: at('12:15:00') }]);
+  s.restore([saved]);
+  const snap = s.get(ID)!;
+  assert.deepEqual({ ...ohl(snap), ts: snap.ts, reference: snap.referencePrice }, { open: 9950, high: 10300, low: 9900, ts: at('12:15:00'), reference: 10000 });
+  // 存著的那一刻之後的成交照樣算。
+  s.applyTrade(trade(at('12:14:00'), 10400, 1000, 6000));
+  assert.deepEqual({ high: s.get(ID)!.high, last: s.get(ID)!.last }, { high: 10400, last: 10400 });
+
+  const live = store();
+  live.applyTrade(trade(at('12:16:00'), 10200, 1000, 7000));
+  live.restore([saved]);
+  assert.equal(live.get(ID)!.last, 10200);
+});
+
+test('來源還沒連上、啟動那一次刷新沒查成：30 秒後再試、查成了就停；一直連不上最多再試 3 次，等下一個時段', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('10:10:00'), onAdapter: (sim) => sim.setSnapshotResult('disconnected') });
+  const asks = () => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
+  assert.equal(asks(), 1);
+  await h.advance(at('10:10:29')); await h.settle();
+  assert.equal(asks(), 1);
+  h.sim.setSnapshotResult('ok');
+  await h.advance(at('10:10:32')); await h.settle();
+  assert.equal(asks(), 2);
+  assert.ok(h.core.snapshots.all().some((s) => s.volume > 0), '查成了');
+  await h.advance(at('10:20:00'), 5_000_000); await h.settle();
+  assert.equal(asks(), 2);
+  await h.stop();
+
+  const down = await startHarness({ dir: tempDir(t), start: at('10:10:00'), onAdapter: (sim) => sim.setSnapshotResult('disconnected') });
+  await down.advance(at('10:34:00'), 5_000_000); await down.settle();
+  assert.equal(down.adapterCalls.filter((c) => c.kind === 'snapshots').length, 4);
+  await down.stop();
 });
