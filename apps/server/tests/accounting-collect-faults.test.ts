@@ -123,7 +123,8 @@ test('開關：沒驗過的平台、沒有金鑰都打不開；關掉就停下�
   s.clock.now = at('2026-12-28T20:01');
   await s.call('accounting-auto', { on: true });
   await s.idle();
-  assert.deepEqual([s.children.length, (await s.status()).last?.reason], [2, 'ok']);
+  const { last } = await s.status();
+  assert.deepEqual([s.children.length, last?.reason, last?.detail], [2, 'ok', undefined]);
   const empty = await collectKit(t);
   await empty.vault.set('sinopac-accounting.api-key', '-'); // leak-ok: 保管處裡的名稱，不是金鑰
   await empty.restart({ vault: () => ({ names: () => [], get: () => undefined, set: async () => {} }) });
