@@ -98,7 +98,7 @@ test('容器的名稱、用什麼程式開、健康檢查多久一次', () => {
 });
 
 test('每個服務都唯讀、拿掉特權、鎖定映像，沒有別的設定混進來', () => {
-  const allowed = new Set(['image', 'platform', 'container_name', 'user', 'group_add', 'networks', 'network_mode', 'read_only', 'cap_drop', 'cap_add', 'security_opt', 'restart', 'tmpfs', 'environment', 'volumes', 'healthcheck', 'entrypoint', 'stop_grace_period', 'working_dir']);
+  const allowed = new Set(['image', 'platform', 'container_name', 'user', 'group_add', 'networks', 'network_mode', 'read_only', 'cap_drop', 'cap_add', 'security_opt', 'restart', 'tmpfs', 'environment', 'volumes', 'healthcheck', 'entrypoint', 'stop_grace_period', 'working_dir', 'logging']);
   for (const [name, service] of Object.entries(compose.services)) {
     assert.equal(service.read_only, true, name);
     assert.deepEqual(service.cap_drop, ['ALL'], name);
@@ -111,6 +111,8 @@ test('每個服務都唯讀、拿掉特權、鎖定映像，沒有別的設定�
     if (service.tmpfs) assert.deepEqual(service.tmpfs, ['/tmp'], name);
   }
   assert.equal(compose.services.istock.stop_grace_period, '90s');
+  // 記錄的上限先只在一個容器試：登入網址、摘要都要在別的容器的記錄裡看得到。
+  assert.deepEqual(Object.entries(compose.services).filter(([, { logging }]) => logging).map(([name, { logging }]) => [name, logging]), [['builder', { driver: 'json-file', options: { 'max-size': '5m', 'max-file': '2' } }]]);
   assert.deepEqual(compose.networks, { tailscale: {}, istock: {}, builder: {} });
   for (const [name, volume] of Object.entries(compose.volumes)) assert.deepEqual(volume, { name: `istock-${name}` });
   assert.deepEqual(Object.keys(compose).sort(), ['networks', 'services', 'volumes']);

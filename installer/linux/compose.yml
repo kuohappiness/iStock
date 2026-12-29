@@ -413,6 +413,12 @@ services:
     restart: unless-stopped
     tmpfs:
       - /tmp
+    # 記錄最多留 10 MB。先只在這個容器試，確認記錄照常看得到，再用到別的容器。
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
     environment:
       HOME: /build/work
       ISTOCK_TAR: https://codeload.github.com/kuohappiness/istock/tar.gz

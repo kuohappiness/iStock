@@ -17,6 +17,7 @@ const USAGE = `用法：./istock <指令>
   start           開伺服器
   stop            停伺服器（主機重開也維持關著）
   standby         待命：另一台在用時先停著，主機重開也維持
+  summary         每天的摘要：記憶體、CPU、有沒有自己結束
   update          換成最新的版本；盤中會先問，加 --yes 不問
   pair            產生配對碼，用手機或電腦的瀏覽器打開印出來的網址輸入
   admin <指令>    伺服器的其他管理指令，不寫指令會列出全部`;
@@ -94,6 +95,7 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'stop': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'stop'); console.log('停好了'); return 0;
+    case 'summary': for (const line of await askManager(CONTROL_SOCKET, 'summary') as string[]) console.log(line); return 0;
     case 'standby': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'standby'); console.log('停好了，待命中；要再開用 ./istock start'); return 0;
     case 'update': return update(args.length > 0);
     case 'pair': await pair(layout); return 0;

@@ -223,6 +223,9 @@ async function checkInstall() {
   await until('斷電之後自己回來', 120_000, serverIs('開著'));
   check('強制結束容器之後自己回來', true);
   check('重開照舊用裝好的那一版', command('status').text.includes(`版本：${commit.slice(0, 7)}`), command('status').text);
+  const summary = command('summary');
+  check('每天的摘要：今天一行', summary.code === 0 && /^\d{4}-\d\d-\d\d（到現在）：.+容器開過 \d+ 次$/.test(summary.text), summary.text);
+  check('builder 的記錄有上限', inspect('istock-builder').HostConfig.LogConfig.Config['max-size'] === '5m', JSON.stringify(inspect('istock-builder').HostConfig.LogConfig));
   check('builder 只打包過一次', attempt('logs', 'istock-builder').text.split('開始打包').length === 2);
   check('builder 做完只留結果，重開過（沒有程序留下來）', sh('istock-builder', 'ls -A /build').text === `done.json\nresult.json\nweb-${commit}.json` && inspect('istock-builder').RestartCount === 1, sh('istock-builder', 'ls -A /build').text);
   const builderAt = Date.now();
