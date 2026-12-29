@@ -1,8 +1,5 @@
 // 配對過的裝置（docs/tasks/linux-host.md 3.3）。伺服器開著就問它；沒開著時直接看資料庫，也直接在裡面撤銷：
 // 手機弄丟時不用等伺服器開起來，下次開的時候那一台就已經不能用了。
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { ActionError } from './action-error.ts';
 import type { Ask } from './ask-server.ts';
 
@@ -19,16 +16,11 @@ export function createHostDevices({ dataDir, stopped, ask }: { dataDir: string; 
   /** 伺服器停著時做 work；開著的話是 undefined。work 不等別的東西，做的時候伺服器不會開起來。 */
   async function offline<T>(work: (store: import('../../../storage/userdata-db.ts').UserdataStore) => T): Promise<{ value: T } | undefined> {
     // 用到才載入：第一次安裝時外部套件還沒裝好。
-    const [{ USERDATA_FORMAT, userdataStore }, { readFormat }] = await Promise.all([import('../../../storage/userdata-db.ts'), import('../../../storage/format.ts')]);
+    const { OfflineDevicesError, withStoredDevices } = await import('../../../storage/offline-devices.ts');
     if (!stopped()) return undefined;
-    const path = join(dataDir, 'userdata.sqlite');
-    if (!existsSync(path)) throw new ActionError('server-off', '還沒有配對過裝置：先開伺服器');
-    const db = new DatabaseSync(path);
-    try {
-      // 剛換成新版、還沒開過：資料的格式要伺服器自己升級。
-      if (readFormat(db) !== USERDATA_FORMAT) throw new ActionError('server-off', '資料的格式和這一版不一樣：先開伺服器');
-      return { value: work(userdataStore(db)) };
-    } finally { db.close(); }
+    try { return { value: withStoredDevices(dataDir, work) }; } catch (error) {
+      throw error instanceof OfflineDevicesError ? new ActionError('server-off', error.message) : error;
+    }
   }
   return {
     async list() {

@@ -128,7 +128,7 @@ async function main(): Promise<void> {
   process.once('exit', () => { keeper.stop(); });
 
   const wiring = wire({
-    layout, power, updater, marketOpen, log, summary: async () => { await keeper.refresh(); return diary.summary(); },
+    layout, power, updater, marketOpen, log, source: process.env.ISTOCK_SOURCE === 'sinopac' ? 'sinopac' : 'sim', summary: async () => { await keeper.refresh(); return diary.summary(); },
     state: () => ({ ready, usable: ready && !restoring, problem, launch }),
   });
   await listenControl(CONTROL_SOCKET, wiring.control);

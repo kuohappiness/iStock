@@ -35,6 +35,13 @@ const codeOf = (error: unknown) => (error instanceof Error && 'code' in error ? 
 /** 資料夾能不能用：能用回傳真正的位置，不能用回傳原因（不含路徑）。 */
 export const checkMirrorDir = (dir: string) => checkUserDir(dir, '真的行情');
 
+/** 不擋主執行緒（月底的檔約 0.5 GB）。 */
+async function copyFrom(src: string, name: string, tmp: string): Promise<void> {
+  const source = join(src, name);
+  if (!existsSync(source)) throw new MirrorError(`找不到要同步的檔 ${name}`);
+  await copyFile(source, tmp, constants.COPYFILE_EXCL);
+}
+
 export interface MirrorFile { name: string; sha256: string; bytes: number }
 
 export interface MirrorResult {
@@ -51,7 +58,8 @@ export interface MirrorResult {
  * （省得每次重算幾百 MB 的雜湊；不在這次 manifest 裡的，就是要刪的舊檔）。
  */
 export async function mirrorFiles(input: {
-  src: string; dest: string; files: readonly MirrorFile[]; manifestJson: string; known: Readonly<Record<string, string>>; stopping?: () => boolean;
+  /** 檔從哪裡來：一個資料夾，或自己寫好 tmp（還不能存在）的函式。 */
+  src: string | ((file: MirrorFile, tmp: string) => Promise<void>); dest: string; files: readonly MirrorFile[]; manifestJson: string; known: Readonly<Record<string, string>>; stopping?: () => boolean;
   /** 這些就算不在 manifest 裡也不刪。 */
   keep?: (name: string) => boolean;
 }): Promise<MirrorResult> {
@@ -68,14 +76,11 @@ export async function mirrorFiles(input: {
     let size = -1;
     try { const st = lstatSync(target); if (st.isFile()) size = st.size; } catch { /* 還沒有 */ }
     if (size === f.bytes && (input.known[f.name] === f.sha256 || (await sha256File(target)) === f.sha256)) { known[f.name] = f.sha256; continue; }
-    const source = join(input.src, f.name);
     const tmp = join(dest, `.${f.name}.tmp`);
     try {
-      if (!existsSync(source)) throw new MirrorError(`找不到要同步的檔 ${f.name}`);
       // 同名的舊暫存檔或別人放的連結先刪掉（刪的是連結本身），再建一個新的：不會順著連結寫到別的地方。
       removeFile(tmp);
-      // 不擋主執行緒（月底的檔約 0.5 GB）。
-      await copyFile(source, tmp, constants.COPYFILE_EXCL);
+      if (typeof input.src === 'string') await copyFrom(input.src, f.name, tmp); else await input.src(f, tmp);
       if ((await sha256File(tmp)) !== f.sha256) throw new MirrorError(`複製過去的 ${f.name} 雜湊不對`);
       renameSync(tmp, target);
       known[f.name] = f.sha256;

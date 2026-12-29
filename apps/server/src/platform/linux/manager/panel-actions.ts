@@ -1,6 +1,7 @@
 // 控制面板能做的事，全部列在這裡（docs/tasks/linux-host.md 3.3）：名稱、收哪些內容、怎麼做。沒有列的一律拒絕，沒有執行指令、沒有路徑。
 import type { Readable } from 'node:stream';
 import { isGeneration } from '../../../storage/generation.ts';
+import type { KeyGateState } from '../../types.ts';
 import { isDay } from '../host-facts.ts';
 import { ActionError } from './action-error.ts';
 import type { Ask } from './ask-server.ts';
@@ -58,10 +59,12 @@ export interface PanelActionOptions {
   files: ReturnType<typeof sharedFiles>;
   userData: Pick<HostData, 'info' | 'send' | 'take' | 'keep'>;
   setSupportEnds(day: string | null): void;
+  /** 關上：不准再用真的券商金鑰。 */
+  closeKeys(): KeyGateState;
   keys: Pick<PanelKeys, 'list' | 'revoke'>;
 }
 
-export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, files, userData, setSupportEnds, keys }: PanelActionOptions): PanelActions {
+export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, files, userData, setSupportEnds, closeKeys, keys }: PanelActionOptions): PanelActions {
   return {
     status: { title: '狀態', quiet: true, run: () => status() },
     start: { title: '開始', run: () => power.start() },
@@ -83,6 +86,9 @@ export function panelActions({ status, power, inUse, updater, marketOpen, device
 
     // 只寫不讀：沒有任何動作拿得回值。收不收由伺服器決定（../key-gate.ts），這裡只照轉；准許收金鑰只能在主機的終端機，不能加進來。
     'set-secret': { title: '存金鑰', args: { name: (name) => isText(name) && SECRET_NAMES.includes(name), value: isText }, run: async ({ name, value }) => { await ask((call) => call('set-secret', { name, value })); } },
+
+    // 只能關，和 ./istock keys close 一樣；正在跑的來源幾秒內停。
+    'keys-close': { title: '關上，不准用真的券商金鑰', run: () => closeKeys() },
 
     // 使用者資料包（storage/user-package.ts）。放進來與改用這一台的，伺服器都要停著。
     'user-data': { title: '看使用者的資料', quiet: true, run: () => userData.info() },

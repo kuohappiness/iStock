@@ -47,7 +47,7 @@ async function wired(t: TestContext, change: Partial<SwitchOptions> = {}) {
   const updates: boolean[] = [];
   const at = { open: true, launch: undefined as Launch | undefined, usable: false };
   const wires: WiringOptions = {
-    layout, power, log: (text) => { log.push(text); }, marketOpen: async () => at.open, summary: async () => ['一行'],
+    layout, power, source: 'sinopac', log: (text) => { log.push(text); }, marketOpen: async () => at.open, summary: async () => ['一行'],
     updater: { doing: '下載', last: { at: 5, to: null }, refusal: () => undefined, update: async (anytime) => { updates.push(anytime); return { to: null }; } },
     state: () => ({ ready: true, usable: at.usable, problem: '有問題', launch: at.launch }),
   };
@@ -97,6 +97,14 @@ test('存金鑰：收不收由伺服器的閘決定，照它的話說；准許�
   assert.equal((await w.run('status')).ok.keyGate.kind, 'trial');
   for (const name of broker) assert.match(await save(name), name.startsWith('sinopac-accounting') ? /下單鎖還沒驗過/ : /^saved$/, name);
   assert.equal(real.vault.get('sinopac.api-key'), FAKE);
+
+  // 面板只關得上；關上之後再按也不會回到准許。
+  assert.deepEqual([(await w.run('keys-close')).ok, readKeyGate(w.data)], [{ kind: 'closed' }, { kind: 'closed' }]);
+  assert.match(await save(broker[0]!), /還沒准許存券商的金鑰/);
+  // 因為下單鎖沒開而關上的，原因留著：使用者要看得到「先作廢那把金鑰」。
+  allowKeyTrial(w.data);
+  createKeyGate(w.data).close(true);
+  assert.deepEqual([(await w.run('keys-close')).ok, (await w.run('status')).ok.keyGate], [{ kind: 'closed', unlocked: true }, { kind: 'closed', unlocked: true }]);
 });
 
 test('伺服器一直自己結束、等著再開：照樣直接看資料庫，不用等它好', linux, async (t) => {
@@ -116,6 +124,7 @@ test('終端機與面板看到、開關的是同一份；檔案與日期用的�
   assert.equal(readSupportEnds(w.data), '2020-01-31');
   const status = (await w.run('status')).ok;
   assert.deepEqual(await w.term('status'), status);
+  assert.equal(status.source, 'sinopac');
   assert.deepEqual([status.want, status.server, status.problem, status.unproven, status.failed, status.failedWhy, status.inUse, status.supportEnds, status.supportEndsSoon], ['on', 'running', '有問題', true, 'b'.repeat(40), '開不起來', false, '2020-01-31', true]);
   assert.deepEqual([status.ready, status.hold, status.updating, status.lastUpdate, status.crashes, Math.abs(status.since - Date.now()) < 60_000], [true, null, '下載', { at: 5, to: null }, 0, true]);
   fs.mkdirSync(join(w.data, 'logs'));

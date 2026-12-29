@@ -1,0 +1,22 @@
+// 伺服器停著時直接看、直接撤銷配對過的裝置：手機弄丟時不用先開伺服器，下次開的時候那一台就已經不能用了。
+// Linux 主機的管家（platform/linux/manager/devices.ts）與電腦的控制面板（tools/panel-host/elevated.mjs）共用。
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { readFormat } from './format.ts';
+import { present, USERDATA_FILE } from './generation.ts';
+import { USERDATA_FORMAT, userdataStore } from './userdata-db.ts';
+import type { UserdataStore } from './userdata-db.ts';
+
+/** 還沒有資料，或剛換成新版、還沒開過（資料的格式要伺服器自己升級）：先開伺服器。 */
+export class OfflineDevicesError extends Error {}
+
+/** 在 dataDir 的資料庫做 work。呼叫的人先確定伺服器停著，做完之前不會開起來。 */
+export function withStoredDevices<T>(dataDir: string, work: (store: UserdataStore) => T): T {
+  const path = join(dataDir, USERDATA_FILE);
+  if (!present(path)) throw new OfflineDevicesError('還沒有配對過裝置：先開伺服器');
+  const db = new DatabaseSync(path);
+  try {
+    if (readFormat(db) !== USERDATA_FORMAT) throw new OfflineDevicesError('資料的格式和這一版不一樣：先開伺服器');
+    return work(userdataStore(db));
+  } finally { db.close(); }
+}
