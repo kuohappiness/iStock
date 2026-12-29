@@ -292,6 +292,13 @@ export async function checkUs(
     say('快照的累計量是今天正規盤 1 分 K 合計的幾倍', ratio(after.total_volume, volumeOf(bars.filter((b) => days.at(b.start)?.id === 'regular'))));
     say('快照的累計量是今天全部時段 1 分 K 合計的幾倍', ratio(after.total_volume, volumeOf(bars)));
   }
+  // 盤後畫面的漲跌要和今天的收盤比：快照的 close 在盤後要停在收盤價，不能跟著盤外的成交動。
+  const closing = after && days.regular(today).at(-1)!.end <= Math.floor(after.ts / 1000) ? bars.filter((b) => days.at(b.start)?.id === 'regular').at(-1) : undefined;
+  if (after && closing) {
+    const off = Math.abs(Math.round(after.close * 10_000) - closing.close);
+    say('收盤後，快照的 close 和今天正規盤最後一根的收盤', off === 0 ? '剛好一樣' : off <= CENT ? '差一分錢以內' : '差更多');
+    say('收盤後，快照的 close 和盤外的價剛好一樣', yes(after.ext_close ? after.close === after.ext_close : undefined));
+  }
   // 從頭到尾都訂著的那幾分鐘才比
   const mine = ticks.minutes.get(MAIN);
   const byStart = new Map(bars.map((b) => [b.start, b]));

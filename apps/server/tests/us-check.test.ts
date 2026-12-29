@@ -81,6 +81,12 @@ test('每一項的答案：日期、時段、累計量、快照是哪個價、�
   for (const x of ['777', '790', '776', '1600', '1,600']) assert.ok(!text.includes(x), `不回 ${x}`);
 });
 
+test('收盤後：快照的 close 停在正規盤最後一根的收盤，還是跟著盤外的成交動；正規盤裡不印', async () => {
+  const at = et('2026-12-02T17:00:00');
+  const said = async (last: number) => (await checkUs(source({ now: () => at, today: [['2026-12-02T16:00:00', 2, last, 100], ['2026-12-02T16:01:00', 3, 771, 100]] }).client, () => {}, marketDays('US'), () => at, 1, async () => {}, () => '測試')).lines.filter((l) => l.startsWith('收盤後'));
+  for (const [last, words] of [[777.5, '剛好一樣'], [777.51, '差一分錢以內'], [777.52, '差更多']] as const) assert.deepEqual(await said(last), [`收盤後，快照的 close 和今天正規盤最後一根的收盤：${words}`, '收盤後，快照的 close 和盤外的價剛好一樣：否']);
+});
+
 test('來源整個查不到、或轉接器說不要訂：照樣走完，寫查不到與原因', async () => {
   const down = source({ now: () => NOW, down: true });
   let got = await checkUs(down.client, () => {}, marketDays('US'), () => NOW, 1, async () => {});
