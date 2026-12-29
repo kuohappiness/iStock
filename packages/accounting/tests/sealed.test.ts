@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, renameSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
@@ -147,6 +147,17 @@ describe('AC-E-5 檔壞了、前一晚的', () => {
       got.db.close();
       assert.deepEqual([rowsAt(path), rowsAt(lastGoodOf(path))], [3, 2], '存了之後，前一晚的還是原來那一份');
     }
+  });
+  test('硬碟剛好壞在檔的開頭（讀取錯誤）：也算壞了，改用前一晚的', { skip: process.platform !== 'linux' }, async () => {
+    const path = newPath();
+    await grow(path, 2);
+    await grow(path, 1);
+    unlinkSync(path);
+    symlinkSync('/proc/self/mem', path); // 讀開頭就是 EIO
+    assert.equal(isSealed(path), false);
+    const got = await openSealed(path);
+    assert.deepEqual([got.recovered, rowsIn(got.db)], ['damaged', 2]);
+    got.db.close();
   });
   test('匯入完再存一次：前一晚的也換成匯入以後的，和正在用的不是同一份；平常的存檔不換', async () => {
     const path = newPath();

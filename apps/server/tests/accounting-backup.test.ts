@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isSealed, openReadOnly } from '@istock/accounting';
 import type { Bytes } from '@istock/accounting';
-import { statusLines, summaryLines } from '../src/accounting/collect-report.ts';
+import { importedLines, statusLines, summaryLines } from '../src/accounting/collect-report.ts';
 import { FILE_KEY } from '../src/accounting/file-key.ts';
 import { SEALED_MAX } from '../src/accounting/files.ts';
 import { accountingFiles, checkBackup, newest, pcFiles } from '../src/admin/accounting-files.ts';
@@ -230,8 +230,19 @@ test('主機自己的檔或鑰匙不行：說是主機的，不說成電腦的�
   assert.equal(broken[0], 'database');
   assert.match(broken[1]!, /主機上的帳務檔壞了/);
   assert.deepEqual(readdirSync(dir), []);
+  // 檔不見了、有前一晚的：不說成還沒有帳務；匯入時改用前一晚的，要說出來。
+  rmSync(s.dbFile);
+  const gone = await why(own);
+  assert.equal(gone[0], 'database');
   writeFileSync(s.dbFile, good);
   assert.ok(cli(['accounting-backup', join(dir, 'x')]).ok);
+  writeFileSync(s.dbFile, Buffer.concat([good, Buffer.from('x')]));
+  const merged = cli(['accounting-import', join(dir, 'x'), '--same', 'sinopac-S1']);
+  assert.deepEqual([merged.ok, merged.result.restored], [true, 'damaged']);
+  assert.match(importedLines(merged.result as Parameters<typeof importedLines>[0]).join('\n'), /帳務檔壞了（壞的那一份還留著），先改用前一晚的才匯入/);
+  assert.equal(cli(['accounting-import', join(dir, 'x')]).result.restored, undefined);
+  mkdirSync(join(s.dataDir, 'accounting', 'backed-up'));
+  assert.equal(cli(['accounting-backup-done']).ok, false, '沒記下來不說好了');
   assert.deepEqual(readdirSync(dir), ['x']);
   const empty = await host(t);
   assert.equal(empty.cli(['accounting-backup-done']).code, 'no-data');
@@ -344,7 +355,9 @@ async function run(command: string, rest: string[], flags: FileFlags, over: Part
 test('備份的鑰匙：產生一次、復原碼放得回去；抄錯看得出來；換掉另一把要先問；沒有鑰匙不備份', async () => {
   const vault = createMemoryVault();
   const userVault = async () => vault;
-  assert.deepEqual([(await run('accounting-backup', [join(tmpdir(), 'istock-none')], {}, { userVault })).code, vault.names()], [1, []]);
+  const none = await run('accounting-backup', [join(tmpdir(), 'istock-none')], {}, { userVault });
+  assert.deepEqual([none.code, vault.names()], [1, []]);
+  assert.match(none.text, /以前做過備份.*--restore/);
   const made = await run('accounting-backup-key', [], {}, { userVault });
   const code = /^ {2}([0-9A-Z-]{63})$/m.exec(made.text)![1]!;
   assert.match(made.text, /不要貼給任何人/);
@@ -377,15 +390,25 @@ test('備份的鑰匙：產生一次、復原碼放得回去；抄錯看得出�
 test('存備份鑰匙的檔解不開（重裝後複製回來的）：平常說用復原碼，放回去時舊檔改名留著；復原碼抄錯就不動', async (t) => {
   const file = join(folder(t), 'backup.json');
   const good = createMemoryVault();
-  const create = (): Vault => ({ ...good, async load() { if (existsSync(file) && readFileSync(file, 'utf8') !== 'new') throw new Error('解不開'); }, async set(name, value) { await good.set(name, value); writeFileSync(file, 'new'); } });
+  const create = (): Vault => {
+    const own = createMemoryVault();
+    return {
+      ...own,
+      async load() { if (!existsSync(file)) return; if (readFileSync(file, 'utf8') !== 'new') throw new Error('解不開'); for (const name of good.names()) await own.set(name, good.get(name)!); },
+      async set(name, value) { await own.set(name, value); await good.set(name, value); writeFileSync(file, 'new'); },
+    };
+  };
   const userVault = (restoring = false) => openUserVault(file, create, restoring);
   for (const [old, names] of [['old', ['backup.json', 'backup.json.unreadable']], ['old2', ['backup.json', 'backup.json.unreadable', 'backup.json.unreadable.2']]] as const) {
     writeFileSync(file, old);
     for (const command of ['accounting-backup-key', 'accounting-check']) assert.match((await run(command, command === 'accounting-check' ? [tmpdir()] : [], {}, { userVault })).text, /--restore/);
     assert.equal((await run('accounting-backup-key', [], { restore: true }, { userVault, hidden: async () => 'x' })).code, 1);
-    assert.equal(readFileSync(file, 'utf8'), old);
+    const failing = (restoring = false) => openUserVault(file, () => ({ ...create(), async set() { writeFileSync(file, ''); throw new Error('存不進去'); } }), restoring);
+    assert.equal((await run('accounting-backup-key', [], { restore: true }, { userVault: failing, hidden: async () => recoveryCode(KEY) })).code, 1);
+    assert.equal(readFileSync(file, 'utf8'), old, '沒存成就換回來');
     assert.equal((await run('accounting-backup-key', [], { restore: true }, { userVault, hidden: async () => recoveryCode(KEY) })).code, 0);
     assert.deepEqual(readdirSync(join(file, '..')).sort(), names);
+    assert.equal(good.get(good.names()[0]!), KEY.toString('base64'));
     assert.equal(readFileSync(join(file, '..', names.at(-1)!), 'utf8'), old);
   }
 });

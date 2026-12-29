@@ -4,7 +4,7 @@
 // 使用者也讀不到伺服器的，所以檔經過管理通道一段一段傳；放在硬碟上的一直是加密的。
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import type { Bytes, Unrelated } from '@istock/accounting';
+import type { Bytes, OpenedAccounting, Unrelated } from '@istock/accounting';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { Logger } from '../core/log.ts';
@@ -22,7 +22,7 @@ import type { AccountType } from './shape.ts';
 /** accounting-export 的結果。folder 是新建的那一層的名稱，不含使用者的路徑。 */
 export interface ExportStatus { folder: string; files: number }
 /** accounting-import 的結果。ask：要使用者先說是不是同一個帳戶（什麼都還沒動）。 */
-export type ImportStatus = { ask: (Unrelated & { type: AccountType })[] } | { fetches: number; rows: number; confirm: string[]; /** 別台傳來的：和來源比過的結果。 */ checked?: Checked };
+export type ImportStatus = { /** 主機直接做的：打開時發現帳務檔不見或壞了，改用了前一晚的。 */ restored?: OpenedAccounting['recovered'] } & ({ ask: (Unrelated & { type: AccountType })[] } | { fetches: number; rows: number; confirm: string[]; /** 別台傳來的：和來源比過的結果。 */ checked?: Checked });
 
 /** 匯入做不成的原因。只有這幾種確定什麼都沒加；別的（寫到一半出錯、執行緒死掉）不知道，留著要重新確認。 */
 const IMPORT_ERRORS: Readonly<Record<string, string>> = {
@@ -33,7 +33,7 @@ const IMPORT_ERRORS: Readonly<Record<string, string>> = {
 };
 /** 加密的備份檔不能用的原因（SealError 的代碼）；背景執行緒回的前面多了 file_，和「這台自己的帳務檔」分開。 */
 export const FILE_ERRORS: Readonly<Record<string, string>> = {
-  needKey: '這個檔是加密的：在有備份鑰匙的那台電腦上用 istock-admin 做', wrongKey: '這個檔不是用這把備份鑰匙加密的', damaged: '這個檔壞了或沒有傳完', // leak-ok: 錯誤的說明，不是金鑰
+  needKey: '這個檔是加密的：在有備份鑰匙的那台電腦上用 istock-admin 做', wrongKey: '這個檔不是用這把備份鑰匙加密的（電腦重裝過的話，先用 accounting-backup-key --restore 把復原碼放回去）', damaged: '這個檔壞了或沒有傳完', // leak-ok: 錯誤的說明，不是金鑰
   plain: '這個檔沒有加密，不收', tooNew: '這個檔是比較新的版本做的：先更新', tooBig: `這個檔超過 ${SEALED_MAX / 1024 / 1024} MB，不收`,
 };
 /** 匯出、備份的名稱：帶台北時間。 */
@@ -44,9 +44,9 @@ export function keyFrom(text: unknown): Bytes {
   if (key.length !== 32 || key.toString('base64') !== text) throw new AdminError('備份的鑰匙不對', 'key');
   return key;
 }
-/** 記下剛把一份備份交出去。寫不進去不影響備份。 */
-export function markBackedUp(dir: string, now: number): void {
-  try { writeFileSync(join(dir, BACKED_UP_FILE), String(now)); } catch { /* 狀態會說很久沒備份 */ }
+/** 記下剛把一份備份交出去。寫不進去不影響備份，狀態會說很久沒備份。回有沒有記下來。 */
+export function markBackedUp(dir: string, now: number): boolean {
+  try { writeFileSync(join(dir, BACKED_UP_FILE), String(now)); return true; } catch { return false; }
 }
 /** 傳檔時一段幾個位元組：轉成 base64 後要放得進管理通道的一行。 */
 export const PART_BYTES = 45_000;
@@ -57,7 +57,7 @@ export interface TransferOptions {
   dataDir: string;
   /** Linux 部署：那裡沒有使用者的資料夾，不匯出。 */
   sealedOnly: boolean;
-  /** 這台自己換下來、收起來的那幾份的檔名。 */
+  /** 這台自己換下來、收起來而且讀得到的那幾份的檔名。 */
   asides(): string[];
   /** 帳務的資料夾與資料庫的檔。 */
   dir: string; dbFile: string;
@@ -117,7 +117,7 @@ export function createTransfer(options: TransferOptions): Record<'accounting-exp
   /** 換下來的（.replaced）、壞掉收起來又讀得到的（.damaged）一份一份合併回來；本來就是這台的，對照不用重新確認。 */
   const importAsides = async (sure: unknown): Promise<ImportStatus> => {
     const files = options.asides();
-    if (!files.length) throw new AdminError('沒有換下來的帳務檔');
+    if (!files.length) throw new AdminError('沒有換下來的帳務檔（讀不了的不算，看 accounting-status）');
     const sum = { fetches: 0, rows: 0, confirm: [] as string[] };
     for (const file of files) {
       const got = await merge(join(dir, file), sure, true);

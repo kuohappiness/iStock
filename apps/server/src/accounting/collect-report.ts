@@ -10,13 +10,15 @@ import type { AccountType } from './shape.ts';
 import { LONG_MS } from './pauses.ts';
 import type { Step } from './pauses.ts';
 
+/** 從備份放回去的步驟。 */
+const FROM_BACKUP = '先確認備份打得開（accounting-check），再 accounting-delete、匯入備份、重新確認帳戶';
 /** 帳務的檔打不開的原因。都是停下來、檔不動，行情照常。 */
 export const DB_ERRORS: Readonly<Record<string, string>> = {
-  fileKeyMissing: '帳務檔是加密的，保管處裡卻沒有它的鑰匙。先停著、不動檔、也不產生新的鑰匙：把保管處放回去就會接著收集。真的救不回來才這樣做：先確認備份打得開（accounting-check），再 accounting-delete、從備份匯入、重新確認帳戶',
-  fileKeyInvalid: '保管處裡帳務檔的鑰匙看不懂。先停著、不動檔',
+  fileKeyMissing: `帳務檔是加密的，保管處裡卻沒有它的鑰匙。先停著、不動檔、也不產生新的鑰匙：把保管處放回去就會接著收集。真的救不回來才從備份放回去：${FROM_BACKUP}`,
+  fileKeyInvalid: `保管處裡帳務檔的鑰匙看不懂。先停著、不動檔。保管處救不回來才從備份放回去：${FROM_BACKUP}`,
   fileKeyUnsaved: '帳務檔的鑰匙存不進保管處，所以沒有建帳務檔',
-  wrongKey: '保管處裡的不是這個帳務檔的鑰匙（多半是保管處或帳務檔有一個是別台的、或換回舊的）。先停著、不動檔', // leak-ok: 錯誤的說明，不是金鑰
-  damaged: '帳務檔壞了，前一晚的那一份也不能用。先停著、不動檔。要從備份放回去：先確認備份打得開（accounting-check），再 accounting-delete、匯入備份、重新確認帳戶',
+  wrongKey: `保管處裡的不是這個帳務檔的鑰匙（多半是保管處或帳務檔有一個是別台的、或換回舊的）。先停著、不動檔。換不回對的才從備份放回去：${FROM_BACKUP}`, // leak-ok: 錯誤的說明，不是金鑰
+  damaged: `帳務檔壞了，前一晚的那一份也不能用。先停著、不動檔。要從備份放回去：${FROM_BACKUP}`,
   tooNew: '帳務檔是比較新的版本寫的：更新伺服器之後才打得開。先停著、不動檔。已經是最新版還這樣，就是檔頭壞了，照檔壞了的方式從備份放回去',
   plain: '主機上的帳務檔沒有加密，不收：要從電腦用搬進來的步驟',
 };
@@ -155,6 +157,7 @@ export const summaryLines = (s: Summary): string[] => [
   `內容的核對碼：${s.digest.slice(0, 16)}`,
 ];
 export const importedLines = (s: Exclude<ImportStatus, { ask: unknown }>): string[] => [
+  ...(s.restored ? [`這台的帳務檔${s.restored === 'missing' ? '不見了' : '壞了（壞的那一份還留著）'}，先改用前一晚的才匯入：少掉的那一晚，餘額、交割款與庫存可能補不回來`] : []),
   s.fetches === 0 ? '檔裡的現在都已經有了，沒有加東西' : `匯入好了：加了 ${s.fetches} 次查詢、${s.rows} 筆原始紀錄，整理層重算過了`,
   ...(s.checked ? [s.checked.missing ? `核對：檔裡還有 ${s.checked.missing} 次查詢沒有進來，來源那一份先不要刪` : `核對：檔裡的每一次查詢這裡都找得到${s.checked.same ? '，兩份內容完全一樣' : '（這裡還有別的）'}`, ...summaryLines(s.checked.summary)] : []),
   ...(s.confirm.length ? [`在確認以前不會收集：跑 accounting-confirm，確認 ${s.confirm.join('、')} 是哪個帳戶`] : []),

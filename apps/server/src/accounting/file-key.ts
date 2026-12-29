@@ -21,8 +21,8 @@ const anySealed = (dir: string): boolean => existsSync(dir)
 export async function fileKey(vault: AccountVault, dir: string, file: string, sealedOnly: boolean): Promise<Bytes | undefined> {
   const saved = vault.get(FILE_KEY);
   const has = saved !== undefined && saved !== NONE;
-  // 旁邊有前一晚的那一份，或有鑰匙、檔卻也不是一般的 SQLite：是加密的檔壞到認不出來。
-  if (!sealedOnly && existsSync(file) && !isSealed(file) && !existsSync(lastGoodOf(file)) && (!has || isPlain(file))) return undefined;
+  // 不是一般的 SQLite，卻有鑰匙、有前一晚的那一份或別的加密的檔：是加密的檔壞到認不出來。
+  if (!sealedOnly && existsSync(file) && !isSealed(file) && !existsSync(lastGoodOf(file)) && (isPlain(file) || (!has && !anySealed(dir)))) return undefined;
   if (has) {
     const key = Buffer.from(saved, 'base64');
     if (key.length !== 32 || key.toString('base64') !== saved) throw new AccountingDbError('fileKeyInvalid');

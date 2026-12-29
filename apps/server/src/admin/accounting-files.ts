@@ -7,7 +7,7 @@
 // 印出來的只有個數、代稱、日子與原因，不印路徑、代號、金額與鑰匙（復原碼除外）。
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { exportCsv, exportDatabase, isSealed, openCopy, reseal, SealError, summarize } from '@istock/accounting';
+import { exportCsv, exportDatabase, isSealed, lastGoodOf, openCopy, reseal, SealError, summarize } from '@istock/accounting';
 import type { Bytes, Summary } from '@istock/accounting';
 import { DB_ERRORS, importedLines, summaryLines } from '../accounting/collect-report.ts';
 import { AccountingDbError, openAccountingDb } from '../accounting/db.ts';
@@ -58,7 +58,7 @@ export function hostFiles(dataDir: string, platform: Platform, now = Date.now) {
   return {
     /** 硬碟上最後存好的那一份，換成 key 加密。不用打開資料庫，正在收集也做得了。 */
     async backup(to: string, key: Bytes): Promise<{ bytes: number }> {
-      if (!existsSync(dbFile)) throw new AdminError('還沒有帳務資料可以備份', 'no-data');
+      if (!existsSync(dbFile)) throw existsSync(lastGoodOf(dbFile)) ? new AdminError('主機上的帳務檔不見了，只剩前一晚的，沒有備份：伺服器打開它時會改用前一晚的，看 accounting-status', 'database') : new AdminError('還沒有帳務資料可以備份', 'no-data');
       if (!isSealed(dbFile)) throw new AdminError('主機上的帳務檔沒有加密或壞了，沒有備份：看 accounting-status', 'database');
       const vault = await openVault();
       const part = partOf(to);
@@ -70,23 +70,26 @@ export function hostFiles(dataDir: string, platform: Platform, now = Date.now) {
     /** 電腦收到、打開核對過了：這時才算備份過。 */
     backedUp(): void {
       if (!existsSync(dir)) throw new AdminError('還沒有帳務資料可以備份', 'no-data');
-      markBackedUp(dir, now());
+      if (!markBackedUp(dir, now())) throw new AdminError('記不下來（多半是磁碟滿了）', 'failed');
     },
     /** 合併一份進來。伺服器要停著。 */
     async import(file: string, key: Bytes, sure: readonly string[]): Promise<ImportStatus> {
       const lock = lockDir(dataDir);
       try {
         const vault = await openVault();
+        let restored: ImportStatus['restored'];
         const transfer = createTransfer({
           dataDir, dir, dbFile, platform, vault: () => vault, log: quiet, nowMs: now, sealedOnly: true, asides: () => [],
           async withDb(_what, fn) {
             const db = await openAccountingDb(dbFile, platform.preparePrivateDir, await fileKey(vault, dir, dbFile, true));
+            restored = db.recovered;
             try { return await fn(db); } finally { await db.close(); }
           },
           // 要重新確認哪幾個帳戶，伺服器開的時候自己看得出來。
           imported: async () => [],
         });
-        return await transfer['accounting-import']({ path: file, sure, key: Buffer.from(key).toString('base64') }) as ImportStatus;
+        const got = await transfer['accounting-import']({ path: file, sure, key: Buffer.from(key).toString('base64') }) as ImportStatus;
+        return restored ? { ...got, restored } : got;
       } finally { lock.release(); }
     },
   };
@@ -195,7 +198,7 @@ export async function accountingFiles(command: string, rest: readonly string[], 
   const key = async (): Promise<Bytes> => {
     if (flags['key-stdin']) return keyFrom(await deps.hidden(''));
     const saved = readBackupKey(await deps.userVault());
-    if (!saved) throw new AdminError('這個帳號還沒有備份的鑰匙：先跑 accounting-backup-key，把復原碼收好', 'no-key');
+    if (!saved) throw new AdminError('這個帳號還沒有備份的鑰匙。第一次用：先跑 accounting-backup-key，把復原碼收好；以前做過備份（電腦重裝過）：跑 accounting-backup-key --restore，輸入復原碼', 'no-key');
     return saved;
   };
   const work = async (): Promise<{ result: unknown; lines: string[]; code?: number }> => {

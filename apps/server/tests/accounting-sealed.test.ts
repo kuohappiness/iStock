@@ -131,6 +131,15 @@ test('AC-E-5 檔壞了：改用前一晚的、狀態寫出來、壞的留著，�
   assert.match(await text(s), /帳務檔壞了，前一晚的那一份也不能用/);
   assert.deepEqual(snapshot(s), before);
 
+  // 設定檔剛好寫不進去：照樣改用前一晚的，不留著沒關的資料庫。
+  flip(`${s.dbFile}.last-good`);
+  mkdirSync(join(folder(s), 'state.json.tmp'));
+  await s.restart();
+  assert.match(await text(s), /發現帳務檔壞了/);
+  assert.deepEqual([(await s.status()).dbError, s.logs.join('\n').includes('accounting.restored-unsaved')], [undefined, true]);
+  rmSync(join(folder(s), 'state.json.tmp'), { recursive: true });
+  flip(`${s.dbFile}.last-good`);
+
   // 壞到認不出是加密的、整個不見：只是看狀態也馬上換回前一晚的，重開之後還說得出來。
   for (const [damage, why] of [[() => writeFileSync(s.dbFile, 'x'.repeat(100)), /發現帳務檔壞了/], [() => rmSync(s.dbFile), /發現帳務檔不見了/]] as const) {
     flip(`${s.dbFile}.last-good`);
@@ -252,13 +261,25 @@ test('加密的檔壞到認不出來、又還沒有前一晚的：有鑰匙就�
     assert.match(await text(s), /帳務檔壞了/);
     assert.equal(readFileSync(s.dbFile, 'latin1'), bytes);
   }
+  // 鑰匙也不見了：旁邊還有加密的檔，就不是沒加密的那一種。
+  mkdirSync(join(folder(s), 'backups'), { recursive: true });
+  writeFileSync(join(folder(s), 'backups', 'x.sqlite'), 'iStock-acct-seal');
+  await s.vault.set(FILE_KEY, '-');
+  await s.restart();
+  assert.match(await text(s), /保管處裡卻沒有它的鑰匙/);
   // 原本就沒加密的壞了：照舊，不產生鑰匙。
   const plain = await plainKit(t);
   await collect(plain);
+  // 有鑰匙，檔卻是沒加密的（自己放回來的舊檔）：照沒加密的開。
+  await plain.vault.set(FILE_KEY, Buffer.alloc(32, 7).toString('base64'));
+  await plain.restart();
+  await text(plain);
+  assert.equal((await plain.status()).dbError, undefined);
+  await plain.vault.set(FILE_KEY, '-');
   writeFileSync(plain.dbFile, 'x'.repeat(100));
   await plain.restart();
   await text(plain);
-  assert.equal(plain.vault.get(FILE_KEY), undefined);
+  assert.equal(plain.vault.get(FILE_KEY), '-');
 });
 
 test('退回上一版時換下來的帳務檔：狀態寫出有哪幾天是現在沒有的；合併回來之後不用重新確認帳戶、也不再提', async (t) => {
@@ -295,10 +316,13 @@ test('退回上一版時換下來的帳務檔：狀態寫出有哪幾天是現�
   status = await text(s);
   assert.doesNotMatch(status, /replaced/);
   assert.equal(isSealed(join(folder(s), 'backups', readdirSync(join(folder(s), 'backups'))[0]!)), true, '匯入以前留的那一份也是加密的');
-  // 讀不了的說原因。
+  // 讀不了的說原因，也不擋別份。
   flip(`${s.dbFile}.replaced`);
+  copyFileSync(join(s.dataDir, 'older'), s.dbFile);
   await s.restart();
   assert.match(await text(s), /accounting\.sqlite\.replaced 現在讀不了（damaged）：不要刪/);
+  assert.ok(!('ask' in await s.call<ImportStatus>('accounting-import', { replaced: true })));
+  assert.deepEqual(s.query(DAYS), ['2026-12-28', '2026-12-30']);
   await s.call('accounting-delete', { sure: true });
   assert.doesNotMatch(await text(s), /replaced/);
   await assert.rejects((await collectKit(t)).call('accounting-import', { replaced: true }), /沒有換下來的/);

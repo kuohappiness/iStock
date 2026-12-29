@@ -69,7 +69,11 @@ function flushFolder(path: string): void {
 function readHead(path: string): Buffer | undefined {
   let fd;
   try { fd = openSync(path, 'r'); } catch (error) { if (codeOf(error) === 'ENOENT') return undefined; throw error; }
-  try { const head = Buffer.alloc(AT.text); return head.subarray(0, readSync(fd, head, 0, AT.text, 0)); } finally { closeSync(fd); }
+  try { const head = Buffer.alloc(AT.text); return head.subarray(0, readSync(fd, head, 0, AT.text, 0)); } catch (error) {
+    // 硬碟剛好壞在開頭：當成認不出來的檔，照檔壞了的方式做。
+    if (codeOf(error) === 'EIO') return Buffer.alloc(0);
+    throw error;
+  } finally { closeSync(fd); }
 }
 const isSealedHead = (head: Buffer) => head.subarray(0, MAGIC.length).equals(MAGIC);
 

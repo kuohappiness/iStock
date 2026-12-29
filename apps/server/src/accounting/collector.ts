@@ -251,7 +251,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (db.recovered) {
       log.warn('accounting.db-restored', { why: db.recovered });
       saved.restored = { at: nowMs(), why: db.recovered };
-      save();
+      // 記不下來不影響這一次：資料庫已經換好了。
+      try { save(); } catch { log.warn('accounting.restored-unsaved'); }
     }
     return db;
   };
@@ -727,7 +728,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   };
   const transfer = createTransfer({
     dataDir: options.dataDir, dir, dbFile, platform: options.platform, vault: options.vault, log, nowMs, withDb,
-    asides: () => asides.map((a) => a.file), sealedOnly: options.platform.accountingHost !== undefined,
+    asides: () => asides.filter((a) => !a.why).map((a) => a.file), sealedOnly: options.platform.accountingHost !== undefined,
     imported: async (db) => { pending = undefined; await readProgress(db); asides = await db.call('aside', undefined); return toConfirm(); },
   });
 
