@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { readSupportEnds, saveSupportEnds, supportEndsSoon } from '../host-facts.ts';
 import { askServer, pairDevice } from './ask-server.ts';
 import type { ControlActions } from './control.ts';
+import { ActionError } from './action-error.ts';
 import { createHostDevices } from './devices.ts';
+import { createHostData } from './host-data.ts';
 import { createInUse } from './in-use.ts';
 import type { Launch } from './launch.ts';
 import type { Layout } from './layout.ts';
@@ -44,7 +46,11 @@ export interface Wiring {
 
 export function wire({ layout, power, updater, marketOpen, summary, state, log }: WiringOptions): Wiring {
   const { data, serveStatus } = layout;
-  const inUse = createInUse({ power, log });
+  const userData = createHostData({
+    dataDir: data, file: join(layout.app, 'newest-data.json'), power, log,
+    refusal: () => (!state().usable ? new ActionError('not-now', '還在安裝或還原，好了再試') : inUse.now ? new ActionError('in-use', '另一台說它在用：先把那一邊停掉') : undefined),
+  });
+  const inUse = createInUse({ power, log, heard: userData.heard });
   const keys = createPanelKeys({ file: join(layout.app, 'panels.json'), log });
   const ask = <T>(work: Parameters<typeof askServer<T>>[1]) => askServer(data, work);
   const status = () => {
@@ -55,13 +61,14 @@ export function wire({ layout, power, updater, marketOpen, summary, state, log }
       hold: power.hold ?? null, updating: updater.doing ?? null, lastUpdate: updater.last ?? null, problem: problem ?? null,
       unproven: launch?.unproven ?? false, failed: launch?.failed ?? null, failedWhy: launch?.failedWhy ?? null, inUse: inUse.now,
       supportEnds: supportEnds ?? null, supportEndsSoon: supportEnds !== undefined && supportEndsSoon(supportEnds, Date.now()),
+      ...userData.state(),
     };
   };
   const panel = panelActions({
     status, power, inUse, updater, marketOpen, secretRefusal, keys, ask,
     devices: createHostDevices({ dataDir: data, stopped: () => power.server.pid === undefined, ask }),
     pairDevice: () => pairDevice(data, serveStatus),
-    files: sharedFiles(data), setSupportEnds: (day) => { saveSupportEnds(data, day); },
+    files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); },
   });
   return {
     panel,
@@ -71,6 +78,7 @@ export function wire({ layout, power, updater, marketOpen, summary, state, log }
       stop: async () => { await power.stop(); return {}; },
       standby: async () => { await power.standby(); return {}; },
       summary,
+      'use-this-data': () => userData.keep(),
       update: () => updater.update(false),
       'update-anytime': () => updater.update(true),
       'pair-panel': () => {

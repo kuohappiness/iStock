@@ -1,5 +1,6 @@
 // 開關伺服器的那一層（docs/tasks/linux-host.md 3.3）：一次做一件、記得要開還是關、有程序清不掉就結束自己讓整個容器重開。
 import { readFileSync } from 'node:fs';
+import { ActionError } from './action-error.ts';
 import { parseObject, writeAtomic } from './files.ts';
 import { createSupervisor } from './supervisor.ts';
 import type { Supervisor, SupervisorOptions } from './supervisor.ts';
@@ -26,8 +27,10 @@ export interface Switch {
   readonly want: Want;
   readonly hold: Hold | undefined;
   readonly server: Supervisor;
-  /** 按開始之前要先過的檢查，不能開就丟出原因。按的時候問一次，輪到它的時候再問一次：排隊的時候情況會變。 */
+  /** 加一個開之前要先過的檢查，不能開就丟出原因。按的時候問一次，輪到它的時候再問一次：排隊的時候情況會變。重開之後要自己開時也問，沒過就待命。 */
   guard(check: () => void): void;
+  /** 伺服器關著時做 work，做完之前不會開起來；開著就丟出錯誤。 */
+  whileOff<T>(work: () => Promise<T>): Promise<T>;
   /** 使用者按開始。 */
   start(): Promise<void>;
   /** 使用者按停止；停乾淨了才回來。 */
@@ -56,7 +59,7 @@ export function createSwitch(options: SwitchOptions): Switch {
   const server = createSupervisor({ ...options, onStuck: stuck });
 
   let queue: Promise<unknown> = Promise.resolve();
-  const inTurn = (work: () => Promise<void> | void): Promise<void> => {
+  const inTurn = <T>(work: () => Promise<T> | T): Promise<T> => {
     const turn = queue.then(work);
     queue = turn.catch(() => undefined);
     return turn;
@@ -109,13 +112,18 @@ export function createSwitch(options: SwitchOptions): Switch {
       if (!saved) throw new Error('停好了，但是記不進去（可能空間滿了）：主機重開之後會自己開起來');
     });
   };
-  let guard = () => { /* 沒有要查的 */ };
+  const checks: (() => void)[] = [];
+  const guard = () => { for (const check of checks) check(); };
 
   return {
     get want() { return want; },
     get hold() { return hold; },
     server,
-    guard: (check) => { guard = check; },
+    guard: (check) => { checks.push(check); },
+    whileOff: (work) => inTurn(() => {
+      if (server.state !== 'off' || opening || ending) throw new ActionError('server-on', '伺服器開著或正要開：先待命');
+      return work();
+    }),
     start: async () => {
       guard();
       // 和停止、待命一樣馬上記：換版結束時照最後按的那一個。
@@ -124,7 +132,15 @@ export function createSwitch(options: SwitchOptions): Switch {
     },
     stop: () => rest('off'),
     standby: () => rest('standby'),
-    resume: (how) => inTurn(() => { if (want === 'on') open(how); else log(`上次是${want === 'off' ? '關著' : '待命'}的，先不開伺服器`); }),
+    resume: (how) => inTurn(() => {
+      if (want !== 'on') { log(`上次是${want === 'off' ? '關著' : '待命'}的，先不開伺服器`); return; }
+      try { guard(); } catch (error) {
+        log(`待命，不開伺服器：${error instanceof Error ? error.message : '不明的錯誤'}`);
+        try { setWant('standby'); } catch { /* 記不進去：下次重開再問一次 */ }
+        return;
+      }
+      open(how);
+    }),
     swap: (work) => inTurn(async () => {
       const wasOn = server.state !== 'off';
       if (ending || !(await close())) return;

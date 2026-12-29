@@ -1,8 +1,11 @@
 // 控制面板能做的事，全部列在這裡（docs/tasks/linux-host.md 3.3）：名稱、收哪些內容、怎麼做。沒有列的一律拒絕，沒有執行指令、沒有路徑。
+import type { Readable } from 'node:stream';
+import { isGeneration } from '../../../storage/generation.ts';
 import { isDay } from '../host-facts.ts';
 import { ActionError } from './action-error.ts';
 import type { Ask } from './ask-server.ts';
 import type { HostDevices } from './devices.ts';
+import type { HostData } from './host-data.ts';
 import type { InUse } from './in-use.ts';
 import type { PanelKeys } from './panel-keys.ts';
 import type { sharedFiles } from './shared-files.ts';
@@ -26,7 +29,9 @@ export interface PanelAction {
   args?: Record<string, (value: unknown) => boolean>;
   /** 只是看，或面板自己一直做的：做好了不記，沒做成才記。 */
   quiet?: true;
-  run(args: Record<string, unknown>): unknown;
+  /** 內容是一個檔（application/octet-stream），交給 run 的 body 自己讀；沒有 args。 */
+  file?: true;
+  run(args: Record<string, unknown>, body: Readable): unknown;
 }
 export type PanelActions = Readonly<Record<string, PanelAction>>;
 
@@ -50,18 +55,19 @@ export interface PanelActionOptions {
   /** 現在為什麼不收這把金鑰；收的話是 undefined。 */
   secretRefusal(name: string): string | undefined;
   files: ReturnType<typeof sharedFiles>;
+  userData: Pick<HostData, 'info' | 'send' | 'take' | 'keep'>;
   setSupportEnds(day: string | null): void;
   keys: Pick<PanelKeys, 'list' | 'revoke'>;
 }
 
-export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, secretRefusal, files, setSupportEnds, keys }: PanelActionOptions): PanelActions {
+export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, secretRefusal, files, userData, setSupportEnds, keys }: PanelActionOptions): PanelActions {
   return {
     status: { title: '狀態', quiet: true, run: () => status() },
     start: { title: '開始', run: () => power.start() },
     // 停乾淨了才回答，最久約 1 分半。
     stop: { title: '停止', run: () => power.stop() },
     standby: { title: '待命', run: () => power.standby() },
-    'in-use': { title: '另一台在用', args: { using: isFlag }, quiet: true, run: ({ using }) => inUse.say(using as boolean) },
+    'in-use': { title: '另一台在用', args: { using: isFlag, generation: isGeneration }, quiet: true, run: ({ using, generation }) => inUse.say(using as boolean, generation as number) },
     // 只回答「開始做了」：下載與打包要好幾分鐘，做到哪、成不成功看狀態的 updating、lastUpdate。
     update: { title: '更新', args: { anytime: isFlag }, run: async ({ anytime }) => {
       const refusal = updater.refusal();
@@ -80,6 +86,13 @@ export function panelActions({ status, power, inUse, updater, marketOpen, device
       if (refusal) throw new ActionError('no-keys', refusal);
       await ask((call) => call('set-secret', { name, value }));
     } },
+
+    // 使用者資料包（storage/user-package.ts）。放進來與改用這一台的，伺服器都要停著。
+    'user-data': { title: '看使用者的資料', quiet: true, run: () => userData.info() },
+    export: { title: '拿使用者資料包', run: () => userData.send() },
+    import: { title: '放進使用者資料包', file: true, run: (_, body) => userData.take(body, false) },
+    'import-discard': { title: '放進使用者資料包，放棄比較新的改動', file: true, run: (_, body) => userData.take(body, true) },
+    'use-this-data': { title: '用這一台的資料，放棄另一台比較新的改動', run: () => userData.keep() },
 
     logs: { title: '列出 log', quiet: true, run: () => files.logs() },
     log: { title: '拿 log', args: { name: isText }, run: ({ name }) => files.log(name as string) },

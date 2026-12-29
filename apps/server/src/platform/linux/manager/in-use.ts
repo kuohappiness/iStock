@@ -7,20 +7,21 @@ import type { Switch } from './switch.ts';
 export const IN_USE_MS = 90_000;
 
 export interface InUse {
-  /** true：我在用；false：我停好了。 */
-  say(using: boolean): Promise<void>;
+  /** true：我在用；false：我停好了。generation：那一邊的資料是第幾代。 */
+  say(using: boolean, generation: number): Promise<void>;
   /** 那一邊還在用嗎。 */
   readonly now: boolean;
 }
 
 /** 建的時候就把「另一台在用就不開」接到開關上：面板、終端機按開始都擋得到。 */
-export function createInUse({ power, log, tick = () => performance.now() }: { power: Pick<Switch, 'want' | 'server' | 'stop' | 'standby' | 'guard'>; log(text: string): void; tick?: () => number }): InUse {
+export function createInUse({ power, log, heard, tick = () => performance.now() }: { power: Pick<Switch, 'want' | 'server' | 'stop' | 'standby' | 'guard'>; log(text: string): void; /** 聽到另一台的資料是第幾代（host-data.ts 記下來）。 */ heard(generation: number): void; tick?: () => number }): InUse {
   let last: number | undefined;
   const now = () => last !== undefined && tick() - last < IN_USE_MS;
   power.guard(() => { if (now()) throw new ActionError('in-use', '另一台說它在用：先把那一邊停掉，過 1 分半再開'); });
   return {
     get now() { return now(); },
-    async say(using) {
+    async say(using, generation) {
+      heard(generation);
       if (!using) { last = undefined; return; }
       last = tick();
       if (power.want === 'on') {
