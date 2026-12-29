@@ -11,6 +11,7 @@
 //   不算進 missed、也不重啟：登入會失敗，白白用掉一天 5 次的重啟。
 // - relogin()（核心換日後拿不到今天的參考價）：換日那一刻 shioaji 的商品資料還是前一天的，之後會不會自己換 💡 還不知道
 //   （docs/tasks/skeleton.md〈平台事實〉），開盤前還拿不到時重啟它重新登入，當成保險；和 recover 共用 recycle() 的上限與間隔（一天 3 次、隔 10 分鐘、留一次給當掉的重啟）。
+// - allowed()（Linux 部署的下單鎖驗過之前，docs/tasks/linux-host.md 第 4 段）：回 false 就不啟動；正在跑的停掉、登出。每 ALLOWED_POLL_MS 看一次，准了自己啟動。
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
@@ -40,6 +41,8 @@ const LISTENER_POLL_FAST = 120;
 const LISTENER_POLL_SLOW_MS = 10_000;
 /** 沒有金鑰時每 10 秒再看一次保管處（第一次啟動一定還沒有金鑰：伺服器要在跑才能 set-secret）。 */
 const KEY_RETRY_MS = 10_000;
+/** 現在准不准跑，隔多久看一次。 */
+const ALLOWED_POLL_MS = 2_000;
 /** 停下時的登出最多等 6 秒（服務的 WinSW 等 30 秒；實際要多久待實機量，log 的 ms）。 */
 const LOGOUT_TIMEOUT_MS = 6_000;
 /** 登出並清掉登入暫存（`shioaji utils token clean --help`：--all 會先向永豐登出）。金鑰只放環境變數，不放參數。 */
@@ -48,6 +51,8 @@ export const LOGOUT_ARGS = ['utils', 'token', 'clean', '--all'] as const;
 export type SourceState =
   | { kind: 'idle' }
   | { kind: 'noKey' }
+  /** 現在不准用真的金鑰（options.allowed）：不啟動。 */
+  | { kind: 'notAllowed' }
   /** 伺服器的環境有代理設定、會把往 127.0.0.1 的請求（帶著金鑰）送給代理：不啟動（補審 N3）。 */
   | { kind: 'proxy' }
   | { kind: 'binary'; reason: Exclude<BinaryResult, { ok: true }>['reason'] }
@@ -99,6 +104,8 @@ export interface SinopacSourceOptions {
   port?: number;
   /** 正式模式（第 8 段接行情）；false 是模擬模式（握手時看模擬模式有沒有行情）。 */
   production: boolean;
+  /** 現在准不准用真的金鑰（見檔頭）；沒給就是不用管。 */
+  allowed?: (() => boolean) | undefined;
   /** 系統時鐘的台北日期（重啟次數照這個算）。 */
   today(): string;
   platform?: SinopacPlatform;
@@ -122,6 +129,7 @@ export interface SinopacSourceOptions {
   logoutTimeoutMs?: number;
   /** 測試換掉：系統時鐘（毫秒；自動重啟的間隔用）。 */
   nowMs?: () => number;
+  allowedPollMs?: number;
 }
 
 /**
@@ -278,9 +286,35 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   let starting: Promise<void> | undefined;
   /** 上一個程序管理還在結束：新的等它結束再開，不會同時有兩個 shioaji。 */
   let stopping: Promise<void> | undefined;
+  const endProcess = (work: Promise<unknown>) => {
+    // 結束失敗（例如狀態檔寫不進去）也算結束了：不然之後每次 start 都卡在這裡。
+    const ending = work.then(() => {}, () => {});
+    stopping = ending;
+    void ending.then(() => { if (stopping === ending) stopping = undefined; });
+    proc = undefined;
+  };
   const startOnce = (): Promise<void> => (starting ??= start().catch(failed).finally(() => { starting = undefined; }));
   const proxied = () => proxyWouldIntercept(options.readEnv ?? ((name) => process.env[name]), options.execArgv ?? process.execArgv);
+  const allowed = () => options.allowed?.() ?? true;
+  const refuse = () => {
+    if (state.kind !== 'notAllowed') { options.log?.warn('sinopac.not-allowed'); down(); }
+    state = { kind: 'notAllowed' };
+  };
+  let watching: ReturnType<typeof setInterval> | undefined;
+  /** 准不准變了：不准就停掉正在跑的、登出（登入暫存也清掉）；准了就啟動。 */
+  const watch = () => {
+    if (!running) return;
+    if (allowed()) { if (state.kind === 'notAllowed') void startOnce(); return; }
+    generation++;
+    listener = { kind: 'waiting' };
+    if (proc) {
+      adapter.stop();
+      endProcess(proc.stop().catch(() => {}).then(logout));
+    }
+    refuse();
+  };
   const start = async (): Promise<void> => {
+    if (!allowed()) { refuse(); return; }
     if (proxied()) {
       if (state.kind !== 'proxy') { options.log?.warn('sinopac.proxy-configured'); down(); }
       state = { kind: 'proxy' };
@@ -306,11 +340,13 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     }
     await stopping;
     if (!running || proc) return;
+    if (!allowed()) { refuse(); return; }
     // 被換掉的程序管理（stop 之後還在結束的那一個）的狀態通知不算：不然它的「stopped」會蓋掉新的狀態。
     const created: ShioajiProcess = createShioajiProcess({
       pin, binaryPath: binary.path, workDir: dirs.work, stateFile: join(options.programDir, 'shioaji-state.json'),
       env: envOptions(), platform, today: options.today, onState: (next) => { if (proc === created) onState(next); },
-      ...(options.spawn ? { spawn: options.spawn } : {}),
+      // 當掉之後自己重啟也要再看一次准不准。
+      ...(options.allowed ? { spawn: (file, args, spawnOptions) => { if (!allowed()) throw new Error('not allowed'); return (options.spawn ?? nodeSpawn)(file, args, spawnOptions); } } : options.spawn ? { spawn: options.spawn } : {}),
       ...(options.log ? { log: options.log } : {}),
     });
     proc = created;
@@ -341,19 +377,19 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     start() {
       if (running || closing) return;
       running = true;
+      if (options.allowed) {
+        clearInterval(watching);
+        watching = setInterval(watch, options.allowedPollMs ?? ALLOWED_POLL_MS);
+        watching.unref?.();
+      }
       void startOnce();
     },
     stop() {
       running = false;
+      clearInterval(watching);
       generation++;
       adapter.stop();
-      if (proc) {
-        // 結束失敗（例如狀態檔寫不進去）也算結束了：不然之後每次 start 都卡在這裡。
-        const ending = proc.stop().catch(() => {});
-        stopping = ending;
-        void ending.then(() => { if (stopping === ending) stopping = undefined; });
-        proc = undefined;
-      }
+      if (proc) endProcess(proc.stop());
     },
     restartProcess() {
       if (!running) return;
@@ -364,6 +400,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     close() {
       closing ??= (async () => {
         running = false;
+        clearInterval(watching);
         generation++;
         adapter.stop();
         // 結束失敗（例如狀態檔寫不進去）也照樣往下登出，和 stop() 一樣。

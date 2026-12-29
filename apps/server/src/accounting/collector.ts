@@ -86,6 +86,8 @@ export interface AccountingCollector {
   /** 伺服器起來了：開始看時間。 */
   begin(): void;
   close(): Promise<void>;
+  /** 停下正在查的、登出（不再准許用帳務的金鑰時）；沒在查就不動。最多等 CLOSE_MS。 */
+  halt(): Promise<void>;
   /** 看一次現在該不該跑（測試直接叫）；跑的話等它跑完。 */
   tick(): Promise<void>;
 }
@@ -663,6 +665,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
 
   return {
     tick,
+    halt: stopJob,
     begin() { beganAt ??= nowMs(); timer ??= setInterval(() => { void safeTick(); }, options.tickMs ?? TICK_MS); timer.unref?.(); void safeTick(); },
     async close() { closed = true; clearInterval(timer); await stopJob(); await reading; },
     commands: {

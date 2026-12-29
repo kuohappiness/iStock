@@ -128,7 +128,7 @@ services:
     environment:
       HOME: /tmp
       TZ: Asia/Taipei
-      # 行情的來源。現在只有模擬行情。
+      # 行情的來源：sim 是模擬行情；sinopac 是真的，在 ./istock keys 驗過下單鎖之前不會啟動。
       ISTOCK_SOURCE: sim
       # 第一次安裝要裝哪一版：main，或某個提交的完整代號。
       ISTOCK_REF: main

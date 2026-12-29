@@ -478,13 +478,15 @@ test('控制通道：只認列出來的動作；資料夾只有自己進得去',
   await assert.rejects(askManager(`${path}.none`, 'status'), /連不上管家/);
 });
 
-test('伺服器的參數：來源只收模擬行情，走 Linux 部署、跟系統時間', () => {
-  for (const source of [undefined, '', 'sinopac', 'SIM', 'sim ']) assert.throws(() => serverArgs(LAYOUT, source), /只能是 sim/, String(source));
+test('伺服器的參數：來源只收 sim 與 sinopac，走 Linux 部署；模擬行情跟系統時間，真的行情不帶模擬的參數', () => {
+  for (const source of [undefined, '', 'finlab', 'SIM', 'sim ', 'sinopac ']) assert.throws(() => serverArgs(LAYOUT, source), /只能是 sim/, String(source));
   const args = serverArgs(LAYOUT, 'sim').map((arg) => arg.replaceAll('\\', '/'));
   const value = (name: string) => args[args.indexOf(name) + 1];
   assert.deepEqual(['--deployment', '--data-dir', '--vault-key-dir', '--socket-dir', '--serve-status-dir', '--source', '--clock'].map(value), ['container', '/data', '/keys', '/run/istock', '/serve-status', 'sim', 'live']);
   assert.ok(args.includes(`/app/versions/${COMMIT}/apps/server/src/main.ts`));
   assert.ok(!args.some((arg) => ['--port', '--vault', '--tailscale'].includes(arg)));
+  // 只有來源那幾個不一樣：伺服器接真的行情時看到模擬行情的參數不會啟動。
+  assert.deepEqual(serverArgs(LAYOUT, 'sinopac').map((arg) => arg.replaceAll('\\', '/')), [...args.slice(0, args.indexOf('--source')), '--source', 'sinopac', ...args.slice(args.indexOf('--subscription-limit') + 2)]);
 });
 
 test('資料夾的參數：少一個、版本不對、多出來的都不收；-- 後面的留給指令', () => {

@@ -87,6 +87,14 @@ export function harnessLocked(info: WireInfo): boolean {
   return h?.enabled === true && h.mode === 'all' && h.bootstrap === 'one_shot_ipc';
 }
 
+/** 現在再問一次 shioaji：正式模式、下單鎖開著是 locked；鎖沒開是 unlocked；問不到、不是正式模式是 unknown。 */
+export async function readHarness(client: ShioajiClient): Promise<'locked' | 'unlocked' | 'unknown'> {
+  const info = await client.get<WireInfo>('/api/v1/info');
+  if (!info.ok || typeof info.value !== 'object' || info.value === null) return 'unknown';
+  if (!harnessLocked(info.value)) return 'unlocked';
+  return info.value.simulation === false ? 'locked' : 'unknown';
+}
+
 /** check-source 印的下單鎖狀態：只印認得的值，其他的寫 other（不把回應的原文帶出去；審查 F4）。 */
 export function describeHarness(info: WireInfo): string {
   const h = info.agent_harness;
@@ -850,6 +858,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     },
     stop() {
       running = false;
+      // 上一個 shioaji 的結果不留給下一個。
+      mode = 'unknown';
+      harness = '';
       if (reconnectTimer !== undefined) timers.clearTimeout(reconnectTimer);
       if (resubscribeTimer !== undefined) timers.clearTimeout(resubscribeTimer);
       if (silenceTimer !== undefined) timers.clearTimeout(silenceTimer);

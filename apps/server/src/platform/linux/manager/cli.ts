@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { SERVE_STATUS_FILE } from '../../shared.ts';
+import { allowKeyTrial, closeKeyGate, readKeyGate, TRIAL_MS } from '../key-gate.ts';
 import { askServer } from './ask-server.ts';
 import { askManager, CONTROL_SOCKET } from './control.ts';
 import { parseObject, readUntrusted } from './files.ts';
@@ -17,6 +18,7 @@ const USAGE = `用法：./istock <指令>
   summary         每天的摘要：記憶體、CPU、K 線多快、有沒有自己結束
   update          換成最新的版本；盤中會先問，加 --yes 不問
   pair            產生配對碼，用手機或電腦的瀏覽器打開印出來的網址輸入
+  keys            這台主機准不准用真的券商金鑰；keys allow 准許驗一次下單鎖，keys close 關上
   admin <指令>    伺服器的其他管理指令，不寫指令會列出全部`;
 
 const STATES: Record<string, string> = { off: '關著', starting: '正在啟動', running: '開著', stopping: '正在停止', waiting: '自己結束了，等一下再開' };
@@ -31,7 +33,7 @@ export function privateHostFrom(text: string | undefined): string | undefined {
   return hosts.length === 1 ? hosts[0]!.slice(0, -':443'.length) : undefined;
 }
 
-async function status(): Promise<void> {
+async function status(layout: Layout): Promise<void> {
   const now = await askManager(CONTROL_SOCKET, 'status') as { version: string; ready: boolean; want: string; server: string; since: number | null; crashes: number; hold: string | null; updating: string | null; problem: string | null; unproven: boolean; failed: string | null };
   console.log(`版本：${now.version.slice(0, 7)}${now.ready ? '' : '（還在安裝，看 istock 與 istock-builder 的記錄）'}`);
   console.log(`伺服器：${STATES[now.server] ?? now.server}${now.since ? `，從 ${new Date(now.since).toLocaleString('sv-SE')}` : ''}${now.crashes ? `；自己結束過 ${now.crashes} 次` : ''}`);
@@ -40,7 +42,31 @@ async function status(): Promise<void> {
   if (now.problem) console.log(now.problem);
   if (now.updating) console.log(`更新：正在${now.updating}`);
   if (now.unproven) console.log('更新：剛換成新版，開好幾分鐘後才算數；開不好會自己換回上一版');
+  console.log(keysText(layout));
   if (now.failed) console.log(`更新：上一次換成 ${now.failed.slice(0, 7)} 沒有開好，已經換回這一版`);
+}
+
+const clock = (ms: number) => new Date(ms).toLocaleTimeString('sv-SE').slice(0, 5);
+function keysText(layout: Layout): string {
+  const state = readKeyGate(layout.data);
+  return `真的券商金鑰：${{ closed: '不准用（平常就是這樣）', trial: `准許驗一次，到 ${state.kind === 'trial' ? clock(state.until) : ''} 為止`, open: '准許，下單鎖驗過了' }[state.kind]}`;
+}
+
+/** 准不准用真的金鑰。打開只在這裡（../key-gate.ts）：要真的終端機、要輸入確認，管家與面板都叫不到。 */
+async function keys(layout: Layout, action: string | undefined): Promise<number> {
+  if (action === 'close') closeKeyGate(layout.data);
+  if (action === 'allow' && readKeyGate(layout.data).kind !== 'open') {
+    if (!process.stdin.isTTY) { console.error('keys allow 要在主機的終端機裡自己輸入確認'); return 1; }
+    console.log(`只准許驗一次下單鎖：${TRIAL_MS / 60_000} 分鐘內沒有全部通過就自己關上、停掉來源。先確認：`);
+    console.log('  1. 另一台電腦的 iStock 已經停了，現在也不是交易時間');
+    console.log('  2. 這把金鑰是另外給這台主機的，在券商網站只勾了行情，沒有勾交易');
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    try { if ((await terminal.question('都確認了就輸入 allow：')).trim() !== 'allow') { console.log('沒有改'); return 1; } } finally { terminal.close(); }
+    allowKeyTrial(layout.data);
+    console.log('接著：./istock admin set-secret 存看盤的金鑰 → 等一兩分鐘登入 → ./istock admin check-source');
+  }
+  console.log(keysText(layout));
+  return 0;
 }
 
 async function pair(layout: Layout): Promise<void> {
@@ -75,9 +101,10 @@ async function main(): Promise<number> {
   const { layout, rest } = parseLayout(process.argv.slice(2));
   const [command, ...args] = rest;
   if (command === 'admin') return spawnSync(process.execPath, [join(versionDir(layout), 'apps/server/src/admin-cli.ts'), '--data-dir', layout.data, ...args], { stdio: 'inherit' }).status ?? 1;
-  if (args.length && !(command === 'update' && args.length === 1 && args[0] === '--yes')) { console.error(USAGE); return 2; }
+  const allowed: Record<string, string[]> = { update: ['--yes'], keys: ['allow', 'close'] };
+  if (args.length && !(args.length === 1 && allowed[command ?? '']?.includes(args[0]!))) { console.error(USAGE); return 2; }
   switch (command) {
-    case 'status': await status(); return 0;
+    case 'status': await status(layout); return 0;
     case 'start': {
       const { ready } = await askManager(CONTROL_SOCKET, 'start') as { ready: boolean };
       console.log(ready ? '正在開，用 ./istock status 看好了沒' : '還在安裝，裝好就會開');
@@ -87,6 +114,7 @@ async function main(): Promise<number> {
     case 'summary': for (const line of await askManager(CONTROL_SOCKET, 'summary') as string[]) console.log(line); return 0;
     case 'standby': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'standby'); console.log('停好了，待命中；要再開用 ./istock start'); return 0;
     case 'update': return update(args.length > 0);
+    case 'keys': return keys(layout, args[0]);
     case 'pair': await pair(layout); return 0;
     default: console.error(USAGE); return 2;
   }

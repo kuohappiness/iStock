@@ -105,7 +105,9 @@ export interface AccountingProbe {
   command: AdminCommand;
   /** 清掉上次伺服器當掉時留下的程序、它的檔、過期的雜湊。管理通道開好之後才叫（確定沒有另一個伺服器在用這個資料夾）。 */
   begin(): Promise<void>;
-  /** 伺服器要停了：停下正在跑的、關掉帳務的 shioaji。 */
+  /** 停下正在跑的、關掉帳務的 shioaji（不再准許用帳務的金鑰時）；沒在跑就不動。 */
+  halt(): Promise<void>;
+  /** 伺服器要停了：和 halt 一樣，之後也不再開。 */
   close(): Promise<void>;
 }
 
@@ -372,8 +374,18 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     })();
   };
 
+  const halt = async () => {
+    if (!running) return;
+    running.stop.abort();
+    // 保底：第一次下載程式時停不下來，不讓它拖住伺服器關機（留下的程序下次啟動時清）。
+    let wait: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([running.done, new Promise<void>((resolve) => { wait = setTimeout(resolve, CLOSE_MS); })]);
+    clearTimeout(wait);
+  };
+
   return {
     begin,
+    halt,
     command: (args): ProbeStatus => {
       tidy();
       if (args.action === 'start') {
@@ -386,12 +398,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     async close() {
       closed = true;
       clearInterval(expiring);
-      if (!running) return;
-      running.stop.abort();
-      // 保底：第一次下載程式時停不下來，不讓它拖住伺服器關機（留下的程序下次啟動時清）。
-      let wait: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([running.done, new Promise<void>((resolve) => { wait = setTimeout(resolve, CLOSE_MS); })]);
-      clearTimeout(wait);
+      await halt();
     },
   };
 }

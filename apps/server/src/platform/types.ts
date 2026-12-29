@@ -11,6 +11,15 @@ export interface PrivateCheck {
   detail: string;
 }
 
+/** 真的券商金鑰現在准不准用：closed 不准；trial 准許驗一次（看盤的），到 until 為止；open 下單鎖驗過了，帳務的也准。 */
+export type KeyGateState = { kind: 'closed' } | { kind: 'trial'; until: number } | { kind: 'open' };
+export interface KeyGate {
+  state(): KeyGateState;
+  /** check-source 全部通過：正在驗的變成准許。回現在是不是准許了。 */
+  pass(): boolean;
+  close(): void;
+}
+
 export interface Platform {
   readonly name: 'windows' | 'linux';
   /**
@@ -60,6 +69,16 @@ export interface Platform {
   vaultFile(dataDir: string): string;
   /** 這個平台的保管處：Windows 是 DPAPI，Linux 一律拒絕存真的帳密（Linux 部署除外）。file 是保管處的檔（vaultFile 給的）。 */
   createVault(file: string, log: Pick<Logger, 'info' | 'warn'>): Vault;
+
+  /**
+   * 真的券商金鑰准不准用（Linux 部署才有：下單鎖在那台主機驗過之前先擋著，docs/tasks/linux-host.md 第 4 段）；沒有就是不用管。
+   * 伺服器只能讀與關上；打開要在主機的終端機。
+   */
+  readonly keyGate?: KeyGate;
+  /** check-source 另外看的保管處的檢查（Linux 部署：終端機用的就是伺服器的帳號，「讀不讀得到」沒有意義，改查權限與放的地方）。 */
+  vaultChecks?(): { name: string; ok: boolean; detail: string }[];
+  /** check-secrets 掃不到、要另外說明的 log（Linux 部署：容器的記錄在容器外面）。 */
+  readonly outsideLog?: string;
 
   // ── 保持清醒（6b；D-004 第 1 點）──
   /** 向作業系統要求不睡眠，回傳放掉的函式。Windows 是一個常駐的 PowerShell 程序；Linux 什麼都不做。 */

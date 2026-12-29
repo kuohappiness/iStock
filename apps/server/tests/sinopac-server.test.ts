@@ -18,8 +18,9 @@ import type { Core } from '../src/core/core.ts';
 import type { Storage } from '../src/storage/storage.ts';
 import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
+import type { KeyGate, KeyGateState } from '../src/platform/index.ts';
 import type { FuturesFacts } from '../src/sources/futures-facts.ts';
-import { countApps, createSinopacServer, skipInScan, taipeiDay } from '../src/sources/sinopac.ts';
+import { countApps, createSinopacServer, judgeKeyGate, skipInScan, taipeiDay } from '../src/sources/sinopac.ts';
 import type { UsCheck } from '../src/sources/us-check.ts';
 import type { UsProbe } from '../src/sources/us-probe.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
@@ -36,8 +37,8 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { vaultFile?: (dataDir: string) => string; secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean; accounting?: Parameters<typeof createSinopacServer>[0]['accounting'] } = {}) {
-  const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { keyGate?: KeyGate; vaultChecks?: () => { name: string; ok: boolean; detail: string }[]; outsideLog?: string; production?: boolean; waitReady?: boolean; vaultFile?: (dataDir: string) => string; secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean; accounting?: Parameters<typeof createSinopacServer>[0]['accounting'] } = {}) {
+  const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6, simulation: extra.production !== true });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = extra.repoRoot ?? mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
   currentPlatform().preparePrivateDir(dir);
@@ -57,14 +58,14 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   await vault.set(SINOPAC_SECRETS.apiKey, apiKey);
   await vault.set(SINOPAC_SECRETS.secretKey, secretKey);
   const server = createSinopacServer({
-    dataDir: dir, platform: { ...currentPlatform(), ...(extra.vaultFile ? { vaultFile: extra.vaultFile } : {}) }, production: false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
+    dataDir: dir, platform: { ...currentPlatform(), ...(extra.vaultFile ? { vaultFile: extra.vaultFile } : {}), ...(extra.keyGate ? { keyGate: extra.keyGate } : {}), ...(extra.vaultChecks ? { vaultChecks: extra.vaultChecks } : {}), ...(extra.outsideLog ? { outsideLog: extra.outsideLog } : {}) }, production: extra.production ?? false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
     ...(extra.secretChecks ? { secretChecks: extra.secretChecks } : {}),
     ...(extra.accounting ? { accounting: extra.accounting } : {}),
     ...(extra.futures ? { futures: { days: marketDays('TAIFEX') } } : {}),
     ...(extra.us ? { us: { days: marketDays('US') } } : {}),
     ...(extra.serviceLogDir ? { serviceLogDir: extra.serviceLogDir } : {}),
     source: {
-      pin, platform, listenerPollMs: 20,
+      pin, platform, listenerPollMs: 20, allowedPollMs: 20,
       // 停下時的登出（utils token clean --all）馬上結束；其他的是一直跑的 shioaji。
       spawn: (_file, args, options) => {
         if (args[0] === 'utils') { logouts++; return nodeSpawn(process.execPath, ['-e', ''], options); }
@@ -84,8 +85,8 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
     assert.deepEqual(fake.violations, [], '沒有清單外的請求');
   });
   adapter.start();
-  await until(() => server.source?.listener.kind === 'ok' && server.source.adapter.mode === 'ok');
-  return { fake, dir, repo, server, adapter, commands, apiKey, secretKey, emitted, vault, logouts: () => logouts, stopHooks, stoppedHooks };
+  if (extra.waitReady !== false) await until(() => server.source?.listener.kind === 'ok' && server.source.adapter.mode === 'ok');
+  return { childPid: () => childPid, fake, dir, repo, server, adapter, commands, apiKey, secretKey, emitted, vault, logouts: () => logouts, stopHooks, stoppedHooks };
 }
 
 test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；check-source 在這台電腦做得到的項目都通過', async (t) => {
@@ -1004,4 +1005,115 @@ test('watch-top、compare-bars 只挑台股：台指期的成交量再大也不�
   assert.deepEqual(await old.commands['compare-bars']!({}), { running: true, done: 0, total: 2 });
   await until(() => asked.length >= 2);
   assert.deepEqual(asked.sort(), ['TPEX:00002', 'TWSE:00001']);
+});
+
+// ---- Linux 部署的閘（docs/tasks/linux-host.md 第 4 段）：真的檔在 key-gate.test.ts，這裡用記憶體裡的，看誰在什麼時候聽它。
+function memoryGate(kind: KeyGateState['kind']) {
+  const calls: string[] = [];
+  const gate = {
+    now: kind,
+    calls,
+    state: (): KeyGateState => (gate.now === 'trial' ? { kind: 'trial', until: 1 } : { kind: gate.now }),
+    pass() { calls.push('pass'); if (gate.now === 'trial') gate.now = 'open'; return gate.now === 'open'; },
+    close() { calls.push('close'); gate.now = 'closed'; },
+  };
+  return gate;
+}
+type Checks = { name: string; ok: boolean; detail: string }[];
+const alive = (pid: number | undefined) => { try { process.kill(pid!, 0); return true; } catch { return false; } };
+
+test('閘：沒准許時不啟動 shioaji、帳務也不收；准許後自己啟動，check-source 全過才變成准許；關上就停掉、登出', async (t) => {
+  const keyGate = memoryGate('closed');
+  let vaultOk = false;
+  const { server, commands, childPid, logouts, dir, vault } = await setup(t, { keyGate, production: true, waitReady: false, vaultChecks: () => [{ name: '權限：測試', ok: vaultOk, detail: '' }] });
+  await vault.set(ACCOUNTING_SECRETS.apiKey, 'fake-accounting-key');
+  await vault.set(ACCOUNTING_SECRETS.secretKey, 'fake-accounting-secret');
+  // 真的部署時保管處的檔在；這裡放一個空的，讓別的項目都通過。
+  writeFileSync(currentPlatform().vaultFile(dir), '', { mode: 0o600 });
+  currentPlatform().restrictFile(currentPlatform().vaultFile(dir));
+  const failed = async () => (await commands['check-source']!({}) as Checks).filter((c) => !c.ok).map((c) => `${c.name}｜${c.detail}`);
+  const gateRow = async () => (await commands['check-source']!({}) as Checks).at(-1)!;
+  const accounting = async () => (await commands['accounting-status']!({}) as { supported: boolean }).supported;
+  const probe = async () => commands['accounting-probe']!({ action: 'start', run: 'test' });
+
+  await until(() => server.source?.state.kind === 'notAllowed');
+  await commands['source-restart']!({});
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(childPid(), undefined, 'source-restart 也不啟動');
+  assert.deepEqual([(await gateRow()).ok, await accounting()], [false, false]);
+  assert.match((await gateRow()).detail, /keys allow/);
+  await assert.rejects(probe, /還沒驗過/);
+
+  keyGate.now = 'trial';
+  await until(() => server.source?.adapter.mode === 'ok' && server.source.listener.kind === 'ok');
+  const first = childPid();
+  assert.deepEqual([await accounting(), await failed()], [false, ['權限：測試｜', '這台主機准許用真的金鑰（下單鎖驗過了）｜下單鎖開著，但上面有沒通過的：弄好再跑一次。准許驗的時間過了會自己關、停掉來源']]);
+  await assert.rejects(probe, /還沒驗過/);
+  assert.deepEqual([keyGate.now, keyGate.calls], ['trial', []], '有一項沒過就不准許');
+  vaultOk = true;
+  assert.deepEqual(await failed(), []);
+  assert.deepEqual([keyGate.now, await accounting()], ['open', true]);
+
+  const before = logouts();
+  keyGate.now = 'closed';
+  await until(() => server.source?.state.kind === 'notAllowed' && !alive(first) && logouts() === before + 1);
+  assert.equal(await accounting(), false);
+  keyGate.now = 'trial';
+  await until(() => childPid() !== first && server.source?.adapter.mode === 'ok');
+});
+
+test('閘：看到下單鎖沒開就關回去、停掉來源、登出，不用等人跑 check-source；之後重新准許、鎖好了照樣能用', async (t) => {
+  for (const kind of ['trial', 'open'] as const) {
+    const keyGate = memoryGate(kind);
+    const { fake, server, childPid, logouts, commands } = await setup(t, { keyGate, production: true });
+    const first = childPid();
+    fake.harness = { enabled: true, mode: 'production', bootstrap: 'one_shot_ipc' };
+    fake.restart();
+    await until(() => server.source?.state.kind === 'notAllowed' && !alive(first) && logouts() === 1);
+    assert.deepEqual([keyGate.now, keyGate.calls], ['closed', ['close']]);
+    assert.match((await commands['check-source']!({}) as Checks).at(-1)!.detail, /還沒准許/);
+    fake.harness = { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' };
+    keyGate.now = 'trial';
+    await until(() => server.source?.adapter.mode === 'ok');
+    assert.equal(keyGate.now, 'trial', '上一次的結果不算在這一次');
+  }
+});
+
+test('閘的判斷：下單鎖當場再問；沒開關回去，問不到不准許，時間剛好過了、記不下來都說原因', async () => {
+  const judge = async (gate: KeyGate & { now: string; calls: string[] }, lock: 'locked' | 'unlocked' | 'unknown', passed: boolean) => { const row = await judgeKeyGate(gate, async () => lock, passed, () => gate.close()); return [row.ok, gate.now, row.detail.split('：')[0]]; };
+  assert.deepEqual(await judge(memoryGate('closed'), 'locked', true), [false, 'closed', '還沒准許']);
+  assert.deepEqual(await judge(memoryGate('trial'), 'locked', true), [true, 'open', '全部通過，從現在起准許']);
+  assert.deepEqual(await judge(memoryGate('trial'), 'locked', false), [false, 'trial', '下單鎖開著，但上面有沒通過的']);
+  assert.deepEqual(await judge(memoryGate('trial'), 'unknown', true), [false, 'trial', '還問不到下單鎖（可能還在登入）']);
+  for (const kind of ['trial', 'open'] as const) assert.deepEqual(await judge(memoryGate(kind), 'unlocked', true), [false, 'closed', '下單鎖沒開']);
+  for (const lock of ['locked', 'unknown'] as const) assert.deepEqual(await judge(memoryGate('open'), lock, false), [true, 'open', '']);
+  const expired = memoryGate('trial');
+  expired.pass = () => false;
+  assert.deepEqual(await judge(expired, 'locked', true), [false, 'trial', '准許驗的時間剛好過了']);
+  const full = memoryGate('trial');
+  full.pass = () => { throw new Error('ENOSPC'); };
+  assert.deepEqual(await judge(full, 'locked', true), [false, 'trial', '全部通過，但記不下來（空間滿了？）']);
+});
+
+test('閘：帳務查到一半關上，查的那一支停下來', async (t) => {
+  const keyGate = memoryGate('open');
+  let looking = false;
+  let signalled = false;
+  const { vault, commands, stopHooks } = await setup(t, { keyGate, production: true, accounting: { session: { readEnv: () => undefined, execArgv: [], platform: { ...sinopacPlatform(), listeners: async () => { looking = true; await until(() => signalled); return []; } } } } });
+  await vault.set(ACCOUNTING_SECRETS.apiKey, 'fake-accounting-key');
+  await vault.set(ACCOUNTING_SECRETS.secretKey, 'fake-accounting-secret');
+  await commands['accounting-probe']!({ action: 'start', run: 'test' });
+  await until(() => looking);
+  keyGate.now = 'closed';
+  await new Promise((r) => setTimeout(r, 2_500));
+  signalled = true;
+  let status: { running: boolean; result?: { failure?: { reason: string } } };
+  do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as typeof status; } while (status.running);
+  assert.equal(status.result?.failure?.reason, 'cancelled');
+  for (const stop of stopHooks) await stop();
+});
+
+test('check-secrets：平台有掃不到、要另外說明的 log 時帶著那一句', async (t) => {
+  const { commands } = await setup(t, { outsideLog: '在外面' });
+  assert.equal((await commands['check-secrets']!({}) as { outsideLog?: string }).outsideLog, '在外面');
 });

@@ -32,16 +32,16 @@ const log = (text: string) => { console.log(`[管家] ${new Date().toLocaleStrin
 /** 伺服器轉好的程式存在哪裡：和程式同一個儲存區，不和資料放在一起。 */
 const serverCache = (layout: Layout) => join(layout.app, 'cache', 'server');
 
-/** 伺服器的參數。來源現在只有模擬行情：別的值不啟動，不會不小心連到真的來源。 */
+/** 伺服器的參數。source 是 sinopac 時伺服器照樣開，但下單鎖在這台主機驗過之前不啟動來源、不收金鑰（../key-gate.ts）。 */
 export function serverArgs(layout: Layout, source: string | undefined): string[] {
-  if (source !== 'sim') throw new Error('ISTOCK_SOURCE 現在只能是 sim（模擬行情）');
+  if (source !== 'sim' && source !== 'sinopac') throw new Error('ISTOCK_SOURCE 只能是 sim（模擬行情）或 sinopac（真的行情）');
   const src = join(versionDir(layout), 'apps/server/src');
   return [
     // 省記憶體的兩個設定，和 Windows 的服務一樣（memory-settings.ts、compile-cache-rules.cjs）。
     ...NODE_FLAGS, '--require', join(src, 'compile-cache-preload.cjs'), join(src, 'main.ts'), '--deployment', 'container',
     '--data-dir', layout.data, '--vault-key-dir', layout.keys, '--socket-dir', layout.sockets, '--serve-status-dir', layout.serveStatus,
-    // 跟著真的時間走：重開之後時鐘不會往回，也會真的跨過換日。
-    '--source', 'sim', '--clock', 'live', '--instruments', '2800', '--subscription-limit', '200',
+    // 模擬行情也跟著真的時間走：重開之後時鐘不會往回，也會真的跨過換日。
+    ...(source === 'sinopac' ? ['--source', 'sinopac'] : ['--source', 'sim', '--clock', 'live', '--instruments', '2800', '--subscription-limit', '200']),
     '--compile-cache-dir', serverCache(layout),
   ];
 }
