@@ -48,6 +48,8 @@ export interface ShioajiClientOptions {
   canSend?: () => boolean;
   /** 能呼叫哪些「方法加路徑」；預設是行情的清單（wire.ts 的 isAllowed）。 */
   allowed?: (method: string, path: string) => boolean;
+  /** 成功的回應怎麼讀；預設是 JSON.parse。帳務的要留著券商寫的原文（數字的寫法），另外給。丟出錯誤就當成看不懂的格式。 */
+  parse?: ((text: string, path: string) => unknown) | undefined;
   /** 測試換掉；預設是全域的 fetch。 */
   fetch?: typeof fetch;
   /** 推播讀完一段之後停幾毫秒再讀；不給就是不停。 */
@@ -106,6 +108,7 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
   const timeoutMs = options.timeoutMs ?? 30_000;
   const canSend = options.canSend ?? (() => true);
   const allowed = options.allowed ?? isAllowed;
+  const parse = options.parse ?? ((value: string): unknown => JSON.parse(value));
   const headers = (json: boolean, path: string): Record<string, string> => ({
     ...(PUBLIC.has(path) ? {} : { Authorization: `Bearer ${options.auth()}` }),
     Accept: json ? 'application/json' : 'text/event-stream',
@@ -142,7 +145,7 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
       } catch { /* 不是 JSON */ }
       return { ok: false, error: { kind: 'http', status: response.status, code, message, ...(recovering === undefined ? {} : { recovering }) } };
     }
-    try { return { ok: true, value: JSON.parse(text) as T }; } catch { return { ok: false, error: { kind: 'format' } }; }
+    try { return { ok: true, value: parse(text, path) as T }; } catch { return { ok: false, error: { kind: 'format' } }; }
   };
 
   return {

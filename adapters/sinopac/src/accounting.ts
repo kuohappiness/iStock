@@ -67,6 +67,8 @@ export interface AccountingSessionOptions {
   platform?: SinopacPlatform | undefined;
   pin?: ShioajiPin | undefined;
   log?: Log | undefined;
+  /** 成功的回應怎麼讀（client.ts 的 parse）。 */
+  parse?: ((text: string, path: string) => unknown) | undefined;
   /** 測試換掉。 */
   download?: ((url: string) => Promise<Uint8Array>) | undefined;
   spawn?: ((file: string, args: readonly string[], options: SpawnOptions) => ChildProcess) | undefined;
@@ -74,6 +76,7 @@ export interface AccountingSessionOptions {
   startTimeoutMs?: number | undefined;
   portFreeMs?: number | undefined;
   logoutTimeoutMs?: number | undefined;
+  requestTimeoutMs?: number | undefined;
   readEnv?: EnvReader | undefined;
   execArgv?: readonly string[] | undefined;
 }
@@ -196,7 +199,7 @@ export async function openAccountingSession(options: AccountingSessionOptions): 
     await sleep(pollMs);
   }
 
-  const client = createShioajiClient({ port, auth: () => `${apiKey}:${secretKey}`, canSend: () => verified && alive(), allowed: isAccountingAllowed, timeoutMs: REQUEST_TIMEOUT_MS });
+  const client = createShioajiClient({ port, auth: () => `${apiKey}:${secretKey}`, canSend: () => verified && alive(), allowed: isAccountingAllowed, timeoutMs: options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, parse: options.parse });
   for (;;) {
     // /api/v1/info 不帶金鑰；剛開始聽時可能還沒好，等到期限為止。
     const info = await client.get<WireInfo>('/api/v1/info');

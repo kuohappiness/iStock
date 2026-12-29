@@ -9,6 +9,7 @@
     "self-check": "node src/main.ts --self-check"
   },
   "dependencies": {
+    "@istock/accounting": "workspace:*",
     "@istock/adapter-finlab": "workspace:*",
     "@istock/adapter-sim": "workspace:*",
     "@istock/adapter-sinopac": "workspace:*",

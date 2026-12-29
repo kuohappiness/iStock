@@ -62,6 +62,15 @@ export function fieldsReport(rows: readonly Row[], expected: readonly string[]):
   };
 }
 
+/** 這幾個欄位一定要是文字；書號、幣別這類只看有沒有。其他的都要是數字（或寫成文字的數字）。 */
+const TEXT: ReadonlySet<string> = new Set(words('code direction cond date acquired_date entry_date trade_date settlement_date pay_date record_date'));
+const ANY: ReadonlySet<string> = new Set(words('id detail_id errmsg dseq seqno entry_seqno trade_type acquisition_type account_type currency base_currency settlement_currency'));
+/** 收集時存之前的核對：哪幾個該有的欄位，有的列沒有、或型別不對（空的、null 不算不對）。回的只會是上面寫著的名稱。 */
+export function wrongFields(rows: readonly Row[], expected: readonly string[]): string[] {
+  const right = (name: string, value: unknown) => value === null || value === '' || ANY.has(name) || (TEXT.has(name) ? typeof value === 'string' : num(value) !== undefined);
+  return expected.filter((name) => rows.some((row) => !Object.hasOwn(row, name) || !right(name, row[name])));
+}
+
 /** 數字或寫成文字的數字；其他的是 undefined。 */
 export function num(value: unknown): number | undefined {
   const n = typeof value === 'number' ? value : typeof value === 'string' && /^\s*[-+]?\d+(\.\d+)?\s*$/.test(value) ? Number(value) : NaN;

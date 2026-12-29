@@ -264,6 +264,8 @@ export function readFormatVersion(db: DatabaseSync, supported = FORMAT_VERSION):
 }
 
 export function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  // 已經在交易裡：併進外面那一個，一起成功或一起取消。
+  if (db.isTransaction) return fn();
   db.exec('BEGIN IMMEDIATE');
   try {
     const value = fn();

@@ -80,8 +80,12 @@ export interface ProbeResult {
 }
 export type ProbeStatus = { running: boolean; run?: ProbeRun; progress?: string; seconds?: number; result?: ProbeResult };
 
+/** 帳務的 shioaji 同一時間只開一支：探針與每天的收集共用（同一個埠、同一個資料夾）。 */
+export interface AccountingGate { holder?: 'probe' | 'collect' | undefined }
+
 export interface AccountingProbeOptions {
   dataDir: string;
+  gate?: AccountingGate | undefined;
   platform: Pick<Platform, 'preparePrivateDir' | 'measure'>;
   /** 伺服器的保管處：讀、存。 */
   secret(name: string): string | undefined;
@@ -115,7 +119,7 @@ export const wait = (ms: number, signal: AbortSignal) => new Promise<void>((reso
 const taipei = (ms: number) => new Date(ms + 8 * 3_600_000).toISOString();
 
 /** 刪掉帳務那支的 log、工作資料夾與登入暫存；刪不掉回 false。 */
-async function removeLeft(dir: string): Promise<boolean> {
+export async function removeLeft(dir: string): Promise<boolean> {
   const dirs = accountingDirs(dir);
   let ok = true;
   for (const path of [dirs.logs, dirs.work, dirs.home]) {
@@ -345,12 +349,14 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
   const start = (run: ProbeRun) => {
     if (closed) throw new AdminError('伺服器正在停');
     if (running) throw new AdminError('上一次的 accounting-probe 還在跑：等它跑完');
+    if (options.gate?.holder) throw new AdminError('每天的帳務收集正在跑：等它跑完（accounting-status 看得到）');
     const stamp = taipei(nowMs());
     prepare();
     const state = checkOrder(run, stamp.slice(0, 10), stamp.slice(11, 16));
     const stop = new AbortController();
     const job = { run, progress: '準備', startedAt: performance.now(), stop, done: Promise.resolve() };
     running = job;
+    if (options.gate) options.gate.holder = 'probe';
     last = undefined;
     job.done = (async () => {
       try {
@@ -362,7 +368,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
           run, opened: last.opened, reason: last.failure?.reason ?? null, accounts: r?.detail.length ?? 0, requests: r?.requests ?? 0,
           failed: kinds.reduce((a, k) => a + (k.calls - k.ok), 0), stopped: r?.stopped ?? null, seconds: last.totalSeconds, logout: last.logout ?? null, blocked: last.blocked === true,
         });
-      } catch { options.log.warn('accounting.probe-failed', { run }); } finally { running = undefined; }
+      } catch { options.log.warn('accounting.probe-failed', { run }); } finally { running = undefined; if (options.gate) options.gate.holder = undefined; }
     })();
   };
 
