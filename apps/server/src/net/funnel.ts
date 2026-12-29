@@ -12,6 +12,7 @@
 //   指令失敗（結束代碼不是 0）：連續超過 💡 2 次才擋。還沒查完第一次：擋。
 // - 找不到 tailscale 指令：只開模擬行情時照常（狀態寫「沒有 Tailscale」）；有真的來源開著時擋。
 // - Windows 服務：系統匣的 Tailscale 開著時服務帳號查不到，改讀 SYSTEM 的排程每分鐘寫的結果（platform/windows、installer/dev-service.ps1）。
+// - Linux 部署（docs/tasks/linux-host.md 3.1）：讀另一個容器寫的狀態檔，檔不見算查詢失敗；只准轉到 iStock 自己的兩個 Unix socket。
 // - 指令的輸出有私人網路的網址（鍵就是「主機:埠」），一律不寫進 log、不交給任何人；只回報分類的結果。
 import { realTimers } from '../core/scheduler.ts';
 import type { Timers } from '../core/scheduler.ts';
@@ -49,12 +50,16 @@ const HANDLER_KEYS = new Set(['Path', 'Proxy', 'Text', 'Redirect']);
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** 判斷一份 `tailscale serve status --json`。port 是伺服器聽的埠。 */
-export function judgeServeStatus(stdout: string, port: number): ServeVerdict {
+/**
+ * 判斷一份 `tailscale serve status --json`。allowed 是伺服器聽的埠；Linux 部署時是准轉的那幾個 Unix socket（unix:<路徑>，一字不差），
+ * 而且連 Services 也不准：那台 Tailscale 是 iStock 專用的，多出來的都是別人加的。
+ */
+export function judgeServeStatus(stdout: string, allowed: number | readonly string[]): ServeVerdict {
   let root: unknown;
   try { root = JSON.parse(stdout); } catch { return { ok: false, reason: 'unreadable' }; }
   if (!isObject(root)) return { ok: false, reason: 'unreadable' };
-  const targets = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, `127.0.0.1:${port}`, `localhost:${port}`]);
+  const byPort = typeof allowed === 'number';
+  const targets = new Set(byPort ? [`http://127.0.0.1:${allowed}`, `http://localhost:${allowed}`, `127.0.0.1:${allowed}`, `localhost:${allowed}`] : allowed);
   let forwards = 0;
   const configs: Record<string, unknown>[] = [root];
   if (root.Foreground !== undefined) {
@@ -70,6 +75,7 @@ export function judgeServeStatus(stdout: string, port: number): ServeVerdict {
   for (const config of configs) {
     for (const key of Object.keys(config)) if (!TOP_KEYS.has(key)) unreadable = true;
     if (config !== root && config.Foreground !== undefined) unreadable = true;
+    if (!byPort && config.Services !== undefined && !(isObject(config.Services) && Object.keys(config.Services).length === 0)) other = true;
     if (config.AllowFunnel !== undefined) {
       if (!isObject(config.AllowFunnel)) return { ok: false, reason: 'funnel' };
       if (Object.values(config.AllowFunnel).some((v) => v !== false)) return { ok: false, reason: 'funnel' };
@@ -91,7 +97,7 @@ export function judgeServeStatus(stdout: string, port: number): ServeVerdict {
         for (const handler of Object.values(web.Handlers)) {
           if (!isObject(handler)) return { ok: false, reason: 'unreadable' };
           for (const key of Object.keys(handler)) if (!HANDLER_KEYS.has(key)) unreadable = true;
-          if (typeof handler.Proxy === 'string' && targets.has(handler.Proxy.replace(/\/$/, '')) && handler.Text === undefined && handler.Path === undefined && handler.Redirect === undefined) forwards++;
+          if (typeof handler.Proxy === 'string' && targets.has(byPort ? handler.Proxy.replace(/\/$/, '') : handler.Proxy) && handler.Text === undefined && handler.Path === undefined && handler.Redirect === undefined) forwards++;
           else other = true;
         }
       }
@@ -105,8 +111,8 @@ export function judgeServeStatus(stdout: string, port: number): ServeVerdict {
 export interface FunnelGuardOptions {
   /** 跑一次 `tailscale serve status --json`（平台的實作；測試用假的）。 */
   query(): Promise<ServeQuery>;
-  /** 伺服器聽的埠（系統挑的埠要等聽好才知道，所以每次查的時候讀）。 */
-  port: () => number;
+  /** 伺服器聽的埠（系統挑的埠要等聽好才知道，所以每次查的時候讀）；Linux 部署時是准轉的 Unix socket。 */
+  port: () => number | readonly string[];
   /** 有真的來源開著（不是只開模擬行情）。 */
   realSource: () => boolean;
   systemNow: () => number;

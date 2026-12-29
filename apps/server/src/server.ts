@@ -2,7 +2,7 @@
 // 進入點（main.ts）只讀參數、交給這裡；訊號、時鐘、關機的等待都能注入（backlog 技術債：測試不靠真的時間）。
 //
 // 啟動的順序：log → 接好結束的訊號 → 開儲存 → 保管處 → 休市日、配對過的裝置、私人網路的網址 → 管理通道（名稱被佔住就不啟動）
-// → 第一次 Funnel 的檢查 → 核心 → 對裝置的 HTTP（只聽 127.0.0.1）。
+// → 第一次 Funnel 的檢查 → 核心 → 對裝置的 HTTP（只聽 127.0.0.1；Linux 部署時是 Unix socket）。
 // 啟動到一半收到結束的訊號：做完正在做的那一步就照正常關機（不是啟動失敗）。儲存的背景執行緒當掉：結束（代碼 1），讓服務管理員重開。
 // 關機：先關對裝置的連線與管理通道，再停核心（排著的 K 棒寫完）、關 log。
 import module from 'node:module';
@@ -16,7 +16,7 @@ import type { Timers } from './core/scheduler.ts';
 import { holidayTableCheck, type TradingCalendar } from './core/calendar.ts';
 import { AdminChannelBusyError, AdminError, createAdminChannel } from './admin/channel.ts';
 import type { AdminChannel, AdminCommand } from './admin/channel.ts';
-import { STARTING_DETAIL } from './admin/doctor-report.ts';
+import { portEntrance, socketEntrance } from './admin/doctor-report.ts';
 import type { DoctorCheck } from './admin/doctor-report.ts';
 import { createKeepAwake } from './core/keep-awake.ts';
 import type { MarketDayStatus } from './core/market-day.ts';
@@ -31,7 +31,7 @@ import { createPushService } from './net/push.ts';
 import type { PushService, PushTransport } from './net/push.ts';
 import type { DeliveryDevice } from './core/alerts.ts';
 import type { SessionLimits } from './net/session.ts';
-import type { Platform } from './platform/index.ts';
+import type { DeviceSocket, Platform } from './platform/index.ts';
 import { SERVE_ERROR_FILE, SERVE_STATUS_FILE } from './platform/shared.ts';
 import { openStorage } from './storage/storage.ts';
 import type { Storage, StorageOptions } from './storage/storage.ts';
@@ -70,6 +70,12 @@ const BLOCKED: Record<FunnelReason, string> = {
   checking: '還沒查完第一次',
   'no-tailscale': '有真的來源開著，但這台電腦找不到 Tailscale',
 };
+
+/** 保管處的錯誤的代碼（固定的幾個字，不含值與路徑）。 */
+function vaultCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === 'string' && /^VAULT_[A-Z_]+$/.test(code) ? code : undefined;
+}
 
 /** 本機的名字：資料夾、家目錄、電腦名稱、使用者名稱（錯誤訊息裡的路徑長什麼樣子都照字面換掉）。 */
 export function localIdentities(dataDir: string): string[] {
@@ -118,6 +124,11 @@ export interface ServerOptions {
   quota: number;
   /** 對裝置的埠；0 由系統挑（測試）。 */
   port: number;
+  /**
+   * Linux 部署（docs/tasks/linux-host.md 3.1、3.2）：對裝置開在這個 Unix socket 上、不聽 TCP 埠（port 不用）。主機前面沒有人，
+   * 所以打不開保管處時伺服器照樣啟動、只不啟動來源，原因寫在 istock-admin status 與 App。
+   */
+  deviceSocket?: DeviceSocket | undefined;
   /** 本機的名字，交給 log 照字面換掉。沒給就用 localIdentities(dataDir)（資料夾、家目錄、電腦名稱、使用者名稱）。 */
   identities?: readonly string[];
   /** 'memory' 只准在只開模擬行情時用（測試與開發）。 */
@@ -177,6 +188,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   const systemNow = options.systemNow ?? (() => Date.now() * 1000);
   const timers = options.timers ?? realTimers;
   let vault: Vault | undefined;
+  /** 打不開保管處的原因（代碼）；只有 Linux 部署會帶著它繼續跑。 */
+  let vaultFailure: string | undefined;
   let devices: DeviceRegistry | undefined;
   const log = createLogger({
     dir: join(options.dataDir, 'logs'), now: systemNow, identities: options.identities ?? localIdentities(options.dataDir),
@@ -227,6 +240,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   const core = createCore({
     createAdapter: (emit) => options.createAdapter(emit, { secret: (name) => vault?.get(name), log }), clock: options.clock, venue: options.venue, otherVenues: options.otherVenues, calendar: options.calendar,
     storage, quota: options.quota, log, systemNow, timers, autoTick: options.autoTick ?? true,
+    sourceBlocked: () => vaultFailure,
     ...options.core,
   });
   // 轉接器自己宣告是模擬的才算模擬行情；沒宣告的一律當成真的來源（sdk 的 Adapter.simulated；R1-S7）。
@@ -237,19 +251,22 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       if (realSource) throw new Error('有真的來源開著時不能用只放在記憶體的保管處');
       vault = createMemoryVault();
     } else {
-      vault = options.platform.createVault(join(options.dataDir, 'vault.json'));
+      vault = options.platform.createVault(join(options.dataDir, 'vault.json'), log);
     }
     await vault.load();
   } catch (error) {
-    return fail('server.vault-failed', error);
+    if (!options.deviceSocket || !vault) return fail('server.vault-failed', error);
+    log.error('server.vault-failed', error);
+    vaultFailure = vaultCode(error) ?? 'VAULT_IO';
   }
 
   devices = createDeviceRegistry({ storage, systemNow, log });
   // 推播的 VAPID 金鑰（5c 第 4 點）：存在保管處，第一次啟動時產生。保管處存不了（Linux 一律拒絕）時推播關閉，其他照常。
+  // 保管處打不開時也關閉、不另外產生一把：原本的那把還在檔裡，換了的話每台裝置都要重新訂閱。
   let vapid: VapidKeys | undefined;
   try {
     let raw = vault.get(VAPID_VAULT_NAME);
-    if (raw === undefined && vault.kind !== 'refuse') {
+    if (raw === undefined && vault.kind !== 'refuse' && vaultFailure === undefined) {
       raw = newVapidPrivate();
       await vault.set(VAPID_VAULT_NAME, raw);
     }
@@ -275,7 +292,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   let http: DeviceServer | undefined;
   const funnel = createFunnelGuard({
     query: () => options.platform.queryServe({ command: options.tailscaleCommand, timeoutMs: options.funnelTimeoutMs ?? DEFAULT_FUNNEL_TIMEOUT_MS, dataDir: options.serveStatusDir ?? options.dataDir }),
-    port: () => http?.port ?? options.port,
+    port: () => options.deviceSocket?.forwards ?? http?.port ?? options.port,
     realSource: () => realSource,
     systemNow,
     timers,
@@ -317,7 +334,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       instruments: instrumentsText(s),
       ...(s.markets ? { otherMarkets: Object.fromEntries(Object.entries(s.markets).map(([id, m]) => [id, { tradingDay: m.tradingDay ?? null, market: m.market, instruments: instrumentsText(m) }])) } : {}),
       queries: s.scheduler?.halted ? `今天停掉了（${s.scheduler.halted.reason}），換日才恢復` : '正常',
-      vault: vault!.kind,
+      vault: vaultFailure === undefined ? vault!.kind : `打不開（${vaultFailure}）：來源沒有啟動、推播關閉、不能存金鑰；弄好之後重新啟動`,
+      ...(vaultFailure === undefined ? {} : { vaultFailure }),
       secrets: vault!.names().length,
       memory: memorySettingsText(process.execArgv, module.getCompileCacheDir()),
     };
@@ -334,24 +352,23 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     doctor: async () => {
       // 同一次 doctor 的各項看同一個時間點的連線狀態：一開始就記下來，查到一半剛好開好也不會一項說開了、一項說沒開。
       const listening = http?.server.address();
-      const address = listening && typeof listening === 'object' ? listening : undefined;
       // 管理通道在伺服器啟動時先開，對裝置的連線要等登入來源、載完商品清單才開（開不起來時伺服器就關機、管理通道跟著關）：
-      // 還沒開就是還在啟動，這兩項寫「還在啟動」，不算沒通過（骨架回顧改善 15）。
-      const pending = { ok: false, pending: true, detail: STARTING_DETAIL } as const;
-      const lan = address === undefined ? pending : await lanUnreachable(address.port);
+      // 還沒開就是還在啟動，連線的項目寫「還在啟動」，不算沒通過（骨架回顧改善 15）。照部署方式查（docs/tasks/linux-host.md 1b）。
+      const [reach, bound] = options.deviceSocket ? socketEntrance(listening, options.deviceSocket)
+        : await portEntrance(listening && typeof listening === 'object' ? listening : undefined, lanUnreachable);
       await log.flush();
       const logs = await scanLogs(join(options.dataDir, 'logs'), [...issuedCodes, ...vault!.names().map((n) => vault!.get(n)).filter((v): v is string => typeof v === 'string')]);
       const checks: DoctorCheck[] = [
-        { name: '從這台電腦的區網與私人網路位址連不上伺服器（只有 tailscale serve 轉得進來）', ...lan },
+        reach,
         { name: 'log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值', ...logs },
-        { name: '對裝置的連線只聽 127.0.0.1', ...(address === undefined ? pending : { ok: address.address === '127.0.0.1', detail: '' }) },
+        bound,
         { name: '管理通道的資料夾只有自己讀寫得到', ...options.platform.checkPrivate(join(options.dataDir, 'admin'), 'dir') },
         { name: '通行碼的檔只有自己讀寫得到', ...options.platform.checkPrivate(admin.keyFile, 'file', options.operators ?? []) },
         { name: '管理通道', ...options.platform.checkPrivate(admin.endpoint, 'socket', options.operators ?? []) },
         { name: 'Funnel 的檢查', ok: funnel.state.serving, detail: status().funnel },
         { name: 'Tailscale 排程的結果不寫在伺服器的資料夾', ...serveStatusPlace(options) },
         { name: '私人網路的網址', ok: privateHost !== undefined, detail: privateHost ? '已設定' : '還沒設定' },
-        { name: '保管處', ok: vault!.kind !== 'memory' || !realSource, detail: `${vault!.kind}，${vault!.names().length} 個` },
+        { name: '保管處', ok: vaultFailure === undefined && (vault!.kind !== 'memory' || !realSource), detail: vaultFailure === undefined ? `${vault!.kind}，${vault!.names().length} 個` : `打不開（${vaultFailure}）` },
         ...venues.map((venue, i) => ({
           name: `${i ? `${marketOf(venue).rules.title}：` : ''}休市日的表有今年（12 月起也要有明年）`,
           ...holidayTableCheck(options.calendar, venue, localParts(options.clock.now(), venue).day),
@@ -382,8 +399,10 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     'set-secret': async (args) => {
       if (!isVaultName(args.name)) throw new AdminError('名稱的格式不對（英數字、點、連字號）');
       if (!isVaultValue(args.value)) throw new AdminError('值的格式不對（1～4,096 個字、不能有換行）');
+      if (vaultFailure !== undefined) throw new AdminError(`保管處打不開（${vaultFailure}），不能存`);
       try { await vault!.set(args.name, args.value); } catch (error) {
-        throw new AdminError(error instanceof Error && (error as { code?: unknown }).code === 'VAULT_REFUSED' ? error.message : '存不進保管處');
+        const code = vaultCode(error);
+        throw new AdminError(code === 'VAULT_REFUSED' ? (error as Error).message : code ? `存不進保管處（${code}）` : '存不進保管處');
       }
       return { saved: true };
     },
@@ -560,7 +579,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   }
 
   const deviceServer = createDeviceServer({
-    port: options.port, core, storage, devices, push, funnel, log, timers, now: () => systemNow() / 1000,
+    port: options.port, socket: options.deviceSocket, core, storage, devices, push, funnel, log, timers, now: () => systemNow() / 1000,
     privateHost: () => privateHost,
     marketNow: () => options.clock.now(),
     webRoot: options.webRoot,
@@ -659,7 +678,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     log.error('server.alerts-start-failed', error);
   }
   // 用系統挑的埠（測試）：聽好之後照實際的埠再查一次。
-  if (options.port === 0) await funnel.check();
+  if (options.port === 0 && !options.deviceSocket) await funnel.check();
   if (stopping) {
     await stopping;
     return { ok: false, code: exitCode, stoppedEarly: true };

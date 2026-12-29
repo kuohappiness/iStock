@@ -1,7 +1,7 @@
-// 帳密保管處（docs/tasks/skeleton.md 4b 第 3 點；D-004 第 6 點）：一個介面、三個實作。
+// 帳密保管處（docs/tasks/skeleton.md 4b 第 3 點；D-004 第 6 點）：一個介面、四個實作。
 // - Windows：DPAPI，範圍是「目前的帳號」（platform/windows/vault.ts）。用服務帳號跑時就綁那個服務帳號，別的帳號解不開。
 // - 測試用的假實作（這裡的 createMemoryVault）：只放在記憶體，只開模擬行情時才准用。
-// - Linux：一律拒絕存真的帳密（platform/linux/）。
+// - Linux：一律拒絕存真的帳密（platform/linux/）；明確設成 Linux 部署時才是加密的檔（platform/linux/vault.ts、container.ts）。
 // 保管處是另外的檔，不放進資料庫；檔的權限只有伺服器的帳號、SYSTEM 與 Administrators。
 // 值只從管理通道進來（istock-admin 從鍵盤讀），不接受命令列參數或環境變數；log 模組照 values() 遮蔽。
 
