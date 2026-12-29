@@ -63,7 +63,7 @@
   }
 
   async function trySound() {
-    soundNote = (await testAlertSound()) ? '' : '這個瀏覽器現在不能出聲，檢查這個網頁有沒有被靜音。';
+    soundNote = (await testAlertSound()) ? '' : '沒有馬上出聲：等一兩秒再試一次，還是沒有就看這個網頁有沒有被靜音。';
   }
 
   const change = (fn: (a: Appearance) => void) => setAppearance(fn);

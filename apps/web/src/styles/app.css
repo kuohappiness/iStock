@@ -429,8 +429,13 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
   .alert-desk { top: calc(env(safe-area-inset-top) + var(--space-hair)); width: min(560px, calc(100vw - 2 * var(--space-md))); }
   .alert-toast-desk.alert-toast-desk { padding: 0 var(--space-xs) 0 var(--space-lg); gap: var(--space-md); }
   .alert-toast-desk .at-text { display: flex; align-items: baseline; gap: var(--space-lg); }
-  .alert-toast-desk .at-title { flex: none; max-width: 65%; }
-  .alert-toast-desk .at-sub { min-width: 0; }
+  /* 放不下時先縮時間、再縮股名，條件與現價一定看得到 */
+  .alert-toast-desk .at-title, .alert-toast-desk .at-sub { display: contents; }
+  .alert-toast-desk :is(.at-name, .at-when) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .alert-toast-desk .at-when { flex-shrink: 1000; }
+  .alert-toast-desk :is(.at-when, .at-now) { color: var(--muted); font-size: var(--fs-base); font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+  .alert-toast-desk :is(.at-cond, .at-now) { flex: none; white-space: pre; }
+  .alert-toast-desk .at-now { margin-left: calc(-1 * var(--space-lg)); }
   .alert-toast-desk .at-icon.at-icon { width: 22px; height: 22px; }
   .alert-toast-desk .at-view.at-view { min-height: 28px; padding: 0 var(--space-lg); }
   .alert-toast-desk .at-close.at-close { height: 34px; }

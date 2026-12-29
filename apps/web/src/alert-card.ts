@@ -44,11 +44,15 @@ export function createCardText(): { element: HTMLElement; set(text: CardText): v
     set(text) {
       name.textContent = text.name;
       cond.textContent = text.cond;
-      sub.replaceChildren(text.when);
+      const when = el('span', 'at-when');
+      when.textContent = text.when;
+      sub.replaceChildren(when);
       if (!text.price) return;
+      const now = el('span', 'at-now');
       const price = el('span', `at-price ${text.price.tone}`);
       price.textContent = text.price.text;
-      sub.append(' · 現價 ', price);
+      now.append(' · 現價 ', price);
+      sub.append(now);
     },
   };
 }

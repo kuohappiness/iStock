@@ -76,7 +76,7 @@ function open(): Promise<boolean> {
     return true;
   })();
   opening = now;
-  void now.then(() => { opening = undefined; });
+  void now.then(() => { if (opening === now) opening = undefined; });
   return now;
 }
 
@@ -123,9 +123,15 @@ export function unlockAlertSound(fn: () => void): () => void {
   const events = ['pointerdown', 'pointerup', 'keydown'] as const;
   const tryOpen = () => {
     if (!locked || !soundOn()) return;
-    // 前一次 resume() 可能還在等：在點的當下再叫一次才算數
-    if (opening) void ctx?.resume().catch(() => undefined);
-    void open();
+    const stuck = opening;
+    if (!stuck || !ctx) { void open(); return; }
+    // 前一次 resume() 還在等：在點的當下再叫一次才算數；前一次一直不回來也照樣收尾
+    const c = ctx;
+    void c.resume().then(() => {
+      if (opening !== stuck || c.state !== 'running') return;
+      opening = undefined;
+      opened(c);
+    }).catch(() => undefined);
   };
   onOpened = fn;
   for (const name of events) window.addEventListener(name, tryOpen, { capture: true, passive: true });

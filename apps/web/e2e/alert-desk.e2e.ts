@@ -213,6 +213,13 @@ test('人不在這個視窗：標題換成那一則，回來就換回去；提�
   await page.clock.runFor(20_000);
   push('A005', 10_000); // 二號被擠下去
   await count(3);
+  // 到時間收掉、別張補上來的那一刻正好點到「×」：不算
+  await page.evaluate(() => {
+    const root = document.querySelector('.alert-desk')!;
+    new MutationObserver((list) => {
+      if (list.some((m) => m.removedNodes.length)) for (const b of root.querySelectorAll<HTMLElement>('.at-close')) b.click();
+    }).observe(root, { childList: true });
+  });
   await page.clock.runFor(10_500);
   assert.deepEqual(await names(), ['模擬五號', '模擬二號', '模擬一號'], '三號、四號到時間收掉，補上來的還在');
   await page.keyboard.press('Control+k');
@@ -265,10 +272,13 @@ const fakeAudio = (p: Page, needTouch: boolean, delay: number) => p.addInitScrip
   const proto = window.AudioContext.prototype;
   const base = Object.getPrototypeOf(proto) as AudioContext;
   let touched = !touch;
+  // 之後又被擋住（例如被電話中斷）：block(true) 是第一次 resume() 永遠不回來，再叫一次才行
+  let hang = false;
+  (window as unknown as { block(lost: boolean): void }).block = (lost) => { touched = false; hang = lost; };
   const waiting: (() => void)[] = [];
   Object.defineProperty(proto, 'state', { configurable: true, get(this: Fake) { return this.fake ?? 'suspended'; } });
   proto.resume = async function (this: Fake) {
-    if (!touched) await new Promise<void>((r) => waiting.push(r));
+    if (!touched) { const lost = hang; hang = false; await new Promise<void>((r) => { if (!lost) waiting.push(r); }); }
     await new Promise((r) => setTimeout(r, ms as number));
     await base.resume.call(this);
     this.fake = 'running';
@@ -295,6 +305,16 @@ test('瀏覽器不准出聲（還沒點過頁面）：提示寫出來；馬上�
     push('A002', 10_000);
     await count(2, q);
     await q.waitForFunction((n) => (window as unknown as { notes: number }).notes === n, CHIME * 2);
+    // 點過之後又被擋住：再點一下照樣補響、那行字收掉；前一次 resume() 一直不回來也一樣
+    for (const [i, lost] of [false, true].entries()) {
+      await settle(3100, q);
+      await q.evaluate((l) => (window as unknown as { block(lost: boolean): void }).block(l), lost);
+      push('A004', 10_000);
+      await q.locator('.ad-mute').waitFor({ state: 'visible' });
+      await q.locator('.topbar').click({ position: { x: 300, y: 20 } });
+      await q.locator('.ad-mute').waitFor({ state: 'hidden' });
+      assert.equal(await notes(q), CHIME * (3 + i));
+    }
     // 隔太久才點：不補響
     await reload(q);
     push('A003', 10_000);
@@ -342,7 +362,7 @@ test('提示音的波形：聽得到、不破音、1.9 秒內收完', async () =
   assert.equal(tail, 0);
 });
 
-test('1280 寬：壓成一行放在頂端一行裡，不蓋到 K 線的股價', async () => {
+test('1280 寬：壓成一行放在頂端一行裡，不蓋到 K 線的股價；股名長也看得到現價', async () => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await reload();
   push('A001', 10_000);
@@ -351,6 +371,18 @@ test('1280 寬：壓成一行放在頂端一行裡，不蓋到 K 線的股價', 
   const card = (await cards().first().boundingBox())!;
   const price = (await page.locator('[data-panel="kline"] .kl-title > .kl-last').boundingBox())!;
   assert.ok(card.y >= 0 && card.y + card.height <= price.y, `${JSON.stringify(card)}，股價 ${JSON.stringify(price)}`);
+  // 股名很長、字又放大：先縮時間與股名，條件與現價整個看得到
+  await cards().first().locator('.at-name').evaluate((e) => { e.textContent = '很長很長的股名正2'; });
+  await page.evaluate(() => { for (const [k, v] of [['--fs-lg', '23px'], ['--fs-base', '17px']]) document.documentElement.style.setProperty(k!, v!); });
+  for (const width of [1280, 1024, 720]) {
+    await page.setViewportSize({ width, height: 720 });
+    const view = (await cards().first().locator('.at-view').boundingBox())!;
+    for (const sel of ['.at-cond', '.at-now']) {
+      const b = (await cards().first().locator(sel).boundingBox())!;
+      const cut = await cards().first().locator(sel).evaluate((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflow !== 'visible');
+      assert.ok(b.x + b.width <= view.x && !cut, `${width} 寬 ${sel}：${JSON.stringify(b)}，查看 ${JSON.stringify(view)}`);
+    }
+  }
   await page.keyboard.press('Escape');
   await count(0);
   assert.deepEqual(errors, []);
