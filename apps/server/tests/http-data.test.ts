@@ -10,7 +10,7 @@ import { decodeBars, decodeSnapshots } from '@istock/model';
 import type { Bar } from '@istock/model';
 import type { BarRow } from '../src/storage/market-db.ts';
 import { acceptsGzip } from '../src/net/http.ts';
-import { BAR_TIME_EDGES } from '../src/net/bar-times.ts';
+import { BAR_TIME_EDGES, within95 } from '../src/net/bar-times.ts';
 import { askBarTimes } from '../src/platform/linux/manager/ask-server.ts';
 import { at, connectTestAdmin, request, startServer, until } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
@@ -85,19 +85,32 @@ test('4-10 K 線歷史的二進位解回來和資料庫一樣；超過上限時�
   }
 });
 
-test('K 線多快：送得出來的每一包記一筆，參數不對的不記；Linux 主機的管家問得到', async (t) => {
+test('K 線多快：只算整包的 1 分 K，從收到要求算到可以送；Linux 主機的管家問得到', async (t) => {
   const s = await startServer(t, { start: at('08:30:00') });
   const { cookie } = await s.pair();
   const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
-  const total = (counts: unknown) => (counts as number[]).reduce((sum, n) => sum + n, 0);
-  assert.equal(total(await admin.call('bar-times')), 0);
-  for (const q of [`instrument=${ID}&interval=1m`, `instrument=${ID}&interval=1d`, `instrument=${ID}&interval=5m`]) await request(s.port, { path: `/api/bars?${q}`, headers: { Cookie: cookie } });
-  assert.equal(total(await admin.call('bar-times')), 2);
+  const counts = async () => await admin.call('bar-times') as number[];
+  const get = (query: string) => request(s.port, { path: `/api/bars?instrument=${ID}&${query}`, headers: { Cookie: cookie } });
+  const day = 86_400_000_000;
+  const now = at('08:30:00');
+  // 自選股的走勢圖、日 K、參數不對的都不算。
+  for (const query of [`interval=1m&from=${now - 10 * day}`, 'interval=1d&from=0', 'interval=5m&from=0']) await get(query);
+  assert.equal(within95(await counts()), undefined);
+  // 讀資料花的時間要算進去，單位是毫秒；記的時候還沒送。
+  const read = s.storage.readBarsEncoded.bind(s.storage);
+  s.storage.readBarsEncoded = async (...args) => { await new Promise((resolve) => { setTimeout(resolve, 70); }); return read(...args); };
+  const asked = performance.now();
+  assert.equal((await get(`interval=1m&from=${now - 12 * day}`)).status, 200);
+  const elapsed = performance.now() - asked;
+  const slow = (await counts()).indexOf(1);
+  assert.ok(slow >= BAR_TIME_EDGES.indexOf(80) && BAR_TIME_EDGES[slow - 1]! < elapsed, `第 ${slow} 段，這一邊量到 ${elapsed} 毫秒`);
+  // 讀失敗的不算。
+  s.storage.readBarsEncoded = async () => { throw new Error('讀不到'); };
+  assert.equal((await get('interval=1m&from=0')).status, 500);
+  assert.equal((await counts()).reduce((sum, n) => sum + n, 0), 1);
   if (process.platform !== 'linux') return;
-  const asked = await askBarTimes(s.dir);
-  assert.equal(asked?.length, BAR_TIME_EDGES.length + 1);
-  assert.equal(total(asked), 2);
+  assert.deepEqual(await askBarTimes(s.dir), await counts());
   assert.equal(await askBarTimes(join(s.dir, '沒有伺服器')), undefined);
 });
 

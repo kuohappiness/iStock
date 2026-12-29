@@ -227,7 +227,7 @@ async function checkInstall() {
   await until('看過一次用量', 120_000, () => /記憶體平均 [1-9]/.test(command('summary').text));
   const summary = command('summary');
   check('每天的摘要：量得到用量，重開容器之後次數還在', summary.code === 0 && /回答最久 [1-9]\d* 毫秒/.test(summary.text) && /自己結束 1 次、容器開過 [1-9]/.test(summary.text), summary.text);
-  check('摘要問得到伺服器 K 線多快', attempt('logs', 'istock').text.includes('"cmd":"bar-times"') && summary.text.includes('沒有人看 K 線'), summary.text);
+  check('摘要問得到伺服器 K 線多快', attempt('logs', 'istock').text.includes('"cmd":"bar-times"') && summary.text.includes('沒有人打開 K 線'), summary.text);
   check('builder 的記錄有上限', inspect('istock-builder').HostConfig.LogConfig.Config['max-size'] === '5m', JSON.stringify(inspect('istock-builder').HostConfig.LogConfig));
   check('builder 只打包過一次', attempt('logs', 'istock-builder').text.split('開始打包').length === 2);
   check('builder 做完只留結果，重開過（沒有程序留下來）', sh('istock-builder', 'ls -A /build').text === `done.json\nresult.json\nweb-${commit}.json` && inspect('istock-builder').RestartCount === 1, sh('istock-builder', 'ls -A /build').text);

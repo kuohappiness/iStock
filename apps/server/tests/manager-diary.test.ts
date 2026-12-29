@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
+import { createAdminChannel } from '../src/admin/channel.ts';
+import { currentPlatform } from '../src/platform/index.ts';
+import { askBarTimes } from '../src/platform/linux/manager/ask-server.ts';
 import { BAR_TIME_EDGES, createBarTimes, within95 } from '../src/net/bar-times.ts';
 import { createDiary, keepDiary } from '../src/platform/linux/manager/diary.ts';
 import type { ServerState } from '../src/platform/linux/manager/supervisor.ts';
@@ -32,7 +35,7 @@ test('每天一行：平均、最大、一個核心的百分比、沒回答與�
   diary.idle(3);
   at += minute;
   diary.look({ pid: 9, processes: [proc(9, 60, 90_000)], answerMs: 5, crashes: 3 });
-  const today = '2026-03-02（一）（到現在）：開著約 0.1 小時；記憶體平均 96、最高 140 MB；CPU 平均 15.0%、最忙的一小時 20.0%（一個核心）；回答最久 40 毫秒、沒回答 1 次；沒有人看 K 線；自己結束 3 次、容器開過 1 次';
+  const today = '2026-03-02（一）（到現在）：開著約 0.1 小時；記憶體平均 96、最高 140 MB；CPU 平均 15.0%、最忙的一小時 20.0%（一個核心）；回答最久 40 毫秒、沒回答 1 次；K 線多快沒有問到；自己結束 3 次、容器開過 1 次';
   assert.deepEqual(diary.summary(), [today]);
 
   // 過了午夜；存檔每 10 分鐘一次，重開接著用。
@@ -50,7 +53,9 @@ test('每天一行：平均、最大、一個核心的百分比、沒回答與�
   const row = fs.readFileSync(file, 'utf8').split('\n')[0]!;
   fs.writeFileSync(file, `${row}\n`.repeat(400));
   createDiary(file, () => at);
-  assert.equal(fs.readFileSync(file, 'utf8').trimEnd().split('\n').length, 14 * 24);
+  const kept = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+  assert.equal(kept.length, 14 * 24);
+  assert.equal((JSON.parse(kept.at(-1)!) as { at: number }).at, at - (at % 3_600_000), '留最新的');
 });
 
 test('子程序結束的那一段不算 CPU；系統的時鐘被校正不影響；次數不會倒扣；一小時一行', linux, (t) => {
@@ -194,6 +199,7 @@ test('K 線多快：每一段的上限，95% 落在哪一段；沒有是 undefin
   assert.equal(within95(times.counts()), 100, '剛好 95 筆');
   times.add(5000);
   assert.equal(within95(times.counts()), 500);
+  assert.ok(BAR_TIME_EDGES.includes(150), '驗收的那條線');
   assert.deepEqual([times.counts()[BAR_TIME_EDGES.indexOf(100)], times.counts().at(-1)], [95, 1]);
   const slow = createBarTimes();
   slow.add(2001);
@@ -206,15 +212,18 @@ test('K 線多快算進每天：同一個伺服器只加多出來的，換一個
   const diary = createDiary(file, now);
   const counts = (...ms: number[]) => { const times = createBarTimes(); for (const one of ms) times.add(one); return times.counts(); };
   diary.look({ pid: 5, processes: [proc(5, 50, 0)], answerMs: 1, crashes: 0 });
+  assert.match(diary.summary()[0]!, /；K 線多快沒有問到；/);
+  diary.bars(5, counts());
+  assert.match(diary.summary()[0]!, /；沒有人打開 K 線；/);
   diary.bars(5, counts(30));
   diary.bars(5, counts(30, 90));
   diary.bars(9, counts(30, 90));
-  assert.match(diary.summary()[0]!, /；K 線 4 筆，95% 在 100 毫秒內準備好；自己結束/);
+  assert.match(diary.summary()[0]!, /；打開 K 線 4 筆，95% 在 100 毫秒內準備好；自己結束/);
   diary.bars(9, counts(9999));
   diary.close(0);
   const row = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
   for (const bad of [{ crashes: '1' }, { bars: undefined }, { bars: [1] }, { bars: (row.bars as number[]).map(() => 'x') }]) fs.appendFileSync(file, `${JSON.stringify({ ...row, ...bad })}\n`);
-  assert.match(createDiary(file, now).summary()[0]!, /；K 線 5 筆，95% 在 2000 毫秒以上準備好；/);
+  assert.match(createDiary(file, now).summary()[0]!, /；打開 K 線 5 筆，95% 在 2000 毫秒以上準備好；/);
 });
 
 test('每看 10 次問一次 K 線多快，要看摘要時馬上問；伺服器沒在跑、問到一半換了、沒回答都不算', linux, async (t) => {
@@ -243,4 +252,17 @@ test('每看 10 次問一次 K 線多快，要看摘要時馬上問；伺服器�
   await keeper.refresh();
   assert.equal(asked, before);
   assert.equal(got.length, 1);
+});
+
+test('問伺服器 K 線多快：它一直不答就放棄，連線有關掉', linux, async (t) => {
+  const dir = tempDir(t);
+  let asked = 0;
+  const channel = createAdminChannel({ dataDir: dir, platform: currentPlatform(), commands: { 'bar-times': () => { asked++; return new Promise(() => {}); } } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const pipes = () => process.getActiveResourcesInfo().filter((name) => name === 'PipeWrap').length;
+  const before = pipes();
+  assert.equal(await Promise.race([askBarTimes(dir, 50), new Promise((resolve) => { setTimeout(resolve, 5000, '卡住').unref(); })]), undefined);
+  assert.equal(asked, 1);
+  assert.ok(await until(() => pipes() === before));
 });

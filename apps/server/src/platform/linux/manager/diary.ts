@@ -36,7 +36,8 @@ export interface HourRow {
   /** 伺服器自己結束、容器（管家）開起來的次數。 */
   crashes: number;
   boots: number;
-  /** 準備好一包 K 線要多久，每一段幾筆（net/bar-times.ts）。 */
+  /** 問到幾次 K 線多快；準備好一整包要多久，每一段幾筆（net/bar-times.ts）。 */
+  asked: number;
   bars: number[];
 }
 
@@ -53,7 +54,7 @@ export interface Diary {
   summary(): string[];
 }
 
-const empty = (at: number): HourRow => ({ at, samples: 0, silent: 0, memorySum: 0, memoryMax: 0, cpuMs: 0, wallMs: 0, slowest: 0, crashes: 0, boots: 0, bars: new Array<number>(BAR_TIME_EDGES.length + 1).fill(0) });
+const empty = (at: number): HourRow => ({ at, samples: 0, silent: 0, memorySum: 0, memoryMax: 0, cpuMs: 0, wallMs: 0, slowest: 0, crashes: 0, boots: 0, asked: 0, bars: new Array<number>(BAR_TIME_EDGES.length + 1).fill(0) });
 type NumberKey = Exclude<keyof HourRow, 'bars'>;
 const NUMBERS = Object.keys(empty(0)).filter((key) => key !== 'bars') as NumberKey[];
 const isRow = (row: HourRow | undefined): row is HourRow => row !== undefined && NUMBERS.every((key) => Number.isFinite(row[key]))
@@ -112,6 +113,7 @@ export function createDiary(file: string, now: () => number = Date.now, tick: ()
       // 容器裡的程序編號很小，換一個伺服器可能剛好同號：有一段變少就是換過了。
       const before = lastBars;
       const same = before?.pid === pid && counts.every((n, i) => n >= before.counts[i]!);
+      row.asked++;
       row.bars = row.bars.map((n, i) => n + counts[i]! - (same ? before.counts[i]! : 0));
       lastBars = { pid, counts };
     },
@@ -128,7 +130,7 @@ export function createDiary(file: string, now: () => number = Date.now, tick: ()
         if (!samples) return `${head}：伺服器沒有在跑；${tail}`;
         const bars = empty(0).bars.map((_, i) => list.reduce((total, row) => total + row.bars[i]!, 0));
         const ms = within95(bars);
-        const speed = ms === undefined ? '沒有人看 K 線' : `K 線 ${bars.reduce((total, n) => total + n, 0)} 筆，95% 在 ${Number.isFinite(ms) ? `${ms} 毫秒內` : `${BAR_TIME_EDGES.at(-1)} 毫秒以上`}準備好`;
+        const speed = !sum('asked') ? 'K 線多快沒有問到' : ms === undefined ? '沒有人打開 K 線' : `打開 K 線 ${bars.reduce((total, n) => total + n, 0)} 筆，95% 在 ${Number.isFinite(ms) ? `${ms} 毫秒內` : `${BAR_TIME_EDGES.at(-1)} 毫秒以上`}準備好`;
         const busiest = Math.max(...list.map((row) => (row.wallMs ? row.cpuMs / row.wallMs : 0)));
         return `${head}：開著約 ${(samples / 60).toFixed(1)} 小時；記憶體平均 ${Math.round(sum('memorySum') / samples)}、最高 ${Math.round(max('memoryMax'))} MB；`
           + `CPU 平均 ${(sum('wallMs') ? (sum('cpuMs') / sum('wallMs')) * 100 : 0).toFixed(1)}%、最忙的一小時 ${(busiest * 100).toFixed(1)}%（一個核心）；回答最久 ${Math.round(max('slowest'))} 毫秒、沒回答 ${sum('silent')} 次；${speed}；${tail}`;
