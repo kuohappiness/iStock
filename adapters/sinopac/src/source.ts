@@ -303,7 +303,6 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   let watching: ReturnType<typeof setInterval> | undefined;
   /** 准不准變了：不准就停掉正在跑的、登出（登入暫存也清掉）；准了就啟動。 */
   const watch = () => {
-    if (!running) return;
     if (allowed()) { if (state.kind === 'notAllowed') void startOnce(); return; }
     generation++;
     listener = { kind: 'waiting' };
@@ -345,8 +344,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     const created: ShioajiProcess = createShioajiProcess({
       pin, binaryPath: binary.path, workDir: dirs.work, stateFile: join(options.programDir, 'shioaji-state.json'),
       env: envOptions(), platform, today: options.today, onState: (next) => { if (proc === created) onState(next); },
-      // 當掉之後自己重啟也要再看一次准不准。
-      ...(options.allowed ? { spawn: (file, args, spawnOptions) => { if (!allowed()) throw new Error('not allowed'); return (options.spawn ?? nodeSpawn)(file, args, spawnOptions); } } : options.spawn ? { spawn: options.spawn } : {}),
+      ...(options.spawn ? { spawn: options.spawn } : {}),
       ...(options.log ? { log: options.log } : {}),
     });
     proc = created;

@@ -455,3 +455,26 @@ test('換日重新登入：重啟 shioaji 時丟錯（結束程序失敗）→ �
   assert.equal(source.relogin(), false);
   assert.deepEqual(infos.filter((l) => l.event === 'sinopac.relogin').map((l) => l.fields?.action), ['restart-failed']);
 });
+
+test('不准用真的金鑰時（Linux 部署的閘）：不下載、不看金鑰、不啟動，告訴核心 down；准了自己啟動；下載到一半關上也不啟動', async (t) => {
+  let ok = false;
+  const asked: string[] = [];
+  const bad: ShioajiPin = { url: 'https://example.invalid/x.whl', wheelSha256: '0'.repeat(64), member: 'x', fileName: 'shioaji-fake', binarySha256: '0'.repeat(64) };
+  const closed = await setup(t, { allowed: () => ok, allowedPollMs: 10, pin: bad, download: async () => { asked.push('download'); return new Uint8Array([1]); }, secret: (name) => { asked.push(name); return 'x'; } });
+  closed.source.start();
+  await until(() => closed.source.state.kind === 'notAllowed');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(asked.length, 0);
+  assert.deepEqual(closed.emitted.flatMap((d) => (d.type === 'sourceStatus' ? [`${d.venue} ${d.state}`] : [])), ['TWSE down', 'TPEX down'], '只說一次');
+  assert.equal(closed.warnings.filter((w) => w.event === 'sinopac.not-allowed').length, 1);
+  ok = true;
+  await until(() => closed.source.state.kind === 'binary');
+  assert.ok(asked.includes('download'));
+
+  // 看第一次時准、之後不准：第一次過了之後才關上。
+  let looks = 0;
+  const halfway = await setup(t, { allowed: () => looks++ === 0, allowedPollMs: 60_000 });
+  halfway.source.start();
+  await until(() => halfway.source.state.kind === 'notAllowed');
+  assert.equal(halfway.spawned(), 0);
+});

@@ -1,6 +1,6 @@
 // Linux：雲端、CI，與裝在一直開著的 Linux 主機的那一份（docs/tasks/linux-host.md 第 4 段）。
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SinopacPlatform } from '../types.ts';
 
@@ -36,7 +36,6 @@ export const linux: SinopacPlatform = {
       // 讀寫一起開不用等另一端；檔名馬上刪掉，讀的那一端從已經開好的這個再開（不帶 O_NONBLOCK：那會跟著交給子程序）。
       both = openSync(path, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW);
       rmSync(path);
-      if (!fstatSync(both).isFIFO()) throw Object.assign(new Error('fifo'), { code: 'NOT_FIFO' });
       fd = openSync(`/proc/self/fd/${both}`, constants.O_RDONLY);
       if (writeSync(both, text) !== Buffer.byteLength(text)) throw Object.assign(new Error('fifo'), { code: 'SHORT_WRITE' });
       const reader = fd;

@@ -187,6 +187,11 @@ async function checkInstall() {
 
   const admin = command('admin', 'status');
   check('伺服器的管理指令在容器裡能用', admin.code === 0 && admin.text.includes('只開模擬行情'), admin.text);
+  const fifo = `import('/app/versions/${commit}/adapters/sinopac/src/platform/linux/index.ts').then(({ linux }) => { const s = linux.oneShotStdin('probe', '/data'); const r = require('node:child_process').spawnSync(process.execPath, ['-e', 'const f = require("node:fs"); console.log(f.fstatSync(0).isFIFO(), f.readFileSync(0, "utf8"))'], { stdio: [s.fd, 'pipe', 'pipe'], encoding: 'utf8' }); s.close(); console.log(r.stdout.trim(), require('node:fs').existsSync('/data/stdin.fifo')); })`;
+  const handed = attempt('exec', 'istock', 'node', '-e', fifo);
+  check('下單鎖的密鑰走得了 FIFO，檔名不留下', handed.code === 0 && handed.text === 'true probe false', handed.text);
+  const keys = [command('keys'), command('keys', 'allow')];
+  check('真的券商金鑰平常不准用；不在終端機裡打不開', keys[0].code === 0 && keys[0].text.includes('不准用') && keys[1].code === 1 && command('keys').text.includes('不准用'), keys.map((k) => k.text).join('｜'));
   const pair = command('pair');
   check('還沒登入 Tailscale 時配對說得出原因', pair.code === 1 && pair.text.includes('Tailscale 還沒登入'), pair.text);
 

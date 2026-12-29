@@ -43,6 +43,14 @@ test('平常不准；准許驗一次 60 分鐘，過了自己變回不准；驗�
   assert.deepEqual([at(92), fs.readdirSync(dir)], [{ kind: 'closed' }, []]);
 });
 
+test('上次寫到一半留下的暫存檔、umask 都不影響打開', only, (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(join(dir, `${KEY_GATE_FILE}.tmp`), 'x');
+  const old = process.umask(0o777);
+  try { allowKeyTrial(dir, NOW); } finally { process.umask(old); }
+  assert.deepEqual([readKeyGate(dir, NOW).kind, fs.readdirSync(dir)], ['trial', [KEY_GATE_FILE]]);
+});
+
 test('看不懂、權限不對、不是一般的檔、時間在未來：都當成不准，不會卡住', only, (t) => {
   const dir = tempDir(t);
   const file = join(dir, KEY_GATE_FILE);

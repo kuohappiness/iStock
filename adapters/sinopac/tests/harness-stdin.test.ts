@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readHarness } from '../src/adapter.ts';
 import { sha256 } from '../src/binary.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import type { SinopacPlatform } from '../src/platform/index.ts';
@@ -106,12 +107,15 @@ test('上次留下的 FIFO、別人放的檔或捷徑都換成自己的，不寫
   assert.equal(readFileSync(other, 'utf8'), 'mine');
 });
 
-test('FIFO 只有自己讀寫得到', linux, (t) => {
+test('FIFO 只有自己讀寫得到，交出去的那一端只能讀', linux, (t) => {
   const dir = folder(t);
   const old = process.umask(0);
   t.after(() => process.umask(old));
   const stdin = currentPlatform().oneShotStdin!('x', dir);
   assert.equal(statSync(`/proc/self/fd/${stdin.fd}`).mode & 0o777, 0o600);
+  // 交出去的那一端只能讀，照一般的方式等資料（O_NONBLOCK 會跟著交給子程序）。
+  const flags = Number.parseInt(/flags:\s+(\d+)/.exec(readFileSync(`/proc/self/fdinfo/${stdin.fd}`, 'utf8'))![1]!, 8);
+  assert.equal(flags & (constants.O_WRONLY | constants.O_RDWR | constants.O_NONBLOCK), constants.O_RDONLY);
   stdin.close();
 });
 
@@ -132,16 +136,33 @@ test('放不進去（資料夾不能寫、不見了、換成別的檔）：丟�
   assert.equal(openFds(), before);
 });
 
+test('一次寫不完的也算放不進去：不留檔、不留 fd', linux, (t) => {
+  const dir = folder(t);
+  const before = openFds();
+  assert.throws(() => currentPlatform().oneShotStdin!('x'.repeat(4_000_000), dir), { code: 'SHORT_WRITE' });
+  assert.deepEqual([readdirSync(dir), openFds()], [[], before]);
+});
+
+test('下單鎖再問一次：正式模式、鎖著才算鎖著；沒鎖好是沒開；問不到、看不懂、模擬模式都是不知道', async () => {
+  const locked = { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' };
+  const ask = (value: unknown, ok = true) => readHarness({ get: async () => (ok ? { ok, value } : { ok, error: { kind: 'network' } }) } as unknown as Parameters<typeof readHarness>[0]);
+  assert.equal(await ask({ simulation: false, agent_harness: locked }), 'locked');
+  for (const agent_harness of [undefined, null, { ...locked, enabled: false }, { ...locked, mode: 'production' }, { ...locked, bootstrap: null }]) assert.equal(await ask({ simulation: false, agent_harness }), 'unlocked');
+  for (const simulation of [true, undefined]) assert.equal(await ask({ simulation, agent_harness: locked }), 'unknown');
+  assert.deepEqual([await ask(undefined, false), await ask(null), await ask('x')], ['unknown', 'unknown', 'unknown']);
+});
+
 test('放不進去時不啟動 shioaji：記代碼、過一會兒再試、算在今天的次數裡，好了就照常', (t) => {
   let spawned = 0;
   let broken = true;
   let closed = 0;
+  const dirs: string[] = [];
   const platform: Pick<SinopacPlatform, 'processInfo' | 'kill' | 'oneShotStdin'> = {
     processInfo: () => undefined, kill() {},
-    oneShotStdin(text) { if (broken) throw Object.assign(new Error(`/private/path ${text}`), { code: 'ENOSPC' }); return { fd: 77, close: () => { closed++; } }; },
+    oneShotStdin(text, to) { dirs.push(to); if (broken) throw Object.assign(new Error(`/private/path ${text}`), { code: 'ENOSPC' }); return { fd: 77, close: () => { closed++; } }; },
   };
   const stdio: unknown[] = [];
-  const { proc, logs, due } = setup(t, {
+  const { dir, proc, logs, due } = setup(t, {
     platform,
     spawn: (_file, _args, options) => { spawned++; stdio.push(options.stdio); return Object.assign(new EventEmitter(), { pid: 4242, exitCode: null }) as unknown as ChildProcess; },
   });
@@ -153,7 +174,7 @@ test('放不進去時不啟動 shioaji：記代碼、過一會兒再試、算在
   broken = false;
   due.shift()!.fn();
   assert.equal(proc.state.kind, 'running');
-  assert.deepEqual([spawned, stdio, closed], [1, [[77, 'pipe', 'pipe']], 1]);
+  assert.deepEqual([spawned, stdio, closed, dirs], [1, [[77, 'pipe', 'pipe']], 1, [dir, dir]], '放在狀態檔那個資料夾，不在 shioaji 的工作資料夾');
 });
 
 test('開不了 shioaji（spawn 丟錯）：給它的那一端照樣關掉', (t) => {

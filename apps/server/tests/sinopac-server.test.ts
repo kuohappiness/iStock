@@ -1095,22 +1095,29 @@ test('閘的判斷：下單鎖當場再問；沒開關回去，問不到不准�
   assert.deepEqual(await judge(full, 'locked', true), [false, 'trial', '全部通過，但記不下來（空間滿了？）']);
 });
 
-test('閘：帳務查到一半關上，查的那一支停下來', async (t) => {
-  const keyGate = memoryGate('open');
-  let looking = false;
-  let signalled = false;
-  const { vault, commands, stopHooks } = await setup(t, { keyGate, production: true, accounting: { session: { readEnv: () => undefined, execArgv: [], platform: { ...sinopacPlatform(), listeners: async () => { looking = true; await until(() => signalled); return []; } } } } });
-  await vault.set(ACCOUNTING_SECRETS.apiKey, 'fake-accounting-key');
-  await vault.set(ACCOUNTING_SECRETS.secretKey, 'fake-accounting-secret');
-  await commands['accounting-probe']!({ action: 'start', run: 'test' });
-  await until(() => looking);
-  keyGate.now = 'closed';
-  await new Promise((r) => setTimeout(r, 2_500));
-  signalled = true;
-  let status: { running: boolean; result?: { failure?: { reason: string } } };
-  do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as typeof status; } while (status.running);
-  assert.equal(status.result?.failure?.reason, 'cancelled');
-  for (const stop of stopHooks) await stop();
+test('閘：帳務查到一半關上，查的那一支停下來（探針、每天的收集都是）', async (t) => {
+  for (const what of ['probe', 'collect'] as const) {
+    const keyGate = memoryGate('open');
+    let looking = false;
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    const { vault, commands, stopHooks } = await setup(t, {
+      keyGate, production: true, core: { status: () => ({}), instrumentList: () => [] } as unknown as Core,
+      accounting: { tickMs: 3_600_000, nowMs: () => Date.parse('2026-12-28T20:30:00+08:00'), session: { readEnv: () => undefined, execArgv: [], platform: { ...sinopacPlatform(), listeners: async () => { looking = true; await held; return []; } } } },
+    });
+    await vault.set(ACCOUNTING_SECRETS.apiKey, 'fake-accounting-key');
+    await vault.set(ACCOUNTING_SECRETS.secretKey, 'fake-accounting-secret');
+    await commands[what === 'probe' ? 'accounting-probe' : 'accounting-auto']!(what === 'probe' ? { action: 'start', run: 'test' } : { on: true });
+    await until(() => looking);
+    keyGate.now = 'closed';
+    // 看一次要 2 秒；這時候放它往下走，沒有人叫停的話它會去開帳務那支。
+    await new Promise((r) => setTimeout(r, 2_500));
+    release();
+    let status: { running?: unknown; result?: { failure?: { reason: string } }; last?: { reason: string } };
+    do { await new Promise((r) => setTimeout(r, 10)); status = await commands[what === 'probe' ? 'accounting-probe' : 'accounting-status']!({ action: 'status' }) as typeof status; } while (status.running);
+    assert.equal(what === 'probe' ? status.result?.failure?.reason : status.last?.reason, 'cancelled', what);
+    for (const stop of stopHooks) await stop();
+  }
 });
 
 test('check-secrets：平台有掃不到、要另外說明的 log 時帶著那一句', async (t) => {

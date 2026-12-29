@@ -206,7 +206,7 @@ export function createContainerDeployment(paths: ContainerPaths): ContainerDeplo
       vaultChecks: () => ([
         ['保管處的資料夾', posix.join(paths.dataDir, VAULT_DIR), 'dir'], ['放鑰匙檔的資料夾', paths.keyDir, 'dir'], ['保管處的鑰匙檔', posix.join(paths.keyDir, VAULT_KEY_FILE), 'file'],
       ] as const).map(([name, path, kind]) => ({ name: `權限：${name}只有伺服器的帳號`, ...ownPrivate(path, kind) })),
-      outsideLog: '容器的記錄在容器外面，這裡掃不到：伺服器印在那裡的和資料夾裡的 log 是同一份，已經掃過',
+      outsideLog: '沒掃完：容器的記錄在容器外面，這裡讀不到。平常印的和資料夾裡的 log 一樣（掃過了），伺服器自己當掉時的錯誤只在那裡',
     },
   };
 }

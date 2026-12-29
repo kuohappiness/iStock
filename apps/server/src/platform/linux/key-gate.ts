@@ -24,7 +24,7 @@ export function readKeyGate(dataDir: string, nowMs = Date.now()): KeyGateState {
   try { fd = openSync(gateFile(dataDir), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return closed; }
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== process.geteuid!() || (stat.mode & 0o777) !== 0o600 || stat.size > FILE_MAX) return closed;
+    if (stat.uid !== process.geteuid!() || (stat.mode & 0o777) !== 0o600 || stat.size > FILE_MAX) return closed;
     const buffer = Buffer.alloc(stat.size);
     const saved = /^\{"v":1,"state":"(trial|open)","since":(\d{1,15})\}$/.exec(buffer.toString('utf8', 0, readSync(fd, buffer, 0, stat.size, 0)));
     if (!saved) return closed;

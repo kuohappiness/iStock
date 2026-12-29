@@ -593,6 +593,8 @@ test('正在跑的時候再叫一次啟動時的清理：不結束正在跑的�
   s.fake.hang.add('/api/v1/portfolio/settlements');
   s.probe.command({ action: 'start', run: 'test' });
   while (!s.fake.requests.some((q) => q.path === '/api/v1/portfolio/settlements')) await new Promise((r) => setTimeout(r, 5));
+  // 假的券商不等那支程式開好就回答：機器忙的時候，它的 log 可能還沒寫。
+  while (!existsSync(join(s.dirs.logs, 'shioaji.log'))) await new Promise((r) => setTimeout(r, 5));
   await s.probe.begin();
   await new Promise((r) => setTimeout(r, 100));
   assert.ok(existsSync(join(s.dirs.logs, 'shioaji.log')) && s.children.some(alive));
