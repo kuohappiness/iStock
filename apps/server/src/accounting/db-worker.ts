@@ -20,7 +20,7 @@ discard(kept().filter((name) => name.startsWith('.')));
 
 const { db } = await openAccounting(path, { now: Date.now });
 // 上次可能死在「存了原始層、還沒重算」的中間：先重算，之後看到的進度才對。
-rebuild(db);
+let rebuilt = rebuild(db);
 
 const rowsOf = (text: string, one?: boolean): Json[] => {
   const value = parseExact(text);
@@ -44,9 +44,9 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
     return { stored: rejected ? 'rejected' : saved.stored };
   }),
   symbols({ facts }) { for (const fact of facts) recordSymbol(db, fact); },
-  needsLots: ({ source, account, text }) => needsLots(db, source, account, JSON.parse(text) as Record<string, unknown>[]),
-  rebuild() { rebuild(db); },
-  progress: () => ({ accounts: readProgress(db), first: firstFetch(db) }),
+  needsLots: ({ source, account, text }) => needsLots(db, source, account, JSON.parse(text) as Record<string, unknown>[], rebuilt),
+  rebuild() { rebuilt = rebuild(db); },
+  progress: () => ({ accounts: readProgress(db, rebuilt), first: firstFetch(db) }),
   prices: () => comparePrices(db),
   export({ dir, csv }) {
     exportDatabase(db, join(dir, 'accounting.sqlite'));
@@ -63,7 +63,7 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
         writing = true;
       } });
       // 成功了才換掉上一份；什麼都沒加的，上一份照留。
-      if (writing) discard(old);
+      if (writing) { discard(old); rebuilt = {}; }
       return { done };
     } catch (error) {
       // 查詢沒有變多，就是整份退回去了：剛留的那一份是多的。變多了的（不該發生）兩份都留。

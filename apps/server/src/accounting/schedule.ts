@@ -55,6 +55,9 @@ export function slotAt(now: number, tw: Days, futures: Days | undefined): Slot |
   return now < at(next, LATE_START_BY) ? { ...slot, kind: 'late', id: `${day}/late` } : undefined;
 }
 
+/** 💡 看盤那支沒連上時最晚等到什麼時候：再等下去，這一段的帳就存不到了。 */
+export const marketBy = (slot: Slot): number => (slot.kind === 'close' ? slot.from + 5 * MINUTE : slot.kind === 'daily' ? at(slot.day, '23:00') : at(dayOf(slot.until), '08:00'));
+
 /** 這一段失敗過幾次、什麼時候可以再試。 */
 export interface Attempts { n: number; nextAt: number; reason: string; rechecks?: number }
 /** 💡 失敗之後隔幾分鐘再試；一段最多幾次。 */

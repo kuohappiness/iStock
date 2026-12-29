@@ -174,6 +174,23 @@ test('AC-2-8 自己也收集過的一台匯入別台的：不知道是不是同�
   assert.equal(existsSync(join(s.dataDir, 'accounting')), false);
 });
 
+test('匯入之後，對不上的是哪一種情況等下次重算才寫，不拿匯入以前的', async (t) => {
+  const old = await machine(t);
+  const dir = folder(t);
+  const early = await exported(old, dir);
+  old.clock.now = at('2026-12-29T20:00');
+  await old.tick();
+  old.clock.now += 1000;
+  const later = await exported(old, dir);
+  const s = await collectKit(t);
+  await importFrom(s, early);
+  const clues = async () => (await s.status()).accounts[0]!.clues.length;
+  await importFrom(s, early); // 重新打開、重算過
+  assert.ok(await clues() > 0);
+  await importFrom(s, later);
+  assert.equal(await clues(), 0);
+});
+
 test('匯入別人的帳：已實現沒有一筆一樣，說是同一個也不匯入；壞的、不是帳務的、找不到的檔都不動', async (t) => {
   const old = await collectKit(t);
   old.fake.accounts = [OTHER];
