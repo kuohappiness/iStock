@@ -128,16 +128,17 @@ test('和面板說話：一行一個，看不懂的跳過；樣子沒變不重�
       run: async (name: string, args: unknown) => { if (name === 'slow') await new Promise<void>((resolve) => { finish = resolve; }); return { ok: true, result: args }; },
     }),
   }).then(() => { lines.push('done'); });
-  input.write('not json\n"text"\n{"cmd":"x"}\n{"id":1,"cmd":"echo","args":{"a":"中文"}}\n{"id":2,"cmd":"slow"}\n');
-  assert.ok(await until(() => lines.length === 4 && ticks > 3));
+  // Windows PowerShell 5.1 送來的第一行前面會多一個 BOM：照樣要回答。
+  input.write('\uFEFF{"id":3,"cmd":"echo","args":{"a":"第一句"}}\nnot json\n"text"\n{"cmd":"x"}\n{"id":1,"cmd":"echo","args":{"a":"中文"}}\n{"id":2,"cmd":"slow"}\n');
+  assert.ok(await until(() => lines.length === 5 && ticks > 3));
   assert.deepEqual(lines.filter((one) => one.event), [{ event: 'view', view: { paired: false } }, { event: 'page', page: null }, { event: 'page', page: null }], '樣子沒變不重送，換頁每次都送');
-  assert.deepEqual(lines.filter((one) => one.id), [{ id: 1, ok: true, result: { a: '中文' } }]);
+  assert.deepEqual(lines.filter((one) => one.id), [{ id: 3, ok: true, result: { a: '第一句' } }, { id: 1, ok: true, result: { a: '中文' } }]);
   input.end();
   await new Promise((resolve) => { setTimeout(resolve, 30); });
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 5);
   finish();
   await done;
-  assert.deepEqual(lines.slice(4), [{ id: 2, ok: true }, 'done']);
+  assert.deepEqual(lines.slice(5), [{ id: 2, ok: true }, 'done']);
 });
 
 test('連不到的主機：一句話說清楚，不帶網址', async () => {

@@ -127,7 +127,7 @@ test('主畫面上多出來的鈕：換回主機、放進主機、比較、最�
   const small = (change) => fakeUi(change).view().tabs.host.blocks.filter((one) => one.kind === 'small').map((one) => one.text);
   assert.deepEqual(small(AWAY), ['最近的備份：今天 08:12']);
   assert.deepEqual(small({ ...AWAY, backup: { at: null, late: false } }), []);
-  assert.deepEqual(small({ ...AWAY, trial: true }), ['主機還在用模擬行情試跑：兩台各開各的，還不能換來換去。']);
+  assert.deepEqual(small({ ...AWAY, trial: true }), ['主機還在用模擬行情試跑：\n兩台各開各的，還不能換來換去。']);
   const steps = (step) => fakeUi({ doing: 'hand-back', step }).view().tabs.host.blocks[0].items.map((one) => one.text);
   assert.deepEqual([steps('stop-pc').length, steps('pack').length], [4, 5], '只有真的要先備份主機時才列那一步');
 });
@@ -382,7 +382,7 @@ test('更多：每一列寫什麼、按了去哪', async () => {
   const rows = async (change, side = 'host') => (await fakeUi(change).press('open', { page: 'more', side })).page.blocks.map((one) => [one.title ?? one.text, one.text, one.button?.act, one.button?.args?.page]);
   assert.deepEqual(await rows({ kbars: { dir: 'D:\\k', at: NOW, copied: 3, bytes: 3 * 1024 ** 3, doing: null }, logsAt: NOW }), [
     ['備份', '今天 08:12，留最近 14 份\n面板開著時每天自動做一次', 'back-up', undefined],
-    ['K 棒檔', '上次 今天 16:20，抓了 3 個檔、3.0 GB', 'kbars', undefined],
+    ['K 棒檔', '今天 16:20 抓了 3 個檔、3.0 GB', 'kbars', undefined],
     ['K 棒的資料夾', 'D:\\k', 'open', 'kbars'],
     ['記錄檔', '上次 今天 16:20，給 AI 找問題用', 'logs', undefined],
     ['主機的金鑰', '現在還不能放', 'open', 'keys'],

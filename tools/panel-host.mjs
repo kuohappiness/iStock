@@ -33,7 +33,8 @@ export async function serve({ input, write, create, everyMs = TICK_MS }) {
   const working = new Set();
   const answer = async (line) => {
     let asked;
-    try { asked = JSON.parse(line); } catch { return; }
+    // Windows PowerShell 5.1 開的標準輸入，第一行前面可能多一個 BOM，JSON.parse 不收。
+    try { asked = JSON.parse(line.replace(/^\uFEFF/, '')); } catch { return; }
     const { id, cmd, args } = asked ?? {};
     if (!Number.isSafeInteger(id)) return;
     write(JSON.stringify({ id, ...await helper.run(cmd, args) }));

@@ -29,7 +29,7 @@ test('每一種畫面都在 Windows PowerShell 畫得出來', windowsOnly, async
         const id = name.slice(0, 2);
         const [json, png] = [join(dir, `${id}.json`), join(dir, `${id}.png`)];
         writeFileSync(json, JSON.stringify(scene));
-        const { code, out } = await panel(REPO, ['-Scene', json, '-Snapshot', png, ...(list ? ['-View', 'Devices'] : [])]);
+        const { code, out } = await panel(REPO, ['-Scene', json, '-Snapshot', png, ...(list ? ['-View', 'Devices'] : []), ...(scene.view.tabs ? [] : ['-Preview', 'Running'])]);
         assert.equal(code, 0, `${name}：${out}`);
         const tab = scene.view.tabs?.[scene.side];
         // 中文經主控台的字碼頁可能變亂碼：只比數量與英文。
@@ -61,7 +61,8 @@ import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const say = (event) => { process.stdout.write(JSON.stringify(event) + '\\n'); };
 say({ event: 'view', view: ${JSON.stringify({ ...scene.view, first: 'pc' })} });
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const raw of createInterface({ input: process.stdin })) {
+  const line = raw.replace(/^\\uFEFF/, '');
   appendFileSync(new URL('./got.txt', import.meta.url), line + '\\n');
   const { id, args } = JSON.parse(line);
   say({ event: 'page', page: null, side: 'host' });

@@ -47,7 +47,7 @@ export const pages = {
     backup
       ? { kind: 'card', title: `${moment(backup.at, now)} 的備份`, text: `${inside(backup.info)}\n${backup.from === 'host' ? '之後在主機改的不會在裡面' : '這一份是這台電腦上次用的'}` }
       : { kind: 'card', tone: 'gold', title: '這台電腦沒有主機的備份', text: '會用這台電腦上次留下的資料開，在主機改過的不會在裡面。' },
-    small(`${error.error}。手機要改開這台電腦的網址。今天只收即時行情，缺的 K 線明天補。`),
+    small(`${error.error}。\n手機要改開這台電腦的網址，今天缺的 K 線明天補。`),
     SURE, go('用這台電腦開始', 'take-over-now', {}, { needs: 'sure' }), cancel,
   ] }),
   sureHostOff: (error) => ({ title: '開這台電腦的', blocks: [text(`${error}。兩台同時登入券商會互相踢掉，所以要先確定主機沒有在跑。`), SURE, go('用這台電腦開始', 'start-pc', {}, { needs: 'sure' }), cancel] }),
@@ -76,7 +76,7 @@ export const pages = {
     const { backup, kbars, host } = s;
     const gate = host?.keyGate;
     const doing = kbars.doing && (kbars.doing.name ? `正在抓第 ${kbars.doing.copied + 1} 個檔` : '正在比對');
-    const last = kbars.at ? `上次 ${moment(kbars.at, now)}，抓了 ${kbars.copied ?? 0} 個檔${kbars.bytes ? `、${size(kbars.bytes)}` : ''}` : '還沒同步過';
+    const last = kbars.at ? `${moment(kbars.at, now)} 抓了 ${kbars.copied ?? 0} 個檔${kbars.bytes ? `、${size(kbars.bytes)}` : ''}` : '還沒同步過';
     return { title: '更多', live: true, blocks: [
       row('備份', s.trial ? '主機還在用模擬行情試跑，不備份' : `${backup.at ? `${moment(backup.at, now)}，留最近 14 份` : '還沒有備份'}\n面板開著時每天自動做一次`, s.trial ? undefined : { text: '現在備份', act: 'back-up' }),
       row('K 棒檔', s.trial ? '主機還在用模擬行情試跑，不同步' : doing || last, s.trial || doing ? undefined : { text: kbars.dir ? '同步' : '選資料夾', act: 'kbars' }),

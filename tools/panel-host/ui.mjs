@@ -48,7 +48,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     if (!host) return undefined;
     const id = host.failed ? `failed:${host.failed}` : host.lastUpdate?.error ? `error:${host.lastUpdate.at}` : undefined;
     if (!id || id === ack.get()) return undefined;
-    return host.failed ? { id, title: '更新沒有成功，已經換回上一版', text: `${host.failedWhy ? `${host.failedWhy}。` : ''}可以晚點再試一次。` } : { id, title: '更新沒有成功，還是原來的版本', text: `${host.lastUpdate.error}。可以晚點再試一次。` };
+    return host.failed ? { id, title: '更新沒成功，已經換回上一版', text: `${host.failedWhy ? `${host.failedWhy}。` : ''}可以晚點再試一次。` } : { id, title: '更新沒成功，還是原來的版本', text: `${host.lastUpdate.error}。可以晚點再試一次。` };
   };
 
   const trading = () => (inTradingHours(new Date(now())) ? '現在是盤中。' : '');
@@ -78,7 +78,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
       else if (!s.trial && !pcOn(s)) blocks.push(go('先用這台電腦', 'take-over'));
       blocks.push(alt('再試一次', 'look'));
       if (s.backup.at && !s.trial) blocks.push({ kind: 'small', text: `最近的備份：${moment(s.backup.at, now())}` });
-      return { ...base, look: 'Missing', dot: 'red', tag: '連不到', big: '連不到主機', hint: [seen, away ? '可能是主機沒電、沒有網路，或這台電腦的 Tailscale 沒開。' : s.error.text].filter(Boolean).join('\n') };
+      return { ...base, look: 'Missing', dot: 'red', tag: '連不到', big: '連不到主機', hint: [seen, away ? '可能是主機沒電、沒有網路，\n或這台電腦的 Tailscale 沒開。' : s.error.text].filter(Boolean).join('\n') };
     }
     const alert = host.problem || failed ? { dot: 'red', tag: failed ? '更新失敗' : '要處理' } : {};
     const known = { ...base, update: !host.updating && !s.doing };
@@ -153,14 +153,14 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     for (const side of ['host', 'pc']) {
       const tab = tabs[side];
       if (s.revoking[side]) tab.blocks.push({ kind: 'small', text: `還有 ${s.revoking[side]} 台弄丟的裝置要在${WHO[side]}上撤銷，開之前會先做` });
-      if (s.interrupted && s.pc !== 'running' && s.host?.server !== 'running') tab.blocks.unshift(card('red', '上次換到一半，控制面板被關掉了', '現在兩邊可能都關著。看一下哪一台要開，再按一次。'));
+      if (s.interrupted && s.pc !== 'running' && s.host?.server !== 'running') tab.blocks.unshift(card('red', '上次換到一半，控制面板被關掉了', '兩邊可能都關著，看一下要開哪一台再按。'));
       if (said?.side === side) {
         // 說過兩邊都關著，之後看到有一邊開著：原因留著，那一句收掉。
         const on = said.both && (pcOn(s) || s.host?.server === 'running');
         tab.blocks.unshift(card(said.tone, on ? '沒有做成' : said.title, on ? said.text.replace(`。${BOTH_OFF}`, '') : said.text, said.button ?? button('知道了', 'dismiss')));
       }
     }
-    if (s.trial) tabs.host.blocks.push({ kind: 'small', text: '主機還在用模擬行情試跑：兩台各開各的，還不能換來換去。' });
+    if (s.trial) tabs.host.blocks.push({ kind: 'small', text: '主機還在用模擬行情試跑：\n兩台各開各的，還不能換來換去。' });
     if (DOING[s.doing]) {
       const list = STEPS[s.doing]?.filter(([id]) => id !== 'pack' || s.doing === 'take-over' || s.step === 'pack');
       const busy = { look: 'Busy', big: DOING[s.doing], blocks: list ? [steps(list, s.step)] : [], update: false, power: undefined, hint: list ? '大約 1 分鐘，這段時間手機會斷線。\n跳出 Windows 的確認視窗時按「是」。' : '' };
@@ -184,7 +184,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
   const finish = (name, side, answer, args) => {
     if (answer.ok) {
       say(side, undefined);
-      if (name === 'take-over') say('pc', { tone: 'gold', title: '換好了，現在用這台電腦', text: `手機和平板要改開這台電腦的網址。今天只收即時行情，缺的 K 線明天補。${answer.result.kept === false ? '\n這台電腦原本那一份的備份沒有存好。' : ''}` });
+      if (name === 'take-over') say('pc', { tone: 'gold', title: '換好了，現在用這台電腦', text: `手機和平板要改開這台電腦的網址。今天缺的 K 線明天補。${answer.result.kept === false ? '\n這台電腦原本那一份的備份沒有存好。' : ''}` });
       if (name === 'hand-back') say('host', { tone: 'gold', title: '換好了，現在用主機', text: '手機和平板改回開主機的網址。' });
       return { page: null, side };
     }

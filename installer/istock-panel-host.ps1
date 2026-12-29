@@ -264,6 +264,7 @@ function New-Field($Block) {
   [void]$all.Children.Add($label)
   $hidden = [bool](Get-Field $Block 'secret')
   $box = if ($hidden) { [System.Windows.Controls.PasswordBox]::new() } else { [System.Windows.Controls.TextBox]::new() }
+  $box.Style = $window.FindResource($(if ($hidden) { 'FieldSecret' } else { 'FieldText' }))
   $box.Height = 34
   $box.FontSize = 13
   $box.Padding = New-Space 8 0 8 0
@@ -341,11 +342,12 @@ function New-Table($Block) {
 }
 function New-Check($Block) {
   $box = [System.Windows.Controls.CheckBox]::new()
+  $box.Style = $window.FindResource('CheckLine')
   $box.Margin = New-Space 2 2 0 12
   $box.IsChecked = [bool](Get-Field $Block 'on')
   $texts = [System.Windows.Controls.StackPanel]::new()
   $texts.MaxWidth = 262
-  $texts.Margin = New-Space 5 -2 0 0
+  $texts.Margin = New-Space 10 0 0 0
   [void]$texts.Children.Add((New-Words "$(Get-Field $Block 'text')" 13 '#D8D8D8'))
   if (Get-Field $Block 'small') { [void]$texts.Children.Add((New-Words "$(Get-Field $Block 'small')" 11.5 '#9A9A9A')) }
   $box.Content = $texts
@@ -355,7 +357,7 @@ function New-Check($Block) {
 function New-Steps($Block) {
   $all = [System.Windows.Controls.StackPanel]::new()
   $all.HorizontalAlignment = 'Center'
-  $all.Margin = New-Space 0 0 0 4
+  $all.Margin = New-Space 0 0 0 14
   foreach ($s in @(Get-Field $Block 'items')) {
     $mark, $color = switch ("$(Get-Field $s 'state')") { 'ok' { '✓', '#1FD17A' } 'now' { '●', '#FFC94D' } default { '○', '#7F7F7F' } }
     $line = [System.Windows.Controls.StackPanel]::new()
