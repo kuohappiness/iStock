@@ -621,6 +621,23 @@ test('還沒確定開得好的一版、伺服器一直關著：收更新；換�
   assert.ok(await until(() => u.launch()?.current === NEW));
   assert.deepEqual(u.launch(), { current: NEW, previous: better, backup: OLD, trial: 0, unproven: true });
   assert.deepEqual([u.versions(), fs.existsSync(join(u.data, 'update-backups'))], [[OLD, NEW, better], false]);
+  // 那之後管家在伺服器關著時改過資料（撤銷裝置）：格式沒變就重新備份，換回來時撤銷的不會又有效。
+  const changed = await updating(t, { swap: async (work) => { work(false); } });
+  changed.set(unproven);
+  const [file, backup] = [join(changed.data, 'userdata.sqlite'), (name: string) => join(changed.data, 'update-backups', name, 'userdata.sqlite')];
+  backupUserData(changed.data, OLD);
+  database(file, 1, '撤銷之後');
+  await changed.updater.update(true);
+  assert.ok(await until(() => changed.launch()?.current === NEW));
+  assert.deepEqual([changed.launch()!.previous, changed.launch()!.backup, note(backup(NEW))], [better, NEW, '撤銷之後']);
+  // 格式已經不一樣：那個好的版本看不懂現在的，照用舊的備份。
+  const upgraded = await updating(t, { swap: async (work) => { work(false); } });
+  upgraded.set(unproven);
+  backupUserData(upgraded.data, OLD);
+  database(join(upgraded.data, 'userdata.sqlite'), 2, '升級過');
+  await upgraded.updater.update(true);
+  assert.ok(await until(() => upgraded.launch()?.current === NEW));
+  assert.equal(upgraded.launch()!.backup, OLD);
   const broken = await updating(t, { install: async () => { throw new Error('壞了'); } });
   broken.set(unproven);
   await assert.rejects(broken.updater.update(true));

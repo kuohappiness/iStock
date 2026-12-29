@@ -11,23 +11,25 @@ export interface InUse {
   say(using: boolean): Promise<void>;
   /** 那一邊還在用嗎。 */
   readonly now: boolean;
-  /** 要開伺服器之前問：那一邊還在用就丟出原因。 */
-  check(): void;
 }
 
-export function createInUse({ power, log, tick = () => performance.now() }: { power: Pick<Switch, 'want' | 'standby'>; log(text: string): void; tick?: () => number }): InUse {
+/** 建的時候就把「另一台在用就不開」接到開關上：面板、終端機按開始都擋得到。 */
+export function createInUse({ power, log, tick = () => performance.now() }: { power: Pick<Switch, 'want' | 'server' | 'stop' | 'standby' | 'guard'>; log(text: string): void; tick?: () => number }): InUse {
   let last: number | undefined;
   const now = () => last !== undefined && tick() - last < IN_USE_MS;
+  power.guard(() => { if (now()) throw new ActionError('in-use', '另一台說它在用：先把那一邊停掉，過 1 分半再開'); });
   return {
     get now() { return now(); },
     async say(using) {
       if (!using) { last = undefined; return; }
       last = tick();
-      // 本來就關著、待命的不動。
-      if (power.want !== 'on') return;
-      log('另一台說它在用：待命');
-      await power.standby();
+      if (power.want === 'on') {
+        log('另一台說它在用：待命');
+        await power.standby();
+      } else if (power.server.state !== 'off') {
+        // 正在停，或上一次沒停成：真的停好了才回答。使用者按停止的不改成待命。
+        await (power.want === 'off' ? power.stop() : power.standby());
+      }
     },
-    check() { if (now()) throw new ActionError('in-use', '另一台說它在用：先把那一邊停掉，過 1 分半再開'); },
   };
 }

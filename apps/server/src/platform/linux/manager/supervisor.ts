@@ -57,6 +57,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   const kill = options.kill ?? ((pid, signal) => { try { process.kill(pid, signal); } catch { /* 剛結束 */ } });
   let state: ServerState = 'off';
   let child: ChildProcess | undefined;
+  /** 已經請它結束的那一個。 */
+  let ending: ChildProcess | undefined;
   let exited: Promise<void> = Promise.resolve();
   let since: number | undefined;
   let crashes = 0;
@@ -129,8 +131,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     timer.unref();
   }
 
-  /** 請它結束，等太久就強制。 */
+  /** 請它結束，等太久就強制。同一個只請一次：伺服器收到第二次會丟下收尾、馬上結束。 */
   function terminate(running: ChildProcess): void {
+    if (ending === running) return;
+    ending = running;
     running.kill('SIGTERM');
     const timer = setTimeout(() => { log(`等了 ${Math.round(stopMs / 1000)} 秒還沒停，強制結束`); running.kill('SIGKILL'); }, stopMs);
     running.once('exit', () => { clearTimeout(timer); });

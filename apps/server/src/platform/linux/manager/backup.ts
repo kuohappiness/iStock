@@ -64,6 +64,15 @@ function backupFolder(dataDir: string, name: string): void {
   for (const { entry } of kept.filter((k) => k.entry !== name).slice(KEEP - 1)) rmSync(join(root, entry), { recursive: true, force: true });
 }
 
+/** 使用者的檔現在的格式和 name 那次備份時一樣（含一樣有那個檔）。 */
+export function sameFormats(dataDir: string, name: string): boolean {
+  return placesOf(dataDir).every((dir) => {
+    let formats: Record<string, unknown> | undefined;
+    try { formats = parseObject(readFileSync(join(folderOf(dir), name, FORMATS), 'utf8')); } catch { return false; }
+    return formats !== undefined && USER_FILES.every((file) => (formats[file] ?? undefined) === (existsSync(join(dir, file)) ? formatOf(join(dir, file)) : undefined));
+  });
+}
+
 const PARTS = ['', '-wal', '-shm'];
 /** 收起來：連同還沒併進去的紀錄（-wal、-shm），改名留著。收到一半斷電的話主檔已經不在，把剩下的收完：留著會套到還原的檔上。 */
 function setAside(path: string): void {

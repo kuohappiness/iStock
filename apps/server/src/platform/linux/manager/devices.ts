@@ -37,8 +37,12 @@ export function createHostDevices({ dataDir, stopped, ask }: { dataDir: string; 
     },
     async revoke(id) {
       const done = await offline((store) => store.revokeDevice(id, Date.now() * 1000));
-      if (!done) await ask((call) => call('revoke', { id }));
-      else if (!done.value) throw new ActionError('no-device', NONE);
+      if (done) { if (!done.value) throw new ActionError('no-device', NONE); return; }
+      await ask(async (call) => {
+        // 伺服器的錯誤沒有代碼；面板要分得出「早就撤銷了」和「沒做成」。
+        if (!(await call('devices') as HostDevice[]).some((one) => one.id === id && !one.revoked)) throw new ActionError('no-device', NONE);
+        await call('revoke', { id });
+      });
     },
   };
 }

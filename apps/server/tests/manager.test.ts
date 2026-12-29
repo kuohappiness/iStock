@@ -415,6 +415,21 @@ test('開著但一直不回答：連續幾次才當成卡住，結束它再開�
   assert.deepEqual([supervisor.state, log.filter((text) => /當成卡住/.test(text)).length], ['starting', 2]);
 });
 
+test('當成卡住、正在結束它的時候又按停止：只請它結束一次，讓它收尾完', linux, async (t) => {
+  const dir = tempDir(t);
+  // 和伺服器一樣只接第一次：再收到一次就照預設馬上結束。
+  const program = `process.once('SIGTERM', () => setTimeout(() => { require('fs').writeFileSync(${JSON.stringify(join(dir, 'done'))}, ''); process.exit(); }, 200)); require('fs').writeFileSync(${JSON.stringify(join(dir, 'up'))}, ''); setInterval(() => {}, 1000)`;
+  let answers = true;
+  const { supervisor, log } = supervised(t, program, { healthy: () => Promise.resolve(answers && fs.existsSync(join(dir, 'up'))), watchMs: 5, silentMax: 2 });
+  supervisor.start();
+  assert.ok(await until(() => supervisor.state === 'running'));
+  answers = false;
+  assert.ok(await until(() => log.some((text) => /當成卡住/.test(text))));
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(await supervisor.stop(), 'stopped');
+  assert.ok(fs.existsSync(join(dir, 'done')));
+});
+
 test('真的問伺服器：回什麼都算；程式停住時 socket 連得上也不算；繼續跑就又算', linux, async (t) => {
   const path = join(tempDir(t), 'server.sock');
   assert.equal(await answering(path, 200), false, '沒有人在聽');

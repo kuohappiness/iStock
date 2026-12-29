@@ -1,7 +1,7 @@
 // 更新的流程（docs/tasks/linux-host.md 3.3〈更新〉）：什麼時候不收、裝好才換、換之前備份；換回上一版之後的還原。每一步怎麼做在 update.ts、backup.ts。
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { backupUserData, restoreUserData } from './backup.ts';
+import { backupUserData, restoreUserData, sameFormats } from './backup.ts';
 import { bootId, readGaveUp } from './launch.ts';
 import type { Launch } from './launch.ts';
 import type { Switch } from './switch.ts';
@@ -59,10 +59,12 @@ export function createUpdater({ version, app, data, source, launch, ready, insta
     log(`換成 ${short(to)}`);
     swap((wasOn) => {
       const before = unsure();
-      if (!before) backupUserData(data, to);
+      // 沿用更早那個好的版本時，資料多半沒變，但伺服器關著時也能撤銷裝置：格式沒變就重新備份，不拿撤銷之前的還原。
+      const fresh = !before || sameFormats(data, before.backup);
+      if (fresh) backupUserData(data, to);
       rmSync(join(app, 'cache'), { recursive: true, force: true });
       const boot = wasOn ? bootId() : undefined;
-      launch.save({ current: to, ...(before ?? { previous: version, backup: to }), ...(boot ? { boot } : {}), trial: 0, unproven: true });
+      launch.save({ current: to, previous: before?.previous ?? version, backup: fresh ? to : before.backup, ...(boot ? { boot } : {}), trial: 0, unproven: true });
     }).catch((error: unknown) => {
       doing = undefined;
       const said = `沒有換過去，現在這一版照跑：${reason(error)}`;

@@ -18,7 +18,7 @@ import type { PanelActionOptions } from '../src/platform/linux/manager/panel-act
 import { createPanelKeys, PANELS_MAX } from '../src/platform/linux/manager/panel-keys.ts';
 import { listenPanel, WRONG_MAX, WRONG_WINDOW_MS } from '../src/platform/linux/manager/panel-server.ts';
 import { sharedFiles } from '../src/platform/linux/manager/shared-files.ts';
-import type { Want } from '../src/platform/linux/manager/switch.ts';
+import type { Switch, Want } from '../src/platform/linux/manager/switch.ts';
 import { SERVE_STATUS_FILE } from '../src/platform/shared.ts';
 import { openStorage } from '../src/storage/storage.ts';
 import { tempDir } from './harness.ts';
@@ -55,7 +55,8 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
   const keys = createPanelKeys({ file, log: say, tick: () => clock.tick, ...(now ? { now } : {}) });
   const power = {
     want: 'on' as Want,
-    start: async () => { did.push('start'); power.want = 'on'; }, stop: async () => { did.push('stop'); power.want = 'off'; }, standby: async () => { did.push('standby'); power.want = 'standby'; },
+    server: { state: 'off' } as Switch['server'], check: () => {}, guard(check: () => void) { power.check = check; },
+    start: async () => { power.check(); did.push('start'); power.want = 'on'; }, stop: async () => { did.push('stop'); power.want = 'off'; }, standby: async () => { did.push('standby'); power.want = 'standby'; },
   };
   const inUse = createInUse({ power, log: say, tick: () => clock.tick });
   const off = async () => { throw new ActionError('server-off', '伺服器沒有開著'); };
@@ -404,14 +405,16 @@ test('log 與 K 棒的檔：只給清單上的名稱，不給路徑、捷徑、�
   }
 
   const big = Buffer.alloc(3 << 20, 'kbar');
-  const text = JSON.stringify({ full: { name: 'kbars-full.sqlite' }, updates: [{ name: 'kbars-2026-12-28.sqlite' }, { name: '../private.txt' }, null], minute: { files: [{ name: 'kbars-1m-2026-12.sqlite' }] } }, null, 1);
+  const text = JSON.stringify({ full: { name: 'kbars-full.sqlite' }, updates: [{ name: 'kbars-2026-12-27.sqlite' }, { name: 'kbars-2026-12-28.sqlite' }, { name: '../private.txt' }, null], minute: { files: [{ name: 'kbars-1m-2026-12.sqlite' }] } }, null, 1);
   fs.writeFileSync(join(kbars, 'manifest.json'), text);
   fs.writeFileSync(join(kbars, 'kbars-full.sqlite'), big);
   fs.writeFileSync(join(kbars, 'kbars-1m-2026-12.sqlite'), 'x');
   fs.writeFileSync(join(kbars, 'kbars-old.sqlite'), 'x');
   assert.equal((await p.send('/kbars', {}, { key })).body.result, text);
   assert.ok((await p.send('/kbar', { name: 'kbars-full.sqlite' }, { key })).raw.equals(big));
+  fs.writeFileSync(join(kbars, 'kbars-2026-12-27.sqlite'), 'y');
   assert.equal((await p.send('/kbar', { name: 'kbars-1m-2026-12.sqlite' }, { key })).raw.toString(), 'x');
+  assert.equal((await p.send('/kbar', { name: 'kbars-2026-12-27.sqlite' }, { key })).raw.toString(), 'y');
   for (const name of ['../private.txt', 'kbars-old.sqlite', 'kbars-2026-12-28.sqlite', 'manifest.json']) assert.equal((await p.send('/kbar', { name }, { key })).body.code, 'no-file', name);
   assert.ok(await until(() => leftOpen(p.data).length === 0), `檔案都有關掉：${leftOpen(p.data).join()}`);
 });
@@ -469,9 +472,13 @@ test('裝置：伺服器停著也列得出來、撤銷得了，下次開伺服�
   assert.match((await p.send('/revoke-device', { id: 'bb' }, { key })).body.error, /格式/);
 
   const asked: string[] = [];
-  const running = createHostDevices({ dataDir: p.data, stopped: () => false, ask: (work) => work(async (cmd, args) => { asked.push(`${cmd} ${JSON.stringify(args ?? {})}`); return []; }) });
-  await running.list();
-  await running.revoke('bb');
+  const ask = <T>(work: (call: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>) => Promise<T>) => work(async (cmd, args) => { asked.push(`${cmd} ${JSON.stringify(args ?? {})}`); return [{ id: 'bb', revoked: false }]; });
+  // 載入程式的時候伺服器開起來了：不能改資料庫，要問它。
+  let on = false;
+  const starting = createHostDevices({ dataDir: p.data, stopped: () => !on, ask });
+  const revoking = starting.revoke('bb');
+  on = true;
+  await revoking;
   assert.deepEqual(asked, ['devices {}', 'revoke {"id":"bb"}']);
 });
 

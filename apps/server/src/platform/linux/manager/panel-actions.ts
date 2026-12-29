@@ -40,7 +40,7 @@ const isId = (value: unknown) => isText(value) && /^[0-9a-f]{1,64}$/.test(value)
 export interface PanelActionOptions {
   status(): Record<string, unknown>;
   power: Pick<Switch, 'start' | 'stop' | 'standby'>;
-  inUse: InUse;
+  inUse: Pick<InUse, 'say'>;
   updater: Pick<Updater, 'refusal' | 'update'>;
   marketOpen(): Promise<boolean>;
   devices: HostDevices;
@@ -57,7 +57,7 @@ export interface PanelActionOptions {
 export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, secretRefusal, files, setSupportEnds, keys }: PanelActionOptions): PanelActions {
   return {
     status: { title: '狀態', quiet: true, run: () => status() },
-    start: { title: '開始', run: async () => { inUse.check(); await power.start(); } },
+    start: { title: '開始', run: () => power.start() },
     // 停乾淨了才回答，最久約 1 分半。
     stop: { title: '停止', run: () => power.stop() },
     standby: { title: '待命', run: () => power.standby() },

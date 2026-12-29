@@ -601,6 +601,14 @@ test('真的用參數啟動：沒有開 TCP 埠、開了 socket；強制結束�
   assert.equal((await request(p.socket, { path: '/' })).status, 421);
   const admin = await connectTestAdmin({ admin: { endpoint: currentPlatform().adminEndpoint(p.data), keyFile: adminKeyFile(p.data) } });
   await assert.rejects(admin.call('sim.clock', { action: 'status' }), /不能控制/, '行情時鐘跟著系統時間');
+  // 主機快停止安全更新：真的這樣啟動時，連上的裝置收得到。
+  saveSupportEnds(p.data, '2020-01-31');
+  await admin.call('set-host', { host: PRIVATE_HOST });
+  const { code } = await admin.call('pair') as { code: string };
+  const paired = await request(p.socket, { method: 'POST', path: '/api/pair', headers: { 'Content-Type': 'application/json', Origin: `https://${PRIVATE_HOST}` }, body: JSON.stringify({ code }) });
+  const ws = await wsConnect(p.socket, { headers: { Cookie: String(paired.headers['set-cookie']).split(';')[0] } });
+  assert.equal((await ws.waitFor((m) => m.type === 'hello')).hostSupportEnds, '2020-01-31');
+  ws.socket.destroy();
   admin.close();
   second.child.kill('SIGTERM');
   assert.equal(await second.exited, 0);
