@@ -1,5 +1,5 @@
 // 管家在容器裡的控制通道（docs/tasks/linux-host.md 3.3）：一個只有同一個帳號連得到的 Unix socket，一行 JSON 問、一行 JSON 答。
-// 只認列出來的動作，沒有參數。給終端機的指令（cli.ts）用；面板用的管理介面是另外一個，要鑰匙（第 3 段）。
+// 只認列出來的動作，最多一個簡單的字當參數。給終端機的指令（cli.ts）用；面板用的管理介面是另外一個，要鑰匙（panel-server.ts）。
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import type { Server } from 'node:net';
@@ -9,7 +9,8 @@ import { dirname } from 'node:path';
 export const CONTROL_SOCKET = '/tmp/istock-manager/control.sock';
 const REQUEST_MAX = 1024;
 
-export type ControlActions = Record<string, () => Promise<unknown> | unknown>;
+/** 要參數的寫成收一個字的函式；沒有參數的動作收到參數就拒絕，反過來也是。 */
+export type ControlActions = Record<string, ((arg: string) => Promise<unknown> | unknown) | (() => Promise<unknown> | unknown)>;
 
 export function listenControl(path: string, actions: ControlActions): Promise<Server> {
   const folder = dirname(path);
@@ -28,10 +29,11 @@ export function listenControl(path: string, actions: ControlActions): Promise<Se
       if (text.length > REQUEST_MAX) { socket.destroy(); return; }
       if (!text.includes('\n')) return;
       asked = true;
-      const name = text.slice(0, text.indexOf('\n'));
-      const action = Object.hasOwn(actions, name) ? actions[name] : undefined;
+      const [name, ...args] = text.slice(0, text.indexOf('\n')).split(' ') as [string, ...string[]];
+      const found = Object.hasOwn(actions, name) ? actions[name] : undefined;
+      const action = found?.length === args.length ? found : undefined;
       void (async () => {
-        const answer = await (async () => (action ? { ok: true, result: await action() } : { ok: false, error: '沒有這個動作' }))()
+        const answer = await (async () => (action ? { ok: true, result: await action(args[0]!) } : { ok: false, error: '沒有這個動作' }))()
           .catch((error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : '失敗' }));
         socket.end(`${JSON.stringify(answer)}\n`);
       })();
@@ -43,7 +45,7 @@ export function listenControl(path: string, actions: ControlActions): Promise<Se
   });
 }
 
-/** 問管家一件事；管家沒在跑、動作失敗都丟出錯誤。 */
+/** 問管家一件事（要參數的寫「名稱 參數」）；管家沒在跑、動作失敗都丟出錯誤。 */
 export function askManager(path: string, name: string): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const socket = connect(path);

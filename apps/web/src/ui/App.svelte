@@ -285,7 +285,7 @@
   {#if route === '#/perf'}
     <PerfPage {center} {recorder} />
   {:else if route === '#/settings'}
-    <Settings {phone} />
+    <Settings {phone} hostSupportEnds={state.hostSupportEnds} />
   {:else if route === '#/about'}
     <About />
   {/if}

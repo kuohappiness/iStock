@@ -6,7 +6,10 @@ import type { ChildProcess } from 'node:child_process';
 export type ServerState = 'off' | 'starting' | 'running' | 'stopping' | 'waiting';
 
 /** 真的跑的時候用的時間（測試給短的）。stopMs 加兩次 strayMs 要在容器停止的時限內：compose 檔的 stop_grace_period。 */
-export const TIMES = { stopMs: 60_000, strayMs: 10_000, backoffMs: [2_000, 5_000, 15_000, 30_000, 60_000] as readonly number[], steadyMs: 10 * 60_000, pollMs: 500 };
+export const TIMES = {
+  stopMs: 60_000, strayMs: 10_000, backoffMs: [2_000, 5_000, 15_000, 30_000, 60_000] as readonly number[], steadyMs: 10 * 60_000, pollMs: 500,
+  watchMs: 30_000, silentMax: 5,
+};
 
 export interface SupervisorOptions {
   file: string;
@@ -30,6 +33,9 @@ export interface SupervisorOptions {
   /** 跑超過這麼久才結束的，間隔從頭算。 */
   steadyMs: number;
   pollMs: number;
+  /** 開好之後隔多久真的問一次，連續幾次沒回答就當成卡住、重開。盤中忙的時候會慢，但不會每一次都沒回答。 */
+  watchMs: number;
+  silentMax: number;
 }
 
 export interface Supervisor {
@@ -47,10 +53,12 @@ export interface Supervisor {
 const nap = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 export function createSupervisor(options: SupervisorOptions): Supervisor {
-  const { log, stopMs, strayMs, backoffMs, steadyMs, pollMs } = options;
+  const { log, stopMs, strayMs, backoffMs, steadyMs, pollMs, watchMs, silentMax } = options;
   const kill = options.kill ?? ((pid, signal) => { try { process.kill(pid, signal); } catch { /* 剛結束 */ } });
   let state: ServerState = 'off';
   let child: ChildProcess | undefined;
+  /** 已經請它結束的那一個。 */
+  let ending: ChildProcess | undefined;
   let exited: Promise<void> = Promise.resolve();
   let since: number | undefined;
   let crashes = 0;
@@ -99,11 +107,37 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           if (child !== running || state !== 'starting') return;
           state = 'running';
           log(`伺服器好了，花 ${Math.round((performance.now() - started) / 1000)} 秒`);
+          watch(running);
           return;
         }
         await nap(pollMs);
       }
     })();
+  }
+
+  /** 卡住的伺服器不會自己結束（例如主執行緒停住）：連續幾次沒回答就結束它，接著照自己結束的處理（清掉留下的程序、再開）。 */
+  function watch(running: ChildProcess): void {
+    let silent = 0;
+    const timer = setInterval(() => {
+      void options.healthy().catch(() => false).then((answered) => {
+        if (child !== running || state !== 'running') { clearInterval(timer); return; }
+        silent = answered ? 0 : silent + 1;
+        if (silent < silentMax) return;
+        clearInterval(timer);
+        log(`伺服器連續 ${silent} 次沒有回答，當成卡住了：結束它再開`);
+        terminate(running);
+      });
+    }, watchMs);
+    timer.unref();
+  }
+
+  /** 請它結束，等太久就強制。同一個只請一次：伺服器收到第二次會丟下收尾、馬上結束。 */
+  function terminate(running: ChildProcess): void {
+    if (ending === running) return;
+    ending = running;
+    running.kill('SIGTERM');
+    const timer = setTimeout(() => { log(`等了 ${Math.round(stopMs / 1000)} 秒還沒停，強制結束`); running.kill('SIGKILL'); }, stopMs);
+    running.once('exit', () => { clearTimeout(timer); });
   }
 
   async function crashed(how: string, ranMs: number): Promise<void> {
@@ -134,10 +168,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         if (retry) { clearTimeout(retry); retry = undefined; }
         if (child) {
           log('請伺服器停止');
-          child.kill('SIGTERM');
-          const timer = setTimeout(() => { log(`等了 ${Math.round(stopMs / 1000)} 秒還沒停，強制結束`); child?.kill('SIGKILL'); }, stopMs);
+          terminate(child);
           await exited;
-          clearTimeout(timer);
         }
         if (!(await clearStrays())) return 'stuck';
         state = 'off';

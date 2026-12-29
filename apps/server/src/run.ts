@@ -247,7 +247,7 @@ async function serve(): Promise<number> {
     signals: process,
     tailscaleCommand: typeof values.tailscale === 'string' ? values.tailscale : undefined,
     serveStatusDir,
-    ...(deployment ? { deviceSocket: deployment.deviceSocket, identities: [...localIdentities(dataDir.dir), ...CONTAINER_DIRS.map((name) => values[name] as string)] } : {}),
+    ...(deployment ? { deviceSocket: deployment.deviceSocket, hostSupportEnds: deployment.supportEnds, identities: [...localIdentities(dataDir.dir), ...CONTAINER_DIRS.map((name) => values[name] as string)] } : {}),
     echo: (line) => console.log(line),
     runForMs: runFor === undefined ? undefined : runFor * 1000,
     webRoot,

@@ -17,7 +17,8 @@
   import { setSoundOn, soundOn, testAlertSound } from '../alert-sound.ts';
 
   // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
-  let { phone = false }: { phone?: boolean } = $props();
+  // hostSupportEnds：伺服器那台主機的作業系統哪一天停止安全更新，快到或過了才有（docs/tasks/linux-host.md 3.3）。
+  let { phone = false, hostSupportEnds }: { phone?: boolean; hostSupportEnds?: string | undefined } = $props();
 
   let trades = $state(showTrades());
   let switchBar = $state(phoneSwitchBar());
@@ -86,6 +87,9 @@
 
 <main class="page settings">
   <h1>設定</h1>
+  {#if hostSupportEnds}
+    <p class="look-warn" role="status" data-testid="host-support-ends">執行 iStock 的主機，作業系統從 {hostSupportEnds} 起不再有安全更新。請在那之前安排換新的主機或系統，不然會越來越不安全。</p>
+  {/if}
   <section>
     <h2>通知</h2>
     <p>狀態：<span data-testid="push-status">{status}</span></p>

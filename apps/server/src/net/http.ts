@@ -108,6 +108,8 @@ export interface DeviceServerOptions {
   /** 管理通道設定的私人網路網址（主機名稱，或「主機:埠」）；沒設是 undefined。 */
   privateHost: () => string | undefined;
   marketNow: () => Micros;
+  /** 主機的作業系統哪一天停止安全更新；快到或過了才有。 */
+  hostSupportEnds?: (() => string | undefined) | undefined;
   /** 每個月換月的連續合約（期貨近月）的每次換月；其他商品是 undefined。 */
   rolls?: (instrument: InstrumentId) => Promise<ContinuousRoll[] | undefined>;
   /** 網頁 App 打包好的資料夾（第 5 段）；沒有就用簡單的外殼。 */
@@ -501,6 +503,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       ...(options.sessionLimits ? { limits: options.sessionLimits } : {}),
       ...(options.timers ? { timers: options.timers } : {}),
       ...(options.now ? { now: options.now } : {}),
+      ...(options.hostSupportEnds ? { hostSupportEnds: options.hostSupportEnds } : {}),
       onClose: () => sessions.delete(id),
     });
     sessions.set(id, session);

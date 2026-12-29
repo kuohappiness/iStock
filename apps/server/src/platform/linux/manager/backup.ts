@@ -30,12 +30,17 @@ function formatOf(path: string): string | undefined {
 
 const flush = (path: string) => { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } };
 
-/** 備份一次，叫 name。做不完就丟出錯誤，不換版。 */
-export function backupUserData(dataDir: string, name: string): void {
-  for (const dir of placesOf(dataDir)) backupFolder(dir, name);
+/**
+ * 備份一次，叫 name。做不完就丟出錯誤，不換版。
+ * since：接著更早的那一次備份（要換回的還是那時候的版本）。行情檔的格式記那時候的：中間的版本可能已經把它升級了，照現在的記，換回來就看不懂。
+ */
+export function backupUserData(dataDir: string, name: string, since?: string): void {
+  for (const dir of placesOf(dataDir)) backupFolder(dir, name, since);
 }
 
-function backupFolder(dataDir: string, name: string): void {
+const formatsIn = (dir: string, name: string) => { try { return parseObject(readFileSync(join(folderOf(dir), name, FORMATS), 'utf8')); } catch { return undefined; } };
+
+function backupFolder(dataDir: string, name: string, since: string | undefined): void {
   const root = folderOf(dataDir);
   const temporary = join(root, '.new');
   rmSync(temporary, { recursive: true, force: true });
@@ -54,7 +59,9 @@ function backupFolder(dataDir: string, name: string): void {
     // 設定檔看不懂就照抄、不還原它：伺服器自己會說，不擋更新。
     if (formats[file] === null && !file.endsWith('.json')) throw new Error('備份出來的檔讀不出格式');
   }
-  if (existsSync(join(dataDir, MARKET_FILE))) formats[MARKET_FILE] = formatOf(join(dataDir, MARKET_FILE)) ?? null;
+  const market = since === undefined ? undefined : formatsIn(dataDir, since)?.[MARKET_FILE];
+  if (typeof market === 'string') formats[MARKET_FILE] = market;
+  else if (existsSync(join(dataDir, MARKET_FILE))) formats[MARKET_FILE] = formatOf(join(dataDir, MARKET_FILE)) ?? null;
   writeFileSync(join(temporary, FORMATS), JSON.stringify(formats));
   flush(join(temporary, FORMATS));
   rmSync(join(root, name), { recursive: true, force: true });
@@ -62,6 +69,14 @@ function backupFolder(dataDir: string, name: string): void {
   flush(root);
   const kept = readdirSync(root).map((entry) => ({ entry, at: statSync(join(root, entry)).mtimeMs })).sort((a, b) => b.at - a.at);
   for (const { entry } of kept.filter((k) => k.entry !== name).slice(KEEP - 1)) rmSync(join(root, entry), { recursive: true, force: true });
+}
+
+/** 使用者的檔現在的格式和 name 那次備份時一樣（含一樣有那個檔）。 */
+export function sameFormats(dataDir: string, name: string): boolean {
+  return placesOf(dataDir).every((dir) => {
+    const formats = formatsIn(dir, name);
+    return formats !== undefined && USER_FILES.every((file) => (formats[file] ?? undefined) === (existsSync(join(dir, file)) ? formatOf(join(dir, file)) : undefined));
+  });
 }
 
 const PARTS = ['', '-wal', '-shm'];
