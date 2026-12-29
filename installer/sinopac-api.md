@@ -176,7 +176,32 @@ node apps/server/src/admin-cli.ts accounting-status
 - 「往回補停著」：券商兩邊的價格寫法不一樣，先不要放行，把狀態回報。
 - 「先不收集……還沒確認是哪個帳戶」：資料庫是從別台搬來的。跑 `accounting-confirm`，照問的選；**它會印帳號的最後兩碼，這一段不要貼到聊天**。
 - 要換一台電腦收集：舊的那台先 `accounting-auto off`，同一時間只能有一台在收集。
+- 要一份給試算表或別的軟體讀、或要搬到別台：見下面〈匯出與匯入〉。
 - 全部不要了：`accounting-delete`，要再輸入一次 `delete`；刪掉的餘額、交割款與每天的庫存抓不回來。
+
+**匯出與匯入**：匯出的是真的持股與金額，**不要放進會同步到雲端硬碟的資料夾，也不要傳給別人**；檔案本身沒有加密，要放在有開硬碟加密的那一槽（只加密 C 槽的話，放到別槽就沒有保護）。先建一個資料夾，在系統管理員的 PowerShell 給伺服器寫入的權限（一次就好；`<資料夾>` 換成完整路徑）：
+
+```powershell
+icacls "<資料夾>" /grant "NT SERVICE\istock:(OI)(CI)M"
+```
+
+匯出（不要 CSV 就拿掉 `--csv`）：
+
+```powershell
+node apps/server/src/admin-cli.ts accounting-export "<資料夾>" --csv
+```
+
+**做完會看到**：資料夾裡多一層 `istock-accounting-日期-時間`，裡面有 `accounting.sqlite`（完整的一份）與每個檢視表的 CSV；欄位的意思在 [`FORMAT.md`](../packages/accounting/FORMAT.md)。
+
+搬到別台或重裝之後，放回去（檔要放在伺服器讀得到的資料夾，照上面給權限）：
+
+```powershell
+node apps/server/src/admin-cli.ts accounting-import "<資料夾>\accounting.sqlite"
+```
+
+- 是合併，不會蓋掉那一台已經存的；同一份匯入幾次都一樣。
+- 兩台各自收集過的，會先問同一個代稱是不是同一個帳戶：不確定就不要匯入，混在一起就分不開。匯入以前，原本的會自動留一份（在伺服器自己的資料夾，只留最近一次）；匯錯了先跑 `accounting-auto off`、不要再匯入，把情形回報。
+- 匯入之後要先跑 `accounting-confirm`（會印帳號的最後兩碼，不要貼到聊天），才會再收集。
 
 不用了、或懷疑外洩：到 API 管理頁把這把刪掉就失效，看盤那把不受影響。拿到這把的人看得到帳戶裡的餘額、庫存與損益，但沒有「交易」權限，不能下單。
 

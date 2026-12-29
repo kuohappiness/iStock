@@ -1,7 +1,9 @@
 // 帳務收集的管理指令從 istock-admin 跑（真的程序、真的管理通道、對假的券商）：印出來的樣子、要人輸入的那兩個、什麼不能印。
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createAdminChannel } from '../src/admin/channel.ts';
@@ -84,4 +86,24 @@ test('accounting-confirm：一個代稱問一次，選錯的再問，選完印�
   assert.match(got.err, /sinopac-F1（期貨） 是哪一個？輸入 2，都不是就輸入 0：/);
   assert.match(got.out, /^[^]*不要把這一段貼[^]*都對好了：\n {2}sinopac-F1（期貨）：帳號最後兩碼 87\n {2}sinopac-H1（複委託）：這台沒有這個帳戶\n {2}sinopac-S1（證券）：帳號最後兩碼 21\n$/);
   assert.match((await s.cli(['accounting-status'])).out, /下一次/);
+});
+
+test('accounting-export、accounting-import：印個數，不印路徑、代號、帳號；看不出是不是同一個帳戶時問，沒有回 yes 就不動', async (t) => {
+  const [old, s] = [await setup(t), await setup(t)];
+  for (const one of [old, s]) { one.kit.fake.accounts = one.kit.fake.accounts.filter((a) => a.account_type === 'S'); await one.kit.on(); await one.kit.tick(); }
+  const dir = mkdtempSync(join(tmpdir(), 'istock-export-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const args of [['accounting-export'], ['accounting-import'], ['accounting-export', dir, dir], ['accounting-import', dir, '--csv'], ['accounting-status', '--csv']]) assert.equal((await s.cli(args)).code, 2, args.join(' '));
+  let got = await old.cli(['accounting-export', dir, '--csv']);
+  assert.match(got.out, /^匯出好了：你給的資料夾裡多了一層 istock-accounting-20261228-203000，裡面 \d+ 個檔\n裡面是真的持股與金額/);
+  const file = join(dir, 'istock-accounting-20261228-203000', 'accounting.sqlite');
+  for (const answer of ['', 'y\n']) {
+    got = await s.cli(['accounting-import', file], answer);
+    assert.deepEqual([got.code, got.out.trim()], [1, '沒有匯入，什麼都沒改']);
+    assert.match(got.err, /sinopac-S1（證券）：檔裡的和現在的是同一個帳戶嗎？[^\n]*已實現有 \d+ 筆一樣、0 筆只有一邊有/);
+  }
+  got = await s.cli(['accounting-import', file], 'yes\n');
+  assert.match(got.out, /^匯入好了：加了 \d+ 次查詢、\d+ 筆原始紀錄[^]*在確認以前不會收集：跑 accounting-confirm，確認 sinopac-S1 是哪個帳戶/);
+  assert.match((await s.cli(['accounting-import', file])).out, /^檔裡的現在都已經有了/);
+  for (const secret of ['7654321', '8801', dir]) assert.ok(!`${got.out}${got.err}`.includes(secret), secret);
 });

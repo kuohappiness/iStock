@@ -81,7 +81,7 @@ export interface ProbeResult {
 export type ProbeStatus = { running: boolean; run?: ProbeRun; progress?: string; seconds?: number; result?: ProbeResult };
 
 /** 帳務的 shioaji 同一時間只開一支：探針與每天的收集共用（同一個埠、同一個資料夾）。 */
-export interface AccountingGate { holder?: 'probe' | 'collect' | undefined }
+export interface AccountingGate { holder?: 'probe' | 'collect' | 'confirm' | undefined }
 
 export interface AccountingProbeOptions {
   dataDir: string;

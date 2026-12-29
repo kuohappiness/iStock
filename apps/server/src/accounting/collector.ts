@@ -28,6 +28,7 @@ import type { AccountingDb } from './db.ts';
 import { at, backfillNext, dayOf, dueKinds, nextTry, realizedRanges, recheckDue, retryAt, slotAt, usDay } from './schedule.ts';
 import type { Attempts, Days, DueKind, Slot } from './schedule.ts';
 import type { AccountType } from './shape.ts';
+import { createTransfer } from './transfer.ts';
 
 /** 沒收成的原因。前面幾種是這裡判斷的，其他的是開 shioaji 與查詢時的（accounting.ts、collect.ts）。 */
 export type RunReason = 'ok' | 'some' | 'otherAccounts' | 'noAccounts' | 'accounts' | 'vault' | 'identity' | 'db' | 'error' | StopReason | AccountingOpenFailure;
@@ -58,7 +59,7 @@ const sameChange = (a: FieldChange, b: FieldChange) => a.type === b.type && a.ki
 
 export interface CollectorServerOptions {
   dataDir: string;
-  platform: Pick<Platform, 'preparePrivateDir'>;
+  platform: Pick<Platform, 'preparePrivateDir' | 'pathKey'>;
   /** 這個平台驗過帳務那支的下單鎖了沒；沒有就不收集。 */
   supported: boolean;
   vault(): AccountVault;
@@ -602,6 +603,12 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     }
   };
   const accept = async (choose: unknown): Promise<void> => {
+    // 和匯入排隊：對照是給匯入以前那一份的，寫到一半開始匯入的話，會蓋掉「要重新確認」。
+    if (job || options.gate.holder) throw new AdminError('正在查帳務或匯入：等它跑完再確認');
+    options.gate.holder = 'confirm';
+    try { await acceptNow(choose); } finally { options.gate.holder = undefined; }
+  };
+  const acceptNow = async (choose: unknown): Promise<void> => {
     const { aliases, choices } = await confirmStatus();
     if (!progress) throw new AdminError('帳務資料庫打不開，或正在用：等一下再試');
     if (!pending) throw new AdminError('帳戶清單過期了：再跑一次 accounting-confirm');
@@ -631,11 +638,34 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (!hasKey()) throw new AdminError('保管處裡沒有帳務的金鑰：照安裝說明〈帳務專用的金鑰〉先存');
   };
 
+  /** 匯出、匯入：和收集、探針排隊，資料庫一次只有一個在用。 */
+  const withDb = async <T>(what: string, fn: (db: AccountingDb) => Promise<T>): Promise<T> => {
+    if (closed) throw new AdminError('伺服器正在停');
+    if (job || options.gate.holder) throw new AdminError('正在查帳務：等它跑完再試（accounting-status 看得到）');
+    let result: { ok: true; value: T } | { ok: false; error: unknown } = { ok: false, error: undefined };
+    await start(async (_signal, say) => {
+      say(what);
+      let db: AccountingDb | undefined;
+      try {
+        db = await openAccountingDb(dbFile, options.platform.preparePrivateDir);
+        result = { ok: true, value: await fn(db) };
+      } catch (error) { result = { ok: false, error }; } finally { await db?.close(); }
+    });
+    const got = result as { ok: true; value: T } | { ok: false; error: unknown };
+    if (!got.ok) throw got.error;
+    return got.value;
+  };
+  const transfer = createTransfer({
+    dataDir: options.dataDir, dir, dbFile, platform: options.platform, vault: options.vault, log, nowMs, withDb,
+    imported: async (db) => { pending = undefined; await readProgress(db); return toConfirm(); },
+  });
+
   return {
     tick,
     begin() { beganAt ??= nowMs(); timer ??= setInterval(() => { void safeTick(); }, options.tickMs ?? TICK_MS); timer.unref?.(); void safeTick(); },
     async close() { closed = true; clearInterval(timer); await stopJob(); await reading; },
     commands: {
+      ...transfer,
       'accounting-auto': async (args) => {
         if (typeof args.on !== 'boolean') throw new AdminError('要寫 on 或 off');
         if (args.on) need('收集帳務');
@@ -672,6 +702,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       'accounting-delete': async (args) => {
         if (args.sure !== true) throw new AdminError('要再輸入一次確認');
         if (options.gate.holder === 'probe') throw new AdminError('accounting-probe 還在跑：等它跑完');
+        if (options.gate.holder === 'confirm') throw new AdminError('正在存帳戶的對照：等一下再試');
         if (saved.on) { saved.on = false; save(); }
         await stopJob();
         await reading;
