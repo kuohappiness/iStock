@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
-import { ACCOUNTING_SECRETS, INDEXES, SHIOAJI_VERSION, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { ACCOUNTING_SECRETS, accountingDirs, INDEXES, SHIOAJI_VERSION, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { ShioajiPin, SinopacPlatform } from '@istock/adapter-sinopac';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
@@ -25,6 +25,8 @@ import type { UsProbe } from '../src/sources/us-probe.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
 import { addDays, marketDays } from '@istock/model';
 import { at, DAY } from './harness.ts';
+import type { CollectStatus } from '../src/accounting/collector.ts';
+import { startFakeAccounting } from './support/fake-accounting.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
 
 const quietLog: Logger = { info() {}, warn() {}, error() {}, flush: async () => {}, close: async () => {} };
@@ -746,6 +748,63 @@ test('帳務探針跑的時候看盤那支斷過幾次：算得到', async (t) =
   let status: { running: boolean; result?: { failure?: { reason: string }; market: { samePid: boolean; drops: number } } };
   do { await new Promise((r) => setTimeout(r, 10)); status = await commands['accounting-probe']!({ action: 'status' }) as typeof status; } while (status.running);
   assert.deepEqual([status.result!.failure!.reason, status.result!.market.samePid, status.result!.market.drops], ['unreadable', true, 1]);
+  for (const stop of stopHooks) await stop();
+});
+
+test('AC-2-4 每天的帳務收集接在伺服器上：另外開一支、只用自己的金鑰；看盤那支沒重啟、沒斷線、收得到推播，也沒有收到帳務的請求；收集的時候探針要等', async (t) => {
+  const books = await startFakeAccounting();
+  t.after(() => books.close());
+  books.clean = true;
+  const children: ReturnType<typeof nodeSpawn>[] = [];
+  const binary = 'not really a program';
+  let now = Date.parse('2026-12-28T20:30:00+08:00');
+  let halted: { reason: string } | undefined = { reason: 'rateLimited' };
+  const { fake, dir, vault, server, commands, emitted, stopHooks } = await setup(t, {
+    core: { status: () => ({ scheduler: { halted } }), instrumentList: () => [] } as unknown as Core,
+    accounting: {
+      supported: true, tickMs: 3_600_000, sleep: async () => {}, nowMs: () => now,
+      session: {
+        pin: { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(Buffer.from(binary)) }, port: books.port, pollMs: 10, portFreeMs: 200, readEnv: () => undefined, execArgv: [],
+        platform: { ...sinopacPlatform(), listeners: async () => children.filter((c) => c.exitCode === null && c.signalCode === null).map((c) => ({ pid: c.pid!, address: '127.0.0.1' })) },
+        spawn: (_file, args, options) => {
+          if (args[0] === 'utils') return nodeSpawn(process.execPath, ['-e', ''], options);
+          const c = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+          c.once('exit', () => books.drop());
+          children.push(c);
+          return c;
+        },
+      },
+    },
+  });
+  const { bin } = accountingDirs(join(dir, 'accounting-shioaji'));
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'shioaji-fake'), binary);
+  const states = () => emitted.flatMap((d) => (d.type === 'sourceStatus' ? [d.state] : []));
+  await until(() => states().at(-1) === 'connected');
+  let waiting: CollectStatus['waiting'];
+  const look = async () => { ({ waiting } = await commands['accounting-status']!({}) as CollectStatus); };
+  const pid = () => (server.source?.state.kind === 'process' && server.source.state.process.kind === 'running' ? server.source.state.process.pid : undefined);
+  const before = pid();
+  const seen = states().length;
+  await vault.set(ACCOUNTING_SECRETS.apiKey, books.key);
+  await vault.set(ACCOUNTING_SECRETS.secretKey, books.secret);
+  // 券商說超過限制：兩邊一起停。流量用完只有行情停，帳務照查。
+  await commands['accounting-auto']!({ on: true });
+  await until(() => children.length > 0 || waiting === 'marketLimited' || (void look(), false));
+  assert.deepEqual([waiting, children.length], ['marketLimited', 0]);
+  halted = { reason: 'budget' };
+  now += 6 * 60_000;
+  await commands['accounting-auto']!({ on: true });
+  await until(() => books.requests.some((r) => r.path.startsWith('/api/v1/portfolio/')));
+  await assert.rejects(async () => commands['accounting-probe']!({ action: 'start', run: 'test' }), /每天的帳務收集正在跑/);
+  let status: CollectStatus;
+  do { await new Promise((r) => setTimeout(r, 20)); status = await commands['accounting-status']!({}) as CollectStatus; } while (status.running);
+  assert.deepEqual([status.last?.reason, status.accounts.length, typeof status.last?.connections?.before], ['ok', 3, 'number']);
+  assert.ok(before !== undefined && pid() === before, '看盤那支沒有重啟');
+  assert.equal(states().length, seen, '沒有斷線、重連');
+  assert.deepEqual([fake.requests.filter((r) => r.path.startsWith('/api/v1/portfolio/')), books.violations], [[], []]);
+  const checks = await commands['check-source']!({}) as { name: string; ok: boolean }[];
+  assert.equal(checks.find((c) => c.name.startsWith('權限：帳務資料庫的資料夾'))?.ok, true);
   for (const stop of stopHooks) await stop();
 });
 

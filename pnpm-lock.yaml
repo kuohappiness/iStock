@@ -221,6 +221,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@istock/accounting':
+        specifier: workspace:*
+        version: link:../../packages/accounting
       '@istock/adapter-finlab':
         specifier: workspace:*
         version: link:../../adapters/finlab

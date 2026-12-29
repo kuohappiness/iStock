@@ -6,7 +6,7 @@ import type { AccountReport, DateReport, KindReport, StopReason } from './probe.
 import { KIND_NAMES } from './shape.ts';
 import type { Counts, Kind } from './shape.ts';
 
-const OPEN_FAILURES: Readonly<Record<AccountingOpenFailure | 'error', string>> = {
+export const OPEN_FAILURES: Readonly<Record<AccountingOpenFailure | 'error', string>> = {
   proxy: '伺服器有代理設定，不把金鑰送出去', noKey: '保管處裡沒有帳務的金鑰：先用 set-secret 存 sinopac-accounting.api-key 與 sinopac-accounting.secret-key', // leak-ok: 說明文字，不是金鑰
   sameKey: '帳務的金鑰和看盤的一樣：要另外申請一把', portBusy: '8702 埠被別的程式佔住', unreadable: '查不到誰在聽 8702 埠', binary: 'shioaji 的程式拿不到或雜湊不對', // leak-ok: 說明文字，不是金鑰
   process: 'shioaji 起不來', exited: 'shioaji 自己結束了', listener: '聽那個埠的不是自己開的 shioaji', timeout: '等了兩分鐘還沒登入好', info: '問不到 shioaji 的狀態',

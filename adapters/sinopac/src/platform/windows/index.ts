@@ -10,6 +10,7 @@ const powershell = () => win32.join(root(), 'System32', 'WindowsPowerShell', 'v1
 
 export const windows: SinopacPlatform = {
   target: 'win32-x64',
+  accountingVerified: true,
   makeExecutable() {},
   processInfo(pid) {
     if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;

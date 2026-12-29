@@ -454,8 +454,8 @@ test('打不開保管處、錯誤沒有代碼：照樣不啟動來源；要用�
   const { platform } = deploy(p);
   let started = 0;
   const ran: string[] = [];
-  const names = ['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'finlab-login-start', 'kbars-publish', 'check-secrets-last', 'check-source'];
-  const blocked = names.slice(0, 6);
+  const names = ['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'accounting-confirm', 'accounting-backfill', 'accounting-delete', 'finlab-login-start', 'kbars-publish', 'check-secrets-last', 'check-source', 'accounting-status'];
+  const blocked = names.slice(0, 9);
   const commands = () => Object.fromEntries(names.map((name) => [name, (args: Record<string, unknown>) => { ran.push(name); return args; }]));
   const s = await start(t, p, {
     onSourceStart: () => { started++; },
@@ -466,8 +466,8 @@ test('打不開保管處、錯誤沒有代碼：照樣不啟動來源；要用�
   const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   for (const name of blocked) await assert.rejects(admin.call(name, {}), /保管處打不開（VAULT_IO）/, name);
-  for (const name of names.slice(6)) await admin.call(name, {});
-  assert.deepEqual(ran, names.slice(6), '查原因的指令照做');
+  for (const name of names.slice(9)) await admin.call(name, {});
+  assert.deepEqual(ran, names.slice(9), '查原因的指令照做');
   await s.stop('test');
   // 打得開時照做。
   const q = places(t);

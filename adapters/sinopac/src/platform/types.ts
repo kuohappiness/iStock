@@ -16,6 +16,8 @@ export interface Listener {
 export interface SinopacPlatform {
   /** 要用哪一個平台的 `shioaji` 程式。 */
   readonly target: ShioajiTarget;
+  /** 帳務那支的下單鎖在這個平台用真的 `shioaji` 驗過了沒。沒驗過的不每天自動收集帳務（docs/tasks/accounting.md 第 2 段）。 */
+  readonly accountingVerified: boolean;
   /** 解開的程式設成只有自己能讀寫執行（Windows 靠資料夾的權限，這裡不用做）。 */
   makeExecutable(path: string): void;
   /** 這個編號的程序還在的話，它的啟動時間與路徑；不在或讀不到是 undefined。 */

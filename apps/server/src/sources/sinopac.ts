@@ -34,13 +34,16 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACCOUNTING_SECRETS, INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { ACCOUNTING_SECRETS, INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS, sinopacPlatform } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@istock/sdk';
 import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/model';
 import type { MarketDays } from '@istock/model';
 import { createAccountingProbe } from '../accounting/command.ts';
-import type { AccountingProbe, AccountingProbeOptions } from '../accounting/command.ts';
+import type { AccountingGate, AccountingProbe, AccountingProbeOptions } from '../accounting/command.ts';
+import { ACCOUNT_PREFIX, DATABASE_NAME } from '../accounting/accounts.ts';
+import { createAccountingCollector } from '../accounting/collector.ts';
+import type { AccountingCollector, CollectorServerOptions } from '../accounting/collector.ts';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
@@ -116,7 +119,9 @@ export interface SinopacServerOptions {
   systemNow?: () => number;
   /** 測試換掉（adapters/sinopac 的 SinopacSourceOptions）。 */
   source?: Partial<Parameters<typeof createSinopacSource>[0]>;
-  accounting?: Pick<AccountingProbeOptions, 'session' | 'probe' | 'nowMs'>;
+  accounting?: Pick<AccountingProbeOptions, 'session' | 'probe' | 'nowMs'> & Partial<Pick<CollectorServerOptions, 'supported' | 'sleep' | 'tickMs'>>;
+  /** 台股的交易日（使用者標的臨時休市算在裡面）；沒給就只照休市日的表。 */
+  tw?: { days: MarketDays } | undefined;
 }
 
 export interface SinopacServer {
@@ -200,6 +205,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   /** 連上之後斷過幾次（帳務探針跑的前後各看一次）。 */
   let drops = 0;
   let accounting: AccountingProbe | undefined;
+  let collector: AccountingCollector | undefined;
   const measureDir = join(options.dataDir, 'measure');
   const history = createHistoryKeeper({ dir: measureDir, enabled: options.measure === true });
   const prepare = () => {
@@ -254,7 +260,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       return {
         source: inner.source,
         // 帳務的探針上次留下的程序與檔在這裡清：管理通道已經開好，確定沒有另一個伺服器在用同一個資料夾。
-        start: () => { void accounting?.begin(); inner.start(); },
+        start: () => { void accounting?.begin(); collector?.begin(); inner.start(); },
         stop: () => { inner.stop(); monitor?.stop(); monitor = undefined; recording?.close(); recording = undefined; },
         subscribe: (instrument, kind) => inner.subscribe(instrument, kind),
         unsubscribe: (instrument, kind) => inner.unsubscribe(instrument, kind),
@@ -299,16 +305,26 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         const stored = (name: string) => { const v = vault.get(name); return v ? [v] : []; };
         const prefixed = [apiKey, ...stored(ACCOUNTING_SECRETS.apiKey)];
         const anywhere = [secretKey, ...stored(ACCOUNTING_SECRETS.secretKey)];
-        const others = vault.names().filter((n) => !own.includes(n)).map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
+        // 帳號太短，整段比會和不相干的數字撞在一起；資料庫的編號本來就在資料庫裡：帳務的這兩種不比。
+        const others = vault.names().filter((n) => !own.includes(n) && !n.startsWith(ACCOUNT_PREFIX) && n !== DATABASE_NAME).map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
         return { full: createMatcher({ prefixed, anywhere, whole: others }), sinopac: createMatcher({ prefixed, anywhere, whole: [] }) };
       };
+      const gate: AccountingGate = {};
+      const connections = async () => { const got = await source?.usage(); return got?.ok ? got.value.connections : undefined; };
       const probe = accounting = createAccountingProbe({
-        dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), store: (name, value) => host.vault().set(name, value), log: host.log,
+        gate, dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), store: (name, value) => host.vault().set(name, value), log: host.log,
         market: () => ({ pid: source?.state.kind === 'process' && source.state.process.kind === 'running' ? source.state.process.pid : undefined, connected: downSince === undefined, drops }),
-        connections: async () => { const got = await source?.usage(); return got?.ok ? got.value.connections : undefined; },
-        ...options.accounting,
+        connections, ...options.accounting,
       });
       host.onStop(() => probe.close());
+      // 每天自動收集帳務（../accounting/collector.ts）：和探針共用一把鎖；行情那邊只看它是不是被券商限流。
+      const daily = collector = createAccountingCollector({
+        dataDir: options.dataDir, platform: options.platform, supported: sinopacPlatform().accountingVerified, vault: () => host.vault(), log: host.log, gate, ready: () => probe.begin(), connections,
+        marketLimited: () => host.core.status().scheduler?.halted?.reason === 'rateLimited',
+        days: { tw: options.tw?.days ?? marketDays('TWSE'), futures: options.futures?.days ?? marketDays('TAIFEX'), us: options.us?.days ?? marketDays('US') },
+        instruments: () => host.core.instrumentList(), ...options.accounting,
+      });
+      host.onStop(() => daily.close());
       const checks = options.secretChecks ?? SECRET_CHECKS;
       const scanCostFile = join(dir, 'check-secrets-last.json');
       // 不受改系統時間影響的時鐘。
@@ -433,7 +449,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           for (const [name, path, kind] of [
             ['伺服器的資料夾', options.dataDir, 'dir'], ['保管處', options.platform.vaultFile(options.dataDir), 'file'],
             ['shioaji 的資料夾（SJ_HOME_PATH 與 log）', dir, 'dir'], ['SJ_HOME_PATH', s.dirs.home, 'dir'], ['錄行情的資料夾', recordings, 'dir'],
-            // 跑過 accounting-probe 才有。
+            // 收集過帳務、跑過 accounting-probe 才有。
+            ...(existsSync(join(options.dataDir, 'accounting')) ? [['帳務資料庫的資料夾', join(options.dataDir, 'accounting'), 'dir'] as const] : []),
             ...(existsSync(join(options.dataDir, 'accounting-shioaji')) ? [['帳務的 shioaji 的資料夾', join(options.dataDir, 'accounting-shioaji'), 'dir'] as const] : []),
           ] as const) {
             if (!existsSync(path)) { checks.push({ name: `權限：${name}`, ok: name === '錄行情的資料夾', detail: '還沒有' }); continue; }
@@ -652,6 +669,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
 
         // 帳務第 0 段：另外開一支帳務專用的 shioaji 看券商查得到什麼。只回個數、日期、認得的欄位名稱與類別（../accounting/）。
         'accounting-probe': probe.command,
+        ...daily.commands,
 
         'recording-summary': async (args) => {
           if (typeof args.name !== 'string') throw new AdminError('要給錄下來的檔名');
