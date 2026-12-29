@@ -73,6 +73,10 @@ export const windows: Platform = {
   },
 
   vaultFile: (dataDir) => win32.join(dataDir, 'vault.json'),
+  userVaultFile() {
+    const base = process.env.APPDATA;
+    return base && win32.isAbsolute(base) ? win32.join(base, 'iStock', 'accounting-backup.json') : undefined;
+  },
   createVault: (file) => createDpapiVault(file),
   // rundll32 的 FileProtocolHandler 照預設的瀏覽器打開；網址當成一個參數給、不經過 cmd（網址裡的 & 不會被當成指令）。
   openUrl(url) {

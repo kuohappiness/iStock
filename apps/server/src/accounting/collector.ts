@@ -5,11 +5,12 @@
 //   但對照不會：在那台確認過是哪個帳戶以前不收集（accounts.ts）。
 // - 任何錯誤都只讓這次收集失敗：不影響行情、不影響伺服器。log 只有事件、原因的代碼與個數。
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ACCOUNTING_SECRETS, cleanupAccounting, openAccountingSession } from '@istock/adapter-sinopac';
 import type { AccountingOpenFailure, AccountingSession, AccountingSessionOptions } from '@istock/adapter-sinopac';
+import { isSealed, lastGoodOf } from '@istock/accounting';
 import type { AccountProgress } from '@istock/accounting';
 import type { Instrument } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
@@ -20,11 +21,12 @@ import { DATABASE_NAME, identitiesOf, knownAccounts, matchAccounts, readAccounts
 import type { AccountVault, BrokerAccounts, KnownAccount, Selector } from './accounts.ts';
 import { createCollect, isRefused, parseReply, PERISHABLE, runBackfill, Stop } from './collect.ts';
 import type { Account, BackfillResult, FieldChange, StopReason } from './collect.ts';
-import { removeLeft, wait } from './command.ts';
+import { accountingPlace, removeLeft, wait } from './command.ts';
 import type { AccountingGate, MarketState } from './command.ts';
 import { AccountingDbError, openAccountingDb } from './db.ts';
-import type { AccountingDb } from './db.ts';
-import { ACCOUNTING_FOLDER, DATABASE_FILE, SETTINGS_FILE } from './files.ts';
+import type { AccountingDb, Aside } from './db.ts';
+import { dropFileKey, fileKey } from './file-key.ts';
+import { ACCOUNTING_FOLDER, BACKED_UP_FILE, DATABASE_FILE, SETTINGS_FILE, TRANSFER_FOLDER } from './files.ts';
 import { watchPauses } from './pauses.ts';
 import type { Pauses } from './pauses.ts';
 import { at, backfillNext, DAILY_FROM, dayOf, dueKinds, marketBy, nextTry, realizedRanges, recheckDue, retryAt, slotAt, usDay } from './schedule.ts';
@@ -56,6 +58,8 @@ interface Saved {
   dropped?: { night: string; n: number; until: number };
   /** 登入後一個認得的帳戶都沒有。 */
   other?: boolean;
+  /** 加密的帳務檔不見或壞了，什麼時候改用前一晚的。 */
+  restored?: { at: number; why: 'missing' | 'damaged' };
   last?: LastRun;
 }
 
@@ -63,7 +67,7 @@ const sameChange = (a: FieldChange, b: FieldChange) => a.type === b.type && a.ki
 
 export interface CollectorServerOptions {
   dataDir: string;
-  platform: Pick<Platform, 'preparePrivateDir' | 'pathKey'>;
+  platform: Pick<Platform, 'preparePrivateDir' | 'pathKey' | 'accountingHost'>;
   /** 這個平台驗過帳務那支的下單鎖了沒；沒有就不收集。 */
   supported: boolean;
   vault(): AccountVault;
@@ -160,6 +164,14 @@ export interface CollectStatus {
   next: number | undefined;
   /** 資料庫打不開的代碼。 */
   dbError: string | undefined;
+  file: { bytes: number; sealed: boolean } | undefined;
+  /** 上次把備份交給另一台（毫秒）；沒有過是 undefined。 */
+  backedUp: number | undefined;
+  /** 這台是一直開著的主機：備份在另一台，太久沒備份要說。 */
+  host: boolean;
+  restored: Saved['restored'];
+  /** 退回上一版時換下來的，裡面有現在沒有的查詢，或讀不了。 */
+  asides: Aside[];
   accounts: AccountStatus[];
   /** 登入時看得到、但一次都還沒查到的帳戶。 */
   notYet: { alias: string; type: AccountType }[];
@@ -182,7 +194,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const dir = join(options.dataDir, ACCOUNTING_FOLDER);
   const dbFile = join(dir, DATABASE_FILE);
   const stateFile = join(dir, SETTINGS_FILE);
-  const shioajiDir = join(options.dataDir, 'accounting-shioaji');
+  const { shioajiDir, scratchDir } = accountingPlace(options.dataDir, options.platform);
   const { tw, futures, us } = options.days;
 
   // ---- 設定 ----
@@ -221,6 +233,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   let dbRetryAt = 0;
   let beganAt: number | undefined;
   let dbError: string | undefined;
+  let asides: Aside[] = [];
   let pending: { at: number; selectors: Selector[] } | undefined;
   let confirmError: string | undefined;
 
@@ -231,12 +244,24 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const progressOf = (alias: string) => progress?.find((p) => p.account === alias);
   const codeOf = (error: unknown): string => (error instanceof AccountingDbError ? error.code : 'error');
 
+  const backedUp = (): number | undefined => { try { return Number(readFileSync(join(dir, BACKED_UP_FILE), 'utf8')) || undefined; } catch { return undefined; } };
+  /** 打開資料庫的地方只有這裡，而且一次只有一個（readDb 與 start 排隊）：加密的檔放在記憶體，兩份都存就會互相蓋掉。 */
+  const openDb = async (): Promise<AccountingDb> => {
+    const db = await openAccountingDb(dbFile, options.platform.preparePrivateDir, await fileKey(options.vault(), dir, dbFile, options.platform.accountingHost !== undefined));
+    if (db.recovered) {
+      log.warn('accounting.db-restored', { why: db.recovered });
+      saved.restored = { at: nowMs(), why: db.recovered };
+      // 記不下來不影響這一次：資料庫已經換好了。
+      try { save(); } catch { log.warn('accounting.restored-unsaved'); }
+    }
+    return db;
+  };
   /** 從資料庫算進度。還沒有資料庫就是空的。 */
   let reading: Promise<void> | undefined;
   const readDb = () => (reading ??= (async () => {
     let db: AccountingDb | undefined;
     try {
-      if (existsSync(dbFile)) { db = await openAccountingDb(dbFile, options.platform.preparePrivateDir); await readProgress(db); } else { progress = []; first = undefined; }
+      if (existsSync(dbFile) || existsSync(lastGoodOf(dbFile))) { db = await openDb(); await readProgress(db); asides = await db.call('aside', undefined); } else { progress = []; first = undefined; asides = []; }
       dbError = undefined;
     } catch (error) {
       dbError = codeOf(error);
@@ -298,7 +323,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   });
   const open = async (signal: AbortSignal): Promise<{ ok: true; session: AccountingSession } | { ok: false; reason: RunReason; detail?: string }> => {
     prepare(shioajiDir);
-    const opened = await openAccountingSession({ secret: (name) => options.vault().get(name), dir: shioajiDir, today: () => dayOf(nowMs()), log, signal, parse: parseReply, ...options.session });
+    if (scratchDir) prepare(scratchDir);
+    const opened = await openAccountingSession({ secret: (name) => options.vault().get(name), dir: shioajiDir, scratchDir, today: () => dayOf(nowMs()), log, signal, parse: parseReply, ...options.session });
     if (opened.ok) {
       signal.addEventListener('abort', () => { void opened.session.close(); }, { once: true });
       return opened;
@@ -464,7 +490,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const pauses = watchPauses();
     try {
       say('打開資料庫');
-      db = await openAccountingDb(dbFile, options.platform.preparePrivateDir);
+      db = await openDb();
       dbError = undefined;
       await readProgress(db);
       // 檔案可能在上次看過之後被換掉：登入以前再確認一次是不是同一份。
@@ -482,7 +508,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       say('關掉帳務的 shioaji、登出');
       pauses.step('close');
       await session?.close();
-      if (!(await removeLeft(shioajiDir))) log.warn('accounting.remove-failed');
+      if (!(await removeLeft(shioajiDir, scratchDir))) log.warn('accounting.remove-failed');
       await db?.close();
       pauses.stop();
     }
@@ -609,6 +635,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       supported: options.supported, on: saved.on, hasKey: hasKey(), broken, running: job && { progress: job.progress, seconds: Math.round((performance.now() - job.startedAt) / 1000) },
       waiting: waiting && now < waiting.until ? waiting.reason : undefined, limited: saved.limited === dayOf(now), droppedOut: droppedOutAt(now),
       confirm: toConfirm(), other: saved.other === true, hold: saved.hold === true, prices: saved.prices, backfillError: backfillError(), changes: saved.changes, last: saved.last, next: nextRun(now), dbError,
+      file: existsSync(dbFile) ? { bytes: statSync(dbFile).size, sealed: isSealed(dbFile) } : undefined, backedUp: backedUp(), host: options.platform.accountingHost !== undefined, restored: saved.restored, asides: asides.filter((a) => a.fetches > 0 || a.why),
       accounts: (progress ?? []).map((p) => accountStatus(p, now)),
       notYet: progress ? mapped().filter((k) => !progressOf(k.alias)).map(({ alias, type }) => ({ alias, type })) : [],
     };
@@ -643,7 +670,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       if (list?.selectors.length) pending = { at: nowMs(), selectors: list.selectors }; else confirmError = 'accounts';
     } finally {
       await session?.close();
-      if (!(await removeLeft(shioajiDir))) log.warn('accounting.remove-failed');
+      if (!(await removeLeft(shioajiDir, scratchDir))) log.warn('accounting.remove-failed');
     }
   };
   const accept = async (choose: unknown): Promise<void> => {
@@ -691,7 +718,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       say(what);
       let db: AccountingDb | undefined;
       try {
-        db = await openAccountingDb(dbFile, options.platform.preparePrivateDir);
+        db = await openDb();
         result = { ok: true, value: await fn(db) };
       } catch (error) { result = { ok: false, error }; } finally { await db?.close(); }
     });
@@ -701,7 +728,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   };
   const transfer = createTransfer({
     dataDir: options.dataDir, dir, dbFile, platform: options.platform, vault: options.vault, log, nowMs, withDb,
-    imported: async (db) => { pending = undefined; await readProgress(db); return toConfirm(); },
+    asides: () => asides.filter((a) => !a.why).map((a) => a.file), sealedOnly: options.platform.accountingHost !== undefined,
+    imported: async (db) => { pending = undefined; await readProgress(db); asides = await db.call('aside', undefined); return toConfirm(); },
   });
 
   return {
@@ -754,7 +782,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
         if (job) throw new AdminError('收集還沒停下來：等一下再試');
         try { cleanupAccounting(shioajiDir, log, options.session?.platform); } catch { log.warn('accounting.cleanup-failed'); }
         let removed = true;
-        for (const path of [dir, shioajiDir]) {
+        for (const path of [dir, shioajiDir, join(options.dataDir, TRANSFER_FOLDER), ...(scratchDir ? [scratchDir] : [])]) {
           try { await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { removed = false; }
           if (existsSync(path)) removed = false;
         }
@@ -767,6 +795,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
         pending = undefined;
         for (const { alias, selector } of knownAccounts(options.vault())) if (selector) await saveAccount(options.vault(), alias, undefined);
         if (options.vault().get(DATABASE_NAME)) await options.vault().set(DATABASE_NAME, '-');
+        await dropFileKey(options.vault());
         log.info('accounting.deleted', { removed });
         return { removed };
       },

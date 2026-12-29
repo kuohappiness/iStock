@@ -59,6 +59,8 @@ export interface AccountingSessionOptions {
   secret(name: string): string | undefined;
   /** 帳務那支自己的資料夾，只有伺服器的帳號讀得到（呼叫的人先建好）。 */
   dir: string;
+  /** shioaji 自己寫的檔放這裡（也先建好）；沒給就放 dir。 */
+  scratchDir?: string | undefined;
   /** 系統時鐘的台北日期（一天最多啟動幾次照這個算）。 */
   today(): string;
   /** 伺服器要停了：不等了，關掉。 */
@@ -102,8 +104,9 @@ export interface AccountingSession {
 export type AccountingOpenResult = { ok: true; session: AccountingSession } | { ok: false; reason: AccountingOpenFailure; detail?: string; exit?: ExitInfo };
 
 export interface AccountingDirs { bin: string; work: string; home: string; logs: string; stateFile: string }
-export const accountingDirs = (dir: string): AccountingDirs => ({
-  bin: join(dir, 'bin', SHIOAJI_VERSION), work: join(dir, 'work'), home: join(dir, 'home'), logs: join(dir, 'logs'), stateFile: join(dir, 'shioaji-state.json'),
+/** scratch：shioaji 自己寫的（log 有身分證字號）放另一個資料夾；沒給就和程式放一起。 */
+export const accountingDirs = (dir: string, scratch = dir): AccountingDirs => ({
+  bin: join(dir, 'bin', SHIOAJI_VERSION), work: join(scratch, 'work'), home: join(scratch, 'home'), logs: join(scratch, 'logs'), stateFile: join(dir, 'shioaji-state.json'),
 });
 
 /** 從輸出抽出來的錯誤碼裡，有連續兩個以上數字的不要：帳號、分公司代碼也可能長成大寫字母、數字加底線，這時還不知道帳號是什麼，沒東西可比。 */
@@ -126,7 +129,7 @@ export async function openAccountingSession(options: AccountingSessionOptions): 
   const pin = options.pin ?? SHIOAJI_PINS[platform.target];
   const port = options.port ?? DEFAULT_ACCOUNTING_PORT;
   const pollMs = options.pollMs ?? POLL_MS;
-  const dirs = accountingDirs(options.dir);
+  const dirs = accountingDirs(options.dir, options.scratchDir);
   const log = accountingLog(options.log);
   const cancelled = () => options.signal?.aborted === true;
   const sleep = (ms: number) => new Promise<void>((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); });

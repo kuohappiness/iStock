@@ -22,9 +22,12 @@ export class AdminChannelBusyError extends Error {
 
 /** 使用者看得懂的錯誤（指令被拒絕的原因）；其他錯誤只回「指令失敗」。 */
 export class AdminError extends Error {
-  constructor(message: string) {
+  /** 給程式看的原因；istock-admin 直接做的那幾個指令用 --json 印出來。 */
+  readonly code: string | undefined;
+  constructor(message: string, code?: string) {
     super(message);
     this.name = 'AdminError';
+    this.code = code;
   }
 }
 
@@ -114,7 +117,8 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
       const handler = typeof cmd === 'string' && Object.hasOwn(options.commands, cmd) ? options.commands[cmd] : undefined;
       if (!handler) { writeLine(socket, { id, ok: false, error: '不認得的指令' }); return; }
       const args = typeof message.args === 'object' && message.args !== null && !Array.isArray(message.args) ? message.args as Record<string, unknown> : {};
-      log?.info('admin.command', { cmd });
+      // 傳檔的一段一段不記：一個檔有好幾百段，頭尾的指令記得到。
+      if (!String(cmd).endsWith('-part')) log?.info('admin.command', { cmd });
       Promise.resolve().then(() => handler(args)).then(
         (result) => reply(socket, id, cmd as string, result),
         (error: unknown) => {
