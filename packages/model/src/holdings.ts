@@ -127,7 +127,7 @@ export function holdingTotal(rows: readonly { position: Position; value: Holding
   for (const { position } of rows) counts.set(position.currency, (counts.get(position.currency) ?? 0) + 1);
   const currency = [...counts].sort(([a, m], [b, n]) => n - m || (a < b ? -1 : 1))[0]![0];
   const t: HoldingTotal = { currency, counted: 0, excluded: 0, unrealized: 0, cost: 0, market: 0, todayMissing: 0 };
-  /** 「今天」的百分比：和昨天收盤時同一批股票的市值比。 */
+  /** 「今天」的百分比：和昨天就有、現在還在的那些股票昨天收盤的市值比；今天加碼的不算在分母，不然百分比會偏小。 */
   let before = 0;
   for (const { position, value } of rows) {
     if (value.blocked || position.currency !== currency) { t.excluded++; continue; }
@@ -137,7 +137,8 @@ export function holdingTotal(rows: readonly { position: Position; value: Holding
     t.market += value.market!;
     if (value.today === undefined) { t.todayMissing++; continue; }
     t.today = (t.today ?? 0) + value.today;
-    before += value.market! - (position.side === 'short' ? -value.today : value.today);
+    const kept = (value.market! * Math.min(position.prevQuantity!, position.quantity)) / position.quantity;
+    before += kept - (position.side === 'short' ? -value.today : value.today);
   }
   if (t.cost > 0) t.ratio = t.unrealized / t.cost;
   if (t.today !== undefined && before > 0) t.todayRatio = t.today / before;
