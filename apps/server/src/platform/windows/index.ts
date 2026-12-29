@@ -27,6 +27,7 @@ function tailscaleCommand(): string {
 
 export const windows: Platform = {
   name: 'windows',
+  processStart: () => undefined,
   defaultDataDir(env) {
     const base = env.LOCALAPPDATA;
     if (!base || !win32.isAbsolute(base)) throw new Error('找不到 LOCALAPPDATA（用服務帳號跑時是那個帳號的資料夾）：用設定指定資料夾');
