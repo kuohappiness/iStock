@@ -195,6 +195,8 @@ describe('AC-E-5 檔壞了、前一晚的', () => {
     const got = await openSealed(path);
     assert.deepEqual([got.recovered, rowsIn(got.db)], ['missing', 2]);
     got.db.close();
+    assert.deepEqual([rowsAt(path), readdirSync(dirname(path)).length], [2, 2], '打開就先存回去：硬碟上又有兩份');
+    unlinkSync(path);
     await assert.rejects(openSealed(path, { key: OTHER }), sealError('wrongKey'));
     assert.deepEqual(readdirSync(dirname(path)), ['accounting.sqlite.last-good']);
   });

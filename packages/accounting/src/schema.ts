@@ -402,8 +402,9 @@ function openInMemory(path: string, key: Bytes, migrations: readonly Migration[]
         copyFileSync(file.source, backupPath);
       }
       upgrade(db, migrations);
-      save();
     }
+    // 新的、升級過的、改用前一晚的：馬上存一次，硬碟上一直有一份完整的。
+    if (version < migrations.length || file.recovered) save();
     return { db, backupPath, save, recovered: file.recovered };
   } catch (error) { db.close(); throw error; }
 }

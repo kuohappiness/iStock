@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { confirmLines, statusLines } from '../src/accounting/collect-report.ts';
-import { alive, at, collectKit } from './support/collect-kit.ts';
+import { alive, at, collectKit, plainKit } from './support/collect-kit.ts';
 import { FAKE_PERSON } from './support/fake-accounting.ts';
 
 const DATED = "SELECT trading_day, group_concat(query, ' ') FROM (SELECT DISTINCT trading_day, query FROM fetch WHERE account = 'sinopac-S1' AND status = 'ok' AND trading_day IS NOT NULL ORDER BY query) GROUP BY trading_day ORDER BY trading_day";
@@ -623,7 +623,7 @@ const OTHER = { account_type: 'S', broker_id: '9X9Z', account_id: '7659999', sig
 
 test('AC-2-8 這台有自己的對照，資料庫檔卻換成別台的：全部重新確認；確認之後是同一份就不再問', async (t) => {
   const { copyFileSync } = await import('node:fs');
-  const [mine, theirs] = [await collectKit(t), await collectKit(t)];
+  const [mine, theirs] = [await plainKit(t), await plainKit(t)];
   for (const s of [mine, theirs]) s.fake.accounts = [s.fake.accounts[0]!];
   theirs.fake.accounts = [OTHER];
   for (const s of [mine, theirs]) { await s.on(); await s.tick(); }
@@ -645,7 +645,7 @@ test('AC-2-8 這台有自己的對照，資料庫檔卻換成別台的：全部�
 
 test('AC-2-8 刪掉之後又把舊的資料庫放回來：要確認，不會另外開一個代稱；在看過之後、登入以前被換掉的也擋得住', async (t) => {
   const { copyFileSync } = await import('node:fs');
-  const s = await collectKit(t);
+  const s = await plainKit(t);
   s.fake.accounts = s.fake.accounts.filter(only('S'));
   await s.on();
   await s.tick();
@@ -667,7 +667,7 @@ test('AC-2-8 刪掉之後又把舊的資料庫放回來：要確認，不會另�
 
 test('AC-2-8 換了資料庫、確認之後：一個帳戶只有一個代稱，原本的對照不留著', async (t) => {
   const { copyFileSync } = await import('node:fs');
-  const [mine, theirs] = [await collectKit(t), await collectKit(t)];
+  const [mine, theirs] = [await plainKit(t), await plainKit(t)];
   mine.fake.accounts = [mine.fake.accounts[0]!, OTHER];
   theirs.fake.accounts = [OTHER];
   for (const s of [mine, theirs]) { await s.on(); await s.tick(); }
@@ -684,7 +684,7 @@ test('AC-2-8 換了資料庫、確認之後：一個帳戶只有一個代稱，�
 
 test('AC-2-8 搬到別台又搬回來、中間多了一個帳戶：只問多的那個，原本的代稱照舊，不會變成兩份', async (t) => {
   const { copyFileSync } = await import('node:fs');
-  const [a, b] = [await collectKit(t), await collectKit(t)];
+  const [a, b] = [await plainKit(t), await plainKit(t)];
   a.fake.accounts = a.fake.accounts.filter(only('S'));
   await a.on();
   await a.tick();

@@ -23,7 +23,7 @@ import { beforeTrial, notCounted, PROVE, watchTrial } from '../src/platform/linu
 import { downloadVersion, latestVersion, proveServer, pruneVersions } from '../src/platform/linux/manager/update.ts';
 import { createUpdater, finishRollback } from '../src/platform/linux/manager/updater.ts';
 import { openTestStorage, tempDir } from './harness.ts';
-import { at, collectKit } from './support/collect-kit.ts';
+import { at, plainKit } from './support/collect-kit.ts';
 import { until } from './server-harness.ts';
 
 const linux = { skip: process.platform === 'linux' ? false : '只在 Linux 跑', timeout: 60_000 };
@@ -192,7 +192,7 @@ test('管家只用 Node 內建的模組：套件是它裝的，引用了就開�
 });
 
 test('換版期間收集到的帳務：格式沒變時退回照樣在；格式變了才換回備份，新版那一份留著，舊版當天再收一次', linux, async (t) => {
-  const s = await collectKit(t);
+  const s = await plainKit(t);
   database(join(s.dataDir, 'userdata.sqlite'), 1, '換版前');
   const days = () => s.query("SELECT DISTINCT trading_day FROM fetch WHERE account = 'sinopac-S1' AND query = 'balance' AND status = 'ok' ORDER BY 1");
   await s.on();

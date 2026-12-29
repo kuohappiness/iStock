@@ -153,3 +153,79 @@
 - 2b 第 2 輪：另一個沒參與的 Claude Opus（high），看修正與整份。沒有 P0～P2，P3 4 條（寫到一半失敗的說明、再匯入時沒提醒要確認、存對照時可以開始匯入、暫存清得太晚），都改了。最後這次修正沒有再送審，只有測試與故意改壞。
 - 合併之後補的第 1 輪：沒參與的 Claude Opus（high）。沒有 P0，P1 2 條（登入時就把看盤擠斷的話，當天的餘額與交割款一直存不到；往回補沒補完時，斷線後馬上又登入）、P2 5 條（看盤沒連上也照跑；補缺口被當成斷線；同一種的不同寫法每晚查兩輪；兩次都一樣的還是每晚重查；文件的敘述）、P3 8 條，都處理了。
 - 合併之後補的第 2 輪：另一個沒參與的 Claude Opus（high），看第 1 輪之後的修正。沒有 P0，P1 1 條（期貨帳戶的庫存一斷線就存不到）、P2 3 條（斷 3 次之後庫存補不回來；兩次給不同的別種明細也被當成定案；再查的次數被斷線用掉）、P3 5 條，都處理了。最後這次修正沒有再送審，只有測試與故意改壞。
+
+## 加密段：帳務檔在主機上加密
+
+程式寫好（#372），用虛構的帳務與假的券商驗過。搬到 Linux 主機時才會第一次用真的資料；控制面板的按鈕與「管家開子程序」由[主機那一份的第 3 段](../linux-host.md#第-3-段控制面板的主機頁與備援)接。規格在[加密段](../accounting.md#加密段帳務檔在主機上加密)。
+
+### 給控制面板的用法
+
+都是 `node apps/server/src/admin-cli.ts <指令>`。加 `--json` 時只印一行：做成了 `{"ok":true,"result":…}`、結束代碼 0；沒做成 `{"ok":false,"code":"…","error":"…"}`、結束代碼 1，`error` 可以直接給人看（沒有路徑）；用法不對是 2。
+
+**主機**：管家開子程序，多給 `--data-dir <資料>`、`--vault-key-dir <鑰匙檔的資料夾>`、`--key-stdin`；電腦的備份鑰匙（base64 的 32 個位元組）寫進標準輸入的第一行。不經過伺服器。
+
+| 指令 | 伺服器 | `result` | 常見的 `code` |
+|---|---|---|---|
+| `accounting-backup <新的檔>` | 開著、停著、正在收集都可以 | `{bytes}` | `no-data`（還沒有帳務）、`exists`、`database`（帳務檔打不開或沒加密） |
+| `accounting-import <檔> [--same <代稱,代稱>]` | 要停著，自己拿資料夾的鎖；管家在 `whileOff` 裡叫 | `{fetches, rows, confirm, checked: {missing, same, summary}}`；或 `{ask: [{account, type, same, differ}]}`：什麼都沒動，問過使用者是同一個帳戶，再加 `--same` 叫一次 | `running`、`wrongKey`、`damaged`、`tooBig`、`tooNew`、`different`、`conflict`、`unsaved` |
+
+- `checked.missing` 是 0 才算搬成：來源的每一次查詢現在都找得到。第一次整份搬的 `checked.same` 要是真的。
+- 檔最多 200 MB（`SEALED_MAX`，`apps/server/src/accounting/files.ts`）；管家收檔時自己先擋，放在硬碟上的是加密的。
+- 匯入之後要使用者跑 `accounting-confirm` 才會收集。
+
+**電腦**：用使用者自己的帳號跑，伺服器要開著（`accounting-check` 與 `accounting-export --from` 不用）。鑰匙在這個帳號的 `%APPDATA%\iStock\accounting-backup.json`；面板要帶給主機時用 `apps/server/src/admin/backup-key.ts` 的 `readBackupKey` 讀。
+
+| 指令 | 做什麼 | `result` |
+|---|---|---|
+| `accounting-backup-key` | 產生鑰匙、印復原碼；已經有的不換。**第一次一定要讓使用者看到、收好** | `{code, fresh}` |
+| `accounting-backup-key --restore` | 輸入復原碼放回去；已經有另一把時要輸入 `replace` | `{}` |
+| `accounting-backup <資料夾或新的檔>` | 這台的帳務做一份加密的；給資料夾就取名 `istock-accounting-<日期>-<時間>.sealed`。接手期間每天跑一次 | `{bytes}` |
+| `accounting-check <檔或資料夾>` | 真的打開、整份驗過。主機送來的備份過了這一關才算數、才刪舊的 | 個數、每種查詢的日子、`digest` |
+| `accounting-import <檔>` | 接手：放進電腦這一份 | 和主機的一樣 |
+| `accounting-export <資料夾> --from <檔或資料夾> [--csv]` | 從最近一份備份匯出給別的軟體 | `{folder, files}` |
+
+`accounting-status` 多印：帳務檔多大、有沒有加密；上次備份到另一台是什麼時候（主機上一次都沒有會提醒）；改用過前一晚的；退回上一版時換下來的那幾份有哪幾天（`accounting-import --replaced` 合併回來，伺服器要開著）。
+
+### 做的時候才定的
+
+- **主機上直接做，電腦上經過伺服器**：主機的管家和伺服器是同一個帳號，讀得到保管處；電腦上伺服器用另一個帳號跑，兩邊的資料夾互相讀不到，所以檔經過管理通道一段一段傳。
+- **復原碼要先看過才能備份**：鑰匙只有 `accounting-backup-key` 會產生，不在第一次備份時偷偷產生。
+- **改用前一晚的，馬上存一次**：不然硬碟上只剩一份。
+- **管家只用 Node 內建的模組**：外部套件是它裝的，第一次安裝時還沒有。所以它自己讀檔頭，有測試和套件的比對。
+
+### 還不知道的（搬到主機時核對）
+
+- 在主機上存一次多久、多用多少記憶體、收集時報價的延遲（AC-E-11）。
+- 斷電沒有真的試：每一步都硬殺過，靠「寫完、`fsync`、讀回來比、換名、`fsync` 資料夾」的順序保證。少了 `fsync` 的程式測不出來，靠讀程式確認。
+- 兩台各自收集過再合併時，同一筆已實現的價格與損益會不會不一樣（和第 2 段那一條同一件）。
+
+### 對照：加密段：帳務檔在主機上加密
+
+| 規格寫的 | 結果 |
+|---|---|
+| **AC-E-1** 沒給鑰匙時照舊 | 通過；`packages/accounting` 原有的測試沒有改，伺服器原有的測試只把「直接用 SQLite 打開帳務檔」的換成原本就有沒加密的檔那一種 |
+| **AC-E-2** 資料夾與暫存的地方沒有明文 | 通過；`accounting-sealed.test.ts` 的兩個 AC-E-2 與匯入那一項、`sealed.test.ts`、`manager-update.test.ts`（換版與退回）、`accounting-backup.test.ts`（搬進主機） |
+| **AC-E-3** 存檔的每一步硬殺或失敗 | 通過；`sealed.test.ts` 每一步各殺一次、各丟一次錯；`accounting-crash.test.ts` 收集途中硬殺 6 次 |
+| **AC-E-4** 鑰匙不見、換成別把、打不開 | 通過；`accounting-sealed.test.ts` 的 AC-E-4 |
+| **AC-E-5、5b** 檔壞了、last-good | 通過；`sealed.test.ts`、`accounting-sealed.test.ts` 的 AC-E-5 |
+| **AC-E-6** 打開之後檔被換掉 | 通過；`accounting-sealed.test.ts` 的 AC-E-6 |
+| **AC-E-7** 搬進空的主機、兩邊各有幾天 | 通過；`accounting-backup.test.ts` 的兩個 AC-E-7；少一筆、改一筆在 `sealed.test.ts` |
+| **AC-E-8** 只有備份檔與鑰匙 | 通過；`accounting-backup.test.ts` 的 AC-E-8。用 `node:sqlite` 讀匯出的副本；用 Python 讀的例子由第 1 段的測試顧 |
+| **AC-E-8b** 開著、停著、正在收集 | 通過；同一個測試，真的開 `istock-admin` 程序 |
+| **AC-E-9** 找不到兩種鑰匙 | 通過；`accounting-sealed.test.ts` 的 AC-E-2、`accounting-backup.test.ts` 每次跑指令都查輸出。鑰匙不放命令列與環境變數 |
+| **AC-E-9b** Windows 舊的檔照舊、新建的加密、復原碼 | 通過；`accounting-sealed.test.ts` 的 AC-E-9b、`accounting-backup.test.ts` 的「備份的鑰匙」與真的 DPAPI 那一項（在 Windows 的 CI 跑） |
+| **AC-E-10** 刪除之後，以前複製走的打不開 | 通過；`accounting-sealed.test.ts` |
+| **AC-E-11** 在主機上量 | 沒做，照規格放在[搬到主機的第 5 段](../linux-host.md#第-5-段切換與試用)，不擋合併 |
+| 1. `packages/accounting`：加密的檔、開檔與存檔、在記憶體裡匯入、核對的雜湊 | 做了；`sealed.ts`、`schema.ts`、`transfer.ts`、`summary.ts` |
+| 2. 伺服器與管家：鑰匙、狀態、`accounting-delete` 換鑰匙、副本照抄、`shioaji` 的檔改放記憶體 | 做了；`shioaji` 的程式本身照舊在伺服器的資料夾，只有它自己寫的檔改放記憶體 |
+| 3. 傳輸：做一份、驗一份、匯入這一份 | 做了；面板的動作與畫面由主機的第 3 段接 |
+
+### 故意改壞
+
+`packages/accounting`、換版的備份 76 處：第一次有 22 處沒擋住，補了測試；剩下的是測不出來的（少了 `fsync`、硬碟讀取錯誤、讀不滿、換鑰匙時檔剛好被換掉）和後面還有一道同樣檢查的，靠讀程式確認。
+
+伺服器與兩台之間傳的 106 處：第一次有 25 處沒擋住，1 處是多餘的程式、刪掉了，其餘補了測試，都擋住了。
+
+### 審查
+
+- 第 1 輪：還沒做，設計與程式一起審。

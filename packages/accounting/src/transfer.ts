@@ -100,8 +100,8 @@ export class ImportError extends Error {
  */
 export async function importDatabase(db: DatabaseSync, path: string, options: { workDir?: string; key?: Bytes; maxBytes?: number; now(): number; sure?: readonly string[]; beforeWrite?(): void }): Promise<Imported> {
   if (options.key || options.workDir === undefined) {
-    const copy = readCopy(path, options.key, options.maxBytes);
-    try { prepare(copy); return merge(db, copy, options); } finally { copy.close(); }
+    const copy = openCopy(path, options);
+    try { return merge(db, copy, options); } finally { copy.close(); }
   }
   const work = mkdtempSync(join(options.workDir, WORK_PREFIX));
   try {
@@ -118,8 +118,8 @@ export async function importDatabase(db: DatabaseSync, path: string, options: { 
   }
 }
 
-/** 整份讀進記憶體，升級到現在的格式。那個檔不動。 */
-function readCopy(path: string, key: Bytes | undefined, maxBytes: number | undefined): DatabaseSync {
+/** 整份讀進記憶體，檢查過、升級到現在的格式、重算過：拿來核對、匯出或匯入。那個檔不動。 */
+export function openCopy(path: string, { key, maxBytes }: { key?: Bytes; maxBytes?: number } = {}): DatabaseSync {
   let image: Buffer;
   if (key) image = readSealed(path, key, maxBytes).image;
   else { const original = openReadOnly(path); try { ({ image } = imageOf(original)); } finally { original.close(); } }
@@ -127,6 +127,7 @@ function readCopy(path: string, key: Bytes | undefined, maxBytes: number | undef
   try {
     if (readFormatVersion(copy) === 0) throw new AccountingFormatError('foreign', '這個檔是空的，不是帳務資料庫');
     upgrade(copy);
+    prepare(copy);
     return copy;
   } catch (error) { copy.close(); throw error; }
 }
