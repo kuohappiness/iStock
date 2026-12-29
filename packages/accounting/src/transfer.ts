@@ -7,7 +7,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { hashRows } from './raw.ts';
 import { rebuild, rebuildInside } from './derive.ts';
 import { readProgress } from './progress.ts';
-import { AccountingFormatError, inTransaction, openAccounting, openReadOnly, readFormatVersion, VIEW_NAMES } from './schema.ts';
+import { AccountingFormatError, imageOf, inTransaction, openAccounting, openMemory, openReadOnly, readFormatVersion, upgrade, VIEW_NAMES } from './schema.ts';
+import { readSealed, writeSealed } from './sealed.ts';
+import type { Bytes } from './sealed.ts';
 
 /** 不用 rmSync：Node 23～24 在 Windows 上用它刪中文路徑的檔，整個程式會當掉（nodejs/node#56049）。 */
 function removeFile(path: string): void {
@@ -91,27 +93,52 @@ export class ImportError extends Error {
 
 /**
  * 把另一份帳務資料庫合併進來：照原始層的編號加沒有的，不換掉已經有的，再重算整理層。同一份檔匯入幾次都一樣。
- * 只讀那個檔、不改它；比較舊的格式先複製一份到暫存資料夾（workDir，只有伺服器的帳號讀得到）升級了再讀。
+ * 只讀那個檔、不改它；比較舊的格式先複製一份升級了再讀。複製到暫存資料夾（workDir，只有伺服器的帳號讀得到），沒給就只放記憶體，不寫硬碟。
+ * key：那個檔是加密的，用這把打開（只放記憶體，不用 workDir）。maxBytes：加密的檔超過這麼大就不讀。
  * 資料庫裡只有代稱：兩份各自開始收集的，同一個代稱可能是不同的帳戶，混在一起就分不開。沒有共同的查詢的代稱要列在 sure（使用者說是同一個）才匯入。
  * beforeWrite：都檢查過了、真的有東西要加，寫進去以前（例如先備份）。
  */
-export async function importDatabase(db: DatabaseSync, path: string, options: { workDir: string; now(): number; sure?: readonly string[]; beforeWrite?(): void }): Promise<Imported> {
+export async function importDatabase(db: DatabaseSync, path: string, options: { workDir?: string; key?: Bytes; maxBytes?: number; now(): number; sure?: readonly string[]; beforeWrite?(): void }): Promise<Imported> {
+  if (options.key || options.workDir === undefined) {
+    const copy = readCopy(path, options.key, options.maxBytes);
+    try { prepare(copy); return merge(db, copy, options); } finally { copy.close(); }
+  }
   const work = mkdtempSync(join(options.workDir, WORK_PREFIX));
   try {
     const copyPath = join(work, 'copy.sqlite');
     const original = openReadOnly(path);
     try { await backup(original, copyPath); } finally { original.close(); }
     const { db: copy } = await openAccounting(copyPath, { now: options.now });
-    try {
-      if (!intact(copy)) throw new ImportError('damaged');
-      // 檔可能是升級前、或還沒重算時複製的：先算過，下面才比得準。
-      rebuild(copy);
-    } finally { copy.close(); }
-    return merge(db, copyPath, options);
+    try { prepare(copy); } finally { copy.close(); }
+    const other = openReadOnly(copyPath);
+    try { return merge(db, other, options); } finally { other.close(); }
   } finally {
     // 可能已經存進去了：刪不掉暫存（Windows 上剛關的檔會被別的程式開著一下）不能變成匯入失敗。留下的由 clearImportLeftovers 清。
     try { rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* 下次清 */ }
   }
+}
+
+/** 整份讀進記憶體，升級到現在的格式。那個檔不動。 */
+function readCopy(path: string, key: Bytes | undefined, maxBytes: number | undefined): DatabaseSync {
+  let image: Buffer;
+  if (key) image = readSealed(path, key, maxBytes).image;
+  else { const original = openReadOnly(path); try { ({ image } = imageOf(original)); } finally { original.close(); } }
+  const copy = openMemory(image);
+  try {
+    if (readFormatVersion(copy) === 0) throw new AccountingFormatError('foreign', '這個檔是空的，不是帳務資料庫');
+    upgrade(copy);
+    return copy;
+  } catch (error) { copy.close(); throw error; }
+}
+/** 匯入之前：檔是好的才算；檔可能是升級前、或還沒重算時複製的，先算過，後面才比得準。 */
+function prepare(copy: DatabaseSync): void {
+  if (!intact(copy)) throw new ImportError('damaged');
+  rebuild(copy);
+}
+
+/** 做一份加密的副本給另一台：內容和 exportDatabase 一樣完整，用 key 加密。沒加密的內容只在記憶體。已經有的檔不蓋掉。 */
+export function exportSealed(db: DatabaseSync, path: string, key: Bytes): void {
+  writeSealed(path, key, imageOf(db));
 }
 
 /** 清掉上次匯入到一半（斷電、刪不掉）留下的暫存：裡面是完整的一份帳務。沒有匯入在跑的時候才能叫。 */
@@ -165,47 +192,44 @@ function compareRealized(db: DatabaseSync, other: DatabaseSync, account: string)
   return { same: mine - left.reduce((n, c) => n + Math.max(c, 0), 0), differ: left.reduce((n, c) => n + Math.abs(c), 0) };
 }
 
-function merge(db: DatabaseSync, path: string, options: { sure?: readonly string[]; beforeWrite?(): void }): Imported {
-  const other = openReadOnly(path);
-  try {
-    if (readFormatVersion(other) !== readFormatVersion(db)) throw new AccountingFormatError('foreign', '兩份帳務資料庫的格式不一樣');
-    const unsure = unrelated(db, other);
-    if (unsure.some((u) => !u.same && u.differ)) throw new ImportError('different', unsure.filter((u) => !u.same && u.differ));
-    const ask = unsure.filter((u) => !options.sure?.includes(u.account));
-    if (ask.length) throw new ImportError('unrelated', ask);
-    const mine = db.prepare('SELECT 1 FROM fetch WHERE id = ?');
-    for (const { id } of other.prepare('SELECT id FROM fetch').iterate() as Iterable<{ id: string }>) if (!mine.get(id)) { options.beforeWrite?.(); break; }
-    return inTransaction(db, () => {
-      const jsons = other.prepare('SELECT json FROM raw_row WHERE fetch_id = ? ORDER BY seq');
-      const add = (table: 'fetch' | 'symbol_fact', after?: (row: Record<string, string | number | null>) => void): number => {
-        const mine = db.prepare(`SELECT * FROM ${table} WHERE id = ?`);
-        // 明細的上一層、「和哪一次相同」都指到比較早存的：照原本存的順序加。
-        const rows = other.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Record<string, string | number | null>[];
-        let added = 0;
-        for (const row of rows) {
-          const have = mine.get(row.id!);
-          if (have) { if (JSON.stringify(have) !== JSON.stringify(row)) throw new ImportError('conflict'); continue; }
-          db.prepare(`INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
-          after?.(row);
-          added++;
-        }
-        return added;
-      };
-      const insertRow = db.prepare('INSERT INTO raw_row (fetch_id, seq, json) VALUES (?, ?, ?)');
-      let count = 0;
-      const fetches = add('fetch', (row) => {
-        if (row.status !== 'ok' || row.same_as !== null) return;
-        const texts = (jsons.all(row.id!) as { json: string }[]).map((r) => r.json);
-        texts.forEach((text, seq) => insertRow.run(row.id!, seq, text));
-        count += texts.length;
-      });
-      if (db.prepare('SELECT 1 FROM (SELECT DISTINCT account, source, account_type FROM fetch) GROUP BY account HAVING COUNT(*) > 1').get()) throw new ImportError('conflict');
-      const symbols = add('symbol_fact');
-      const mark = db.prepare(`INSERT INTO check_state (item_id, handled, note, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (item_id)
-        DO UPDATE SET handled = excluded.handled, note = excluded.note, updated_at = excluded.updated_at WHERE excluded.updated_at > check_state.updated_at`);
-      for (const s of other.prepare('SELECT item_id, handled, note, updated_at FROM check_state').all()) mark.run(s.item_id!, s.handled!, s.note!, s.updated_at!);
-      rebuildInside(db);
-      return { fetches, rows: count, symbols };
+function merge(db: DatabaseSync, other: DatabaseSync, options: { sure?: readonly string[]; beforeWrite?(): void }): Imported {
+  if (readFormatVersion(other) !== readFormatVersion(db)) throw new AccountingFormatError('foreign', '兩份帳務資料庫的格式不一樣');
+  const unsure = unrelated(db, other);
+  if (unsure.some((u) => !u.same && u.differ)) throw new ImportError('different', unsure.filter((u) => !u.same && u.differ));
+  const ask = unsure.filter((u) => !options.sure?.includes(u.account));
+  if (ask.length) throw new ImportError('unrelated', ask);
+  const mine = db.prepare('SELECT 1 FROM fetch WHERE id = ?');
+  for (const { id } of other.prepare('SELECT id FROM fetch').iterate() as Iterable<{ id: string }>) if (!mine.get(id)) { options.beforeWrite?.(); break; }
+  return inTransaction(db, () => {
+    const jsons = other.prepare('SELECT json FROM raw_row WHERE fetch_id = ? ORDER BY seq');
+    const add = (table: 'fetch' | 'symbol_fact', after?: (row: Record<string, string | number | null>) => void): number => {
+      const mine = db.prepare(`SELECT * FROM ${table} WHERE id = ?`);
+      // 明細的上一層、「和哪一次相同」都指到比較早存的：照原本存的順序加。
+      const rows = other.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Record<string, string | number | null>[];
+      let added = 0;
+      for (const row of rows) {
+        const have = mine.get(row.id!);
+        if (have) { if (JSON.stringify(have) !== JSON.stringify(row)) throw new ImportError('conflict'); continue; }
+        db.prepare(`INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
+        after?.(row);
+        added++;
+      }
+      return added;
+    };
+    const insertRow = db.prepare('INSERT INTO raw_row (fetch_id, seq, json) VALUES (?, ?, ?)');
+    let count = 0;
+    const fetches = add('fetch', (row) => {
+      if (row.status !== 'ok' || row.same_as !== null) return;
+      const texts = (jsons.all(row.id!) as { json: string }[]).map((r) => r.json);
+      texts.forEach((text, seq) => insertRow.run(row.id!, seq, text));
+      count += texts.length;
     });
-  } finally { other.close(); }
+    if (db.prepare('SELECT 1 FROM (SELECT DISTINCT account, source, account_type FROM fetch) GROUP BY account HAVING COUNT(*) > 1').get()) throw new ImportError('conflict');
+    const symbols = add('symbol_fact');
+    const mark = db.prepare(`INSERT INTO check_state (item_id, handled, note, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (item_id)
+      DO UPDATE SET handled = excluded.handled, note = excluded.note, updated_at = excluded.updated_at WHERE excluded.updated_at > check_state.updated_at`);
+    for (const s of other.prepare('SELECT item_id, handled, note, updated_at FROM check_state').all()) mark.run(s.item_id!, s.handled!, s.note!, s.updated_at!);
+    rebuildInside(db);
+    return { fetches, rows: count, symbols };
+  });
 }

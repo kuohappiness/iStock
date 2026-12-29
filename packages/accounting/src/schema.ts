@@ -4,9 +4,11 @@
 // - 使用者自己寫的（check_state）重抓不回來，重算不碰。
 // - 不用 STRICT 與數學函式：別的軟體帶的 SQLite 可能比較舊，讀不了。
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
+import { isSealed, openSealed, SealError } from './sealed.ts';
+import type { Bytes, SaveStep, SealedFile, Unsealed } from './sealed.ts';
 
 export const FORMAT_NAME = 'istock-accounting';
 export const MAX_DECIMALS = 8;
@@ -278,11 +280,35 @@ export function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
-/** 用唯讀的連線看：不動那個檔。 */
-export function openReadOnly(path: string, supported = FORMAT_VERSION): DatabaseSync {
-  const db = new DatabaseSync(path, { readOnly: true, timeout: 5_000 });
+/** 記憶體裡的資料庫。image 是整份 SQLite 的內容（會被改到開頭的兩個位元組）。 */
+export function openMemory(image?: Buffer): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  try {
+    // 排序用的暫存檔也不寫到硬碟：裡面會有沒加密的內容。
+    db.exec('PRAGMA temp_store = MEMORY');
+    if (image) {
+      // WAL 模式的檔在記憶體裡打不開：開頭這兩個位元組改成一般模式，內容不受影響。
+      if (image[18] === 2) image[18] = image[19] = 1;
+      db.deserialize(image);
+    }
+    return db;
+  } catch (error) { db.close(); throw error; }
+}
+/** 整份 SQLite 現在的內容，拿去加密。 */
+export function imageOf(db: DatabaseSync): Unsealed {
+  const bytes = db.serialize();
+  return { image: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), format: readFormatVersion(db, Infinity) };
+}
+
+/** 用唯讀的連線看：不動那個檔。加密的檔要給 key，讀進來的是那一刻存好的，之後別人存的看不到。 */
+export function openReadOnly(path: string, supported = FORMAT_VERSION, key?: Bytes): DatabaseSync {
+  const sealed = key ? openSealed(path, key, { supported, readOnly: true }) : undefined;
+  if (key && !sealed?.content) throw new AccountingFormatError('foreign', '找不到帳務資料庫');
+  if (!key && isSealed(path)) throw new SealError('needKey');
+  const db = sealed ? openMemory(sealed.content!.image) : new DatabaseSync(path, { readOnly: true, timeout: 5_000 });
   try {
     if (readFormatVersion(db, supported) === 0) throw new AccountingFormatError('foreign', '這個檔是空的，不是帳務資料庫');
+    if (sealed) db.exec('PRAGMA query_only = ON');
     return db;
   } catch (error) { db.close(); throw error; }
 }
@@ -290,17 +316,52 @@ export function openReadOnly(path: string, supported = FORMAT_VERSION): Database
 export interface OpenOptions {
   /** 現在的時間（毫秒），只用在備份的檔名。 */
   now(): number;
+  /**
+   * 32 個位元組的鑰匙。給了就只收加密的檔（沒有就建一個），整個資料庫放在記憶體，改了要叫 save 才寫到硬碟。
+   * 同一時間只能有一個人打開來寫。沒給就是一般的 SQLite 檔。
+   */
+  key?: Bytes | undefined;
   /** 測試換掉。 */
   migrations?: readonly Migration[] | undefined;
+  /** 測試用：存到哪一步。 */
+  onStep?: ((step: SaveStep) => void) | undefined;
 }
-export interface OpenedAccounting { db: DatabaseSync; /** 升級之前備份到哪裡；沒有升級就沒有。 */ backupPath: string | undefined }
+export interface OpenedAccounting {
+  db: DatabaseSync;
+  /** 升級之前備份到哪裡；沒有升級就沒有。 */
+  backupPath: string | undefined;
+  /** 把記憶體裡的存到硬碟，回來了才算存好。丟出錯誤的話，記憶體裡的就不能再用：關掉、重新打開。一般的檔本來就寫在硬碟，什麼都不做。 */
+  save(): void;
+  /** 加密的檔不見或壞了，改用前一晚留的那一份。 */
+  recovered: SealedFile['recovered'];
+}
+
+/** 比程式舊的升級到最新，在一個交易裡，失敗就整個退回。 */
+export function upgrade(db: DatabaseSync, migrations: readonly Migration[] = MIGRATIONS): void {
+  inTransaction(db, () => {
+    // 上面讀版本到現在，別的程序可能已經升級過了：拿到寫入的鎖之後再讀一次，不把同一步做兩次。
+    const current = readFormatVersion(db, migrations.length);
+    for (const migrate of migrations.slice(current)) migrate(db);
+    const set = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value');
+    set.run('format', FORMAT_NAME);
+    set.run('formatVersion', String(migrations.length));
+  });
+}
+function backupPathFor(path: string, version: number, now: number): string {
+  const dir = join(dirname(path), 'backups');
+  mkdirSync(dir, { recursive: true });
+  return join(dir, `${basename(path, '.sqlite')}-format${version}-${new Date(now).toISOString().replace(/[-:]|\.\d+/g, '')}-${randomUUID().slice(0, 8)}.sqlite`);
+}
 
 /**
  * 開（沒有就新建）帳務資料庫。格式比程式新、或不是帳務資料庫就丟出 AccountingFormatError，不動那個檔；
  * 比程式舊的先備份到旁邊的 backups/，再在一個交易裡升級，失敗就整個退回。
+ * 加密的檔打不開（鑰匙不對、壞了而且沒有前一晚的）丟出 SealError，不動任何檔。
  */
 export async function openAccounting(path: string, options: OpenOptions): Promise<OpenedAccounting> {
   const migrations = options.migrations ?? MIGRATIONS;
+  if (options.key) return openInMemory(path, options.key, migrations, options);
+  if (isSealed(path)) throw new SealError('needKey');
   if (existsSync(path)) {
     const probe = new DatabaseSync(path, { readOnly: true, timeout: 5_000 });
     try { readFormatVersion(probe, migrations.length); } finally { probe.close(); }
@@ -311,22 +372,38 @@ export async function openAccounting(path: string, options: OpenOptions): Promis
     let backupPath: string | undefined;
     if (version < migrations.length) {
       if (version > 0) {
-        const dir = join(dirname(path), 'backups');
-        mkdirSync(dir, { recursive: true });
-        backupPath = join(dir, `${basename(path, '.sqlite')}-format${version}-${new Date(options.now()).toISOString().replace(/[-:]|\.\d+/g, '')}-${randomUUID().slice(0, 8)}.sqlite`);
+        backupPath = backupPathFor(path, version, options.now());
         await backup(db, backupPath);
       }
-      inTransaction(db, () => {
-        // 上面讀版本到現在，別的程序可能已經升級過了：拿到寫入的鎖之後再讀一次，不把同一步做兩次。
-        const current = readFormatVersion(db, migrations.length);
-        for (const migrate of migrations.slice(current)) migrate(db);
-        const set = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value');
-        set.run('format', FORMAT_NAME);
-        set.run('formatVersion', String(migrations.length));
-      });
+      upgrade(db, migrations);
     }
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA synchronous = FULL');
-    return { db, backupPath };
+    return { db, backupPath, save() {}, recovered: undefined };
+  } catch (error) { db.close(); throw error; }
+}
+
+function openInMemory(path: string, key: Bytes, migrations: readonly Migration[], options: OpenOptions): OpenedAccounting {
+  const file = openSealed(path, key, { supported: migrations.length, onStep: options.onStep });
+  const db = openMemory(file.content?.image);
+  // 打開之後就用資料庫的那一份，原本的內容不用一直佔著記憶體。
+  file.content = undefined;
+  try {
+    const save = () => {
+      if (db.isTransaction) throw new TypeError('交易還沒結束，不能存');
+      file.save(imageOf(db));
+    };
+    const version = readFormatVersion(db, migrations.length);
+    let backupPath: string | undefined;
+    if (version < migrations.length) {
+      if (version > 0) {
+        // 照抄加密的檔：不會多出沒加密的一份。
+        backupPath = backupPathFor(path, version, options.now());
+        copyFileSync(file.source, backupPath);
+      }
+      upgrade(db, migrations);
+      save();
+    }
+    return { db, backupPath, save, recovered: file.recovered };
   } catch (error) { db.close(); throw error; }
 }
