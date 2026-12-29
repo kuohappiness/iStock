@@ -66,6 +66,8 @@ export interface CollectorServerOptions {
   vault(): AccountVault;
   log: Logger;
   gate: AccountingGate;
+  /** 帳務那支說下單鎖沒開（它自己已經關掉、登出）。 */
+  onUnlocked?: (() => void) | undefined;
   /** 上次留下的帳務 shioaji 清完了（探針的 begin）。 */
   ready(): Promise<void>;
   /** 看盤那支問到的：這個人現在在永豐那邊有幾條連線；問不到是 undefined。 */
@@ -86,6 +88,8 @@ export interface AccountingCollector {
   /** 伺服器起來了：開始看時間。 */
   begin(): void;
   close(): Promise<void>;
+  /** 停下正在查的、登出（不再准許用帳務的金鑰時）；沒在查就不動。最多等 CLOSE_MS。 */
+  halt(): Promise<void>;
   /** 看一次現在該不該跑（測試直接叫）；跑的話等它跑完。 */
   tick(): Promise<void>;
 }
@@ -280,6 +284,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       signal.addEventListener('abort', () => { void opened.session.close(); }, { once: true });
       return opened;
     }
+    if (opened.reason === 'unlocked') options.onUnlocked?.();
     return { ok: false, reason: opened.reason, ...(opened.exit?.kinds.length ? { detail: opened.exit.kinds.join('、') } : {}) };
   };
   const accountList = async (session: AccountingSession): Promise<BrokerAccounts | undefined> => {
@@ -663,6 +668,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
 
   return {
     tick,
+    halt: stopJob,
     begin() { beganAt ??= nowMs(); timer ??= setInterval(() => { void safeTick(); }, options.tickMs ?? TICK_MS); timer.unref?.(); void safeTick(); },
     async close() { closed = true; clearInterval(timer); await stopJob(); await reading; },
     commands: {

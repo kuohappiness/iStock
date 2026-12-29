@@ -2,6 +2,7 @@
 // - 保管處是加密的檔（vault.ts），放在資料夾裡自己的 vault/（0700）；鑰匙檔在另一個儲存區。沒走這裡的 Linux 照舊一律拒存。
 // - 對裝置的連線開在 Unix socket 上，不聽任何 TCP 埠。轉接的 Tailscale 在另一個容器、用另一個帳號，和伺服器共用一個群組：
 //   資料夾 0750、socket 0660，擁有者都是伺服器，所以轉接的那邊連得到、放不了自己的 socket 進去；別的帳號連資料夾都進不去。
+// - 真的券商金鑰要先在主機的終端機准許、驗過下單鎖才用得了（key-gate.ts）。
 // - Tailscale 的轉送狀態讀那個容器寫的檔。伺服器碰不到 Tailscale 的控制通道，所以檔不見就是查詢失敗，不會自己跑指令。
 import { chmodSync, closeSync, constants, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from 'node:fs';
 import { posix } from 'node:path';
@@ -11,6 +12,7 @@ import type { ServeFile } from '../shared.ts';
 import type { DeviceSocket, Platform } from '../types.ts';
 import { readSupportEnds, supportEndsSoon } from './host-facts.ts';
 import { linux } from './index.ts';
+import { createKeyGate } from './key-gate.ts';
 import { createFileVault } from './vault.ts';
 
 /** 對裝置的 socket、管家給控制面板的 socket：`tailscale serve` 只准轉到這兩個。 */
@@ -186,6 +188,13 @@ export function readContainerServeStatus(dir: string, nowMs: number): ServeQuery
   }
 }
 
+/** 是自己的、只有自己讀寫得到。 */
+function ownPrivate(path: string, kind: 'file' | 'dir') {
+  const check = linux.checkPrivate(path, kind);
+  if (!check.ok) return check;
+  return lstatSync(path).uid === process.geteuid!() ? check : { ok: false, detail: '擁有者不是伺服器的帳號' };
+}
+
 const vaultFile = (dataDir: string) => posix.join(dataDir, VAULT_DIR, VAULT_FILE);
 
 export function createContainerDeployment(paths: ContainerPaths): ContainerDeployment {
@@ -211,6 +220,11 @@ export function createContainerDeployment(paths: ContainerPaths): ContainerDeplo
         };
       },
       queryServe: async () => readContainerServeStatus(paths.serveStatusDir, Date.now()),
+      keyGate: createKeyGate(paths.dataDir),
+      vaultChecks: () => ([
+        ['保管處的資料夾', posix.join(paths.dataDir, VAULT_DIR), 'dir'], ['放鑰匙檔的資料夾', paths.keyDir, 'dir'], ['保管處的鑰匙檔', posix.join(paths.keyDir, VAULT_KEY_FILE), 'file'],
+      ] as const).map(([name, path, kind]) => ({ name: `權限：${name}只有伺服器的帳號`, ...ownPrivate(path, kind) })),
+      outsideLog: '沒掃完：容器的記錄在容器外面，這裡讀不到。平常印的和資料夾裡的 log 一樣（掃過了），伺服器自己當掉時的錯誤只在那裡',
     },
   };
 }

@@ -314,7 +314,8 @@ async function main(): Promise<number> {
       return await printSecrets(await client.call(request.cmd, request.args) as SecretsResult, platform, client);
     }
     const result = await client.call(request.cmd, request.args);
-    if (command === 'check-source') return printChecks([...(result as Check[]), ...unreadable(checked.dir)]);
+    // Linux 的終端機用的就是伺服器的帳號，一定讀得到：保管處的權限由伺服器那邊查。
+    if (command === 'check-source') return printChecks([...(result as Check[]), ...(platform.name === 'windows' ? unreadable(checked.dir) : [])]);
     // --json：給程式讀（控制面板的「裝置」頁用 pair、devices、revoke）。
     if (parsed.values.json && JSON_COMMANDS.has(command)) console.log(JSON.stringify(result));
     else print(command, result);
@@ -447,7 +448,7 @@ function unreadable(dataDir: string): Check[] {
   });
 }
 
-interface SecretsResult { found: number; files: number; unread: number; unchecked?: number; version?: number; serviceLog: boolean; budget: { left: number; refillMs: number }; cost: { seconds: number; memoryAddMB: number }; hits?: { at: string; path: string; count: number }[]; unreadPaths?: { at: string; path: string }[] }
+interface SecretsResult { found: number; files: number; unread: number; unchecked?: number; version?: number; serviceLog: boolean; outsideLog?: string; budget: { left: number; refillMs: number }; cost: { seconds: number; memoryAddMB: number }; hits?: { at: string; path: string; count: number }[]; unreadPaths?: { at: string; path: string }[] }
 
 /**
  * 8-2：服務那邊的結果，加上這個帳號這邊的：把字段分批送給服務比對（金鑰不在這個程序裡）。印個數，服務那邊的另外印位置與相對路徑（不印內容）。
@@ -464,7 +465,8 @@ async function printSecrets(server: SecretsResult, platform: ReturnType<typeof c
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     },
   );
-  console.log(`服務那邊：掃了 ${server.files} 個檔，找到 ${server.found} 處${server.unread ? `；${server.unread} 個位置讀不到` : ''}${server.serviceLog ? '' : '（沒給服務管理員的 log 資料夾）'}`);
+  console.log(`服務那邊：掃了 ${server.files} 個檔，找到 ${server.found} 處${server.unread ? `；${server.unread} 個位置讀不到` : ''}${server.serviceLog || server.outsideLog ? '' : '（沒給服務管理員的 log 資料夾）'}`);
+  if (server.outsideLog) console.log(`  ${server.outsideLog}`);
   console.log(`  花了 ${server.cost.seconds} 秒，伺服器的記憶體最多比開始時多 ${server.cost.memoryAddMB} MB`);
   // 在哪裡：位置的名稱、底下的相對路徑與處數（不含內容）。
   for (const h of server.hits ?? []) console.log(`  找到｜${h.at}｜${h.path}｜${h.count} 處`);

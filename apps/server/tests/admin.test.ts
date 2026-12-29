@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectAdmin, NotServerError, ResponseTooLongError } from '../src/admin/client.ts';
 import { HANDSHAKE_MS, MAX_LINE, proof } from '../src/admin/protocol.ts';
+import { SCAN_VERSION } from '../src/admin/secret-scan.ts';
 import { adminDir, adminKeyFile, createAdminChannel } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
@@ -577,6 +578,22 @@ test('KC-3 istock-admin 跑 check-secrets 時，服務那邊還在掃的時候�
   assert.match(await run(() => ({ files: 3, seconds: 0.2 })), /花了約 1 分鐘/);
   assert.match(await run(() => null), /^掃描中：檔案多時要幾十分鐘。/);
   assert.match(await run(), /^掃描中：檔案多時要幾十分鐘。/, '舊版的伺服器沒有 check-secrets-last');
+});
+
+test('istock-admin 的 check-secrets：伺服器說有掃不到的 log 時，把那一句印出來', async (t) => {
+  const dir = tempDir(t);
+  const home = tempDir(t);
+  const channel = createAdminChannel({ dataDir: dir, platform, commands: {
+    'check-secrets': async () => ({ version: SCAN_VERSION, files: 1, found: 0, unread: 0, serviceLog: false, outsideLog: '沒掃完：在外面', budget: { left: 1_000, refillMs: 1 }, cost: { seconds: 0, memoryAddMB: 0 } }),
+    'check-secrets-tokens': async () => ({ matches: [] }),
+  } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const child = spawn(process.execPath, [CLI, 'check-secrets', '--data-dir', dir], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, HOME: home } });
+  t.after(() => { child.kill(); });
+  // 只看伺服器那幾行：這台電腦那邊要掃整個 repo，不等它。
+  const text = await within(new Promise<string>((resolve) => { let out = ''; child.stdout.on('data', (d: Buffer) => { out += d.toString(); if (out.includes('MB')) resolve(out); }); child.on('close', () => resolve(out)); }), '結果');
+  assert.match(text, /找到 0 處\n {2}沒掃完：在外面\n/);
 });
 
 test('改善 16 伺服器：指令的結果轉不成 JSON（BigInt、循環參照）回「指令失敗」、伺服器不當掉，下一個指令照常；log 不記結果', async (t) => {

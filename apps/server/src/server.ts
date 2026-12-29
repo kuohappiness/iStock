@@ -32,7 +32,7 @@ import { createPushService } from './net/push.ts';
 import type { PushService, PushTransport } from './net/push.ts';
 import type { DeliveryDevice } from './core/alerts.ts';
 import type { SessionLimits } from './net/session.ts';
-import type { DeviceSocket, Platform } from './platform/index.ts';
+import type { DeviceSocket, KeyGateState, Platform } from './platform/index.ts';
 import { SERVE_ERROR_FILE, SERVE_STATUS_FILE } from './platform/shared.ts';
 import { openStorage } from './storage/storage.ts';
 import type { Storage, StorageOptions } from './storage/storage.ts';
@@ -74,6 +74,14 @@ const BLOCKED: Record<FunnelReason, string> = {
 
 /** 另外加的管理指令裡，沒有保管處就做不了的。 */
 const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'accounting-confirm', 'accounting-backfill', 'accounting-import', 'accounting-delete', 'finlab-login-start', 'kbars-publish']);
+
+/** 券商的金鑰現在能不能存進來（Linux 部署的 platform.keyGate；沒有這個的照存）。不能存時回原因。 */
+export function keyRefusal(state: KeyGateState | undefined, name: string): string | undefined {
+  if (!state || state.kind === 'open' || !/^sinopac/i.test(name)) return undefined;
+  if (state.kind === 'closed' && state.unlocked) return '上次看到下單鎖沒開，已經關上：到券商網站作廢放在這台主機的金鑰，原因查清楚之前不要再存、不要再准許';
+  if (state.kind === 'closed') return '這台主機還沒准許存券商的金鑰：先在主機的終端機跑 ./istock keys allow';
+  return /^sinopac\./.test(name) ? undefined : '下單鎖還沒驗過，先只存看盤的金鑰（sinopac. 開頭的兩個）：check-source 全部通過之後再存這個';
+}
 
 /** 保管處的錯誤的代碼（固定的幾個字，不含值與路徑）。 */
 function vaultCode(error: unknown): string | undefined {
@@ -407,6 +415,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       if (!isVaultName(args.name)) throw new AdminError('名稱的格式不對（英數字、點、連字號）');
       if (!isVaultValue(args.value)) throw new AdminError('值的格式不對（1～4,096 個字、不能有換行）');
       if (vaultFailure !== undefined) throw new AdminError(`保管處打不開（${vaultFailure}），不能存`);
+      const refused = keyRefusal(options.platform.keyGate?.state(), args.name);
+      if (refused) throw new AdminError(refused);
       try { await vault!.set(args.name, args.value); } catch (error) {
         const code = vaultCode(error);
         throw new AdminError(code === 'VAULT_REFUSED' ? (error as Error).message : code ? `存不進保管處（${code}）` : '存不進保管處');

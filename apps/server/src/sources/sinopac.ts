@@ -9,7 +9,8 @@
 // - source、source-restart：來源的狀態（含 shioaji 為什麼結束的種類，不含原文）；再試一次（今天的重啟次數歸零）。
 // - check-source（8-1、8-3）：程式的雜湊、聽埠的是自己啟動的那一個而且只在 127.0.0.1、沒帶認證的 HTTP 與 SSE 被拒、
 //   別的網站的 Origin 拿不到允許、工作資料夾與上層的資料夾都沒有 .env、預設的 log 與暫存位置沒有新的檔、子程序的環境變數的名稱、模式、
-//   沒有上傳的網頁程式、資料夾的權限（SID 比對）。
+//   沒有上傳的網頁程式、資料夾的權限（SID 比對）。Linux 部署（platform.keyGate）：下單鎖驗過之前不准用真的金鑰，
+//   這個指令全部通過才准許；不管什麼時候看到下單鎖沒開，就關回去、停掉來源（docs/tasks/linux-host.md 第 4 段）。
 // - check-secrets（8-2）：服務那邊讀得到的地方找金鑰的片段（伺服器的資料夾、錄行情的資料夾、服務帳號的家目錄與暫存、
 //   服務管理員的 log）。check-secrets-tokens：istock-admin 送來使用者那邊的字段，這裡比對、只回哪幾段對得上
 //   （金鑰、片段與雜湊都不離開服務）。比對的範圍與規則見 admin/secret-scan.ts；兩個指令一起算次數（SECRET_CHECKS），
@@ -34,7 +35,7 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACCOUNTING_SECRETS, INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS, sinopacPlatform } from '@istock/adapter-sinopac';
+import { ACCOUNTING_SECRETS, INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, readHarness, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS, sinopacPlatform } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@istock/sdk';
 import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/model';
@@ -47,7 +48,7 @@ import type { AccountingCollector, CollectorServerOptions } from '../accounting/
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
-import type { Platform } from '../platform/index.ts';
+import type { KeyGate, KeyGateState, Platform } from '../platform/index.ts';
 import { openRecording, recordingPath } from '../recording/recorder.ts';
 import { realish } from '../storage/data-dir.ts';
 import type { Recording } from '../recording/recorder.ts';
@@ -65,6 +66,8 @@ import { isTw } from './tw.ts';
 import { checkUs, US_CHECK_MAX_SECONDS } from './us-check.ts';
 import { probeUs, US_PROBE_MAX_SECONDS } from './us-probe.ts';
 
+/** 帳務那支在查的時候，隔多久看一次還准不准（Linux 部署）。 */
+const GATE_POLL_MS = 2_000;
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
 /**
  * check-secrets 不掃的：
@@ -207,6 +210,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   let accounting: AccountingProbe | undefined;
   let collector: AccountingCollector | undefined;
   const measureDir = join(options.dataDir, 'measure');
+  const { keyGate } = options.platform;
+  const shutGate = (log: Pick<AdapterHost['log'], 'warn'>) => { log.warn('sinopac.key-gate-closed'); keyGate?.close(true); };
   const history = createHistoryKeeper({ dir: measureDir, enabled: options.measure === true });
   const prepare = () => {
     if (!existsSync(dir)) { mkdirSync(dir, { recursive: true }); options.platform.preparePrivateDir(dir); }
@@ -236,6 +241,10 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       source = createSinopacSource({
         emit: track, systemNow, secret: host.secret, programDir: dir, privateDir: dir, production: options.production,
         today: () => taipeiDay(), log: host.log, futures: options.futures, us: options.us,
+        ...(keyGate ? { allowed: () => {
+          if (source?.adapter.unlocked && keyGate.state().kind !== 'closed') shutGate(host.log);
+          return keyGate.state().kind !== 'closed';
+        } } : {}),
         ...(options.port === undefined ? {} : { port: options.port }),
         onRaw: (event) => {
           if (recording) {
@@ -310,21 +319,31 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         return { full: createMatcher({ prefixed, anywhere, whole: others }), sinopac: createMatcher({ prefixed, anywhere, whole: [] }) };
       };
       const gate: AccountingGate = {};
+      /** 帳務那支的下單鎖在這裡驗過了沒：Linux 部署看閘，其他看平台。 */
+      const accountingReady = () => (keyGate ? keyGate.state().kind === 'open' : sinopacPlatform().accountingVerified);
+      /** 帳務那支看到下單鎖沒開：同一個程式，看盤那支也不能再用。 */
+      const onUnlocked = () => { if (keyGate) shutGate(host.log); };
       const connections = async () => { const got = await source?.usage(); return got?.ok ? got.value.connections : undefined; };
       const probe = accounting = createAccountingProbe({
         gate, dataDir: options.dataDir, platform: options.platform, secret: (name) => host.vault().get(name), store: (name, value) => host.vault().set(name, value), log: host.log,
         market: () => ({ pid: source?.state.kind === 'process' && source.state.process.kind === 'running' ? source.state.process.pid : undefined, connected: downSince === undefined, drops }),
-        connections, ...options.accounting,
+        connections, onUnlocked, ...options.accounting,
       });
       host.onStop(() => probe.close());
       // 每天自動收集帳務（../accounting/collector.ts）：和探針共用一把鎖；行情那邊只看它是不是被券商限流。
       const daily = collector = createAccountingCollector({
-        dataDir: options.dataDir, platform: options.platform, supported: sinopacPlatform().accountingVerified, vault: () => host.vault(), log: host.log, gate, ready: () => probe.begin(), connections,
+        dataDir: options.dataDir, platform: options.platform, get supported() { return accountingReady(); }, vault: () => host.vault(), log: host.log, gate, ready: () => probe.begin(), connections,
         marketLimited: () => host.core.status().scheduler?.halted?.reason === 'rateLimited',
         days: { tw: options.tw?.days ?? marketDays('TWSE'), futures: options.futures?.days ?? marketDays('TAIFEX'), us: options.us?.days ?? marketDays('US') },
-        instruments: () => host.core.instrumentList(), ...options.accounting,
+        instruments: () => host.core.instrumentList(), onUnlocked, ...options.accounting,
       });
       host.onStop(() => daily.close());
+      if (keyGate) {
+        // 帳務查到一半變成不准：停下、登出。
+        const watch = setInterval(() => { if (gate.holder && !accountingReady()) { void daily.halt(); void probe.halt(); } }, GATE_POLL_MS);
+        watch.unref();
+        host.onStop(() => { clearInterval(watch); });
+      }
       const checks = options.secretChecks ?? SECRET_CHECKS;
       const scanCostFile = join(dir, 'check-secrets-last.json');
       // 不受改系統時間影響的時鐘。
@@ -456,6 +475,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             if (!existsSync(path)) { checks.push({ name: `權限：${name}`, ok: name === '錄行情的資料夾', detail: '還沒有' }); continue; }
             checks.push({ name: `權限：${name}只有伺服器的帳號、SYSTEM、Administrators`, ...options.platform.checkPrivate(path, kind) });
           }
+          checks.push(...(options.platform.vaultChecks?.() ?? []));
+          if (keyGate) checks.push(await judgeKeyGate(keyGate, () => readHarness(s.client), checks.every((c) => c.ok), () => shutGate(host.log)));
           return checks;
         },
 
@@ -505,7 +526,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const cost = { seconds: Math.round((performance.now() - started) / 100) / 10, memoryAddMB: Math.round((rssPeak - rssStart) / 1048576) };
           try { writeFileSync(scanCostFile, JSON.stringify({ files: result.files, seconds: cost.seconds })); } catch { /* 下次少一句「上次花多久」 */ }
           host.log.info('sinopac.check-secrets', { kind: 'service', files: result.files, found: result.found, unread: result.unread, unchecked: full.unchecked, left, ...cost });
-          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), unchecked: full.unchecked, version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined,
+          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), unchecked: full.unchecked, version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined, ...(options.platform.outsideLog ? { outsideLog: options.platform.outsideLog } : {}),
             // istock-admin 照這個分批送使用者那邊的字段：不夠時先說要等多久、每分鐘送一批（user-scan.ts）。
             budget: { left, refillMs: checks.refillMs }, cost };
         },
@@ -668,7 +689,10 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         },
 
         // 帳務第 0 段：另外開一支帳務專用的 shioaji 看券商查得到什麼。只回個數、日期、認得的欄位名稱與類別（../accounting/）。
-        'accounting-probe': probe.command,
+        'accounting-probe': (args) => {
+          if (keyGate && args.action === 'start' && !accountingReady()) throw new AdminError('下單鎖在這台主機還沒驗過，不能開帳務那支：先照安裝說明用看盤的金鑰驗過');
+          return probe.command(args);
+        },
         ...daily.commands,
 
         'recording-summary': async (args) => {
@@ -824,6 +848,28 @@ export function readScanCost(file: string): { files: number; seconds: number } |
   } catch { return null; }
 }
 
+/**
+ * check-source 的最後一項（Linux 部署）：下單鎖沒開就關回去；正在驗、全部通過就准許。passed 是前面各項是不是都通過。
+ * 下單鎖這時候再問一次，不用轉接器記著的。
+ */
+export async function judgeKeyGate(gate: KeyGate, harness: () => Promise<'locked' | 'unlocked' | 'unknown'>, passed: boolean, shut: () => void): Promise<{ name: string; ok: boolean; detail: string }> {
+  const name = '這台主機准許用真的金鑰（下單鎖驗過了）';
+  const closed = (state: KeyGateState, detail: string) => ({ name, ok: false, detail: state.kind === 'closed' && state.unlocked ? '上次看到下單鎖沒開，已經關上：到券商網站作廢放在這台主機的金鑰，先不要再准許' : detail });
+  const before = gate.state();
+  if (before.kind === 'closed') return closed(before, '還沒准許：在主機的終端機跑 ./istock keys allow');
+  const lock = await harness();
+  if (lock === 'unlocked') {
+    shut();
+    return { name, ok: false, detail: '下單鎖沒開：已經關回去、正在停掉來源。到券商網站作廢這把金鑰' };
+  }
+  if (gate.state().kind === 'open') return { name, ok: true, detail: '' };
+  if (lock === 'unknown') return { name, ok: false, detail: '還問不到下單鎖（可能還在登入）：等一兩分鐘再跑一次' };
+  if (!passed) return { name, ok: false, detail: '下單鎖開著，但上面有沒通過的：弄好再跑一次。准許驗的時間過了會自己關、停掉來源' };
+  try {
+    return gate.pass() ? { name, ok: true, detail: '全部通過，從現在起准許' } : closed(gate.state(), '准許驗的時間剛好過了：再跑一次 ./istock keys allow');
+  } catch { return { name, ok: false, detail: '全部通過，但記不下來（空間滿了？）：弄好再跑一次' }; }
+}
+
 /** GET /api/v1/datastore/status 說 K 線暫存開不開；沒有 enabled 或它不是布林值回 undefined（看不懂就不通過，不當成關著）。 */
 export function datastoreEnabled(value: unknown): boolean | undefined {
   const enabled = typeof value === 'object' && value !== null ? (value as { enabled?: unknown }).enabled : undefined;
@@ -840,6 +886,7 @@ function describeState(s: SinopacSource): string {
     return `停了：${reason}`;
   }
   if (st.kind === 'binary') return `程式：${st.reason}`;
+  if (st.kind === 'notAllowed') return '這台主機還沒准許用真的金鑰（./istock keys 看現在怎樣）';
   if (st.kind === 'proxy') return '有代理設定會攔下 127.0.0.1（NO_PROXY 加 127.0.0.1，或拿掉 NODE_USE_ENV_PROXY）';
   return st.kind;
 }

@@ -18,6 +18,7 @@
 //   今天的重啟只剩最後一次時不做（留給真的當掉，不讓救行情的動作把 shioaji 關到隔天）。
 // - 下單鎖（docs/tasks/skeleton.md〈里程碑的回顧與安全檢查〉改善 3）：打開官方的 Agent Harness（SJ_AGENT_HARNESS=all），密鑰走
 //   one_shot_ipc：每次啟動在記憶體產生 32 個隨機位元組，經標準輸入交給 shioaji 後就丟掉，不存、不進環境變數與 log。
+//   Linux 的標準輸入要是 FIFO（platform 的 oneShotStdin），密鑰在 shioaji 啟動之前就放好了；放不進去就不啟動，照當掉的路過一會兒再試。
 //   下單、改單、刪單與切換這個鎖的請求都要用這把密鑰簽的一次性許可，沒有人簽得出來，所以這個 shioaji 應該收不了任何下單（待基準機確認）；
 //   行情、推播、查詢不受影響（官方 references/AGENT_HARNESS.md〈Protected operations〉）。
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
@@ -179,7 +180,7 @@ export interface ShioajiProcessOptions {
   /** 記程序編號、啟動時間、路徑與今天重啟幾次的檔。 */
   stateFile: string;
   env: ShioajiEnvOptions;
-  platform: Pick<SinopacPlatform, 'processInfo' | 'kill'>;
+  platform: Pick<SinopacPlatform, 'processInfo' | 'kill' | 'oneShotStdin' | 'privateDir'>;
   /** 系統時鐘的台北日期（YYYY-MM-DD）：一天最多重啟幾次照這個算。 */
   today(): string;
   timers?: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(handle: unknown): void };
@@ -253,15 +254,27 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     if (!verifyBinary(options.binaryPath, options.pin)) { setState({ kind: 'failed', reason: 'binaryHash' }); return; }
     if (findDotEnv(options.workDir)) { setState({ kind: 'failed', reason: 'envFile' }); return; }
     setState({ kind: 'starting' });
+    let stdin: { fd: number; close(): void } | undefined;
+    try {
+      stdin = options.platform.oneShotStdin?.(harnessBootstrap(), dirname(options.stateFile));
+    } catch (error) {
+      // 只記代碼：訊息帶路徑。沒有登入，但照樣算一次重啟，不會一直試。
+      options.log?.warn('sinopac.harness-stdin-failed', { code: (error as { code?: unknown } | undefined)?.code });
+      output = { kinds: new Set(['harness']), codes: new Set(['HARNESS_STDIN']) };
+      onExit(null, null);
+      return;
+    }
     let proc: ChildProcess;
     try {
-      proc = spawn(options.binaryPath, SHIOAJI_ARGS, { cwd: options.workDir, env: buildEnv(options.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      proc = spawn(options.binaryPath, SHIOAJI_ARGS, { cwd: options.workDir, env: buildEnv(options.env), stdio: [stdin?.fd ?? 'pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch {
       setState({ kind: 'failed', reason: 'spawn' });
       return;
+    } finally {
+      stdin?.close();
     }
     child = proc;
-    // 下單鎖的密鑰：寫進標準輸入就關掉（EOF），這裡不留。寫不進去（程序已經結束）時 shioaji 自己會因為沒拿到而結束，照當掉的路走。
+    // 下單鎖的密鑰（用管道的平台；用 FIFO 的上面已經放好了，這裡沒有 stdin）：寫進標準輸入就關掉（EOF），這裡不留。寫不進去（程序已經結束）時 shioaji 自己會因為沒拿到而結束，照當掉的路走。
     if (proc.stdin) {
       proc.stdin.on('error', () => {});
       proc.stdin.end(harnessBootstrap());
@@ -333,6 +346,7 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       stopping = false;
       // shioaji 自己不建這幾個資料夾（暫存資料夾在 Windows 指到 homeDir\\temp）：沒有的話一啟動就可能結束（backlog ⑤）。
       for (const dir of [options.workDir, options.env.homeDir, join(options.env.homeDir, 'temp'), options.env.logDir]) mkdirSync(dir, { recursive: true });
+      options.platform.privateDir?.(options.env.homeDir);
       cleanupStale(options.stateFile, options.platform, options.log);
       const saved = readState();
       const day = options.today();

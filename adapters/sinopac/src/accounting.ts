@@ -204,8 +204,9 @@ export async function openAccountingSession(options: AccountingSessionOptions): 
     // /api/v1/info 不帶金鑰；剛開始聽時可能還沒好，等到期限為止。
     const info = await client.get<WireInfo>('/api/v1/info');
     if (info.ok && typeof info.value === 'object' && info.value !== null) {
-      if (info.value.simulation !== false) return fail('simulation');
+      // 先看鎖：伺服器看到沒開就要把閘關上，不能被別的原因蓋掉。
       if (!harnessLocked(info.value)) return fail('unlocked');
+      if (info.value.simulation !== false) return fail('simulation');
       break;
     }
     const stop = stopReason();

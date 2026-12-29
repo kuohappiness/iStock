@@ -11,7 +11,7 @@ export const adapter: AdapterFactory = {
 
 export { ACCOUNTING_ALLOWED, ACCOUNTING_SECRETS, accountingDirs, cleanupAccounting, DEFAULT_ACCOUNTING_PORT, isAccountingAllowed, openAccountingSession } from './accounting.ts';
 export type { AccountingOpenFailure, AccountingOpenResult, AccountingSession, AccountingSessionOptions } from './accounting.ts';
-export { createSinopacAdapter, SNAPSHOT_MAX, UNHEALTHY_MAX } from './adapter.ts';
+export { createSinopacAdapter, readHarness, SNAPSHOT_MAX, UNHEALTHY_MAX } from './adapter.ts';
 export type { ModeCheck, SinopacAdapter, SinopacAdapterOptions } from './adapter.ts';
 export { ensureBinary, verifyBinary, zipMember } from './binary.ts';
 export { createShioajiClient, safeMessage } from './client.ts';

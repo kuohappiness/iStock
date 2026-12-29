@@ -1,7 +1,7 @@
 // 測試用的「shioaji」：聽 SJ_HTTP_ADDR，/api/v1/info 回模式（照 SJ_PRODUCTION）與下單鎖的狀態，其他路徑回空的 JSON；
 // 參數 --simulation、--unlocked：不管環境變數，說自己是模擬模式、下單鎖沒開（帳務那支要認得出來就停）。
 // 每個請求有沒有帶認證的標頭，一行一筆附加到最後一個參數指的檔（只記路徑與有沒有，不記值）。
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, fstatSync } from 'node:fs';
 import { createServer } from 'node:http';
 
 const file = process.argv.at(-1)!;
@@ -27,6 +27,8 @@ function readBootstrap(): Promise<void> {
   });
 }
 
+// 真的 Linux 版要標準輸入是 FIFO，socket（Node 的管道在 Linux 就是）會被拒。
+if (bootstrap === 'one_shot_ipc' && process.platform === 'linux' && !fstatSync(0).isFIFO()) { process.stderr.write('error: Agent Harness IPC bootstrap requires an inherited anonymous stdin pipe\n'); process.exit(1); }
 if (bootstrap === 'one_shot_ipc') await readBootstrap();
 const enforced = harness === 'all';
 const [host, port] = (process.env['SJ_HTTP_ADDR'] ?? '').split(':');
