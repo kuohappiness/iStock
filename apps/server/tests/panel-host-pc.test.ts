@@ -174,17 +174,18 @@ test('Windows：真的經提高權限的視窗跑一次（路徑有中文、空�
   assert.equal((await no.elevate({ do: 'info' })).code, 'declined');
 });
 
-test('Windows：installer/istock-host.cmd 接上固定版本的 Node，問得到狀態，標準輸入結束就結束', windows, async (t) => {
+test('Windows：installer/istock-host.cmd 接上固定版本的 Node，送得出樣子、按得了鈕，標準輸入結束就結束', windows, async (t) => {
   const home = tempDir(t);
   const cmd = fileURLToPath(new URL('../../../installer/istock-host.cmd', import.meta.url));
   const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${cmd}" --service istock-no-such"`], { stdio: ['pipe', 'pipe', 'inherit'], windowsVerbatimArguments: true, env: { ...process.env, APPDATA: join(home, 'r'), LOCALAPPDATA: join(home, 'l') } });
   let out = '';
   child.stdout.on('data', (chunk) => { out += String(chunk); });
-  child.stdin.write('{"id":1,"cmd":"look"}\n{"id":2,"cmd":"connect","args":{"address":"x"}}\n');
+  child.stdin.write('{"id":1,"cmd":"look"}\n{"id":2,"cmd":"press","args":{"act":"connect","args":{"inputs":{"address":"x","code":"1"}}}}\n');
   assert.ok(await until(() => out.includes('"id":1') && out.includes('"id":2'), 60_000), out);
   const answers = out.trim().split(/\r?\n/).map((line) => JSON.parse(line) as any);
-  assert.deepEqual(answers.find((one) => one.id === 1).result, { paired: false, pc: 'missing' });
-  assert.equal(answers.find((one) => one.id === 2).code, 'bad-address');
+  assert.deepEqual(answers.filter((one) => one.event), [{ event: 'view', view: { paired: false } }]);
+  assert.equal(answers.find((one) => one.id === 1).ok, true);
+  assert.match(answers.find((one) => one.id === 2).result.note, /^網址不對/);
   child.stdin.end();
   assert.equal(await new Promise((resolve) => { child.on('close', resolve); }), 0);
 });
