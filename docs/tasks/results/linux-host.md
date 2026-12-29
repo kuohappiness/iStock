@@ -265,7 +265,7 @@
 
 | 動作 | 內容 | 結果、可能的 `code` |
 |---|---|---|
-| `status` | — | `version`、`ready`、`want`（`on`、`off`、`standby`）、`server`（`off`、`starting`、`running`、`stopping`、`waiting`）、`since`、`crashes`、`hold`（`boot` 等 90 秒、`clock` 等時鐘）、`updating`、`lastUpdate`（`{at, to}` 或 `{at, error}`，`to` 是空的表示已經最新）、`problem`、`unproven`、`failed`、`failedWhy`、`inUse`、`supportEnds`、`supportEndsSoon`；3b 加的 `generation`（這一台的資料是第幾代，讀不出來是空的）、`newest`（聽過最新的一代）、`keyGate`（`{kind}` 是 `closed`、`trial`、`open`，准不准存券商的金鑰） |
+| `status` | — | `version`、`ready`、`want`（`on`、`off`、`standby`）、`server`（`off`、`starting`、`running`、`stopping`、`waiting`）、`since`、`crashes`、`hold`（`boot` 等 90 秒、`clock` 等時鐘）、`updating`、`lastUpdate`（`{at, to}` 或 `{at, error}`，`to` 是空的表示已經最新）、`problem`、`unproven`、`failed`、`failedWhy`、`inUse`、`supportEnds`、`supportEndsSoon`；3b 加的 `generation`（這一台的資料是第幾代，讀不出來是空的）、`newest`（聽過最新的一代）、`keyGate`（`{kind}` 是 `closed`、`trial`、`open`，准不准存券商的金鑰）；3c 加的 `source`（`sim`、`sinopac`） |
 | `start`、`stop`、`standby` | — | 停與待命停好了才回答，最久約 1 分半。`in-use`：另一台在用，不能開；`old-data`：另一台的資料比較新，要先放進來 |
 | `in-use` | `using`、`generation` | 筆電那一份開著時每 30 秒說一次 `true`；停好了說 `false`。`generation` 是筆電那一份的資料第幾代，比主機的新時主機都會待命 |
 | `update` | `anytime` | 只說開始了。`market-open`：盤中，問過再送 `anytime: true`；`not-now` |
@@ -273,6 +273,7 @@
 | `devices` | — | `[{id, label, createdAt, lastSeenAt, revoked}]`，時間是微秒。`server-off` |
 | `revoke-device` | `id` | `no-device`：沒有這台，或早就撤銷了 |
 | `set-secret` | `name`、`value` | 名稱只收券商的四個與 K 棒上傳的那一個。收不收由伺服器決定，不收時 `failed`、`error` 是伺服器說的原因；`server-off` |
+| `keys-close` | — | `{kind: 'closed'}`：關上，不准再用真的券商金鑰。沒有「打開」的動作，只能在主機的終端機 |
 | `logs`；`log` | —；`name` | 檔名的清單；檔案的內容（不是 JSON，有 `Content-Length`）。`no-file` |
 | `kbars`；`kbar` | —；`name` | `manifest.json` 的原文，還沒有是空的；檔案的內容。`no-file` |
 | `user-data` | — | 主機的資料有多少東西、什麼時候改的（[3b 的表](#給面板的用法資料包)），還沒有是空的 |
@@ -303,7 +304,7 @@
 
 送審之後改的（沒有再送審）：修第 2 輪的那一個 commit，另外改壞 15 種全部擋下。
 
-還沒做的：帳務資料庫換回備份時，寫出換下來的那一份有哪幾天的資料（[backlog 技術債](../../backlog.md#技術債)），3c 顯示更新的結果時一起做。
+還沒做的：帳務資料庫換回備份時，寫出換下來的那一份有哪幾天的資料（[backlog 技術債](../../backlog.md#技術債)）。帳務檔之後會加密、管家看不出裡面，改由[帳務那邊](../accounting.md)做。
 
 ### 3b 使用者資料包
 
@@ -369,6 +370,33 @@
 送審之後改的（沒有再送審）：修第 2 輪的那一個 commit：主機終端機把選項寫在前面也繞不過管家；聽來的世代太大不收；補「只換股票順序」的測試；`changedAt` 的例外寫清楚。
 
 還沒做的：帳務資料庫的備份（還沒談定要不要加密）；電腦當備援時不上傳 K 棒（第 5 段）。
+
+### 3c-1 面板連主機的程式
+
+2026-12-29。3c 分兩個 PR：這一個是連線與流程，**還沒有畫面，使用者還用不到**；畫面在下一個 PR。使用者 2026-12-29 選了「上面兩個分頁」：一頁管主機、一頁管這台電腦。
+
+做了什麼（`tools/panel-host.mjs`、`tools/panel-host/`）：
+
+- **一個常駐的小程式**：面板經 `installer/istock-host.cmd` 開它，用標準輸入輸出說話，一行一個 JSON；連接過主機、或正要連接時才開。面板關掉時，換到一半的先做完才結束。
+- **連線**：只連 `https`、`*.ts.net`、8443；憑證不對就什麼都不送，和「連不到」分開說。主機的鑰匙用 DPAPI 加密，存在這個帳號的 `%APPDATA%\iStock\host-<服務>.json`；網址與鑰匙不送給畫面、不印。
+- **接手**：先真的問主機一次 → 主機待命 → 拿資料包（也留成備份）→ 一次系統管理員身分的動作（放資料包、撤銷欠著的裝置、開服務）→ 馬上告訴主機「我在用」。連不到主機時要使用者說確定關了，才用備份。
+- **換回**：主機待命 → 停電腦這一份、做資料包 → 放進主機 → 開主機、等它開好。放的時候沒收到回應就看主機的世代，不送第二次。
+- **中途沒做成**：把原本開著的那一邊開回去。兩邊都改過時回兩邊各有什麼，使用者選了再做；沒留的那一份兩個方向都有備份。
+- **每 10 秒看一次兩邊**：電腦這一份開著就每 30 秒說「我在用」，不管是不是從面板開的；一天備份一次，留 14 份，先看世代再看時間。
+- **撤銷裝置**：兩邊分開列（同一支手機在兩邊的代號不一樣），一次可以勾兩邊；現在做不到的先記著，連上時、開之前補做，沒補成就不開。
+- **K 棒、記錄檔**：照 [K 棒資料模組的同步規則](../minute-kbars.md#38-使用者的資料夾)，斷線時抓好的留著；電腦當備援時不同步。
+- 主機這一邊加了 `keys-close`（關上收金鑰，只能關；因下單鎖沒開而關上的原因留著）與狀態的 `source`（`sim`、`sinopac`）。
+
+規格沒寫、這次定的：
+
+- **用模擬行情試跑的主機不換來換去**：電腦這一份開著時不叫它待命，不備份、不同步 K 棒，接手與換回也不做。不然兩台要分開試的時候會互相關掉，假的 K 棒也會蓋掉真的。第 5 段切換成真的行情之後自己打開，[第 5 段](../linux-host.md)演練時才會第一次真的走一遍。
+- 接手、換回、開關同時只做一件。
+- 換了一台主機連接時，備份分開放，不拿上一台的來比。
+- 主機的版本這台電腦還沒有時說「電腦要更新」，反過來說「主機可以更新」。
+
+**測試**：`apps/server/tests/panel-host.test.ts`（接真的管家、真的 HTTPS、兩邊真的資料夾，把每一種流程走過）、`panel-host-pc.test.ts`（DPAPI、查服務、真的經系統管理員身分的視窗跑、`.cmd` 進入點只在 Windows 的 CI 跑）。`manager-wiring.test.ts` 共用的準備搬到 `manager-harness.ts`，原有的預期值沒改。
+
+帳務資料庫的備份：已經談定要加密，等[帳務那邊](../accounting.md)做好、格式定了再補。
 
 ## 第 4 段：永豐程式在 Linux 上跑
 

@@ -1,0 +1,163 @@
+// 控制面板連主機的那一半，和這台電腦打交道的部分（tools/panel-host/ 的 local、elevated、store，tools/panel-host.mjs）。
+// Windows 的 DPAPI、查服務、系統管理員身分的那一步只在 Windows 跑。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { openStorage } from '../src/storage/storage.ts';
+import { exportPackage } from '../src/storage/user-package.ts';
+import { tempDir } from './harness.ts';
+import { group } from './manager-harness.ts';
+import { until } from './server-harness.ts';
+
+const load = (name: string) => import(new URL(`../../../tools/${name}`, import.meta.url).href) as Promise<any>;
+const { createClient } = await load('panel-host/client.mjs');
+const { perform } = await load('panel-host/elevated.mjs');
+const { createLocal, serviceState } = await load('panel-host/local.mjs');
+const { openStore, placesFor } = await load('panel-host/store.mjs');
+const { serve } = await load('panel-host.mjs');
+
+const windows = { skip: process.platform === 'win32' ? false : '只在 Windows 跑', timeout: 120_000 };
+const HOST = 'https://example-host.example.ts.net:8443'; // leak-ok: 自編的測試主機名稱
+
+async function data(dir: string, name: string, device?: string) {
+  await group(dir, name);
+  if (!device) return;
+  const storage = await openStorage({ dir });
+  await storage.addDevice({ id: device, label: 'iPhone Safari', keyHash: new Uint8Array(32), createdAt: 1000 });
+  await storage.close();
+}
+const revoked = async (dir: string) => { const storage = await openStorage({ dir }); const list = await storage.listDevices(); await storage.close(); return list.map((d) => d.revokedAt !== undefined); };
+
+test('服務的狀態：照 sc.exe 印的代號看，和 Windows 的語言無關；看不懂就是看不懂', () => {
+  const said = (name: string, code: number) => ({ code: 0, stdout: `\r\nSERVICE_NAME: istock \r\n        TYPE               : 10  WIN32_OWN_PROCESS  \r\n        STATE              : ${code}  ${name} \r\n        WIN32_EXIT_CODE    : 0  (0x0)\r\n` });
+  assert.deepEqual([['STOPPED', 1], ['START_PENDING', 2], ['STOP_PENDING', 3], ['RUNNING', 4], ['PAUSED', 7]].map(([name, code]) => serviceState(said(name as string, code as number))), ['off', 'starting', 'stopping', 'running', 'unknown']);
+  assert.deepEqual([serviceState({ code: 1060, stdout: '' }), serviceState({ code: 1, stdout: '' })], ['missing', 'unknown']);
+});
+
+test('提高權限的那一步：放、用自己的、做資料包、撤銷；撤銷沒做成就不開，資料夾不對就不做', async (t) => {
+  const [here, there] = [tempDir(t), tempDir(t)];
+  const id = 'c'.repeat(18); // leak-ok: 自編的裝置代號
+  await data(here, '這裡', id);
+  await data(there, '那裡');
+  const file = join(tempDir(t), 'package.sqlite');
+  await exportPackage(there, file, Date.now());
+  const moves: string[] = [];
+  const power = (action: string) => { moves.push(action); return true; };
+  const run = (job: object) => perform({ service: 'istock', dataDir: here, newest: 0, ...job }, { power }) as Promise<any>;
+  assert.equal((await run({ do: 'info', file })).result.package.groups, 1);
+  const refused = await run({ do: 'take', file });
+  assert.deepEqual([refused.code, refused.pc.groups, refused.package.groups, moves], ['both-changed', 1, 1, []]);
+  assert.deepEqual((await run({ do: 'take', file, discard: true, revoke: [id] })).result, { generation: 1, revoked: true, started: true });
+  assert.deepEqual([moves, await revoked(here)], [['Start'], [true]]);
+  assert.deepEqual((await run({ do: 'keep', newest: 6 })).result, { generation: 7, revoked: true, started: true });
+  const out = join(tempDir(t), 'out.sqlite');
+  assert.equal((await run({ do: 'give', file: out })).result.generation, 7);
+  assert.deepEqual([moves.at(-1), fs.existsSync(out)], ['Stop', true]);
+
+  // 有別的程式開著資料夾：撤銷不了，不開。
+  moves.length = 0;
+  const open = await openStorage({ dir: here });
+  assert.deepEqual((await run({ do: 'start', revoke: [id] })).result, { revoked: false, started: false });
+  assert.equal((await run({ do: 'keep' })).code, 'running');
+  await open.close();
+  assert.deepEqual(moves, []);
+  // 還沒有資料的電腦：沒有裝置要撤銷。
+  assert.deepEqual((await run({ do: 'start', dataDir: tempDir(t), revoke: [id] })).result, { revoked: true, started: true });
+  for (const job of [{ dataDir: 'relative' }, { service: "x'; calc" }, { do: 'format' }]) assert.equal((await run({ do: 'info', ...job })).ok, false);
+  const broken = await run({ do: 'take', file: join(here, 'none.sqlite') });
+  assert.ok(!broken.ok && !broken.error.includes(here), broken.error);
+});
+
+test('記在電腦的：檔壞了、欄位不對都打得開；換了主機的網址不收', async (t) => {
+  const file = join(tempDir(t), 'iStock', 'host-istock.json');
+  const protection = { protect: async (text: string) => `x${text}`, unprotect: async (text: string) => text.slice(1) };
+  const store = openStore({ file, protection });
+  await store.saveHost({ address: HOST, key: 'k', id: 'aa' });
+  store.heard(3, null, 2);
+  store.save({ holder: 'pc', revoke: { host: ['a'.repeat(18)], pc: [] } }); // leak-ok: 自編的裝置代號
+  const again = openStore({ file, protection });
+  assert.deepEqual([again.data.newest, again.data.holder, again.data.revoke.host.length, await again.hostKey()], [3, 'pc', 1, 'k']);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, host: { ...saved.host, address: 'https://example.com:8443' }, newest: 'x', holder: 'me', revoke: { host: 'x', pc: [1, 'zz'] }, kbars: 3 }));
+  const odd = openStore({ file, protection }).data;
+  assert.deepEqual([odd.host, odd.newest, odd.holder, odd.revoke, odd.kbars], [undefined, 0, undefined, { host: [], pc: [] }, undefined]);
+  fs.writeFileSync(file, 'half');
+  assert.equal(openStore({ file, protection }).data.host, undefined);
+  assert.throws(() => placesFor('istock', {}), /找不到/);
+});
+
+test('和面板說話：一行一個，看不懂的跳過；樣子沒變不重送；面板關掉時手上的先做完', async () => {
+  const input = new PassThrough();
+  const lines: any[] = [];
+  let finish = () => {};
+  let ticks = 0;
+  const done = serve({
+    input, write: (line: string) => { lines.push(JSON.parse(line)); }, everyMs: 5,
+    create: (emit: (event: unknown) => void) => ({
+      load: async () => {}, tick: async () => { ticks++; emit({ event: 'state', state: { paired: false } }); },
+      run: async (name: string, args: unknown) => { if (name === 'slow') await new Promise<void>((resolve) => { finish = resolve; }); return { ok: true, result: args }; },
+    }),
+  }).then(() => { lines.push('done'); });
+  input.write('not json\n"text"\n{"cmd":"x"}\n{"id":1,"cmd":"echo","args":{"a":"中文"}}\n{"id":2,"cmd":"slow"}\n');
+  assert.ok(await until(() => lines.length === 2 && ticks > 3));
+  assert.deepEqual(lines, [{ event: 'state', state: { paired: false } }, { id: 1, ok: true, result: { a: '中文' } }]);
+  input.end();
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(lines.length, 2);
+  finish();
+  await done;
+  assert.deepEqual(lines.slice(2), [{ id: 2, ok: true }, 'done']);
+});
+
+test('連不到的主機：一句話說清楚，不帶網址', async () => {
+  // 127.0.0.1 的 1 號埠沒有人在聽。
+  const answer = await createClient({ address: HOST, key: 'k', tls: { hostname: '127.0.0.1', port: 1 } }).call('status');
+  assert.deepEqual(answer, { ok: false, code: 'unreachable', error: '連不到主機' });
+});
+
+test('Windows：鑰匙用這個帳號的 DPAPI 存；查得到沒有這個服務', windows, async (t) => {
+  const file = join(tempDir(t), 'host-istock.json');
+  await openStore({ file }).saveHost({ address: HOST, key: 'fake-panel-key', id: 'aa' });
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('fake-panel-key'));
+  assert.equal(await openStore({ file }).hostKey(), 'fake-panel-key');
+  const local = createLocal({ service: 'istock-no-such', folder: tempDir(t) });
+  assert.equal(await local.state(), 'missing');
+  // 每一台 Windows 都有、一直開著的服務。
+  assert.equal(await createLocal({ service: 'EventLog', folder: tempDir(t) }).state(), 'running');
+});
+
+test('Windows：真的經提高權限的視窗跑一次（路徑有中文、空白、單引號），結果拿得回來，用過的資料夾不留', windows, async (t) => {
+  const root = join(tempDir(t), "資料 夾's");
+  const dataDir = join(root, 'iStock', 'data', 'istock-ci');
+  fs.mkdirSync(dataDir, { recursive: true });
+  await data(dataDir, '這裡');
+  const folder = join(root, 'work');
+  const local = createLocal({ service: 'istock-ci', folder, env: { ProgramData: root } });
+  const answer = await local.elevate({ do: 'info' });
+  assert.deepEqual([answer.ok, answer.result?.pc?.groups, fs.readdirSync(folder)], [true, 1, []], JSON.stringify(answer));
+  // 沒有這個服務：停不下來，不做資料包。
+  assert.equal((await local.elevate({ do: 'give', file: join(folder, 'x.sqlite') })).code, 'not-stopped');
+  // 按「否」、跑不起來：分得出來。
+  const no = createLocal({ service: 'istock-ci', folder, env: { ProgramData: root }, run: async () => ({ code: 9, stdout: '' }) });
+  assert.equal((await no.elevate({ do: 'info' })).code, 'declined');
+});
+
+test('Windows：installer/istock-host.cmd 接上固定版本的 Node，問得到狀態，標準輸入結束就結束', windows, async (t) => {
+  const home = tempDir(t);
+  const cmd = fileURLToPath(new URL('../../../installer/istock-host.cmd', import.meta.url));
+  const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${cmd}" --service istock-no-such"`], { stdio: ['pipe', 'pipe', 'inherit'], windowsVerbatimArguments: true, env: { ...process.env, APPDATA: join(home, 'r'), LOCALAPPDATA: join(home, 'l') } });
+  let out = '';
+  child.stdout.on('data', (chunk) => { out += String(chunk); });
+  child.stdin.write('{"id":1,"cmd":"look"}\n{"id":2,"cmd":"connect","args":{"address":"x"}}\n');
+  assert.ok(await until(() => out.includes('"id":1') && out.includes('"id":2'), 60_000), out);
+  const answers = out.trim().split(/\r?\n/).map((line) => JSON.parse(line) as any);
+  assert.deepEqual(answers.find((one) => one.id === 1).result, { paired: false, pc: 'missing' });
+  assert.equal(answers.find((one) => one.id === 2).code, 'bad-address');
+  child.stdin.end();
+  assert.equal(await new Promise((resolve) => { child.on('close', resolve); }), 0);
+});
+
