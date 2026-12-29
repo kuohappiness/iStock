@@ -115,7 +115,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
   /** 來源回報額度用完、調低額度的時間。 */
   let loweredAt: Micros | undefined;
   /** 訂閱失敗的：下一次再試的時間與連續失敗的次數。 */
-  const retries = new Map<string, { at: Micros; failures: number }>();
+  const retries = new Map<string, { at: Micros; failures: number; passed?: true }>();
   /** 還沒有回應的退訂：送訂閱之前先等它們。 */
   const unsubscribing = new Set<Promise<unknown>>();
   /** 裝置 → 用途 → 那幾檔。 */
@@ -306,6 +306,9 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       const key = unitKey(c.instrument, c.kind);
       if (keep.has(key) && !units.has(key)) subscribe(c.instrument, c.kind);
     }
+    // 等的時間到了、這次還是沒分到名額的：tick 不用再為它重分（不然每 50 毫秒重排一次全部）。名額空出來的那幾條路自己會重分，
+    // 那時照樣排它；失敗過幾次留著，再失敗時照原來的間隔等。
+    for (const [key, retry] of retries) if (retry.at <= now && !units.has(key)) retry.passed = true;
     updateModes();
     const above = candidates.filter((c) => c.rank < RANK.watchlist);
     const quota = Math.max(0, limit - above.length);
@@ -377,7 +380,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
         }
       }
       for (const unit of units.values()) if (unit.retainUntil !== undefined && unit.retainUntil <= now) { recompute(); return; }
-      for (const [key, retry] of retries) if (retry.at <= now && !units.has(key)) { recompute(); return; }
+      for (const [key, retry] of retries) if (!retry.passed && retry.at <= now && !units.has(key)) { recompute(); return; }
     },
     async settled() {
       while (inflight.size) await Promise.allSettled([...inflight]);

@@ -571,7 +571,29 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     emitLive(trade);
   };
 
-  const onEvent = (event: { event: string; data: string }) => {
+  /** 美股的買賣價：同一次讀到的好幾筆，每一檔只留最後一筆（一秒兩百多筆，一筆一筆換算很花 CPU）；這一次讀完才換算。 */
+  const usBooks = new Map<string, string>();
+  const flushUsBooks = () => {
+    const list = [...usBooks.values()];
+    usBooks.clear();
+    // 這裡已經不在讀推播的那一層：丟出去沒有人接，伺服器會整個停掉。
+    if (running) for (const data of list) try { onEvent({ event: SSE_US_BIDASK, data }, true); } catch {
+      // 一秒兩百多筆：只在第一次寫 log，不帶內容。
+      if (!warnings.has('us.book-failed')) options.log?.warn('sinopac.us-book', { state: 'failed' });
+      note([{ code: 'us.book-failed', message: '' }]);
+    }
+  };
+
+  const onEvent = (event: { event: string; data: string }, latest = false) => {
+    if (event.event === SSE_US_BIDASK && !latest) {
+      if (!us) return;
+      const code = /"code"\s*:\s*"([^"]{1,20})"/.exec(event.data)?.[1];
+      if (code !== undefined) {
+        if (!usBooks.size) queueMicrotask(flushUsBooks);
+        usBooks.set(code, event.data);
+        return;
+      }
+    }
     let value: unknown;
     try { value = JSON.parse(event.data); } catch { note([{ code: 'sse.format', message: '' }]); return; }
     if (event.event === SSE_US_TICK || event.event === SSE_US_BIDASK) {

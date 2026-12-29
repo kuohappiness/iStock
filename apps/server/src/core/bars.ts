@@ -48,6 +48,11 @@ export interface BarSynthesizerOptions {
    * 也不會多加；推播只有價格（量 0）時，有沒有成交改看有沒有收到（補缺口時判斷歷史 K 齊了沒）。
    */
   isIndex?(instrument: InstrumentId): boolean;
+  /**
+   * 逐筆成交不是全部（美股不送零股）：量與成交金額也用累計的差。這一分鐘開始前的累計不知道時，從第一筆成交之前算起；
+   * 累計比這幾筆加起來還少的（來源沒給、重送的）用加起來的。
+   */
+  partialTrades?: boolean;
   /** 💡 收完的寬限（行情時鐘），預設 2 秒；第 8 段照真的延遲調。 */
   graceMicros?: number;
   /** 每個市場的時段與交易日（核心給自己的行事曆，含使用者標的臨時休市）；不給就照市場規則。 */
@@ -73,7 +78,7 @@ interface Working {
   incomplete: boolean;
   /** 最後一次送出去的成交值：價格的小數位數之後變了，bars() 還是給送出去的那個（和以前存整根 Bar 時一樣）。 */
   turnover?: number | undefined;
-  /** 指數：這一分鐘收到的最大累計量、累計成交金額，與這一分鐘開始前的（不知道的是 undefined）。 */
+  /** 指數、逐筆不是全部的：這一分鐘收到的最大累計量、累計成交金額，與這一分鐘開始前的（不知道的是 undefined）。 */
   cumVolume?: number | undefined;
   cumTurnover?: number | undefined;
   baseVolume?: number | undefined;
@@ -102,10 +107,10 @@ interface State {
   handoff?: Micros | undefined;
   /** 要用歷史 K 換掉的範圍（含頭含尾）。 */
   pending?: { from: Micros; to: Micros } | undefined;
-  /** 指數：到現在收到的最大累計量、累計成交金額（下一分鐘的起點）。 */
+  /** 指數、逐筆不是全部的：到現在收到的最大累計量、累計成交金額（下一分鐘的起點）。 */
   cumVolume?: number | undefined;
   cumTurnover?: number | undefined;
-  /** 指數：最後一次收到累計量、累計成交金額的那一分鐘（不是上一分鐘就當成這一分鐘開始前的累計不知道：停收過、推播停過）。 */
+  /** 同上：最後一次收到累計量、累計成交金額的那一分鐘（不是上一分鐘就當成這一分鐘開始前的累計不知道：停收過、推播停過）。 */
   cumVolumeMinute?: Micros | undefined;
   cumTurnoverMinute?: Micros | undefined;
   /** 即時資料停掉的時間（斷線、退訂）；下一次開始時從這裡算缺口。 */
@@ -169,6 +174,7 @@ export interface BarSynthesizer {
 }
 
 export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthesizer {
+  const partial = options.partialTrades === true;
   const grace = options.graceMicros ?? 2 * MICROS_PER_SECOND;
   const states = new Map<InstrumentId, State>();
   let day: TradingDay | undefined;
@@ -193,15 +199,21 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
   const barEnd = (st: State, start: Micros) => st.sessions.find((s) => s.end - MICROS_PER_MINUTE === start)?.lateEnd ?? start + MICROS_PER_MINUTE;
   const minuteFloor = (ts: Micros) => ts - (((ts % MICROS_PER_MINUTE) + MICROS_PER_MINUTE) % MICROS_PER_MINUTE);
 
+  /** 價格 × 股數的合計換成成交金額。 */
+  const amount = (st: State, sum: number) => Math.round((sum * (options.multiplier?.(st.instrument) ?? 1)) / 10 ** options.priceDecimals(st.instrument));
+
   const toBar = (st: State, w: Working): Bar => {
     let volume = w.volume;
-    let turnover: number | undefined = Math.round((w.sum * (options.multiplier?.(st.instrument) ?? 1)) / 10 ** options.priceDecimals(st.instrument));
+    let turnover: number | undefined = amount(st, w.sum);
     if (options.isIndex?.(st.instrument)) {
       // 指數：累計的差。這一分鐘開始前的累計不知道（盤中才開始收、停收再開、上一分鐘整分鐘沒收到）：量用這幾筆的量加起來
       // （每一筆是和上一筆累計的差），成交金額不寫。
       // 沒有累計成交金額時也不寫（價格 × 量對指數沒有意義）。
       if (w.cumVolume !== undefined && w.baseVolume !== undefined) volume = Math.max(0, w.cumVolume - w.baseVolume);
       turnover = w.cumTurnover !== undefined && w.baseTurnover !== undefined ? Math.max(0, w.cumTurnover - w.baseTurnover) : undefined;
+    } else if (partial) {
+      if (w.cumVolume !== undefined && w.baseVolume !== undefined) volume = Math.max(volume, w.cumVolume - w.baseVolume);
+      if (w.cumTurnover !== undefined && w.baseTurnover !== undefined) turnover = Math.max(turnover, w.cumTurnover - w.baseTurnover);
     }
     return {
       type: 'bar', v: 0, instrument: st.instrument, source: 'core', ts: w.ts, interval: '1m', start: w.start, tradingDay: day!,
@@ -307,16 +319,22 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
         options.events.onGap(gapOf(st, gap));
       }
       const index = options.isIndex?.(trade.instrument) === true;
+      const totals = index || partial;
       if (!w) {
         w = { start, open: trade.price, openTs: trade.ts, high: trade.price, low: trade.price, close: trade.price, closeTs: trade.ts, volume: 0, sum: 0, ts: trade.ts, final: false, incomplete: start === st.handoff };
-        if (index) {
-          // 這一分鐘開始前的累計：一天的第一分鐘（開盤那一分鐘）從 0 算；其他的只在上一分鐘收過累計、這一分鐘不是交接時
+        if (totals) {
+          // 這一分鐘開始前的累計：指數一天的第一分鐘（開盤那一分鐘）從 0 算；其他的只在上一分鐘收過累計、這一分鐘不是交接時
           // 用前面收過的最大的。停收再開（退訂再訂、重連、判定行情停了、電腦睡著）或推播自己停過一陣子，中間那段的量不算進這一根。
-          const first = start === sessionOpen(st);
+          const first = index && start === sessionOpen(st);
           const previous = start - MICROS_PER_MINUTE;
           const known = start !== st.handoff;
           w.baseVolume = first ? 0 : known && st.cumVolumeMinute === previous ? st.cumVolume : undefined;
           w.baseTurnover = first ? 0 : known && st.cumTurnoverMinute === previous ? st.cumTurnover : undefined;
+          if (partial) {
+            // 不知道的從這一筆之前算起：今天的第一筆、冷門股上一分鐘沒有成交、交接的那一分鐘。中間只有零股的那幾分鐘不補。
+            if (trade.cumVolume !== undefined) w.baseVolume ??= trade.cumVolume - trade.size;
+            if (trade.cumTurnover !== undefined) w.baseTurnover ??= trade.cumTurnover - amount(st, trade.price * trade.size);
+          }
         }
         st.live.set(start, w);
       } else {
@@ -328,7 +346,25 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       }
       w.volume += trade.size;
       w.sum += trade.price * trade.size;
-      if (index) {
+      if (partial && st.cumVolumeMinute !== undefined && st.cumVolumeMinute > start) {
+        // 晚到的（收盤集合競價那一筆在盤後的成交之後才來）：累計已經含了後面那幾分鐘的，只算這一筆自己的；後面那幾分鐘的起點跟著往上，不重複算。
+        if (trade.cumVolume !== undefined && trade.cumVolume > (w.cumVolume ?? 0)) {
+          const money = amount(st, trade.price * trade.size);
+          if (w.cumVolume !== undefined) w.cumVolume += trade.size;
+          if (w.cumTurnover !== undefined) w.cumTurnover += money;
+          for (const later of st.live.values()) {
+            if (later.start <= start || later.final) continue;
+            if (later.baseVolume !== undefined && later.baseVolume < trade.cumVolume) later.baseVolume += trade.size;
+            if (later.baseTurnover !== undefined && trade.cumTurnover !== undefined && later.baseTurnover < trade.cumTurnover) later.baseTurnover += money;
+            // 收過的累計也跟著往上：之後沒有別的成交時，那一分鐘的零股才不會不見。
+            if (later.cumVolume !== undefined && later.cumVolume < trade.cumVolume) later.cumVolume += trade.size;
+            if (later.cumTurnover !== undefined && trade.cumTurnover !== undefined && later.cumTurnover < trade.cumTurnover) later.cumTurnover += money;
+            publish(st, later, 'forming');
+          }
+          st.cumVolume = Math.max(st.cumVolume ?? 0, trade.cumVolume);
+          if (trade.cumTurnover !== undefined) st.cumTurnover = Math.max(st.cumTurnover ?? 0, trade.cumTurnover);
+        }
+      } else if (totals) {
         // 取最大的：補送的舊推播累計比較小，不會把這一分鐘拉回去，也不多加。
         if (trade.cumVolume !== undefined) {
           st.cumVolume = Math.max(st.cumVolume ?? 0, trade.cumVolume);

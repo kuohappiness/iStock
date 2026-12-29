@@ -237,6 +237,57 @@ test('訂閱：交易所照原樣、成交用精簡版；重開之後沒有來�
   assert.equal(code(await s.adapter.subscribe('US:FAKE', 'trade')), 'disconnected', '不能說成不認得：核心會整天不再訂');
 });
 
+test('買賣價同一次讀到好幾筆：每一檔只換算最後一筆；成交一筆都不少', async (t) => {
+  const s = await setup(t);
+  s.adapter.start();
+  await connected(s);
+  for (const id of [SPY, BRK]) assert.deepEqual([await s.adapter.subscribe(id, 'trade'), await s.adapter.subscribe(id, 'book')], [DONE, DONE]);
+  const now = s.fake.clock.now();
+  for (let i = 1; i <= 20; i++) {
+    s.fake.send('bidask_stk_us', quote(now, { bid_volume: [i] }));
+    s.fake.send('bidask_stk_us', quote(now, { code: 'BRK.A', bid_volume: [100 + i] }));
+    s.fake.send('tick_stk_us', tick(now, { volume: i }));
+  }
+  const last = (id: string) => s.books().filter((b) => b.instrument === id).at(-1)?.bids[0]?.size;
+  await until(() => last(SPY) === 20 && last(BRK) === 120 && s.trades().length === 20);
+  assert.deepEqual(s.trades().map((d) => d.size), Array.from({ length: 20 }, (_, i) => i + 1));
+  // 一次送出的 40 筆最多分兩三次讀到。
+  assert.ok(s.books().length <= 8, `換算了 ${s.books().length} 筆`);
+  s.fake.send('bidask_stk_us', quote(now, { bid_volume: [21] }));
+  await until(() => last(SPY) === 21, '下一次讀到的照樣換算');
+});
+
+test('買賣價送出去時出錯：只丟那一筆，別檔與之後的照送，連線不斷；停掉之後不再送', async (t) => {
+  const got: string[] = [];
+  let bad = true;
+  let stopped = false;
+  const logged: string[] = [];
+  const s = await setup(t, undefined, { log: { info() {}, warn: (event, fields) => { logged.push(`${event} ${JSON.stringify(fields)}`); } }, emit: (d) => { s.received.push(d); if (d.type === 'trade') { s.adapter.stop(); stopped = true; } if (d.type !== 'book') return; assert.ok(!stopped, '停掉之後又送'); if (bad && d.instrument === SPY) throw new Error('測試'); got.push(`${d.instrument}|${d.bids[0]!.size}`); } });
+  s.adapter.start();
+  await connected(s);
+  for (const id of [SPY, BRK]) await s.adapter.subscribe(id, 'book');
+  await s.adapter.subscribe(SPY, 'trade');
+  const connects = s.statuses().length;
+  const now = s.fake.clock.now();
+  s.fake.send('bidask_stk_us', quote(now, { bid_volume: [1] }));
+  s.fake.send('bidask_stk_us', quote(now, { code: 'BRK.A', bid_volume: [2] }));
+  await until(() => got.length === 1 && s.warned('us.book-failed') === 1);
+  s.fake.send('bidask_stk_us', quote(now, { bid_volume: [9] }));
+  await until(() => s.warned('us.book-failed') === 2);
+  assert.deepEqual(logged, ['sinopac.us-book {"state":"failed"}'], '只寫一次');
+  bad = false;
+  s.fake.send('bidask_stk_us', quote(now, { bid_volume: [3] }));
+  await until(() => got.length === 2);
+  assert.deepEqual(got, [`${BRK}|2`, `${SPY}|3`]);
+  assert.equal(s.statuses().length, connects, '沒有重連');
+  // 這三筆多半同一次讀到：成交先送出去，買賣價還在等換算時就停了。
+  for (const n of [4, 5]) s.fake.send('bidask_stk_us', quote(now, { code: 'BRK.A', bid_volume: [n] }));
+  s.fake.send('tick_stk_us', tick(now));
+  await until(() => stopped);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(s.warned('us.book-failed') === 2, '停掉之後沒有再換算');
+});
+
 test('斷線再接回：台股先重送、美股排最後；美股訂不到不擋台股連上，之後自己再試，訂到了說美股從那時起斷過', async (t) => {
   const s = await setup(t);
   s.adapter.start();
@@ -416,6 +467,21 @@ test('歷史 1 分 K：四個時段都要、時間當 UTC、標在開始的時�
   s.us.asked.kbars.length = 0;
   await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-10-27', end: '2026-12-02' });
   assert.deepEqual(s.us.asked.kbars.map((q) => [q.start, q.end]), [['2026-10-27', '2026-11-25'], ['2026-11-26', '2026-12-02']], '還沒到的那一天不問');
+  // 正規盤第一分鐘來源多給一根標盤前的：留正規盤的那一根，誰先誰後都一樣；時段看不懂的不動
+  const twins = async (session: unknown[]) => {
+    s.us.kbars = { datetime: ['2026-12-01 14:30:00', '2026-12-01 14:31:00', '2026-12-01 14:31:00'], Open: [1, 2, 3], High: [1, 2, 3], Low: [1, 2, 3], Close: [1, 2, 3], Volume: [1, 2, 3], Amount: [1, 2, 3], Session: session };
+    const bars = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-01', end: '2026-12-01' });
+    assert.ok(bars.ok);
+    return bars.value.map((b) => [b.open / 10_000, b.close / 10_000, b.volume]);
+  };
+  assert.deepEqual(await twins([1, 2, 1]), [[1, 1, 1], [2, 2, 2]]);
+  assert.deepEqual(await twins([1, 1, 2]), [[1, 1, 1], [3, 3, 3]]);
+  assert.deepEqual(await twins(['PreMarket', 'PreMarket', 'Regular']), [[1, 1, 1], [3, 3, 3]]);
+  assert.equal((await twins([1, 0, 0])).length, 3);
+  // 剛好在交界的（09:30 結束，開始在盤前）：照開始的時間看是哪一段
+  s.us.kbars = { datetime: ['2026-12-01 14:30:00', '2026-12-01 14:30:00'], Open: [1, 2], High: [1, 2], Low: [1, 2], Close: [1, 2], Volume: [1, 2], Amount: [1, 2], Session: [2, 1] };
+  const edge = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-12-01', end: '2026-12-01' });
+  assert.deepEqual(edge.ok && edge.value.map((b) => b.volume), [2]);
   // 休市日（2026-11-26 感恩節）來源照樣給的不放
   s.us.kbars = { datetime: ['2026-11-25 15:01:00', '2026-11-26 15:01:00'], Open: [1, 1], High: [1, 1], Low: [1, 1], Close: [1, 1], Volume: [1, 1], Amount: [1, 1], Session: [0, 0] };
   const holiday = await s.adapter.historyBars({ instrument: SPY, interval: '1m', start: '2026-11-25', end: '2026-11-26' });

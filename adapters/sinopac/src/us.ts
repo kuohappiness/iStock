@@ -7,7 +7,7 @@
 // - 時間都是 UTC：推播的 exchange_datetime 是 epoch 微秒或 ISO 文字，快照的 ts 是奈秒，歷史 K 的 datetime 是沒有時區的 UTC 文字、標在 K 棒結束。
 // - 量是股，不用乘。成交訂 `Tick`（精簡版）：零股不送，累計量照樣含（STREAMING.md〈US Quotes〉）。
 // - 哪些成交算價格見 countsAsPrice。
-// - 交易日照市場規則（美東 21:00 起算隔天的）；來源自己在美東 20:00 換日，中間那一小時沒有盤。
+// - 交易日照市場規則（美東 21:00 起算隔天的）；來源自己在美東 20:00 以後換日（20:01 看過還沒換，幾點換待核對），20:00～21:00 沒有盤。
 // - 參考價是前一個交易日的正規盤收盤。來源的 reference 屬於 reference_date 的下一個交易日，而且已經扣掉配息；我們的漲跌要和收盤比（D-020 第 4 點），
 //   所以和快照推出來的前收差不多（SPLIT_RATIO 以內）就用前收，差很多的是分割，用來源的。
 //   商品檔每天台北 17:30 左右才換（夜盤 10:00 就開了）：還沒換時先給快照推出來的前收（early），核心先用、之後再問。
@@ -48,6 +48,24 @@ const REGION = 'US';
 /** 時段的名稱（推播與快照）→ 市場規則的時段（modules/market-us）；Unknown 與不認得的照時間判斷。 */
 const SESSIONS: Readonly<Record<string, string>> = { PreMarket: 'pre', Regular: 'regular', AfterHours: 'post', Overnight: 'overnight' };
 const ALL_SESSIONS = Object.keys(SESSIONS);
+const SESSION_IDS = Object.values(SESSIONS);
+
+/**
+ * 同一分鐘來源給兩根時，留時段和我們算的一樣的那一根：正規盤的第一分鐘來源會另外給一根標盤前的（晚報的盤前成交），
+ * 開始的時間一樣，存起來會互相蓋掉。分不出來的都留著。歷史 K 的時段寫 1～4。
+ */
+function withoutTwins(k: WireKBars & { Session?: unknown }, days: MarketDays): WireKBars {
+  const labels = Array.isArray(k.Session) ? (k.Session as unknown[]) : [];
+  const fits = k.datetime.map((text, i) => {
+    const end = usTime(text);
+    const label = labels[i];
+    const id = typeof label === 'number' ? SESSION_IDS[label - 1] : typeof label === 'string' ? SESSIONS[label] : undefined;
+    return id !== undefined && end !== undefined && days.at(end - MICROS_PER_MINUTE)?.id === id;
+  });
+  const fitted = new Set(k.datetime.filter((_, i) => fits[i]));
+  const keep = <T>(column: T[]) => column.filter((_, i) => fits[i] || !fitted.has(k.datetime[i]!));
+  return { datetime: keep(k.datetime), Open: keep(k.Open), High: keep(k.High), Low: keep(k.Low), Close: keep(k.Close), Volume: keep(k.Volume), Amount: keep(k.Amount) };
+}
 
 /** 推播的成交：只列轉接器讀的欄位。價格與金額是文字，沒有的是 null。 */
 export interface WireUsTick {
@@ -142,7 +160,7 @@ export function toUsBook(b: WireUsBidAsk, id: InstrumentId, now: Micros, warning
 interface UsRow { ts: Micros; tradingDay: TradingDay; idle: boolean; before: boolean; post: boolean; previousClose: number | undefined; regularLast: number | undefined }
 /**
  * 盤前與夜盤：開高低是 0、close 是前一天的收盤（MARKET_DATA.md〈US Snapshots〉）。正規盤開了之後 close 是今天的，前收是 close 減漲跌。
- * 開高低是 0、寫的交易日又比資料時間的晚：來源已經換日（美東 20:00，我們 21:00），或那一天還沒有成交，時間才停在前一天的；
+ * 開高低是 0、寫的交易日又比資料時間的晚：來源已經換日（我們是美東 21:00），或那一天還沒有成交，時間才停在前一天的；
  * 照它寫的那一天算，close 是前收。照時間算的話，剛收的盤會被當成今天的前收。
  * 隔天休市的那一晚（來源可能照樣有夜盤）不屬於我們的任何一天：不用，不能當成前一個交易日的（會蓋掉那一天的收盤）。
  */
@@ -400,7 +418,8 @@ export function createUsMarket({ client, days, now, note, failure }: UsMarketOpt
         if (!got.ok) return failure(got);
         if (!Array.isArray(got.value?.datetime)) { note([{ code: 'us.kbars-shape', message: '' }]); return fail('disconnected', 'kbars response has no datetime'); }
         // 沒寫時區的是 UTC。
-        const utc = { ...got.value, datetime: got.value.datetime.map((text) => (ISO.exec(text)?.[4] ? text : `${text}Z`)) };
+        const once = withoutTwins(got.value, days);
+        const utc = { ...once, datetime: once.datetime.map((text) => (ISO.exec(text)?.[4] ? text : `${text}Z`)) };
         for (const bar of toBars(request.instrument, RULE, utc, 1, (at) => days.at(at)?.tradingDay ?? '', list)) if (bar.tradingDay && days.isOpen(bar.tradingDay)) out.push(bar);
       }
       note(list);

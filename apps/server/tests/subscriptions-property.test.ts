@@ -3,7 +3,7 @@
 // 來源的額度和管理員的一樣，過程中一次都不會回額度用完（送訂閱之前先等退訂、等的時候不要了的不送）。種子固定，失敗時印出種子與步驟。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { AdapterResult, LiveKind } from '@istock/sdk';
+import type { AdapterResult, InstrumentId, LiveKind } from '@istock/sdk';
 import { createSubscriptionManager } from '../src/core/subscriptions.ts';
 
 /** 小的亂數產生器（mulberry32），種子固定。 */
@@ -93,5 +93,59 @@ test('3-7 性質：亂數的操作與晚到的回應之後，來源訂著的和�
     assert.deepEqual([...source.active].sort(), [...managed].sort(), context);
     assert.equal(source.rejected(), 0, `來源不會回額度用完（送訂閱之前先等退訂、不要了的不送）\n${context}`);
     assert.equal(m.limit, limit, context);
+  }
+});
+
+test('要的比額度多：換群組、加減自選股、換正在看的、裝置離開、額度變了、換日、來源限速或斷線恢復之後，該訂的馬上都訂著，不用等之後的 tick', async () => {
+  for (let seed = 1; seed <= 200; seed++) {
+    const random = rng(seed);
+    const pick = <T>(list: readonly T[]) => list[Math.floor(random() * list.length)]!;
+    const active = new Set<string>();
+    let source: 'ok' | 'busy' | 'down' = 'ok';
+    let limit = 4;
+    let now = 1_000_000_000;
+    let order: InstrumentId[] = [];
+    let viewing: InstrumentId | undefined;
+    const m = createSubscriptionManager({
+      adapter: {
+        async subscribe(instrument, kind): Promise<AdapterResult<void>> {
+          if (source === 'busy' && random() < 0.7) return { ok: false, error: { code: 'rateLimited', message: 'later', retryAfterMs: 1000 } };
+          if (source === 'down') return { ok: false, error: { code: 'disconnected', message: 'down' } };
+          active.add(`${instrument}|${kind}`);
+          return { ok: true, value: undefined };
+        },
+        async unsubscribe(instrument, kind) { active.delete(`${instrument}|${kind}`); },
+      },
+      limit, systemNow: () => now, retentionMicros: 0, timers: { setTimeout: () => 0, clearTimeout() {} }, events: { onStarted() {}, onStopped() {} },
+    });
+    const steps: string[] = [];
+    // 照規則自己算一次：正在看的那一檔兩個，其餘照自選股的順序各一個。
+    const wanted = () => [...(viewing ? [`${viewing}|trade`, `${viewing}|book`] : []), ...order.filter((id) => id !== viewing).map((id) => `${id}|trade`)].slice(0, limit).sort();
+    const change = () => {
+      const op = random();
+      if (op < 0.5) {
+        // 換群組、加、減：順序也跟著換。
+        order = IDS.filter(() => random() < 0.8).sort(() => random() - 0.5);
+        m.setWatchlistOrder(order);
+        m.setDemand('d1', 'watchlist', order);
+      } else if (op < 0.75) { viewing = random() < 0.3 ? undefined : pick(IDS); m.setDemand('d1', 'viewing', viewing ? [viewing] : []); }
+      else if (op < 0.8) { order = []; viewing = undefined; m.removeDevice('d1'); }
+      else if (op < 0.95) { limit = pick([3, 4, 5]); m.setLimit(limit); }
+      else m.newDay();
+      steps.push(`${source} 額度 ${limit} 看 ${viewing ?? '沒有'} 自選 ${order.join(',')}`);
+    };
+    for (let i = 0; i < 25; i++) {
+      // 來源不順的時候照樣一直換，tick 照跑：沒分到的、等著再試的混在一起。
+      source = pick(['ok', 'busy', 'down'] as const);
+      for (let k = 0; k < 3; k++) { change(); await m.settled(); now += pick([50_000, 1_500_000, 20_000_000]); m.tick(); await m.settled(); }
+      // 恢復：等著再試的最多 60 秒，到了的那一次 tick 就都訂上。
+      source = 'ok';
+      now += 61_000_000;
+      m.tick();
+      await m.settled();
+      assert.deepEqual([...active].sort(), wanted(), `seed ${seed} 恢復之後\n${steps.join('\n')}`);
+      // 來源正常時：換了就訂好，不靠 tick。
+      for (let k = 0; k < 2; k++) { change(); await m.settled(); assert.deepEqual([...active].sort(), wanted(), `seed ${seed} 換了之後\n${steps.join('\n')}`); }
+    }
   }
 });

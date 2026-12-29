@@ -21,7 +21,7 @@ const TODAY: Kbar[] = [['2026-12-02T09:00:00', 1, 777.1, 100], ['2026-12-02T10:3
 
 /** 比收盤與參考價的那幾檔：參考價（沒寫就是查不到商品資料）、快照推出來的前收、參考價的日期、上一個交易日的 1 分 K。 */
 type Close = { reference?: number; date?: string; previous?: number; bars?: Kbar[] };
-function source(options: { now: () => number; down?: boolean; today?: Kbar[]; closes?: Record<string, Close>; noInfo?: boolean }) {
+function source(options: { now: () => number; down?: boolean; today?: Kbar[]; yesterday?: Kbar[]; badTimes?: number; closes?: Record<string, Close>; noInfo?: boolean }) {
   const row = (code: string) => ({
     region: 'US', security_type: 'STK', code, ts: options.now() * 1000, trade_date: '2026-12-02', session: 'Regular', open: 776, high: 779, low: 775, close: 777.5, last_price: 777.5, ext_close: 771, change_price: 777.5 - (options.closes?.[code]?.previous ?? 776),
     total_volume: 900, total_amount: 1, buy_price: 777.4, buy_volume: 1, sell_price: 777.6, sell_volume: 1,
@@ -37,7 +37,11 @@ function source(options: { now: () => number; down?: boolean; today?: Kbar[]; cl
     if (path.endsWith('/info')) { const code = path.split('/').at(-2)!; const c = options.closes?.[code]; if (c && c.reference === undefined) return { ok: false, error: { kind: 'http', status: 404 } }; if (c) return ok({ code, exchange: 'NYSE', reference: c.reference, reference_date: c.date ?? '2026-12-01' }); return ok({ code, exchange: 'NYSE', reference: 776, reference_date: '2026-12-01' }); }
     if (path.endsWith('/contracts')) return ok({ contracts: [{ code: 'SPY', exchange: 'NYSE' }, { code: 'BRK.A', exchange: 'NYSE' }, { code: 'ABR-D', exchange: 'NYSE' }, ...Object.keys(options.closes ?? {}).map((code) => ({ code, exchange: 'NYSE' }))], total: 3 + Object.keys(options.closes ?? {}).length });
     if (path.endsWith('/snapshots')) return ok((body.contracts as { code: string }[]).map((c) => row(c.code)));
-    if (path.endsWith('/kbars')) return ok(reply(body.start === '2026-12-01' && body.end === '2026-12-01' ? YESTERDAY : options.today ?? TODAY));
+    if (path.endsWith('/kbars')) {
+      if (body.start !== '2026-12-01' || body.end !== '2026-12-01') return ok(reply(options.today ?? TODAY));
+      const got = reply(options.yesterday ?? YESTERDAY);
+      return ok({ ...got, datetime: [...got.datetime, ...Array<string>(options.badTimes ?? 0).fill('x')] });
+    }
     return ok({ success: true });
   };
   return { calls, client: { get: (path: string) => answer(path), post: (path: string, body: Record<string, unknown>) => answer(path, body) } as unknown as ShioajiClient };
@@ -50,7 +54,7 @@ test('每一項的答案：日期、時段、累計量、快照是哪個價、�
   let listener: ((e: { event: string; data: string }) => void) | undefined;
   const events = [
     tick('2026-12-02T10:30:10', '777.40', 300, 1_300), tick('2026-12-02T10:30:20', '777.41', 7, 1_310, { updates_last: false, trade_cond: 52 }), tick('2026-12-02T10:31:10', '777.500', 100, 1_410), tick('2026-12-02T10:31:20', '790', 100, 1_400, { session: 'PreMarket', trade_cond: 20 }),
-    tick('2026-12-02T10:31:30', '777.5', 200, 1_600), { event: 'tick_stk_us', data: JSON.stringify({ code: 'SPY', exchange_datetime: 'x', price: null, session: 'Regular' }) },
+    tick('2026-12-02T10:31:30', '777.5', 200, 1_800), { event: 'tick_stk_us', data: JSON.stringify({ code: 'SPY', exchange_datetime: 'x', price: null, session: 'Regular' }) },
     { event: 'bidask_stk_us', data: JSON.stringify({ code: 'SPY', exchange_datetime: et('2026-12-02T10:31:30'), bid_price: ['777.6'], bid_volume: [1], ask_price: ['777.5'], ask_volume: [1] }) },
     { event: 'bidask_stk_us', data: JSON.stringify({ code: 'SPY', exchange_datetime: et('2026-12-02T10:31:30'), bid_price: [null], bid_volume: [null], ask_price: ['0'], ask_volume: [0] }) },
     { event: 'tick_stk', data: 'x' },
@@ -65,12 +69,12 @@ test('每一項的答案：日期、時段、累計量、快照是哪個價、�
     快照寫的時段: 'Regular', 快照的時間離現在幾秒: '0', 快照的交易日和我們算的一樣: '是', '快照的開高低都是 0': '否', 快照有盤外的價: '是', '快照的漲跌是 0': '否', 參考價的日期是上一個交易日: '是', 來源的參考價和快照推出來的前收一樣: '是', '換成標準快照的幾檔（共 2 檔）': '2',
     '上一個交易日的 1 分 K 幾根、時間看不懂的': '6、0',
     '只查上一個交易日，回來的照美東日期算': '同一天 5、前一天 1', '只查上一個交易日，回來的照交易日算': '同一天 6', '只查上一個交易日，回來的照UTC 日期算': '同一天 6',
-    '1 分 K 的時段': 'Regular 3、Overnight 1、PreMarket 1、AfterHours 1', '1 分 K 的時段和我們算的': '一樣 6',
+    '1 分 K 的時段': 'Regular 3、Overnight 1、PreMarket 1、AfterHours 1', '1 分 K 的時段和我們算的': '一樣 6', '同一分鐘給兩根的有幾分鐘': '0',
     '正規盤第一根、最後一根（美東，開始的時間）': '09:30、15:59', '正規盤最後一根的量是平常的幾倍（收盤集合競價在這一根就會很大）': '9', 盤後第一根的量是平常的幾倍: '0.5',
     '收到成交幾筆、算價格的幾筆、買賣價幾筆': '6、4、2', 成交的時段: 'Regular 5、PreMarket 1', 成交離現在幾秒: '中位數 2、最大 2', '時間看不懂的、比現在晚的': '1、0', '成交標的時段和照時間算的一樣、不一樣': '4、1', 成交價最多幾位小數: '2',
-    累計量和上一筆比: '剛好加這一筆 2、多加了（中間有沒送來的） 1、變小 1、沒有累計量 1', '算價格的成交一次跳超過 0.5% 的': '2', '買價高於賣價的、兩邊都空的': '1、1',
-    '快照的 close、last_price、ext_close 和最後一筆成交一樣': '是、是、否', 快照的時間離最後一筆成交幾秒: '30', 推播的累計量是快照的幾倍: '1.78', '今天的 1 分 K 幾根': '3', '快照的累計量是今天正規盤 1 分 K 合計的幾倍': '1', '快照的累計量是今天全部時段 1 分 K 合計的幾倍': '0.9',
-    '整分鐘都收著、來源也有 1 分 K 的幾分鐘；來源還沒有的': '2；0', '其中最高、最低、收盤一樣的各幾分鐘': '1、2、2', '算價格的成交量合計是 1 分 K 的幾倍（零股不推，會少一點）': '0.78',
+    累計量和上一筆比: '多加了（中間有沒送來的） 2、剛好加這一筆 1、變小 1、沒有累計量 1', '算價格的成交一次跳超過 0.5% 的': '2', '買價高於賣價的、兩邊都空的': '1、1',
+    '快照的 close、last_price、ext_close 和最後一筆成交一樣': '是、是、否', 快照的時間離最後一筆成交幾秒: '30', 推播的累計量是快照的幾倍: '2', '今天的 1 分 K 幾根': '3', '快照的累計量是今天正規盤 1 分 K 合計的幾倍': '1', '快照的累計量是今天全部時段 1 分 K 合計的幾倍': '0.9',
+    '整分鐘都收著、來源也有 1 分 K 的幾分鐘；來源還沒有的': '2；0', '其中最高、最低、收盤一樣的各幾分鐘': '1、2、2', '算價格的成交量合計是 1 分 K 的幾倍（零股不推，會少一點）': '0.78', '核心用累計量相減合成的 1 分 K，量是來源的幾倍': '0.89',
     '同時最多 8 檔，查幾檔商品資料（最後加一次快照）共幾毫秒': '1、0', '正規盤最後一根的收盤和參考價剛好一樣、差一分錢以內、差更多的各幾檔': '0、0、0', '不一樣的裡面，盤後第一根的開盤剛好是參考價的幾檔': '0',
     '沒有比的裡面，參考價還沒換、沒有參考價或商品資料、最後一分鐘沒有成交、歷史 K 查不到或是空的各幾檔': '0、0、0、1',
   });
@@ -81,6 +85,20 @@ test('每一項的答案：日期、時段、累計量、快照是哪個價、�
   for (const x of ['777', '790', '776', '1600', '1,600']) assert.ok(!text.includes(x), `不回 ${x}`);
 });
 
+test('收盤後：快照的 close 停在正規盤最後一根的收盤，還是跟著盤外的成交動；正規盤裡不印', async () => {
+  const at = et('2026-12-02T17:00:00');
+  const said = async (last: number) => (await checkUs(source({ now: () => at, today: [['2026-12-02T16:00:00', 2, last, 100], ['2026-12-02T16:01:00', 3, 771, 100]] }).client, () => {}, marketDays('US'), () => at, 1, async () => {}, () => '測試')).lines.filter((l) => l.startsWith('收盤後'));
+  for (const [last, words] of [[777.5, '剛好一樣'], [777.5001, '差一分錢以內'], [777.51, '差一分錢以內'], [777.52, '差更多']] as const) assert.deepEqual(await said(last), ['收盤後，快照的 close 和盤外的價剛好一樣：否', `收盤後，快照的 close 和今天正規盤最後一根的收盤：${words}`]);
+  const early = await checkUs(source({ now: () => at, today: [['2026-12-02T15:59:00', 2, 777.5, 100], ['2026-12-02T16:01:00', 3, 771, 100]] }).client, () => {}, marketDays('US'), () => at, 1, async () => {}, () => '測試');
+  assert.deepEqual(early.lines.filter((l) => l.startsWith('收盤後')), ['收盤後，快照的 close 和盤外的價剛好一樣：否', '收盤後，快照的 close 和今天正規盤最後一根的收盤：收盤那一分鐘的 1 分 K 還沒有']);
+});
+
+test('同一分鐘給兩根的數得出來；時間看不懂的不算', async () => {
+  const s = source({ now: () => NOW, yesterday: [...YESTERDAY, ['2026-12-01T09:31:00', 1, 777.1, 5], ['2026-12-01T12:00:00', 2, 777.1, 5]], badTimes: 2 });
+  const { lines } = await checkUs(s.client, () => {}, marketDays('US'), () => NOW, 1, async () => {}, () => '測試');
+  assert.ok(lines.includes('同一分鐘給兩根的有幾分鐘：2') && lines.includes('上一個交易日的 1 分 K 幾根、時間看不懂的：10、2'), lines.join('\n'));
+});
+
 test('來源整個查不到、或轉接器說不要訂：照樣走完，寫查不到與原因', async () => {
   const down = source({ now: () => NOW, down: true });
   let got = await checkUs(down.client, () => {}, marketDays('US'), () => NOW, 1, async () => {});
@@ -89,6 +107,10 @@ test('來源整個查不到、或轉接器說不要訂：照樣走完，寫查�
   const s = source({ now: () => NOW });
   got = await checkUs(s.client, () => {}, marketDays('US'), () => NOW, 1, async () => {}, () => '測試');
   assert.deepEqual([got.stream.skipped, s.calls.includes('subscribe')], ['測試', false]);
+  // 感恩節（2026-11-26）美東 10:30：平常是正規盤，那天休市
+  const holiday = et('2026-11-26T10:30:00');
+  got = await checkUs(source({ now: () => holiday }).client, () => {}, marketDays('US'), () => holiday, 1, async () => {}, () => '測試');
+  assert.equal(got.lines[0], '現在的時段：沒有盤（交易日 2026-11-25）');
 });
 
 test('正規盤最後一根的收盤和換日後的參考價：一樣、差一分錢、差更多、不能比的各幾檔；台股盤中不查', async () => {
