@@ -338,6 +338,7 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 | Gemini 雲端改了 git hook 或檢查程式，要到 commit、push 時才擋下；在那之前自己跑 `node tools/check.mjs` 用的是改過的那一份 | Gemini 改了 `.githooks/`、`tools/check.mjs` 這類檔 | commit、push 不放行，並說怎麼還原；家目錄裡的規則不受影響 | AI 協作第 3 步（2026-12-22） |
 | Claude 的 hook 看不出先 `cd .git` 再改 `config`（`cd .git && sed -i '/hooksPath/d' config`）：改 `.git/config` 的規則只看參數的字面 | Claude 刻意這樣寫 | commit 前照樣查 `core.hooksPath`，被拿掉會擋下 commit 並說要先設回 | AI 協作第 3 批的獨立查核（2026-12-19） |
 | 電腦版版面的存檔還是第 2 版（沒有「分價」）的 iPad，更新後只直著打開過，就退回舊版程式、在舊版存過一次、再更新回來：橫放不會自動補「分價」。舊版不認得記號（`from`），存檔時丟掉 | 三件事照順序都要發生；第 2 版這個格式只存在過幾天 | 版面其他都在，只少那一頁分頁；編輯版面按「面板」加回來，或按「預設版面」 | [電腦版第 7 段](tasks/results/desktop-layout.md#第-7-段ipad-的排法與觸控)的獨立查核第 2 輪（2026-12-23） |
+| 測試檔這樣寫，沒跑到或出錯了 `pnpm test` 還是看不出來：① 用計時器晚一點才登記測試；② 測試結束後才丟出錯誤；③ 自己在 `exit` 事件把 `exitCode` 設回 0，後面又有頂層的 `await`。另外，測試用 `child_process.fork()` 開的子程序正常結束也會被算成失敗，`process.execArgv` 傳給 `node -e` 會直接出錯 | 要剛好這樣寫，現在 repo 裡沒有。`--test-force-exit` 在登記過的測試都跑完時就結束程序（沒有它，沒關掉的伺服器會讓整個檔卡住） | 前三種是假的綠燈：測試裡等計時器跑完、不要動 `exitCode`。後兩種只會誤報成紅燈：改用 `spawn`、不傳 `execArgv` | PR #364 的獨立查核（2026-12-29） |
 
 ## 已轉出
 
