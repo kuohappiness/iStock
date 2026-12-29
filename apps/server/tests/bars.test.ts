@@ -661,13 +661,14 @@ test('逐筆不是全部的市場（美股不送零股）：量與成交金額�
   assert.deepEqual(after.s.bars(ID).map(pickVT), [[t('09:00:00'), 5100, 510_000], [t('09:01:00'), 510, 51_000]]);
   assert.deepEqual(after.published.filter((p) => p.bar.start === t('09:01:00')).map((p) => [p.change, p.bar.volume]), [['forming', 5510], ['forming', 510]], '改小的也馬上推出去');
   // 晚了一分多鐘：後面那一根已經收完，不再改它。
-  const { s: slow } = synthWithGaps(undefined, true);
+  const { s: slow, published: sent2 } = synthWithGaps(undefined, true);
   slow.liveStarted(ID, t('08:59:00'));
   slow.trade(trade('09:00:50', 10000, 100, { cumVolume: 1000 }));
   slow.trade(trade('09:01:01', 10000, 10, { cumVolume: 1040 }));
   slow.tick(t('09:02:10'));
   slow.trade(trade('09:00:59', 10000, 5000, { cumVolume: 6040 }));
   assert.deepEqual(slow.bars(ID).map((b) => b.volume), [5100, 40]);
+  assert.equal(sent2.filter((p) => p.bar.start === t('09:01:00')).at(-1)!.change, 'final', '收完的不再推');
   // 每一筆都送的市場照每一筆加起來。
   const tw = synthWithGaps();
   feed(tw.s);
