@@ -60,12 +60,12 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
 
   /** 畫面要的全部。時間都是毫秒。 */
   function state() {
-    const { host, pcGeneration, newest, revoke, kbars: synced, logsAt, seenAt, moving } = store.data;
+    const { host, revoke, kbars: synced, logsAt, seenAt, moving } = store.data;
     if (!host) return { paired: false, pc: seen.pc };
     const at = lastBackup();
     return {
       paired: true, host: seen.host ?? null, error: seen.error ?? null, seenAt: seenAt ?? null, trial: trial(), pc: seen.pc,
-      holder: flows.pcHolds() ? 'pc' : 'host', pcOld: pcGeneration !== undefined && pcGeneration < newest,
+      holder: flows.pcHolds() ? 'pc' : 'host',
       doing: flows.doing ?? null, step: step ?? null, interrupted: flows.doing ? null : moving ?? null,
       backup: { at: at ?? null, late: seen.host !== undefined && !trial() && !flows.pcHolds() && now() - (at ?? 0) > LATE_MS },
       revoking: { host: revoke.host.length, pc: revoke.pc.length },

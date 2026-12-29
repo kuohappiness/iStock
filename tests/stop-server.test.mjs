@@ -155,7 +155,7 @@ test('installer/istock-panel.ps1 -View Devices -Check：背景呼叫 istock-devi
   const base = join(root, '安裝 測試');
   try {
     mkdirSync(join(base, 'installer'), { recursive: true });
-    cpSync(join(REPO, 'installer', 'istock-panel.ps1'), join(base, 'installer', 'istock-panel.ps1'));
+    for (const file of ['istock-panel.ps1', 'istock-panel-host.ps1']) cpSync(join(REPO, 'installer', file), join(base, 'installer', file));
     cpSync(join(REPO, 'assets', 'icons'), join(base, 'assets', 'icons'), { recursive: true });
     const fake = [
       '@echo off',

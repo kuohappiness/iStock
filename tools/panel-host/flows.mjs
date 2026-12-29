@@ -260,7 +260,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     step('ask-host');
     const asked = await ask();
     if (!store.data.trial) {
-      if (!pcHolds()) return no('take-over-first', '主機的資料比較新，或還沒換過來：按「換過來」');
+      if (!pcHolds()) return no('take-over-first', '主機的資料比較新，或還沒換過來：到「這台電腦」那一頁換過來');
       if (!asked.ok && !sure) return asked;
       if (asked.ok) {
         if (others(asked.result)) return OTHERS;
@@ -292,11 +292,11 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     if (!asked.ok) return asked;
     if (!isTrial(asked.result)) {
       const here = await local.state();
-      if (!isOff(here)) return no('pc-on', '這台電腦的伺服器開著：按「換回主機」');
+      if (!isOff(here)) return no('pc-on', '這台電腦的伺服器開著：在「這台電腦」那一頁按「換回主機」');
       const sure = await settle();
       if (!sure.ok) return sure;
       if (pcHolds() && here === 'missing') return no('pc-gone', '最新的資料在這台電腦，但它的 iStock 服務不見了：裝回來再換回去；拿不回來的話，在主機的終端機用 ./istock use-this-data');
-      if (pcHolds()) return no('hand-back-first', '這台電腦的資料比較新：按「換回主機」');
+      if (pcHolds()) return no('hand-back-first', '這台電腦的資料比較新：按「放進主機並開始」');
     }
     step('start-host');
     return openHost();

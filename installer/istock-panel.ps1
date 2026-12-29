@@ -10,6 +10,9 @@
 # -Check：不顯示視窗，印出狀態、電源鈕按了會做什麼（start、stop、none）與更新能不能按就結束（CI 用）。
 # -Preview Running|Stopped：不讀服務，假裝是這個狀態（看外觀、CI 用）。-Snapshot <檔名>：不顯示視窗，把畫面存成 PNG（2 倍解析度）就結束。
 # -View Devices：一打開就是「裝置」頁，-Preview 時順便按一次配對；-Snapshot 用假的裝置與配對碼畫圖，-Check 會等背景的呼叫跑完再回報（CI 用）。
+# 連接過主機（一直開著的 Linux 主機）之後，上面多兩個分頁，一頁管一台；那一半在 istock-panel-host.ps1。
+# -Scene <JSON 檔>：照檔裡的樣子畫連接過主機的畫面（{view, side, page, answers}），不開任何程式；只在 -Check、-Snapshot 用（CI、看外觀）。
+#   檔裡是 {live: {act, args}} 時真的開旁邊的 istock-host.cmd，按一下那個鈕（CI 用）。
 # -AppId：這個面板在 Windows 的身分（AppUserModelID），預設 iStock.ControlPanel；CI 用別的，不動到真的那一個。
 [CmdletBinding()]
 param(
@@ -17,10 +20,11 @@ param(
   [switch]$Check,
   [ValidateSet('Running', 'Stopped')][string]$Preview,
   [string]$Snapshot,
+  [string]$Scene,
   [ValidateSet('Main', 'Devices')][string]$View = 'Main',
   [ValidatePattern('^iStock\.[A-Za-z0-9.]{1,60}$')][string]$AppId = 'iStock.ControlPanel'
 )
-if ($Snapshot) { $Check = $true }
+if ($Snapshot -or $Scene) { $Check = $true }
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 Add-Type -AssemblyName PresentationFramework
@@ -74,6 +78,15 @@ if (-not $Check) {
   if (-not $created) { [void]$script:showSignal.Set(); exit 0 }
 }
 $script:busyLabel = ''
+
+# 讀 JSON 物件的欄位；沒有這個欄位時回 $null（Set-StrictMode 下直接讀不存在的欄位會出錯）。
+function Get-Field($Object, [string]$Field) {
+  if ($null -eq $Object -or $Object -isnot [psobject]) { return $null }
+  $p = $Object.PSObject.Properties[$Field]
+  if ($p) { return $p.Value } else { return $null }
+}
+function New-Failure([string]$Text) { return [pscustomobject]@{ ok = $false; error = $Text } }
+. (Join-Path $Here 'istock-panel-host.ps1')
 
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -199,6 +212,24 @@ $xaml = @'
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="AltButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#D8D8D8"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Box" Height="38" CornerRadius="19" Background="#141414" BorderBrush="#363636" BorderThickness="1"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#222222"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.35"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!--TabStyle-->
   </Window.Resources>
 
   <Border x:Name="Frame" Margin="18" Width="340" CornerRadius="20" BorderBrush="#2A2A2A" BorderThickness="1">
@@ -216,6 +247,7 @@ $xaml = @'
         <Button x:Name="CloseButton" Grid.Column="1" Style="{StaticResource CloseButton}" Margin="0,0,9,0" ToolTip="關掉這個視窗（伺服器照樣開著或關著）"/>
       </Grid>
       <StackPanel x:Name="MainView" Margin="0,4,0,22" HorizontalAlignment="Center">
+        <!--Tabs-->
         <Button x:Name="PowerButton" Style="{StaticResource PowerButton}" HorizontalAlignment="Center">
           <Grid Width="132" Height="132">
             <Ellipse x:Name="Ring" StrokeThickness="3">
@@ -227,7 +259,8 @@ $xaml = @'
         </Button>
         <TextBlock x:Name="StatusText" Margin="0,18,0,0" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"/>
         <TextBlock x:Name="HintText" Margin="0,6,0,0" FontSize="12" Foreground="#8C8C8C" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="290"/>
-        <StackPanel Orientation="Horizontal" Margin="0,20,0,0" HorizontalAlignment="Center">
+        <StackPanel x:Name="Extra" Width="296" Margin="0,16,0,0"/>
+        <StackPanel Orientation="Horizontal" Margin="0,4,0,0" HorizontalAlignment="Center">
         <Button x:Name="UpdateButton" Style="{StaticResource PillButton}" HorizontalAlignment="Center" ToolTip="拉新版；伺服器的程式改了會重開伺服器">
           <StackPanel Orientation="Horizontal">
             <Path Data="M20,11 A8,8 0 0 0 5.5,6.5 M4,13 A8,8 0 0 0 18.5,17.5 M4.5,3.5 L4.5,7.5 L8.5,7.5 M19.5,20.5 L19.5,16.5 L15.5,16.5" Width="16" Height="16" Stretch="Uniform"
@@ -244,6 +277,13 @@ $xaml = @'
             <TextBlock Text="裝置" Margin="7,0,0,0" VerticalAlignment="Center"/>
           </StackPanel>
         </Button>
+        <Button x:Name="MoreButton" Style="{StaticResource PillButton}" Margin="10,0,0,0" ToolTip="不常用的都在這裡">
+          <StackPanel Orientation="Horizontal">
+            <Path Data="M0,0 L0.01,0 M6,0 L6.01,0 M12,0 L12.01,0" Width="16" Height="4" Stretch="None" StrokeThickness="2.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center" Margin="2,3,0,0"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            <TextBlock Text="更多" Margin="5,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
         </StackPanel>
         <TextBlock x:Name="VersionText" Margin="0,14,0,0" FontSize="11" Foreground="#555555" HorizontalAlignment="Center"/>
       </StackPanel>
@@ -256,14 +296,14 @@ $xaml = @'
               <TextBlock Text="返回" Margin="6,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
-          <TextBlock Text="裝置" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <TextBlock x:Name="DevicesTitle" Text="裝置" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Grid>
         <Border x:Name="CodeCard" Visibility="Collapsed" Margin="0,0,0,12" CornerRadius="16" Padding="18,14,18,14" BorderBrush="#5C4A1F" BorderThickness="1">
           <Border.Background>
             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#221B0C" Offset="0"/><GradientStop Color="#120F08" Offset="1"/></LinearGradientBrush>
           </Border.Background>
           <StackPanel>
-            <TextBlock Text="在手機或平板的 iStock 輸入這組配對碼" FontSize="12" Foreground="#A8A8A8" HorizontalAlignment="Center"/>
+            <TextBlock x:Name="CodeWhere" Text="在手機或平板的 iStock 輸入這組配對碼" TextWrapping="Wrap" TextAlignment="Center" FontSize="12" Foreground="#A8A8A8" HorizontalAlignment="Center"/>
             <TextBlock x:Name="CodeText" FontFamily="Consolas" FontSize="38" FontWeight="Bold" Foreground="#FFC94D" HorizontalAlignment="Center" Margin="0,6,0,2">
               <TextBlock.Effect><DropShadowEffect BlurRadius="18" ShadowDepth="0" Color="#F2B33D" Opacity="0.45"/></TextBlock.Effect>
             </TextBlock>
@@ -289,15 +329,18 @@ $xaml = @'
         </ScrollViewer>
         <TextBlock x:Name="RevokedNote" Margin="2,4,0,0" FontSize="11" Foreground="#5A5A5A"/>
       </StackPanel>
+      <!--Page-->
     </StackPanel>
   </Border>
 </Window>
 '@
 
+$xaml = $xaml.Replace('<!--TabStyle-->', $TabStyleXaml).Replace('<!--Tabs-->', $TabsXaml).Replace('<!--Page-->', $PageXaml)
 $window = [System.Windows.Markup.XamlReader]::Parse($xaml)
 $ui = @{}
 foreach ($n in @('Frame', 'TitleBar', 'CloseButton', 'PowerButton', 'Ring', 'PowerIcon', 'StatusText', 'HintText', 'UpdateButton', 'VersionText', 'DevicesButton',
-    'MainView', 'DevicesView', 'BackButton', 'CodeCard', 'CodeText', 'CodeTime', 'CopyButton', 'CopyText', 'PairButton', 'PairText', 'DevicesNote', 'DevicesHeader', 'DeviceList', 'RevokedNote')) { $ui[$n] = $window.FindName($n) }
+    'MainView', 'DevicesView', 'BackButton', 'CodeCard', 'CodeText', 'CodeTime', 'CopyButton', 'CopyText', 'PairButton', 'PairText', 'DevicesNote', 'DevicesHeader', 'DeviceList', 'RevokedNote',
+    'Tabs', 'TabHost', 'TabPc', 'Extra', 'MoreButton', 'CodeWhere', 'DevicesTitle', 'PageView', 'PageBack', 'PageTitle', 'PageBody', 'PageNote')) { $ui[$n] = $window.FindName($n) }
 # 電源鈕按了會做什麼：start、stop 或 none（不能按）。
 $script:power = 'none'
 
@@ -309,6 +352,7 @@ $looks = @{
   On      = @{ Tray = 'on'; Center = '#0F2A1D'; Inner = '#0E1F17'; Ring = '#1FD17A'; Icon = '#1FD17A'; Text = '#FFFFFF'; Glow = $true }
   Off     = @{ Tray = 'off'; Center = '#1C1C1C'; Inner = '#141414'; Ring = '#3A3A3A'; Icon = '#6A6A6A'; Text = '#BDBDBD'; Glow = $false }
   Busy    = @{ Tray = 'busy'; Center = '#2A2110'; Inner = '#1A1509'; Ring = '#F2B33D'; Icon = '#F2B33D'; Text = '#FFFFFF'; Glow = $true }
+  Wait    = @{ Tray = 'off'; Center = '#211B10'; Inner = '#17130A'; Ring = '#8A6A2A'; Icon = '#C9A24A'; Text = '#FFFFFF'; Glow = $false }
   Missing = @{ Tray = 'off'; Center = '#2A1010'; Inner = '#160B0B'; Ring = '#7A2A2A'; Icon = '#A04040'; Text = '#BDBDBD'; Glow = $false }
 }
 function Set-Look([string]$Key) {
@@ -332,9 +376,19 @@ function Update-PanelCore {
     $script:power = 'none'
     $ui.PowerButton.IsEnabled = $false
     $ui.UpdateButton.IsEnabled = $false
+    $ui.Extra.Children.Clear()
+    $script:drawn = ''
     return
   }
+  $wasBusy = $null -ne $script:busy
   $script:busy = $null
+  if ($script:paired) {
+    # 剛更新完這台電腦：版本變了，請它再看一次。
+    if ($wasBusy -and $script:hostProc) { Send-Host 'look' @{} { param($a) } }
+    Update-HostMain
+    return
+  }
+  if ($ui.Tabs.Visibility -eq 'Visible') { $ui.Tabs.Visibility = 'Collapsed'; $ui.Extra.Children.Clear(); $script:drawn = ''; $script:side = $null }
   $script:serverRunning = $false
   $script:serviceMissing = $false
   $service = if ($Preview) { [pscustomobject]@{ Status = $Preview } } else { Get-Service -Name $Name -ErrorAction SilentlyContinue }
@@ -367,15 +421,18 @@ function Update-DevicesAvailability {
   if (-not $script:serverRunning -and $script:codeUntil) { Stop-Code; return }
   $ui.PairButton.Visibility = if ($script:codeUntil) { 'Collapsed' } else { 'Visible' }
   $ui.PairButton.IsEnabled = $script:serverRunning -and -not $script:pairPending -and -not $pairCalling
-  $ui.DevicesHeader.Visibility = if ($script:serverRunning) { 'Visible' } else { 'Collapsed' }
+  $listed = $script:serverRunning -or $script:paired
+  $ui.DevicesHeader.Visibility = if ($listed) { 'Visible' } else { 'Collapsed' }
   $shown = $ui.DevicesView.Visibility -eq 'Visible'
   if (-not $script:serverRunning) {
-    # 清單清掉時改名也結束（輸入框沒有焦點時拿掉它不會觸發「失去焦點」）。
-    $script:editing = $null
-    $script:nameNew = ''
-    $ui.DeviceList.Children.Clear()
-    $ui.RevokedNote.Text = ''
-    if ($shown) {
+    # 清單清掉時改名也結束（輸入框沒有焦點時拿掉它不會觸發「失去焦點」）。連接過主機時留著上次看到的清單，那一台關著也能撤銷。
+    if (-not $script:paired) {
+      $script:editing = $null
+      $script:nameNew = ''
+      $ui.DeviceList.Children.Clear()
+      $ui.RevokedNote.Text = ''
+    }
+    if ($shown -and -not ($script:paired -and $ui.DevicesNote.Text)) {
       $text = if ($script:serviceMissing) { '找不到 iStock 的服務：先照安裝說明（installer\README.md）第 11 步註冊服務。' } else { '伺服器開著才能配對：回上一頁按中間的鈕開始。' }
       Set-DevicesNote $text
     }
@@ -398,8 +455,16 @@ function Update-Tray {
   Set-TrayIcon
   $text = "iStock：$($ui.StatusText.Text)"
   $script:tray.Text = if ($text.Length -gt 63) { $text.Substring(0, 63) } else { $text }
-  $powerItem.Text = if ($script:power -eq 'stop') { '關閉伺服器' } else { '開始伺服器' }
-  $powerItem.Enabled = ($script:power -ne 'none')
+  $tray = if ($script:paired) { Get-Field $script:hostView 'tray' } else { $null }
+  if ($tray) {
+    $script:tray.Text = "iStock：$(Get-Field $tray 'text')"
+    $tip = Get-Field $tray 'power'
+    $powerItem.Text = if ($tip) { "$tip" } else { '開關' }
+    $powerItem.Enabled = [bool]$tip -and $script:power -ne 'none'
+  } else {
+    $powerItem.Text = if ($script:power -eq 'stop') { '關閉伺服器' } else { '開始伺服器' }
+    $powerItem.Enabled = ($script:power -ne 'none')
+  }
   $updateItem.Enabled = $ui.UpdateButton.IsEnabled
   $pairItem.Enabled = $script:serverRunning
 }
@@ -420,24 +485,23 @@ function Invoke-Step([string]$File, [string]$Label) {
   Update-Panel
 }
 function Invoke-Power {
+  if ($script:paired) { Invoke-Act $script:powerAct @{}; return }
   switch ($script:power) {
     'start' { Invoke-Step 'istock-start.cmd' '開始' }
     'stop' { Invoke-Step 'istock-stop.cmd' '關閉' }
   }
 }
+# 只更新這一頁的那一台；連主機的小程式開不起來時是更新這台電腦。
+function Invoke-Update { if ($script:paired -and $script:hostView -and (Get-Side) -eq 'host') { Invoke-Act 'update' @{} } else { Invoke-Step 'istock-update.cmd' '更新' } }
 # ── 裝置頁 ──
-# 讀 JSON 物件的欄位；沒有這個欄位時回 $null（Set-StrictMode 下直接讀不存在的欄位會出錯）。
-function Get-Field($Object, [string]$Field) {
-  if ($null -eq $Object -or $Object -isnot [psobject]) { return $null }
-  $p = $Object.PSObject.Properties[$Field]
-  if ($p) { return $p.Value } else { return $null }
-}
-function New-Failure([string]$Text) { return [pscustomobject]@{ ok = $false; error = $Text } }
 # 在背景跑 istock-devices.cmd（不開視窗），讀它印的一行 JSON；同時只跑一個。回傳 $false 表示上一個還沒跑完。
 # 參數只會是 pair、devices、revoke、rename、18 個十六進位字的裝置代號與 base64url 的名字（只有英數字、- 與 _），組命令列不用擔心引號。
 # -Snapshot 時不跑，用假的回應畫圖。
 function Start-DevicesCall([string]$Kind, [string[]]$ArgList, [scriptblock]$OnDone) {
   if ($script:devCall) { return $false }
+  if ($Scene) { & $OnDone (Get-SceneAnswer $Kind); return $true }
+  # 清單兩台都問那個小程式（關著的也有上次看到的）；這台電腦的配對與改名照舊。
+  if ($script:paired -and ($Kind -eq 'devices' -or ($Kind -eq 'pair' -and (Get-Side) -eq 'host'))) { Start-HostDevicesCall $Kind $OnDone; return $true }
   if ($Snapshot) { & $OnDone (Get-PreviewAnswer $Kind); return $true }
   $cmd = Join-Path $Here 'istock-devices.cmd'
   if (-not (Test-Path -LiteralPath $cmd)) { & $OnDone (New-Failure '找不到 istock-devices.cmd：先按「更新」拿到新版。'); return $true }
@@ -458,7 +522,7 @@ function Start-DevicesCall([string]$Kind, [string[]]$ArgList, [scriptblock]$OnDo
 # 背景的呼叫跑完了沒：跑完就讀回應、交給 OnDone，再跑排著隊的那一個。超過 60 秒（第一次用時 Node 可能要先下載套件）整串結束掉。
 function Complete-DevicesCall {
   $c = $script:devCall
-  if (-not $c) { $devTimer.Stop(); return }
+  if (-not $c -or $c['Host']) { $devTimer.Stop(); return }
   $answer = $null
   if ($c.Proc.HasExited -and $c.Out.IsCompleted) {
     try {
@@ -678,16 +742,15 @@ function Show-DeviceList($Answer) {
 }
 function Update-DeviceList { [void](Start-DevicesCall 'devices' @() { param($a) Show-DeviceList $a }) }
 function Show-Devices {
-  $ui.MainView.Visibility = 'Collapsed'
-  $ui.DevicesView.Visibility = 'Visible'
+  Show-View 'DevicesView'
   if (-not $script:codeUntil) { Set-DevicesNote '' }
+  $ui.DevicesTitle.Text = if (-not $script:paired) { '裝置' } elseif ((Get-Side) -eq 'host') { '主機的裝置' } else { '這台電腦的裝置' }
   Update-DevicesAvailability
-  if ($script:serverRunning) { Update-DeviceList }
+  if ($script:serverRunning -or $script:paired) { Update-DeviceList }
 }
 function Show-Main {
   $script:nameNew = ''
-  $ui.DevicesView.Visibility = 'Collapsed'
-  $ui.MainView.Visibility = 'Visible'
+  Show-View 'MainView'
 }
 function Update-CodeTime {
   $left = [int][Math]::Ceiling(($script:codeUntil - [DateTime]::UtcNow).TotalSeconds)
@@ -731,6 +794,8 @@ function Start-Pair {
     $script:pairIssued = $issued
     $ui.CodeText.Text = $code.Substring(0, 4) + ' ' + $code.Substring(4)
     $ui.CopyText.Text = '複製'
+    $where = "$(Get-Field $r 'address')"
+    $ui.CodeWhere.Text = if ($where) { "在手機或平板打開 $where`n再輸入這組配對碼" } else { '在手機或平板的 iStock 輸入這組配對碼' }
     $ui.CodeCard.Visibility = 'Visible'
     $script:codeUntil = [DateTime]::UtcNow.AddSeconds($seconds)
     $script:codeTicks = 0
@@ -751,6 +816,8 @@ function Reset-RevokeButton($Button) {
 function Invoke-Revoke($Button) {
   $info = $Button.Tag
   if ($info.Id -cnotmatch '\A[0-9a-f]{18}\z') { return }
+  # 兩台的配對是分開的：換一頁問清楚要擋哪幾個。
+  if ($script:paired) { Invoke-Act 'open' @{ page = 'devices-revoke'; side = Get-Side; id = $info.Id }; return }
   if (-not $info.ArmedAt) {
     if ($script:armed) { Reset-RevokeButton $script:armed }
     $info.ArmedAt = [DateTime]::UtcNow
@@ -809,6 +876,7 @@ $script:revokeButton = $null
 $script:redrawSkipped = $false
 $script:editing = $null
 $script:nameNew = ''
+$script:exited = $null
 $script:renameArgs = @()
 $script:renamePending = $false
 $devTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -842,17 +910,47 @@ function Show-Panel {
   [void]$window.Activate()
   Update-Panel
   # 收在右下角時可能配好或撤銷了：裝置頁開著就重讀一次。
-  if ($ui.DevicesView.Visibility -eq 'Visible' -and $script:serverRunning) { Update-DeviceList }
+  if ($ui.DevicesView.Visibility -eq 'Visible' -and ($script:serverRunning -or $script:paired)) { Update-DeviceList }
 }
-# 真的結束：拿掉右下角的圖示、關視窗、結束程式（伺服器照樣開著或關著）。
+# 真的結束：拿掉右下角的圖示、關視窗、結束程式（伺服器照樣開著或關著）。換到一半的先做完：這時候再開一個面板會兩個一起換。
 function Exit-Panel {
+  if ($script:exiting -or -not (Confirm-Leave)) { return }
   $script:exiting = $true
+  if ($script:hostProc) {
+    $link = $script:hostProc
+    $script:hostProc = $null
+    $hostTimer.Stop()
+    try { $link.In.Close() } catch { }
+    $window.Hide()
+    if ($script:tray) { $script:tray.Text = 'iStock：正在做完剛才的，好了會自己結束' }
+    $menu.Enabled = $false
+    $timer.Stop()
+    # 一邊讀掉它說的，不然它寫滿了會卡住。
+    $script:leaveUntil = [DateTime]::UtcNow.AddMinutes(10)
+    $script:leavingLink = $link
+    $leaveTimer.Start()
+    return
+  }
+  Stop-Panel
+}
+function Stop-Panel {
   if ($script:tray) { $script:tray.Visible = $false; $script:tray.Dispose() }
   $window.Close()
   [System.Windows.Application]::Current.Shutdown()
 }
+$leaveTimer = New-Object System.Windows.Threading.DispatcherTimer
+$leaveTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+$leaveTimer.Add_Tick({
+  $link = $script:leavingLink
+  while ($link.Read.IsCompleted) { $line = $null; try { $line = $link.Read.Result } catch { }; if ($null -eq $line) { break }; $link.Read = $link.Out.ReadLineAsync() }
+  if ($link.Proc.HasExited -or [DateTime]::UtcNow -gt $script:leaveUntil) { $leaveTimer.Stop(); Stop-Panel }
+})
 $ui.PowerButton.Add_Click({ Invoke-Power })
-$ui.UpdateButton.Add_Click({ Invoke-Step 'istock-update.cmd' '更新' })
+$ui.UpdateButton.Add_Click({ Invoke-Update })
+$ui.MoreButton.Add_Click({ Show-More })
+$ui.PageBack.Add_Click({ Close-Page })
+$ui.TabHost.Add_Click({ Show-Side 'host' })
+$ui.TabPc.Add_Click({ Show-Side 'pc' })
 $ui.CloseButton.Add_Click({ Hide-ToTray })
 # Alt+F4 這類的關閉也是收進右下角；只有右鍵的「結束控制面板」才真的結束。
 $window.Add_Closing({ param($sender, $e) if (-not $script:exiting) { $e.Cancel = $true; Hide-ToTray } })
@@ -867,10 +965,31 @@ try {
   if ($LASTEXITCODE -eq 0 -and $day) { $ui.VersionText.Text = "版本 $day" }
 } catch { }
 
+if ($Scene) {
+  $sceneData = [IO.File]::ReadAllText($Scene) | ConvertFrom-Json
+  $live = Get-Field $sceneData 'live'
+  if ($live) {
+    # 真的開旁邊的 istock-host.cmd，等到第一個樣子，按一下，再等它回答（CI 用；沒有訊息迴圈，自己讀）。
+    $until = [DateTime]::UtcNow.AddSeconds(40)
+    [void](Start-HostLink)
+    while (-not $script:hostView -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 50; Read-HostLink }
+    Invoke-Act "$(Get-Field $live 'act')" (Get-Field $live 'args')
+    while ($script:pressing -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 50; Read-HostLink }
+    # 還在做的時候打開別的頁。
+    if (Get-Field $live 'page') { Show-Page (Get-Field $live 'page') }
+    while ($script:hostWait.Count -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 50; Read-HostLink }
+    # 和 Exit-Panel 一樣：不再等它，之後也不會再開一個。
+    if ($script:hostProc) { $script:exiting = $true; $last = $script:hostProc; $script:hostProc = $null; $last.In.Close(); $script:exited = "$($last.Proc.WaitForExit(20000))/$(Start-HostLink)" }
+  } else {
+    $script:side = "$(Get-Field $sceneData 'side')"
+    Set-HostView (Get-Field $sceneData 'view') 'scene'
+    if (Get-Field $sceneData 'page') { Show-Page (Get-Field $sceneData 'page') }
+  }
+}
 Update-Panel
 if ($View -eq 'Devices') {
   Show-Devices
-  if ($Preview) { Start-Pair }
+  if ($Preview -or ($Scene -and (Get-Field $sceneData 'pair'))) { Start-Pair }
   # 沒有訊息迴圈（-Check）：自己等背景的呼叫跑完（最多 70 秒，比單次 60 秒的時限長）。
   if ($Check) {
     $until = [DateTime]::UtcNow.AddSeconds(70)
@@ -912,7 +1031,8 @@ if ($Check) {
   # 每一列名字那一行（改名中是輸入框的字）；名字的 base64url（CI 和 Node 的解法對照）。
   $titles = @($ui.DeviceList.Children | Where-Object { $_.Tag -is [hashtable] } | ForEach-Object { "$($_.Child.Children[0].Children[0].Text)" }) -join '/'
   $devicesInfo = if ($View -eq 'Devices') { "|devices=$($ui.DeviceList.Children.Count)|code=$($ui.CodeText.Text)|pair=$($ui.PairButton.Visibility)/$($ui.PairButton.IsEnabled)|titles=$titles|editing=$(if ($script:editing) { $script:editing.Tag.Id })|namearg=$(ConvertTo-NameArg '我的 iPhone 😀')|note=$($ui.DevicesNote.Text)" } else { '' }
-  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded|appid=$identity$devicesInfo"
+  $sceneInfo = if ($Scene) { "|tabs=$($ui.Tabs.Visibility)|extra=$($ui.Extra.Children.Count)|page=$($ui.PageTitle.Text)/$($ui.PageBody.Children.Count)|side=$($script:side)|exited=$($script:exited)|fields=$(@($script:fields | ForEach-Object { $_.Id }) -join ',')" } else { '' }
+  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded|appid=$identity$devicesInfo$sceneInfo"
   $script:exiting = $true
   $window.Close()
   return
@@ -930,8 +1050,12 @@ $pairItem = $menu.Items.Add('配對新裝置')
 [void]$menu.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
 $exitItem = $menu.Items.Add('結束控制面板（伺服器照舊）')
 $openItem.Add_Click({ Show-Panel })
-$powerItem.Add_Click({ Invoke-Power })
-$updateItem.Add_Click({ Invoke-Step 'istock-update.cmd' '更新' })
+$powerItem.Add_Click({
+  # 連接過主機時管的是正在用的那一台；要確認的在面板上問。
+  if ($script:paired) { Show-Panel; Close-Page; Show-Main; Show-Side "$(Get-Field (Get-Field $script:hostView 'tray') 'side')" }
+  Invoke-Power
+})
+$updateItem.Add_Click({ if ($script:paired) { Show-Panel }; Invoke-Update })
 $pairItem.Add_Click({ Show-Panel; if ($ui.DevicesView.Visibility -ne 'Visible') { Show-Devices }; if (-not $script:codeUntil) { Start-Pair } })
 $exitItem.Add_Click({ Exit-Panel })
 $script:tray = [System.Windows.Forms.NotifyIcon]::new()
@@ -948,7 +1072,10 @@ $timer.Start()
 # 再點一次桌面的捷徑：另一個面板發信號，這裡出來。
 $signalTimer = New-Object System.Windows.Threading.DispatcherTimer
 $signalTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$signalTimer.Add_Tick({ if ($script:showSignal.WaitOne(0)) { Show-Panel } })
+$signalTimer.Add_Tick({
+  if (-not $script:showSignal.WaitOne(0)) { return }
+  if ($script:exiting) { $script:tray.ShowBalloonTip(5000, 'iStock', '還在做完剛才的，好了會自己結束；等一下再打開。', [System.Windows.Forms.ToolTipIcon]::Info) } else { Show-Panel }
+})
 $signalTimer.Start()
 $blinkTimer = New-Object System.Windows.Threading.DispatcherTimer
 $blinkTimer.Interval = [TimeSpan]::FromMilliseconds(600)

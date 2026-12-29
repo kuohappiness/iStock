@@ -43,6 +43,8 @@ const EMPTY = {
   logsAt: undefined,
   /** 上次連上主機的時間。 */
   seenAt: undefined,
+  /** 使用者看過的那一次更新失敗：同一次不再提。 */
+  ack: undefined,
 };
 
 const DEVICE_ID = /^[0-9a-f]{18}$/;
@@ -69,6 +71,7 @@ function clean(data) {
     kbars: kbars && typeof kbars.dir === 'string' ? { dir: kbars.dir, files: kbars.files && typeof kbars.files === 'object' ? kbars.files : {}, at: time(kbars.at), copied: time(kbars.copied), bytes: time(kbars.bytes) } : undefined,
     logsAt: time(data?.logsAt),
     seenAt: time(data?.seenAt),
+    ack: typeof data?.ack === 'string' ? data.ack : undefined,
   };
 }
 

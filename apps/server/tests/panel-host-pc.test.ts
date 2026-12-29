@@ -124,19 +124,20 @@ test('和面板說話：一行一個，看不懂的跳過；樣子沒變不重�
   const done = serve({
     input, write: (line: string) => { lines.push(JSON.parse(line)); }, everyMs: 5,
     create: (emit: (event: unknown) => void) => ({
-      load: async () => {}, tick: async () => { ticks++; emit({ event: 'state', state: { paired: false } }); },
+      load: async () => {}, tick: async () => { ticks++; emit({ event: 'view', view: { paired: false } }); if (ticks < 3) emit({ event: 'page', page: null }); },
       run: async (name: string, args: unknown) => { if (name === 'slow') await new Promise<void>((resolve) => { finish = resolve; }); return { ok: true, result: args }; },
     }),
   }).then(() => { lines.push('done'); });
   input.write('not json\n"text"\n{"cmd":"x"}\n{"id":1,"cmd":"echo","args":{"a":"中文"}}\n{"id":2,"cmd":"slow"}\n');
-  assert.ok(await until(() => lines.length === 2 && ticks > 3));
-  assert.deepEqual(lines, [{ event: 'state', state: { paired: false } }, { id: 1, ok: true, result: { a: '中文' } }]);
+  assert.ok(await until(() => lines.length === 4 && ticks > 3));
+  assert.deepEqual(lines.filter((one) => one.event), [{ event: 'view', view: { paired: false } }, { event: 'page', page: null }, { event: 'page', page: null }], '樣子沒變不重送，換頁每次都送');
+  assert.deepEqual(lines.filter((one) => one.id), [{ id: 1, ok: true, result: { a: '中文' } }]);
   input.end();
   await new Promise((resolve) => { setTimeout(resolve, 30); });
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 4);
   finish();
   await done;
-  assert.deepEqual(lines.slice(2), [{ id: 2, ok: true }, 'done']);
+  assert.deepEqual(lines.slice(4), [{ id: 2, ok: true }, 'done']);
 });
 
 test('連不到的主機：一句話說清楚，不帶網址', async () => {

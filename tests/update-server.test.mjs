@@ -331,6 +331,52 @@ test('要重開、但服務的 Node 不對：不重開（舊版照跑）、說�
   assert.ok(fake.calls.some((c) => c.includes('Restart-Service')), '修好之後補重開');
 });
 
+test('連接過一直開著的主機：關著當備援的不會被更新開起來，盤中也不問；開著的照樣重開；看不出來的不開、不記這一版', async () => {
+  const xml = '<service><executable>C:\\n\\node.exe</executable></service>';
+  /** saved 是面板存的設定（undefined 是沒有）；status 是服務每次問到的樣子，最後一個一直用。 */
+  const go = async ({ saved, status, now = AFTER_CLOSE, nodeCode = 0, ...options }) => {
+    const { origin, clone } = repos();
+    const to = release(origin, { 'apps/server/src/main.ts': 'x\n' });
+    const appData = join(clone, '..', 'appdata');
+    if (saved !== undefined) write(appData, join('iStock', 'host-istock.json'), saved);
+    const fake = recorder();
+    const said = [].concat(status);
+    const lines = [];
+    let questions = 0;
+    const result = await update({
+      cwd: clone, platform: 'win32', now, run: fake.run, read: () => xml, vars: { ...process.env, APPDATA: appData }, log: (line) => lines.push(line), ask: async () => { questions++; return false; },
+      capture: (cmd) => (cmd === 'powershell.exe' ? { code: said[0] === 'fails' ? 1 : 0, stdout: said[0] === 'missing' ? 'missing\r\n' : `${said.length > 1 ? said.shift() : said[0]}|Manual\r\n`, stderr: '' } : { code: nodeCode, stdout: '', stderr: '' }), ...options,
+    });
+    return { status: result.status, restarted: fake.calls.some((line) => line.includes('Restart-Service') || line.includes('Start-Service')), noted: applied(clone) === to, questions, said: lines.join('\n') };
+  };
+  const PAIRED = JSON.stringify({ host: { address: 'x' } });
+  const short = ({ status, restarted, noted, questions }) => [status, restarted, noted, questions];
+  const idle = await go({ saved: PAIRED, status: 'Stopped' });
+  assert.deepEqual(short(idle), ['updated', false, true, 0]);
+  assert.match(idle.said, /關著（當備援），沒有開它；下次開就是新版/);
+  assert.deepEqual(short(await go({ saved: PAIRED, status: 'Stopped', now: MIDDAY })), ['updated', false, true, 0], '本來就關著，盤中不用問');
+  assert.deepEqual(short(await go({ saved: PAIRED, status: 'Running' })), ['updated', true, true, 0]);
+  assert.deepEqual(short(await go({ saved: PAIRED, status: 'Running', now: MIDDAY })), ['postponed', false, false, 1]);
+  for (const status of ['fails', 'StopPending']) {
+    const unsure = await go({ saved: PAIRED, status });
+    assert.deepEqual(short(unsure), ['failed', false, false, 0], status);
+    assert.match(unsure.said, /看不出這台電腦的伺服器開著沒/);
+  }
+  assert.deepEqual(short(await go({ saved: PAIRED, status: ['fails', 'Running'], now: MIDDAY })), ['postponed', false, false, 1], '看不出來的盤中照樣先問');
+  // 關著的也先把服務的 Node 換好：主機壞掉、要用它的那一刻才發現開不了就太晚。
+  const node = await go({ saved: PAIRED, status: 'Stopped', nodeCode: 3, interactive: false });
+  assert.deepEqual(short(node), ['failed', false, false, 0]);
+  assert.match(node.said, /本來就關著/);
+  // 沒連接過、中斷了的和以前一樣；設定讀不懂的當成連接過。
+  for (const saved of [undefined, '{}', '{"host":null}']) assert.deepEqual(short(await go({ saved, status: 'Stopped' })), ['updated', true, true, 0], String(saved));
+  assert.deepEqual(short(await go({ saved: '{"host":', status: 'Stopped' })), ['updated', false, true, 0]);
+  assert.deepEqual(short(await go({ saved: PAIRED, status: 'Stopped', service: 'istock-dev' })), ['updated', true, true, 0], '連接過的是另一個服務');
+  // 沒有這個服務、不是 Windows：和以前一樣。
+  assert.deepEqual(short(await go({ saved: PAIRED, status: 'missing' })), ['updated', true, true, 0]);
+  const other = await go({ saved: PAIRED, status: 'Stopped', platform: 'linux' });
+  assert.match(other.said, /請自己重開伺服器/);
+});
+
 test('沒有這個服務：不讀服務設定、不執行裡面寫的程式（F5）', async () => {
   const { origin, clone } = repos();
   release(origin, { 'apps/server/src/main.ts': 'x\n' });
