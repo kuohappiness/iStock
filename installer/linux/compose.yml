@@ -1,0 +1,476 @@
+# iStock 在一直開著的 Linux 主機上：三個常駐的容器，加兩個做完就結束的。
+# 這個檔由 tools/linux-compose.mjs 從 installer/linux/ 產生，不要手改 compose.yml；設計見 docs/tasks/linux-host.md 第 3 節。
+#
+# 怎麼用：在主機的容器管理介面用這個檔建一個專案、啟動，再打開 istock-tailscale 的記錄，用瀏覽器打開裡面的登入網址。
+# 現在只跑模擬行情，不收任何金鑰。
+#
+# 權限給到最小：常駐的三個都不是系統管理員、根檔案系統唯讀、拿掉所有特權、不開主機的埠、不碰 Docker 的控制通道、各用各的網路。
+# 資料都放容器自己的儲存區，不掛主機的資料夾。需要 Docker Compose 第 2 版（或 1.27 以上）；沒有用到啟動順序的條件，每個容器自己等。
+services:
+  prepare:
+    image: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+    platform: linux/amd64
+    container_name: istock-prepare
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    volumes:
+      - app:/app
+      - data:/data
+      - keys:/keys
+      - ask:/ask
+      - sockets:/run/istock
+      - tailscale:/state
+      - control:/control
+      - serve-status:/serve-status
+      - build:/build
+    entrypoint:
+      - sh
+      - -c
+      - |
+        # 準備容器：只把每個儲存區的擁有者與權限設對，跑一次就結束。沒有網路，只有「改擁有者」這一個特權。
+        # 每次都先看對不對，對了就不動；裡面的檔案不碰。
+        set -eu
+        fix() {
+          [ "$$(stat -c '%u:%g %a' "$$1")" = "$$2 $$3" ] && return 0
+          # 改權限要自己是擁有者：先拿回來、改好，再交出去。
+          chown 0:0 "$$1"
+          chmod "$$3" "$$1"
+          chown "$$2" "$$1"
+        }
+        fix /app 10001:10001 700
+        fix /data 10001:10001 700
+        fix /keys 10001:10001 700
+        fix /ask 10001:10001 755
+        fix /run/istock 10001:10010 750
+        fix /state 10002:10002 700
+        # 控制通道：群組是 10002 的那個設轉送的容器也要進得去。
+        fix /control 10002:10002 750
+        fix /serve-status 10002:10002 755
+        fix /build 10003:10003 755
+        echo "[準備] 儲存區準備好了"
+
+  tailscale:
+    image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    platform: linux/amd64
+    container_name: istock-tailscale
+    user: "10002:10010"
+    networks:
+      - tailscale
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /tmp
+      # 私人網路裡的機器名稱，不要寫個人資訊。
+      ISTOCK_NAME: istock-trial
+    volumes:
+      - tailscale:/state
+      - control:/control
+      - serve-status:/serve-status
+      - sockets:/run/istock:ro
+    healthcheck:
+      test:
+        - CMD
+        - sh
+        - -c
+        - |
+          # 健康檢查，也是伺服器看得到的唯一一份 Tailscale 狀態：問一次現在轉送到哪裡，寫成檔。
+          # 先寫暫存檔再改名，讀的那邊不會讀到寫一半的。查不到就把錯誤寫進 .err，伺服器會停止開放。
+          folder=/serve-status
+          new="$$folder/.new.$$$$"
+          if timeout 20 tailscale --socket=/control/tailscaled.sock serve status --json >"$$new" 2>"$$new.err"; then
+            mv "$$new" "$$folder/serve-status.json"
+            rm -f "$$new.err" "$$folder/serve-status.err"
+            exit 0
+          fi
+          rm -f "$$new"
+          mv "$$new.err" "$$folder/serve-status.err"
+          exit 1
+      interval: 60s
+      timeout: 30s
+      retries: 3
+    entrypoint:
+      - sh
+      - -c
+      - |
+        # 容器的第一個程序（tailscale）：開 Tailscale、第一次登入時把網址印在 log。轉送由 forward.sh 設。
+        # 用使用者空間模式，不用任何特權；$$1 是寫狀態檔的那一段（和健康檢查同一份）。
+        set -u
+        say() { echo "[連線] $$*"; }
+        ts() { tailscale --socket=/control/tailscaled.sock "$$@"; }
+        daemon=""
+        stopping=""
+        trap 'stopping=1; [ -z "$$daemon" ] || kill -TERM "$$daemon" 2>/dev/null' TERM INT
+        # 睡覺時也要聽得到停止的訊號；tailscaled 自己結束了就跟著結束，由 Docker 重開。
+        nap() { [ -n "$$stopping" ] || { sleep "$$1" & wait $$!; }; [ -z "$$stopping" ] && kill -0 "$$daemon" 2>/dev/null; }
+        # 會等很久的指令放到背景等：放在前景的話，停止的訊號要等它做完才輪得到。
+        slow() { timeout 660 tailscale --socket=/control/tailscaled.sock "$$@" & wait $$!; }
+        finish() {
+          [ -z "$$daemon" ] || { kill -TERM "$$daemon" 2>/dev/null; while kill -0 "$$daemon" 2>/dev/null; do wait "$$daemon"; done; }
+          [ -n "$$stopping" ] && exit 0
+          say "Tailscale 結束了，重新開"
+          exit 1
+        }
+
+        until [ -w /state ] && [ -w /control ] && [ -w /serve-status ] && [ -x /run/istock ]; do
+          [ -z "$$stopping" ] || exit 0
+          sleep 1 & wait $$!
+        done
+        rm -f /serve-status/.new.*
+        tailscaled --tun=userspace-networking --statedir=/state --socket=/control/tailscaled.sock --no-logs-no-support &
+        daemon=$$!
+        until ts status --json >/dev/null 2>&1; do nap 1 || finish; done
+
+        # 已經登入過的馬上就好；第一次會印出登入的網址，10 分鐘沒登入就換一個新的網址再等。
+        say "登入 Tailscale（第一次的話，用瀏覽器打開下面的網址）"
+        until slow up --hostname="$$ISTOCK_NAME" --accept-dns=false --accept-routes=false --timeout=600s; do nap 5 || finish; done
+        say "登入好了"
+        sh -c "$$1"
+        for wait in 5 10 20 30 60 60; do
+          grep -q 'unix:/run/istock/server.sock' /serve-status/serve-status.json 2>/dev/null && break
+          nap "$$wait" || finish
+          sh -c "$$1"
+        done
+        if grep -q 'unix:/run/istock/server.sock' /serve-status/serve-status.json 2>/dev/null; then say "轉送設好了，用 ./istock pair 看網址"
+        else say "還沒有轉送：看 istock-forward 的記錄；它沒有在跑的話，把整個專案停掉再啟動一次"; fi
+        while nap 3600; do :; done
+        finish
+      - istock-tailscale
+      - |
+        # 健康檢查，也是伺服器看得到的唯一一份 Tailscale 狀態：問一次現在轉送到哪裡，寫成檔。
+        # 先寫暫存檔再改名，讀的那邊不會讀到寫一半的。查不到就把錯誤寫進 .err，伺服器會停止開放。
+        folder=/serve-status
+        new="$$folder/.new.$$$$"
+        if timeout 20 tailscale --socket=/control/tailscaled.sock serve status --json >"$$new" 2>"$$new.err"; then
+          mv "$$new" "$$folder/serve-status.json"
+          rm -f "$$new.err" "$$folder/serve-status.err"
+          exit 0
+        fi
+        rm -f "$$new"
+        mv "$$new.err" "$$folder/serve-status.err"
+        exit 1
+
+  forward:
+    image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    platform: linux/amd64
+    container_name: istock-forward
+    # Tailscale 只准 uid 0 設 Unix socket 的轉送；沒有特權、沒有網路，設好就結束。
+    user: "0:10002"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /tmp
+    volumes:
+      - control:/control
+    entrypoint:
+      - sh
+      - -c
+      - |
+        # 設轉送的容器：把 443 與 8443 轉給 iStock 的兩個 Unix socket，設好就結束。設定存在 Tailscale 自己的狀態裡，之後重開不用再設。
+        # 為什麼另外一個：Tailscale 只准系統管理員（uid 0）把轉送的目標設成 Unix socket。這個容器是系統管理員、但沒有任何特權、
+        # 沒有網路，只看得到 Tailscale 的控制通道；常駐的那三個就都不用是。
+        trap 'exit 0' TERM INT
+        nap() { sleep "$$1" & wait $$!; }
+        slow() { timeout 660 tailscale --socket=/control/tailscaled.sock "$$@" & wait $$!; }
+        echo "[轉送] 等 Tailscale 登入（登入的網址在 istock-tailscale 的記錄）"
+        until tailscale --socket=/control/tailscaled.sock status >/dev/null 2>&1; do nap 3; done
+        # 這台 Tailscale 只給 iStock 用：從空的開始設，只留這兩個。
+        until slow serve reset && slow serve --bg --https=443 unix:/run/istock/server.sock && slow serve --bg --https=8443 unix:/run/istock/manager.sock; do
+          echo "[轉送] 還設不了，30 秒後再試（上面有要開啟的網址的話，用瀏覽器打開它）"
+          nap 30
+        done
+        echo "[轉送] 設好了"
+
+  istock:
+    image: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+    platform: linux/amd64
+    container_name: istock
+    user: "10001:10001"
+    group_add:
+      - "10010"
+    networks:
+      - istock
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    # 停止時給它把資料庫寫完的時間（管家最多等伺服器 60 秒）。
+    stop_grace_period: 90s
+    working_dir: /app
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /tmp
+      TZ: Asia/Taipei
+      # 行情的來源。現在只有模擬行情。
+      ISTOCK_SOURCE: sim
+      # 第一次安裝要裝哪一版：main，或某個提交的完整代號。
+      ISTOCK_REF: main
+      ISTOCK_API: https://api.github.com/repos/kuohappiness/istock
+      ISTOCK_TAR: https://codeload.github.com/kuohappiness/istock/tar.gz
+    volumes:
+      - app:/app
+      - data:/data
+      - keys:/keys
+      - ask:/ask
+      - sockets:/run/istock
+      - serve-status:/serve-status:ro
+      - build:/build:ro
+    entrypoint:
+      - bash
+      - -c
+      - |
+        # 容器的第一個程序（istock）：先挑要用哪一版（$$1 是挑版本的程式），再把那一版的管家開起來。
+        # 收到停止的訊號就轉給正在跑的那一個、等它做完；沒人管的孤兒程序由 bash 收掉。管家結束，整個容器就結束，由 Docker 重開。
+        set -u
+        child=""
+        stopping=""
+        trap 'stopping=1; [ -z "$$child" ] || kill -TERM "$$child" 2>/dev/null' TERM INT
+        run() {
+          [ -z "$$stopping" ] || return 143
+          "$$@" &
+          child=$$!
+          # 剛好在這兩行之間收到停止的話，上面的 trap 還不知道要轉給誰。
+          [ -z "$$stopping" ] || kill -TERM "$$child" 2>/dev/null
+          # 收到訊號時 wait 會先回來，程序不一定結束了。
+          while kill -0 "$$child" 2>/dev/null; do wait "$$child"; done
+          wait "$$child"
+          code=$$?
+          child=""
+          return "$$code"
+        }
+        rm -f /tmp/istock-version
+        run node --input-type=module -e "$$1" || exit $$?
+        version=$$(cat /tmp/istock-version) || exit 1
+        # 把轉好的程式存起來重用，管家的記憶體少一半（第二次啟動起）。
+        NODE_COMPILE_CACHE=/app/cache/manager run node --max-semi-space-size=2 "/app/versions/$$version/apps/server/src/platform/linux/manager/main.ts" \
+          --app /app --data /data --keys /keys --sockets /run/istock --serve-status /serve-status --ask /ask --build /build --version "$$version"
+        exit $$?
+      - istock
+      - |
+        // 挑要用哪一版（寫死在 compose 檔裡，不跟著更新）：選過就用選好的那一版；第一次安裝就下載最新的一版，交給它自己的管家裝完。
+        // 程式直接向 GitHub 下載、放在 istock 自己的地方，不經過 builder：builder 會執行網路上來的套件，不能讓它改得到這裡跑的程式。
+        import { execFileSync } from 'node:child_process';
+        import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+
+        const { ISTOCK_API: api, ISTOCK_TAR: tar, ISTOCK_REF: ref } = process.env;
+        const VERSIONS = '/app/versions';
+        const COMMIT = /^[0-9a-f]{40}$$/;
+        const say = (text) => console.log(`[啟動] $${text}`);
+        const nap = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
+        for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => process.exit(143));
+
+        /** 準備容器可能還沒做完（主機重開時也不保證順序）：等到每個儲存區都寫得進去。 */
+        async function folders() {
+          for (let i = 0; ; i++) {
+            try {
+              for (const dir of ['/app', '/data', '/keys', '/ask', '/run/istock']) accessSync(dir, constants.W_OK);
+              return;
+            } catch { if (i % 30 === 0) say('等儲存區準備好'); }
+            await nap(1);
+          }
+        }
+
+        function chosen() {
+          try {
+            const { current } = JSON.parse(readFileSync('/app/launch.json', 'utf8'));
+            return COMMIT.test(current) && existsSync(`$${VERSIONS}/$${current}`) ? current : undefined;
+          } catch { return undefined; }
+        }
+
+        async function get(url, accept) {
+          const answer = await fetch(url, { headers: { Accept: accept, 'User-Agent': 'istock-host' }, signal: AbortSignal.timeout(300_000) });
+          if (!answer.ok) throw new Error(`HTTP $${answer.status}`);
+          return Buffer.from(await answer.arrayBuffer());
+        }
+
+        async function firstInstall() {
+          const commit = COMMIT.test(ref) ? ref : (await get(`$${api}/commits/$${ref}`, 'application/vnd.github.sha')).toString('utf8').trim();
+          if (!COMMIT.test(commit)) throw new Error('查不到最新的版本');
+          // 上次下載完整的（改好名字的）直接用。
+          if (!existsSync(`$${VERSIONS}/$${commit}`)) {
+            say(`第一次安裝：下載 iStock（$${commit.slice(0, 7)}）`);
+            const temporary = `$${VERSIONS}/.new`;
+            rmSync(temporary, { recursive: true, force: true });
+            mkdirSync(temporary, { recursive: true });
+            writeFileSync('/app/source.tgz', await get(`$${tar}/$${commit}`, '*/*'));
+            execFileSync('tar', ['-xzf', '/app/source.tgz', '-C', temporary, '--strip-components=1', '--no-same-owner'], { stdio: ['ignore', 'ignore', 'pipe'] });
+            rmSync('/app/source.tgz');
+            // 改名之後就當成完整的：先真的寫進硬碟，剛好停電也不會留下空的檔。
+            execFileSync('sync', ['-f', temporary]);
+            renameSync(temporary, `$${VERSIONS}/$${commit}`);
+          }
+          return commit;
+        }
+
+        await folders();
+        let version = chosen();
+        for (let wait = 10; !version; wait = Math.min(wait * 2, 300)) {
+          try { version = await firstInstall(); } catch (error) {
+            say(`還裝不了（$${error.cause?.code ?? error.code ?? error.message}），$${wait} 秒後再試`);
+            await nap(wait);
+          }
+        }
+        writeFileSync('/tmp/istock-version', version);
+
+  builder:
+    image: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+    platform: linux/amd64
+    container_name: istock-builder
+    user: "10003:10003"
+    networks:
+      - builder
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /build/home
+      ISTOCK_TAR: https://codeload.github.com/kuohappiness/istock/tar.gz
+    volumes:
+      - ask:/ask:ro
+      - build:/build
+    entrypoint:
+      - bash
+      - -c
+      - |
+        # 容器的第一個程序（builder）：每 5 秒看一次有沒有新的要求，有才把打包的程式（$$1）開起來。平常只有這支很小的 shell 在跑。
+        set -u
+        child=""
+        stopping=""
+        trap 'stopping=1; [ -z "$$child" ] || kill -TERM "$$child" 2>/dev/null' TERM INT
+        run() {
+          "$$@" &
+          child=$$!
+          [ -z "$$stopping" ] || kill -TERM "$$child" 2>/dev/null
+          while kill -0 "$$child" 2>/dev/null; do wait "$$child"; done
+          wait "$$child"
+          code=$$?
+          child=""
+          return "$$code"
+        }
+        while [ -z "$$stopping" ]; do
+          if [ -w /build ] && [ -s /ask/build.json ] && ! cmp -s /ask/build.json /build/done.json; then
+            run node --input-type=module -e "$$1" || [ -n "$$stopping" ] || { echo "[打包] 中途出錯，1 分鐘後再試"; run sleep 60; }
+          else
+            run sleep 5
+          fi
+        done
+        exit 0
+      - istock-builder
+      - |
+        // 照 istock 的要求打包網頁 App（寫死在 compose 檔裡，不跟著更新）：下載那一版、執行它自己的打包程式、把結果放好。
+        // 這裡會執行網路上來的套件，所以這個容器碰不到資料、金鑰、Tailscale；istock 只收網頁的檔，不拿這裡的程式去跑。
+        import { execFileSync, spawn } from 'node:child_process';
+        import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+
+        const { ISTOCK_TAR: tar } = process.env;
+        const LIMIT_MS = 60 * 60_000;
+        const say = (text) => console.log(`[打包] $${text}`);
+        const asked = readFileSync('/ask/build.json');
+        /** 把做完的要求記下來，外面那支 shell 才不會重做同一個。 */
+        const done = (result) => {
+          writeFileSync('/build/result.tmp', JSON.stringify(result));
+          renameSync('/build/result.tmp', '/build/result.json');
+          writeFileSync('/build/done.tmp', asked);
+          renameSync('/build/done.tmp', '/build/done.json');
+        };
+
+        let child;
+        for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 沒有在跑 */ } process.exit(143); });
+
+        let request = {};
+        try { request = JSON.parse(asked.toString('utf8')); } catch { /* 下面會擋 */ }
+        const { id, commit } = request;
+        if (!/^[0-9a-f-]{36}$$/.test(id) || !/^[0-9a-f]{40}$$/.test(commit)) {
+          say('看不懂要求，略過');
+          done({ ok: false, step: 'request' });
+          process.exit(0);
+        }
+
+        const started = Date.now();
+        const work = '/build/work';
+        let step = 'download';
+        try {
+          say(`開始打包 $${commit.slice(0, 7)}`);
+          rmSync(work, { recursive: true, force: true });
+          mkdirSync(work, { recursive: true });
+          const answer = await fetch(`$${tar}/$${commit}`, { headers: { 'User-Agent': 'istock-host' }, signal: AbortSignal.timeout(300_000) });
+          if (!answer.ok) throw new Error(`HTTP $${answer.status}`);
+          writeFileSync('/build/source.tgz', Buffer.from(await answer.arrayBuffer()));
+          execFileSync('tar', ['-xzf', '/build/source.tgz', '-C', work, '--strip-components=1', '--no-same-owner'], { stdio: ['ignore', 'ignore', 'pipe'] });
+          rmSync('/build/source.tgz');
+          step = 'build';
+          child = spawn(process.execPath, ['installer/linux/build.mjs', '--commit', commit, '--cache', '/build/cache', '--out', '/build/web.tmp'], { cwd: work, stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+          const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 剛好結束 */ } }, LIMIT_MS);
+          const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', (exit, signal) => resolve(exit ?? signal)); });
+          clearTimeout(timer);
+          if (code !== 0) throw new Error(`結束代碼 $${code}`);
+          for (const name of readdirSync('/build')) if (/^web-[0-9a-f]{40}\.json$$/.test(name)) rmSync(`/build/$${name}`);
+          renameSync('/build/web.tmp', `/build/web-$${commit}.json`);
+          done({ id, commit, ok: true });
+          say(`打包好了，花 $${Math.round((Date.now() - started) / 1000)} 秒`);
+        } catch (error) {
+          say(`打包失敗（$${step}：$${error.cause?.code ?? error.code ?? error.message}）`);
+          done({ id, commit, ok: false, step });
+        } finally {
+          // 套件的快取留著，下次更新快一點；原始碼與 node_modules 不留。
+          rmSync(work, { recursive: true, force: true });
+          if (existsSync('/build/web.tmp')) rmSync('/build/web.tmp', { force: true });
+        }
+
+networks:
+  tailscale: {}
+  istock: {}
+  builder: {}
+
+volumes:
+  # 程式（每一版一個資料夾）與管家記的事。
+  app:
+    name: istock-app
+  # 資料庫、log、加密的保管處。
+  data:
+    name: istock-data
+  # 保管處的鑰匙檔：和加密的檔分開放。
+  keys:
+    name: istock-keys
+  # istock 請 builder 做什麼。
+  ask:
+    name: istock-ask
+  sockets:
+    name: istock-sockets
+  tailscale:
+    name: istock-tailscale
+  # Tailscale 的控制通道：istock 與 builder 都看不到。
+  control:
+    name: istock-control
+  serve-status:
+    name: istock-serve-status
+  build:
+    name: istock-build

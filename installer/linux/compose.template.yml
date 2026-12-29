@@ -1,0 +1,212 @@
+# iStock 在一直開著的 Linux 主機上：三個常駐的容器，加兩個做完就結束的。
+# 這個檔由 tools/linux-compose.mjs 從 installer/linux/ 產生，不要手改 compose.yml；設計見 docs/tasks/linux-host.md 第 3 節。
+#
+# 怎麼用：在主機的容器管理介面用這個檔建一個專案、啟動，再打開 istock-tailscale 的記錄，用瀏覽器打開裡面的登入網址。
+# 現在只跑模擬行情，不收任何金鑰。
+#
+# 權限給到最小：常駐的三個都不是系統管理員、根檔案系統唯讀、拿掉所有特權、不開主機的埠、不碰 Docker 的控制通道、各用各的網路。
+# 資料都放容器自己的儲存區，不掛主機的資料夾。需要 Docker Compose 第 2 版（或 1.27 以上）；沒有用到啟動順序的條件，每個容器自己等。
+services:
+  prepare:
+    image: @@NODE_IMAGE@@
+    platform: linux/amd64
+    container_name: istock-prepare
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    volumes:
+      - app:/app
+      - data:/data
+      - keys:/keys
+      - ask:/ask
+      - sockets:/run/istock
+      - tailscale:/state
+      - control:/control
+      - serve-status:/serve-status
+      - build:/build
+    entrypoint:
+      - sh
+      - -c
+      - |
+@@start/prep.sh@@
+
+  tailscale:
+    image: @@TAILSCALE_IMAGE@@
+    platform: linux/amd64
+    container_name: istock-tailscale
+    user: "10002:10010"
+    networks:
+      - tailscale
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /tmp
+      # 私人網路裡的機器名稱，不要寫個人資訊。
+      ISTOCK_NAME: istock-trial
+    volumes:
+      - tailscale:/state
+      - control:/control
+      - serve-status:/serve-status
+      - sockets:/run/istock:ro
+    healthcheck:
+      test:
+        - CMD
+        - sh
+        - -c
+        - |
+@@start/tailscale-status.sh@@
+      interval: 60s
+      timeout: 30s
+      retries: 3
+    entrypoint:
+      - sh
+      - -c
+      - |
+@@start/tailscale.sh@@
+      - istock-tailscale
+      - |
+@@start/tailscale-status.sh@@
+
+  forward:
+    image: @@TAILSCALE_IMAGE@@
+    platform: linux/amd64
+    container_name: istock-forward
+    # Tailscale 只准 uid 0 設 Unix socket 的轉送；沒有特權、沒有網路，設好就結束。
+    user: "0:10002"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /tmp
+    volumes:
+      - control:/control
+    entrypoint:
+      - sh
+      - -c
+      - |
+@@start/forward.sh@@
+
+  istock:
+    image: @@NODE_IMAGE@@
+    platform: linux/amd64
+    container_name: istock
+    user: "10001:10001"
+    group_add:
+      - "10010"
+    networks:
+      - istock
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    # 停止時給它把資料庫寫完的時間（管家最多等伺服器 60 秒）。
+    stop_grace_period: 90s
+    working_dir: /app
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /tmp
+      TZ: Asia/Taipei
+      # 行情的來源。現在只有模擬行情。
+      ISTOCK_SOURCE: sim
+      # 第一次安裝要裝哪一版：main，或某個提交的完整代號。
+      ISTOCK_REF: main
+      ISTOCK_API: https://api.github.com/repos/kuohappiness/istock
+      ISTOCK_TAR: https://codeload.github.com/kuohappiness/istock/tar.gz
+    volumes:
+      - app:/app
+      - data:/data
+      - keys:/keys
+      - ask:/ask
+      - sockets:/run/istock
+      - serve-status:/serve-status:ro
+      - build:/build:ro
+    entrypoint:
+      - bash
+      - -c
+      - |
+@@start/pid1.sh@@
+      - istock
+      - |
+@@start/istock.mjs@@
+
+  builder:
+    image: @@NODE_IMAGE@@
+    platform: linux/amd64
+    container_name: istock-builder
+    user: "10003:10003"
+    networks:
+      - builder
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /build/home
+      ISTOCK_TAR: https://codeload.github.com/kuohappiness/istock/tar.gz
+    volumes:
+      - ask:/ask:ro
+      - build:/build
+    entrypoint:
+      - bash
+      - -c
+      - |
+@@start/builder.sh@@
+      - istock-builder
+      - |
+@@start/builder.mjs@@
+
+networks:
+  tailscale: {}
+  istock: {}
+  builder: {}
+
+volumes:
+  # 程式（每一版一個資料夾）與管家記的事。
+  app:
+    name: istock-app
+  # 資料庫、log、加密的保管處。
+  data:
+    name: istock-data
+  # 保管處的鑰匙檔：和加密的檔分開放。
+  keys:
+    name: istock-keys
+  # istock 請 builder 做什麼。
+  ask:
+    name: istock-ask
+  sockets:
+    name: istock-sockets
+  tailscale:
+    name: istock-tailscale
+  # Tailscale 的控制通道：istock 與 builder 都看不到。
+  control:
+    name: istock-control
+  serve-status:
+    name: istock-serve-status
+  build:
+    name: istock-build

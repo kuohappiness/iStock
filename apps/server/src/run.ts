@@ -3,7 +3,7 @@
 // - --self-check：自我檢查（Windows 的 CI 在乾淨的部署上跑）。
 // - 沒有參數：用模擬行情跑伺服器（第 3、4 段）。對裝置的 HTTP 與 WebSocket 只聽 127.0.0.1 的 --port（💡 預設 8700），
 //   由 `tailscale serve` 轉進來；管理通道給同一台電腦的 istock-admin 用。
-//   --data-dir 改資料夾（改到 git 的工作樹裡就拒絕）；--clock session|fast 選行情時鐘、--speed 快轉的倍數；
+//   --data-dir 改資料夾（改到 git 的工作樹裡就拒絕）；--clock session|fast|live 選行情時鐘（live 跟系統時間，只給 --deployment container）、--speed 快轉的倍數；
 //   --run-for 跑幾秒之後自己正常關機（CI 與量測用）；--tailscale 換掉查 Funnel 用的 tailscale 指令（測試用假的；接真的來源時不收，骨架回顧 S3）；
 //   --serve-status-dir（Windows）讀系統排程查好的 Tailscale 轉送狀態的資料夾（installer/dev-service.ps1 給，只有 SYSTEM 與 Administrators 寫得進去）。
 //   它和 --data-dir 一樣信任啟動參數：服務的參數在只有系統管理員改得動的服務設定裡；能改參數的人本來就能換掉要跑的程式。
@@ -57,7 +57,7 @@ const SINOPAC_ONLY = ['sinopac-simulation', 'record', 'measure', 'service-log-di
 const CONTAINER_DIRS = ['data-dir', 'vault-key-dir', 'socket-dir', 'serve-status-dir'] as const;
 const NOT_CONTAINER = ['port', 'tailscale', 'operator-sid'] as const;
 const CONTAINER_ONLY = ['vault-key-dir', 'socket-dir'] as const;
-const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--serve-status-dir <資料夾>] [--compile-cache-dir <資料夾>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>] [--deployment container --vault-key-dir <資料夾> --socket-dir <資料夾>]';
+const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--serve-status-dir <資料夾>] [--compile-cache-dir <資料夾>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>] [--deployment container --vault-key-dir <資料夾> --socket-dir <資料夾> [--clock live]]';
 /** 網頁 App 打包好的資料夾（pnpm build:web 的輸出）。 */
 const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -124,7 +124,7 @@ async function serve(): Promise<number> {
   if (sinopac && values.vault === 'memory') { console.error(`${USAGE}\n接永豐時保管處只能用 platform`); return 2; }
   const clockKind = typeof values.clock === 'string' ? values.clock : 'session';
   const vault = typeof values.vault === 'string' ? values.vault : 'platform';
-  if ((clockKind !== 'session' && clockKind !== 'fast') || (vault !== 'platform' && vault !== 'memory')) { console.error(USAGE); return 2; }
+  if ((clockKind !== 'session' && clockKind !== 'fast' && clockKind !== 'live') || (vault !== 'platform' && vault !== 'memory')) { console.error(USAGE); return 2; }
   const speed = typeof values.speed === 'string' ? Number(values.speed) : undefined;
   const seed = typeof values.seed === 'string' ? Number(values.seed) : DEFAULT_CONFIG.seed;
   const runFor = typeof values['run-for'] === 'string' ? Number(values['run-for']) : undefined;
@@ -143,6 +143,8 @@ async function serve(): Promise<number> {
     if (!m) { console.error(USAGE); return 2; }
     disconnect = { at: m[1]!, seconds: Number(m[2]) };
   }
+  // 跟系統時間（一直開著的主機上試跑用）：從哪一天、幾點開始與快轉都沒有意義，寫了就是弄錯。
+  if (clockKind === 'live' && (values.deployment === undefined || day !== undefined || startAt !== undefined || speed !== undefined)) { console.error(`${USAGE}\n--clock live 跟系統時間：只有 --deployment container 時才能給，也不能和 --day、--start-at、--speed 一起給`); return 2; }
   if ((day !== undefined && !isTradingDayText(day)) || !Number.isSafeInteger(instruments) || instruments < 1 || instruments > 9999) { console.error(USAGE); return 2; }
   const webRoot = typeof values['web-root'] === 'string' ? values['web-root'] : existsSync(DEFAULT_WEB_ROOT) ? DEFAULT_WEB_ROOT : undefined;
 
@@ -182,7 +184,7 @@ async function serve(): Promise<number> {
   const platform = deployment?.platform ?? host;
   let clock;
   try {
-    clock = sinopac ? createClock({ kind: 'live' }) : createClock({ kind: clockKind, ...(speed === undefined ? {} : { speed }), ...(day === undefined ? {} : { day }), ...(startAt === undefined ? {} : { startAt }) });
+    clock = sinopac || clockKind === 'live' ? createClock({ kind: 'live' }) : createClock({ kind: clockKind, ...(speed === undefined ? {} : { speed }), ...(day === undefined ? {} : { day }), ...(startAt === undefined ? {} : { startAt }) });
   } catch {
     console.error(USAGE);
     return 2;
