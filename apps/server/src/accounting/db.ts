@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { AccountProgress, FetchInput, Identity, Recorded, SymbolFact } from '@istock/accounting';
+import type { AccountProgress, FetchInput, Identity, Imported, Recorded, SymbolFact, Unrelated } from '@istock/accounting';
 
 export interface DbInit { path: string }
 /** 一次查詢：條件，和券商回應的原文（查失敗的沒有）。one：回應是一個物件，不是清單。 */
@@ -17,6 +17,10 @@ export interface DbCalls {
   /** first：最早那一次查詢的編號（空的資料庫沒有）。 */
   progress: { args: undefined; result: { accounts: AccountProgress[]; first: string | undefined } };
   prices: { args: undefined; result: { same: number; near: number; other: number } };
+  /** 匯出到剛建好的空資料夾：完整的副本，csv 時再加每個檢視表一個 CSV。回寫了哪幾個檔。 */
+  export: { args: { dir: string; csv: boolean }; result: string[] };
+  /** 合併另一份進來。ask：這幾個代稱不知道是不是同一個帳戶，什麼都還沒動；使用者說是的寫在 sure 再叫一次。 */
+  import: { args: { path: string; sure: string[] }; result: { done: Imported } | { ask: Unrelated[] } };
   close: { args: undefined; result: void };
 }
 export interface DbRequest { id: number; name: keyof DbCalls; args: unknown }

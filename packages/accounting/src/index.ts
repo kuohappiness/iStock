@@ -9,5 +9,5 @@ export type { Identity, Json } from './redact.ts';
 export { CONFIRM_AFTER, rebuild } from './derive.ts';
 export { comparePrices, firstFetch, needsLots, readProgress } from './progress.ts';
 export type { AccountProgress } from './progress.ts';
-export { exportCsv, exportDatabase, importDatabase, ImportError } from './transfer.ts';
-export type { Imported } from './transfer.ts';
+export { clearImportLeftovers, exportCsv, exportDatabase, importDatabase, ImportError } from './transfer.ts';
+export type { Imported, Unrelated } from './transfer.ts';

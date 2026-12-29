@@ -9,8 +9,9 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { probeExit, probeLines } from './accounting/report.ts';
 import type { ProbeStatus } from './accounting/command.ts';
-import { choicesFor, confirmLines, deletedLines, statusLines } from './accounting/collect-report.ts';
+import { choicesFor, confirmLines, deletedLines, exportLines, importedLines, sameQuestion, statusLines } from './accounting/collect-report.ts';
 import type { CollectStatus, ConfirmStatus } from './accounting/collector.ts';
+import type { ExportStatus, ImportStatus } from './accounting/transfer.ts';
 import { SCAN_VERSION } from './admin/secret-scan.ts';
 import { scanUserSide, scanningLine } from './admin/user-scan.ts';
 import type { ScanCost } from './admin/user-scan.ts';
@@ -77,11 +78,16 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
                        用帳務專用的金鑰另外開一支 shioaji，看券商查得到什麼，跑完就關（看盤的不動）。test 是試跑，隨時都能跑；
                        1、2、3 在同一個交易日的 15:00 以後、20:30 以後、隔天 08:30 以前各跑一次；result 再印一次上一次的結果
   accounting-auto <on|off>
-                       每個交易日 20:30 自己把帳務存進帳務資料庫，斷電、沒查到的自己補，再往回補以前的（預設關著）；
+                       每個交易日 20:00 自己把帳務存進帳務資料庫，斷電、沒查到的自己補，再往回補以前的（預設關著）；
                        off 會停下正在查的、關掉帳務的 shioaji（換電腦時，舊的那一台先關）
   accounting-status    上次查的結果、存了哪幾天、缺哪幾天與原因、往回補到哪裡、對不上幾件
   accounting-backfill  往回補因為價格寫法不一樣停下來時，看過沒問題就用這個放行；也會馬上再試一次
   accounting-confirm   資料庫是從別台電腦搬來的：登入一次，確認代稱對到哪個帳戶。會印帳號最後兩碼，不要把這一段貼給別人
+  accounting-export <資料夾> [--csv]
+                       在那個資料夾裡建一層，放一份完整的副本給別的軟體讀（--csv 再加每個檢視表一個 CSV）；裡面是真的持股與金額。
+                       資料夾要已經存在、服務的帳號寫得進去、不在 git 的工作樹裡、不會同步到雲端硬碟
+  accounting-import <檔>
+                       重裝或搬家時，把匯出的那一份合併進來（不蓋掉現在的）；之後要先跑 accounting-confirm 才會再收集
   accounting-delete    刪掉全部的帳務資料與收集的設定（要再輸入一次確認）；匯出過的、別台的備份要自己刪
 FinLab 的帳號（docs/tasks/finlab-adapter.md；不印憑證）：
   finlab-login         登入 FinLab：在瀏覽器打開登入頁，登入後憑證直接存進保管處（畫面上不顯示）
@@ -150,13 +156,13 @@ async function readHidden(prompt: string): Promise<string> {
 async function main(): Promise<number> {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' } } });
+    parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' } } });
   } catch {
     console.error(USAGE);
     return 2;
   }
   const [command, ...rest] = parsed.positionals;
-  if (!command) { console.error(USAGE); return 2; }
+  if (!command || (parsed.values.csv && command !== 'accounting-export')) { console.error(USAGE); return 2; }
 
   const platform = currentPlatform();
   let dir: string;
@@ -187,6 +193,11 @@ async function main(): Promise<number> {
     case 'accounting-status': case 'accounting-backfill': case 'accounting-confirm': case 'accounting-delete':
       if (rest.length) { console.error(USAGE); return 2; }
       request = { cmd: command };
+      break;
+    case 'accounting-export': case 'accounting-import':
+      if (rest.length !== 1) { console.error(USAGE); return 2; }
+      // 服務那邊檢查：路徑照原樣送。
+      request = { cmd: command, args: command === 'accounting-export' ? { dir: rest[0], csv: parsed.values.csv === true } : { path: rest[0] } };
       break;
     case 'kbars-export':
       if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
@@ -280,6 +291,8 @@ async function main(): Promise<number> {
       console.log(deletedLines(done.removed).join('\n'));
       return done.removed ? 0 : 1;
     }
+    if (command === 'accounting-export') { console.log(exportLines(await client.call(command, request.args) as ExportStatus).join('\n')); return 0; }
+    if (command === 'accounting-import') return await accountingImport(client, request.args ?? {});
     if (command.startsWith('accounting-')) { console.log(statusLines(await client.call(request.cmd, request.args) as CollectStatus).join('\n')); return 0; }
     if (command === 'check-secrets') {
       // 服務那邊掃完才回結果，中間沒有東西可以印：先說在掃、上次花多久（舊版的伺服器沒有這個指令，就不說多久）。
@@ -376,6 +389,23 @@ async function accountingConfirm(client: { call(cmd: string, args?: Record<strin
   });
   if (!choose) { console.log('沒有選完，什麼都沒改'); return 1; }
   console.log(confirmLines(await client.call('accounting-confirm', { action: 'accept', choose }) as ConfirmStatus).join('\n'));
+  return 0;
+}
+
+/** 匯入：看不出同一個代稱是不是同一個帳戶時，一個一個問，都說是才真的匯入。 */
+async function accountingImport(client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }, args: Record<string, unknown>): Promise<number> {
+  let status = await client.call('accounting-import', args) as ImportStatus;
+  if ('ask' in status) {
+    const { ask: accounts } = status;
+    const yes = await withQuestions(async (ask) => {
+      for (const account of accounts) if (await ask(sameQuestion(account)) !== 'yes') return false;
+      return true;
+    });
+    if (!yes) { console.log('沒有匯入，什麼都沒改'); return 1; }
+    status = await client.call('accounting-import', { ...args, sure: accounts.map((a) => a.account) }) as ImportStatus;
+    if ('ask' in status) { console.log('檔的內容在確認之後變了，沒有匯入：再跑一次'); return 1; }
+  }
+  console.log(importedLines(status).join('\n'));
   return 0;
 }
 

@@ -1,5 +1,5 @@
 // 帳務每天的收集：現在該查什麼（docs/tasks/accounting.md 3.4）。只有判斷，沒有計時器、不碰檔案：同樣的時間、同樣的資料庫，答案一樣。
-// - 時段：close 期貨帳戶收盤後 14:45～14:57（15:00 開夜盤）；daily 交易日 20:30 到午夜；late 午夜到下一個交易日 08:45（只補得回庫存、每一批與已實現）。
+// - 時段：close 期貨帳戶收盤後 14:45～14:57（15:00 開夜盤）；daily 交易日 20:00 到午夜；late 午夜到下一個交易日 08:45（只補得回庫存、每一批與已實現）。
 // - 該查的由「資料庫裡缺什麼」算（packages/accounting 的 readProgress）：斷電、重開機、當晚失敗，之後都從同一個算法補，不靠記得做到哪。
 import type { AccountProgress } from '@istock/accounting';
 import type { MarketDays } from '@istock/model';
@@ -23,7 +23,7 @@ export const addDays = (day: string, n: number): string => new Date(Date.parse(`
 const CLOSE_FROM = '14:45';
 const CLOSE_START_BY = '14:57';
 const NIGHT_OPEN = '15:00';
-const DAILY_FROM = '20:30';
+export const DAILY_FROM = '20:00';
 const LATE_START_BY = '08:45';
 const MARKET_OPEN = '09:00';
 /** 隔天早上的第 2、3 次最早幾點：半夜失敗的，開盤前再試。 */

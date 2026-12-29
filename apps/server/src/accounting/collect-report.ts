@@ -1,5 +1,6 @@
 // 帳務收集的狀態印出來的樣子（istock-admin accounting-status 等）。只印代稱、日期、個數、原因與欄位名稱：不印代號、金額、股數；
 // 帳號的最後兩碼只有 accounting-confirm 印。
+import type { ExportStatus, ImportStatus } from './transfer.ts';
 import type { AccountStatus, CollectStatus, ConfirmStatus } from './collector.ts';
 import { OPEN_FAILURES } from './report.ts';
 import type { DueKind } from './schedule.ts';
@@ -87,4 +88,18 @@ export function choicesFor(alias: { alias: string; type: AccountType }, choices:
 export const deletedLines = (removed: boolean): string[] => [
   removed ? '這台電腦上的帳務資料、升級前的備份、收集的設定與帳務 shioaji 的檔都刪掉了，每天的收集也關了' : '有的檔刪不掉（可能被別的程式開著）：關掉之後再跑一次',
   '這個指令刪不到的，要自己刪：', '  你匯出過的副本與 CSV', '  別台電腦上的帳務資料、整台電腦的備份', '帳務的金鑰還在保管處：不用了的話，到券商的網站把那一把停掉',
+];
+
+export const exportLines = (s: ExportStatus): string[] => [
+  `匯出好了：你給的資料夾裡多了一層 ${s.folder}，裡面 ${s.files} 個檔`,
+  '裡面是真的持股與金額：不要放進會同步到雲端的資料夾（程式只認得出常見的幾種）、不要傳給別人；accounting-delete 刪不到這一份，不用了要自己刪',
+];
+/** 匯入之前問：同一個代稱在兩份裡是不是同一個帳戶。 */
+export const sameQuestion = (a: Extract<ImportStatus, { ask: unknown }>['ask'][number]): string =>
+  `${name(a.account, a.type)}：檔裡的和現在的是同一個帳戶嗎？兩邊都查過的日子裡，已實現有 ${a.same} 筆一樣、${a.differ} 筆只有一邊有。`
+  + '不同的帳戶混在一起就分不開；不確定就不要匯入（那一台跑 accounting-confirm 看得到帳號最後兩碼）。是的話輸入 yes：';
+export const importedLines = (s: Exclude<ImportStatus, { ask: unknown }>): string[] => [
+  s.fetches === 0 ? '檔裡的現在都已經有了，沒有加東西' : `匯入好了：加了 ${s.fetches} 次查詢、${s.rows} 筆原始紀錄，整理層重算過了`,
+  ...(s.confirm.length ? [`在確認以前不會收集：跑 accounting-confirm，確認 ${s.confirm.join('、')} 是哪個帳戶`] : []),
+  ...(s.fetches ? ['同一時間只能有一台在收集：舊的那台先跑 accounting-auto off'] : []),
 ];
