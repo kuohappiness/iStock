@@ -58,7 +58,7 @@ export function createLocal({ service, folder, env = process.env, run = capture,
       let answer;
       try { answer = JSON.parse(readFileSync(out, 'utf8')); } catch { /* 沒跑到、跑到一半結束 */ }
       if (typeof answer?.ok === 'boolean') return answer;
-      return code === 9 ? no('declined', '沒有做：要在 Windows 的確認視窗按「是」') : no('failed', '沒有做成：這台電腦上的那一步中途停了');
+      return code === 9 ? no('declined', '沒有做：要在 Windows 的確認視窗按「是」') : no('no-answer', '這台電腦上的那一步中途停了，不知道做了沒');
     } finally { rmSync(box, { recursive: true, force: true }); }
   });
 

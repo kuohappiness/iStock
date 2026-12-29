@@ -23,6 +23,10 @@ const EMPTY = {
   hostGeneration: undefined,
   /** 這台電腦的資料是第幾代；沒看過是 undefined。 */
   pcGeneration: undefined,
+  /** 上面那一代是和現在這台主機換過來的。換了一台主機就不算數：兩台主機的世代不能互比。 */
+  pcCounts: false,
+  /** 送出「放進這台電腦」、還不知道做了沒：那時聽過最新的是第幾代；知道了是 undefined。 */
+  unsure: undefined,
   /** 聽過最新的是第幾代。 */
   newest: 0,
   /** 上次看到時，主機是不是只用模擬行情試跑。 */
@@ -57,6 +61,8 @@ function clean(data) {
     trial: data?.trial === true,
     moving: ['take-over', 'hand-back', 'start-pc'].includes(data?.moving) ? data.moving : undefined,
     pcGeneration: isGeneration(data?.pcGeneration) ? data.pcGeneration : undefined,
+    pcCounts: data?.pcCounts === true,
+    unsure: isGeneration(data?.unsure) ? data.unsure : undefined,
     newest: isGeneration(data?.newest) ? data.newest : 0,
     revoke: { host: ids(data?.revoke?.host), pc: ids(data?.revoke?.pc) },
     devices: { host: Array.isArray(data?.devices?.host) ? data.devices.host : undefined, pc: Array.isArray(data?.devices?.pc) ? data.devices.pc : undefined },
@@ -87,15 +93,19 @@ export function openStore({ file, protection = dpapi }) {
     // 存進去了才算：不然畫面說的和重開之後不一樣。
     data = next;
   };
+  /** 之後還會再知道一次的：存不進去就先記在記憶體裡，不能讓後面的事（跟主機說在用）跟著不做。 */
+  const note = (change) => { try { save(change); } catch { data = { ...data, ...change }; } };
   return {
     get data() { return data; },
     save,
+    note,
     /** 主機說它是第幾代、聽過第幾代。試跑的不算數：那不是使用者的資料。 */
     heard({ generation, newest }, trial) {
       const next = trial ? { trial } : { trial, hostGeneration: isGeneration(generation) ? generation : data.hostGeneration, newest: Math.max(data.newest, ...[generation, newest].filter(isGeneration)) };
-      if (Object.keys(next).some((name) => next[name] !== data[name])) save(next);
+      if (Object.keys(next).some((name) => next[name] !== data[name])) note(next);
     },
-    async saveHost({ address, key, id }) { save({ host: { address, key: await protection.protect(key), id } }); },
+    /** 鑰匙加密好了才一次存：做不成時上一台的都還在。 */
+    async saveHost({ address, key, id }, change) { const kept = await protection.protect(key); save({ ...change, host: { address, key: kept, id } }); },
     /** 解開鑰匙；解不開（換了帳號、檔被搬過來）是 undefined。 */
     async hostKey() { try { return data.host && await protection.unprotect(data.host.key); } catch { return undefined; } },
   };

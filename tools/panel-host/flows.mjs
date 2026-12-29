@@ -9,13 +9,15 @@
 import { PACKAGE_MAX, UserDataError } from '../../apps/server/src/storage/user-package.ts';
 
 const no = (code, error, more) => ({ ok: false, code, error, ...more });
+/** 說過「在用」之後，主機記得多久。 */
+const OURS_MS = 90_000;
 const REFUSED = new Set(['both-changed', 'old-generation']);
 const max = (...generations) => Math.max(0, ...generations.filter((one) => Number.isSafeInteger(one)));
 const said = (error) => (error instanceof UserDataError ? no(error.code, error.message) : no('failed', `沒有做成（${error?.code ?? error?.name ?? '不明'}）`));
 const isOff = (state) => state === 'off' || state === 'missing';
 
 /** revokeHost 撤銷主機上欠著的，全部做到才是 true；revoked 記下這台電腦上的這幾台做到了。 */
-export function createFlows({ store, host, local, backups, revokeHost, revoked, progress = () => {}, settled = async () => {}, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
+export function createFlows({ store, host, local, backups, revokeHost, revoked, elapsed = () => performance.now(), progress = () => {}, settled = async () => {}, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
   let doing;
   let running = Promise.resolve();
   /** 停了一邊之後、換好之前：做不成就把它開回去，回有沒有一邊是開著的。 */
@@ -26,7 +28,9 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     return on ? answer : bothOff(answer);
   };
   const bothOff = (answer) => ({ ...answer, error: `${answer.error}。現在兩邊可能都關著`, bothOff: true });
+  let moved = false;
   const attempt = async (work) => {
+    moved = false;
     try {
       await settled();
       return await work();
@@ -36,7 +40,8 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     } finally {
       undo = undefined;
       doing = undefined;
-      if (store.data.moving) try { store.save({ moving: undefined }); } catch { /* 下次看到一邊開著就清掉 */ }
+      // 只清自己記的：上次換到一半留下來的，每天的備份不能把它清掉。
+      if (moved) try { store.save({ moving: undefined }); } catch { /* 下次看到一邊開著就清掉 */ }
       progress(undefined);
     }
   };
@@ -50,7 +55,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
   };
   const step = (text) => { progress(text); };
   /** 要開始停了：先記下來，面板做到一半被關掉時，下次開才說得出來。 */
-  const moving = () => { store.save({ moving: doing }); };
+  const moving = () => { store.save({ moving: doing }); moved = true; };
 
   /** 模擬行情的主機只是試跑：不和這台電腦換來換去，也不要它待命；它的世代也不算數。 */
   const TRIAL = no('trial', '主機還在用模擬行情試跑：換成真的行情之後才能換過去');
@@ -62,12 +67,39 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     return answer;
   };
   /** 最新的資料在這台電腦：每換一次世代就變新，所以看世代，不另外記。 */
-  const pcHolds = () => { const { pcGeneration, hostGeneration, newest } = store.data; return pcGeneration !== undefined && pcGeneration >= newest && pcGeneration > (hostGeneration ?? -1); };
+  const pcHolds = () => { const { pcGeneration, pcCounts, hostGeneration, newest } = store.data; return pcCounts && pcGeneration !== undefined && pcGeneration >= newest && pcGeneration > (hostGeneration ?? -1); };
   /** 電腦關著、但資料比主機聽過的新（主機那時候停電）：告訴它，它才不會用舊的開。 */
   const tellNewer = async ({ generation, newest }) => {
-    const mine = store.data.pcGeneration;
-    if (mine === undefined || mine <= max(generation, newest)) return true;
-    return (await host().call('in-use', { using: false, generation: mine })).ok;
+    if (pcCounted() <= max(generation, newest)) return true;
+    return (await sayUse(false)).ok;
+  };
+  /** 說給主機聽的世代：和別台主機換來的不算數。 */
+  const pcCounted = () => (store.data.pcCounts ? store.data.pcGeneration ?? 0 : 0);
+  let usingAt = -Infinity;
+  /** 跟主機說這台電腦在用、或停好了。 */
+  const sayUse = async (using) => {
+    // 說了但回答沒送到也算說過：不然會把自己當成另一台。
+    if (using) usingAt = elapsed();
+    const answer = await host().call('in-use', { using, generation: pcCounted() });
+    if (!using && answer.ok) usingAt = -Infinity;
+    return answer;
+  };
+  /** 主機說有人在用，又不是這台電腦說的：另一台電腦開著，不能搶過來。 */
+  const others = (status) => status.inUse === true && elapsed() - usingAt > OURS_MS;
+  const OTHERS = no('in-use', '另一台電腦正在用主機的資料：先在那一台換回主機。剛才是這一台在用的話，過 1 分半再試');
+
+  /** 知道這台電腦的資料是第幾代了。 */
+  const learn = (generation) => {
+    const { unsure, pcCounts, newest } = store.data;
+    store.save({ pcGeneration: generation, unsure: undefined, pcCounts: pcCounts || (unsure !== undefined && generation > unsure), newest: max(newest, generation) });
+  };
+  /** 上次放進這台電腦的那一步沒有回話：開主機之前先看清楚，不然主機會用舊的開。 */
+  const settle = async () => {
+    if (store.data.unsure === undefined) return { ok: true };
+    const own = await local.elevate({ do: 'info' });
+    if (!own.ok) return no(own.code, `上次換到一半，要先看這台電腦的資料是不是比較新：${own.error}`);
+    if (own.result.pc) learn(own.result.pc.generation); else store.save({ unsure: undefined });
+    return { ok: true };
   };
 
   /** 從主機拿一份資料包，存進備份。 */
@@ -105,9 +137,10 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     let file;
     if (asked.ok) {
       if (isTrial(asked.result)) return TRIAL;
+      if (others(asked.result)) return OTHERS;
       moving();
-      // 那一步沒有回話時，這台電腦可能已經開了：關著才把主機開回去。
-      if (asked.result.want === 'on') undo = async () => !isOff(await local.state()) || (await openHost()).ok;
+      // 那一步沒有回話時，資料可能已經換過來、這台電腦也可能開了：主機不能用舊的開回去。
+      if (asked.result.want === 'on') undo = async () => !isOff(await local.state()) || (store.data.unsure === undefined && (await openHost()).ok);
       step('stop-host');
       const stopped = await host().call('standby');
       if (!stopped.ok) return back(stopped);
@@ -120,26 +153,33 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
       // 主機可能只是連不到、其實還開著：兩份同時登入券商會互相踢掉。
       if (!sure) return no(asked.code, asked.error, { backup: latest ? { at: latest.at, from: latest.from, info: latest.info } : null });
       file = latest?.file;
+      moving();
+      undo = async () => !isOff(await local.state());
     }
     step('put');
     const known = { newest: store.data.newest, revoke: store.data.revoke.pc };
     // 沒有東西可以放：就用這台電腦原本的。留主機的時，電腦那一份先存下來。
     const left = choice === 'host' ? backups.part() : undefined;
+    // 面板在這一步被關掉、或它沒有回話時，之後才知道要先看清楚。
+    store.save({ unsure: known.newest });
     const done = await local.elevate(file && choice !== 'pc' ? { do: 'take', file, discard: choice === 'host', left, ...known } : { do: 'keep', ...known });
-    if (left && done.ok && done.result.left) backups.keep(left, 'pc', true);
     if (!done.ok) {
+      if (done.code !== 'no-answer') store.save({ unsure: undefined });
       if (left) backups.drop(left);
       return back(REFUSED.has(done.code) ? no(done.code, done.error, { compare: { host: done.package, pc: done.pc } }) : done);
     }
     undo = undefined;
     const { generation } = done.result;
-    store.save({ pcGeneration: generation, newest: max(store.data.newest, generation) });
+    store.save({ pcGeneration: generation, pcCounts: true, unsure: undefined, newest: max(store.data.newest, generation) });
     if (done.result.revoked) revoked(known.revoke);
-    if (asked.ok) await host().call('in-use', { using: true, generation });
+    if (asked.ok) await sayUse(true);
+    // 已經換過來了：備份沒放好也不能說成沒換成。
+    let kept = true;
+    if (left && done.result.left) try { backups.keep(left, 'pc', true); } catch { kept = false; }
     if (!done.result.revoked) return bothOff(no('not-revoked', '資料換過來了，但弄丟的裝置還沒撤銷成，先不開：按開始再試一次'));
     step('start-pc');
     if (!await local.start()) return bothOff(no('not-started', '資料換過來了，但這台電腦的伺服器沒有開好：按開始再試一次'));
-    return { ok: true, result: { generation } };
+    return { ok: true, result: { generation, ...(kept ? {} : { kept }) } };
   });
 
   /** 主機開好了沒；最多等 3 分鐘。 */
@@ -161,6 +201,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     const before = await local.state();
     if (before === 'missing') return no('no-service', '這台電腦還沒有裝 iStock 的服務');
     const wasOn = before !== 'off';
+    if (!wasOn && others(asked.result)) return OTHERS;
     if (!wasOn && asked.result.want === 'on' && !pcHolds()) return no('host-on', '主機本來就開著，用的也是最新的資料');
     // 主機可能不知道這台電腦在用而開著，用的是舊的：停了就不開回去，沒做成時說兩邊都關著。
     moving();
@@ -175,14 +216,14 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
       if (!pulled.ok && pulled.code !== 'no-data') return back(pulled);
     }
     step('stop-pc');
-    if (wasOn) undo = async () => (await openPc()).ok;
+    if (wasOn) undo = async () => !isOff(await local.state()) || (await openPc()).ok;
     const part = backups.part();
     const packed = await local.elevate({ do: 'give', file: part });
     if (!packed.ok) { backups.drop(part); return back(packed); }
     const { file, info } = backups.keep(part, 'pc', choice === 'host');
-    store.save({ pcGeneration: info.generation, newest: max(store.data.newest, info.generation) });
+    store.save({ pcGeneration: info.generation, pcCounts: true, unsure: undefined, newest: max(store.data.newest, info.generation) });
     // 說停好了，主機才肯換資料。
-    const told = await host().call('in-use', { using: false, generation: info.generation });
+    const told = await sayUse(false);
     if (!told.ok) return back(told);
 
     step('put');
@@ -203,7 +244,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     step('start-host');
     const started = await openHost();
     if (!started.ok) return bothOff(no('not-started', `資料換過去了，但主機沒有開：${started.error}`));
-    if (!await untilRunning()) return no('not-started', '資料換過去了，主機還沒開好：過幾分鐘再看');
+    if (!await untilRunning()) return bothOff(no('not-started', '資料換過去了，主機還沒開好，過幾分鐘再看'));
     // 主機壞掉時才有這一代的可以用。沒做成不算換回失敗，每天的備份會再做。
     await pull().catch(() => {});
     return { ok: true, result: { generation: put.result.generation } };
@@ -217,10 +258,12 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
       if (!pcHolds()) return no('take-over-first', '主機的資料比較新，或還沒換過來：按「換過來」');
       if (!asked.ok && !sure) return asked;
       if (asked.ok) {
+        if (others(asked.result)) return OTHERS;
         moving();
         step('stop-host');
-        const told = await host().call('in-use', { using: true, generation: store.data.pcGeneration });
-        if (!told.ok) return told;
+        const told = await sayUse(true);
+        // 沒有回話：主機可能已經停了。
+        if (!told.ok) return told.code === 'unreachable' ? bothOff(told) : told;
       }
     }
     step('start-pc');
@@ -234,7 +277,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     if (!await local.stop()) return no('not-stopped', '這台電腦的伺服器停不下來');
     // 主機不用等 90 秒才知道。連不到就算了：不說的話它自己會等。
     const asked = await ask();
-    if (asked.ok && !isTrial(asked.result)) await host().call('in-use', { using: false, generation: store.data.pcGeneration ?? 0 });
+    if (asked.ok && !isTrial(asked.result)) await sayUse(false);
     return { ok: true, result: {} };
   });
 
@@ -243,7 +286,11 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     const asked = await ask();
     if (!asked.ok) return asked;
     if (!isTrial(asked.result)) {
-      if (!isOff(await local.state())) return no('pc-on', '這台電腦的伺服器開著：按「換回主機」');
+      const here = await local.state();
+      if (!isOff(here)) return no('pc-on', '這台電腦的伺服器開著：按「換回主機」');
+      const sure = await settle();
+      if (!sure.ok) return sure;
+      if (pcHolds() && here === 'missing') return no('pc-gone', '最新的資料在這台電腦，但它的 iStock 服務不見了：裝回來再換回去；拿不回來的話，在主機的終端機用 ./istock use-this-data');
       if (pcHolds()) return no('hand-back-first', '這台電腦的資料比較新：按「換回主機」');
     }
     step('start-host');
@@ -256,7 +303,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     if (!theirs.ok) return theirs;
     const own = await local.elevate({ do: 'info' });
     if (!own.ok) return own;
-    if (own.result.pc) store.save({ pcGeneration: own.result.pc.generation, newest: max(store.data.newest, own.result.pc.generation) });
+    if (own.result.pc) learn(own.result.pc.generation);
     return { ok: true, result: { host: theirs.result, pc: own.result.pc } };
   });
 
@@ -270,5 +317,5 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     return pulled.ok ? { ok: true, result: { at: pulled.result.at, info: pulled.result.info } } : pulled;
   });
 
-  return { one, takeOver, handBack, startPc, stopPc, startHost, compare, backUp, plain, ask, isTrial, pcHolds, tellNewer, get doing() { return doing; } };
+  return { one, takeOver, handBack, startPc, stopPc, startHost, compare, backUp, plain, ask, isTrial, pcHolds, tellNewer, sayUse, get doing() { return doing; } };
 }

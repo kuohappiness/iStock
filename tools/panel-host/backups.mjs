@@ -20,7 +20,8 @@ export function createBackups(folder, now = Date.now) {
     return names.flatMap((name) => {
       const found = NAME.exec(name);
       return found && (found[1] !== undefined) === aside ? [{ from: found[2], generation: Number(found[3]), at: Number(found[4]), file: join(folder, name) }] : [];
-    }).sort((a, b) => b.generation - a.generation || b.at - a.at);
+      // 時間在未來的是時鐘曾經跑掉時存的：排在同一代的最後，不當成最新的。
+    }).sort((a, b) => b.generation - a.generation || Number(a.at > now()) - Number(b.at > now()) || b.at - a.at);
   };
   return {
     list,

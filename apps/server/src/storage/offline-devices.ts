@@ -8,16 +8,22 @@ import { lockDir } from './lock.ts';
 import { openUserdata, USERDATA_FORMAT, userdataStore } from './userdata-db.ts';
 import type { UserdataStore } from './userdata-db.ts';
 
-/** 還沒有資料，或剛換成新版、還沒開過（資料的格式要伺服器自己升級）：先開伺服器。 */
-export class OfflineDevicesError extends Error {}
+/** 直接看不了：還沒有資料（none），或剛換成新版、還沒開過，資料的格式要先升級（format）。 */
+export class OfflineDevicesError extends Error {
+  readonly kind: 'none' | 'format';
+  constructor(kind: 'none' | 'format') {
+    super(kind === 'none' ? '還沒有配對過裝置：先開伺服器' : '資料的格式和這一版不一樣：先開伺服器');
+    this.kind = kind;
+  }
+}
 
 /** 在 dataDir 的資料庫做 work。呼叫的人先確定伺服器停著，做完之前不會開起來。 */
 export function withStoredDevices<T>(dataDir: string, work: (store: UserdataStore) => T): T {
   const path = join(dataDir, USERDATA_FILE);
-  if (!present(path)) throw new OfflineDevicesError('還沒有配對過裝置：先開伺服器');
+  if (!present(path)) throw new OfflineDevicesError('none');
   const db = new DatabaseSync(path);
   try {
-    if (readFormat(db) !== USERDATA_FORMAT) throw new OfflineDevicesError('資料的格式和這一版不一樣：先開伺服器');
+    if (readFormat(db) !== USERDATA_FORMAT) throw new OfflineDevicesError('format');
     return work(userdataStore(db));
   } finally { db.close(); }
 }

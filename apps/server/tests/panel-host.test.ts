@@ -38,6 +38,7 @@ function certificate(dir: string, name: string) {
 async function office(t: TestContext, { source = 'sinopac', power = {}, connected = true }: { source?: WiringOptions['source']; power?: Partial<SwitchOptions>; connected?: boolean } = {}) {
   const w = await wired(t, power);
   w.wires.source = source;
+
   const { wire } = await import('../src/platform/linux/manager/wiring.ts');
   const wiring = wire(w.wires);
   forwarded(w.layout);
@@ -93,12 +94,13 @@ async function office(t: TestContext, { source = 'sinopac', power = {}, connecte
   };
   const file = join(home, 'host-istock.json');
   const protection = { protect: async (text: string) => Buffer.from(text).toString('hex'), unprotect: async (text: string) => Buffer.from(text, 'hex').toString() };
-  const clock = { now: Date.now() };
+  /** now 是牆上的鐘；jump 是它被往後（負的是往回）撥了多少，真的過去的時間不算這些。 */
+  const clock = { now: Date.now(), began: Date.now(), jumped: 0, jump(ms: number) { clock.now += ms; clock.jumped += ms; } };
   const events: any[] = [];
   const git = { code: 1, stdout: '' };
   const open = async () => {
     const store = openStore({ file, protection });
-    const helper = createHelper({ store, local, folder: join(home, 'folder'), repo: home, capture: async () => git, env: { APPDATA: home }, emit: (event: unknown) => { events.push(event); }, connect: (options: object) => createClient({ ...options, tls: reach }), now: () => clock.now, wait: async () => {} });
+    const helper = createHelper({ store, local, folder: join(home, 'folder'), repo: home, capture: async () => git, env: { APPDATA: home }, emit: (event: unknown) => { events.push(event); }, connect: (options: object) => createClient({ ...options, tls: reach }), now: () => clock.now, elapsed: () => clock.now - clock.began - clock.jumped, wait: async () => {} });
     await helper.load();
     return { store, helper };
   };
@@ -111,7 +113,7 @@ async function office(t: TestContext, { source = 'sinopac', power = {}, connecte
   }
   const backups = () => { const dir = join(home, 'folder', fs.readdirSync(join(home, 'folder')).find((name) => name.startsWith('backups-'))!); return fs.readdirSync(dir).sort().map((name) => join(dir, name)); };
   const names = () => backups().map((path) => /(left-)?(host|pc)-g\d+/.exec(path)![0]);
-  return { ...w, wiring, net, reach, tls, home, laptop, pc, local, file, clock, events, git, open, store, helper, pair, backups, names, run: (name: string, args = {}) => helper.run(name, args) as Promise<any>, state: () => helper.state() };
+  return { ...w, protection, wiring, net, reach, tls, home, laptop, pc, local, file, clock, events, git, open, store, helper, pair, backups, names, run: (name: string, args = {}) => helper.run(name, args) as Promise<any>, state: () => helper.state() };
 }
 type Office = Awaited<ReturnType<typeof office>>;
 /** 資料夾裡的備份檔有哪幾組自選股。 */
@@ -153,7 +155,7 @@ test('連接：網址、配對碼不對時說清楚；鑰匙存檔是加密的�
   await o.wiring.control['revoke-panel']!(id);
   await again.helper.tick();
   assert.equal(again.helper.state().error.code, 'bad-key');
-  assert.deepEqual((await again.helper.run('disconnect')).result, { told: true, id });
+  assert.deepEqual((await again.helper.run('disconnect')).result, { told: true, id, revoking: 0 });
   assert.equal(again.helper.state().paired, false);
 });
 
@@ -390,7 +392,7 @@ test('每 30 秒說一次在用；一天備份一次，留 14 份、看不懂的
   await o.helper.tick();
   assert.equal(o.net.asked.filter((name) => name === 'export').length, tries + 1);
 
-  o.store.save({ pcGeneration: 99 });
+  o.store.save({ pcGeneration: 99, pcCounts: true });
   assert.equal((await o.run('back-up')).code, 'pc-holds');
   o.clock.now += 9 * DAY;
   await o.helper.tick();
@@ -472,7 +474,7 @@ test('K 棒：只抓變動的、對過雜湊；斷線時已經抓好的留著、
   assert.equal((await o.run('kbars')).ok, false);
   publish([{ ...a, name: '../evil.sqlite' }]);
   assert.equal((await o.run('kbars')).code, 'bad-answer');
-  o.store.save({ pcGeneration: 99 });
+  o.store.save({ pcGeneration: 99, pcCounts: true });
   assert.equal((await o.run('kbars')).code, 'pc-holds');
 
   fs.mkdirSync(join(o.data, 'logs'), { recursive: true });
@@ -1047,4 +1049,254 @@ test('主機一直不回話：時間到就算斷了；憑證檢查不能從環�
   const saved = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   try { assert.equal((await createClient({ address: ADDRESS, key: 'k', tls: { ...o.reach, ca: other.cert } }).call('status')).code, 'bad-cert'); } finally { if (saved === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = saved; }
+});
+
+/** 確認視窗那一步真的做完了，但沒有回話。 */
+const unanswered = (o: Office) => (job: object) => perform({ ...job, service: 'istock', dataDir: o.laptop }, { power: (action: string) => { o.pc.state = action === 'Start' ? 'running' : 'off'; return true; } }).then(() => ({ ok: false, code: 'no-answer', error: '不知道做了沒' }));
+
+test('資料換過來了但沒有回話、或面板在那一步被關掉：開主機之前先看清楚，不會用舊的開', linux, async (t) => {
+  for (const cut of [false, true]) {
+    const o = await office(t);
+    await group(o.data, '主機的');
+    await hostOn(o);
+    let saved = '';
+    o.pc.instead = cut ? () => { saved = fs.readFileSync(o.file, 'utf8'); return undefined; } : unanswered(o);
+    const answer = await o.run('take-over');
+    if (cut) fs.writeFileSync(o.file, saved); else assert.deepEqual([answer.code, both(o)], ['no-answer', ['standby', 'running']]);
+    o.pc.instead = undefined;
+    const { helper, store } = cut ? await o.open() : o;
+    await helper.tick();
+    assert.equal((await helper.run('stop-pc')).ok, true);
+    await group(o.laptop, '電腦加的一組');
+    o.pc.declined = true;
+    assert.equal((await helper.run('start-host')).code, 'declined', '看不到就不開');
+    o.pc.declined = false;
+    assert.equal((await helper.run('start-host')).code, 'hand-back-first');
+    assert.deepEqual([both(o), helper.state().holder, store.data.unsure], [['standby', 'off'], 'pc', undefined]);
+    assert.equal((await helper.run('hand-back')).ok, true);
+    assert.deepEqual(await group(o.data), ['主機的', '電腦加的一組'].sort());
+  }
+  // 沒有回話、這台電腦也沒開：主機不用舊的開回去，說兩邊都關著。其實沒換成的話，看過之後主機開得了。
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await hostOn(o);
+  o.pc.instead = (job) => (job.do === 'take' ? { ok: false, code: 'no-answer', error: '不知道做了沒' } : undefined);
+  const answer = await o.run('take-over');
+  assert.deepEqual([answer.bothOff, both(o)], [true, ['standby', 'off']]);
+  assert.deepEqual([(await o.run('start-host')).ok, o.store.data.unsure], [true, undefined]);
+});
+
+test('做到一半被關掉的提醒：每天的備份、比較兩邊都不能把它清掉', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await hostOn(o);
+  await o.power.standby();
+  o.store.save({ moving: 'take-over' });
+  o.clock.now += 2 * DAY;
+  const { helper } = await o.open();
+  o.net.asked.length = 0;
+  await helper.tick();
+  assert.deepEqual([o.net.asked.includes('export'), helper.state().interrupted], [true, 'take-over']);
+  assert.equal((await helper.run('compare')).ok, true);
+  assert.equal(helper.state().interrupted, 'take-over');
+});
+
+test('沒留的那一份沒放好：還是算換成了，說得出來', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await group(o.laptop, '只有電腦有的');
+  const perfect = o.local.elevate;
+  o.local.elevate = async (job: any) => { const answer = await perfect(job); if (job.left) fs.writeFileSync(job.left, '壞了'); return answer; };
+  assert.deepEqual((await o.run('take-over', { choice: 'host' })).result, { generation: 1, kept: false });
+  assert.deepEqual([o.store.data.pcGeneration, o.store.data.unsure, o.state().holder, o.pc.state], [1, undefined, 'pc', 'running']);
+});
+
+test('換了一台正在用的主機：電腦上的世代是和上一台換來的，不拿來叫新的停；開著時也不說是第幾代', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '新主機的');
+  await hostOn(o);
+  const old = { ...o.store.data.host, address: 'https://other-host.example.ts.net:8443' }; // leak-ok: 自編的測試主機名稱
+  o.store.save({ host: old, pcGeneration: 5, pcCounts: true, unsure: 5, moving: 'take-over', newest: 6, hostGeneration: 6 });
+  await o.pair();
+  await o.helper.tick();
+  assert.deepEqual([both(o), o.state().holder, o.state().host.newest, o.store.data.unsure, o.state().interrupted], [['on', 'off'], 'host', 0, undefined, null]);
+  await group(o.laptop, '以前的');
+  await perform({ do: 'keep', newest: 4, service: 'istock', dataDir: o.laptop }, { power: () => true });
+  assert.deepEqual([(await o.run('compare')).result.pc.generation, o.state().holder], [5, 'host'], '只是看一眼，不算換過來');
+  o.pc.state = 'running';
+  o.clock.now += 60_000;
+  await o.helper.tick();
+  await o.run('stop-pc');
+  assert.deepEqual([(await o.run('start-host')).ok, o.power.want], [true, 'on'], '停好了主機就能開');
+  // 真的從這一台接手之後才算數。
+  assert.equal((await o.run('take-over', { choice: 'host' })).ok, true);
+  assert.equal(o.state().holder, 'pc');
+});
+
+test('換了主機之後把電腦的放進去、最後一步沒做成：電腦那份就算數了，不能再用主機舊的開', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '新主機的');
+  await group(o.laptop, '以前的');
+  await perform({ do: 'keep', newest: 4, service: 'istock', dataDir: o.laptop }, { power: () => true });
+  o.store.save({ pcGeneration: 5, pcCounts: false });
+  o.pc.state = 'running';
+  o.net.fake = (name, res) => { if (name === 'import-discard') res.destroy(); return name === 'import-discard'; };
+  assert.equal((await o.run('hand-back', { choice: 'pc' })).code, 'unreachable');
+  o.net.fake = undefined;
+  assert.deepEqual([o.pc.state, o.state().holder], ['running', 'pc']);
+  assert.equal((await o.run('stop-pc')).ok, true);
+  assert.equal((await o.run('start-host')).code, 'hand-back-first');
+});
+
+test('存不進新主機的鑰匙：上一台的設定與待撤銷的都還在', linux, async (t) => {
+  const mine = 'b'.repeat(18); // leak-ok: 自編的裝置代號
+  const o = await office(t);
+  const old = { ...o.store.data.host, address: 'https://other-host.example.ts.net:8443' }; // leak-ok: 自編的測試主機名稱
+  o.store.save({ host: old, revoke: { host: [mine], pc: [] } });
+  o.protection.protect = async () => { throw new Error('壞了'); };
+  o.net.fake = (name, res) => { if (name === 'revoke-device') res.destroy(); return name === 'revoke-device'; };
+  assert.equal((await o.pair()).ok, false);
+  assert.deepEqual([o.store.data.revoke.host, o.store.data.host], [[mine], old]);
+  o.net.mode = 'down';
+  assert.equal((await o.run('disconnect')).result.revoking, 1, '主機上還有沒撤銷的要說');
+});
+
+test('主機還沒有資料、或換新版後還沒開過：欠著的撤銷一樣做得到，開得起來', linux, async (t) => {
+  const { MIGRATIONS, openUserdata, userdataStore } = await import('../src/storage/userdata-db.ts');
+  const mine = 'b'.repeat(18); // leak-ok: 自編的裝置代號
+  const o = await office(t);
+  assert.deepEqual((await o.run('revoke', { host: [mine] })).result, { host: 0, pc: 0 });
+  assert.equal(fs.existsSync(join(o.data, 'userdata.sqlite')), false, '不會自己建一個空的');
+  // 上一版的格式。
+  const path = join(o.data, 'userdata.sqlite');
+  const { db } = await openUserdata(path, { now: () => 1, migrations: MIGRATIONS.slice(0, -1) });
+  userdataStore(db).addDevice({ id: mine, label: 'iPhone', keyHash: Buffer.alloc(32, 1), createdAt: 1000 } as never);
+  db.close();
+  assert.equal((await o.run('devices')).result.host.known, false, '只是看的不升級');
+  assert.deepEqual((await o.run('revoke', { host: [mine] })).result, { host: 0, pc: 0 });
+  const storage = await openStorage({ dir: o.data });
+  assert.deepEqual((await storage.listDevices()).map((d) => [d.id, d.revokedAt !== undefined]), [[mine, true]]);
+  await storage.close();
+  assert.equal((await o.run('start-host')).ok, true);
+});
+
+test('另一台電腦正在用主機的資料：接手、換回、開這台都先說，不搶；剛才是自己在用的不算', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await o.power.standby();
+  const say = (using: boolean, generation: number) => o.wiring.panel['in-use']!.run({ using, generation }, undefined as never, () => true);
+  await say(true, 1);
+  for (const [name, args] of [['take-over', {}], ['take-over', { choice: 'host' }], ['hand-back', { choice: 'pc' }]] as const) assert.equal((await o.run(name, args)).code, 'in-use', name);
+  assert.deepEqual([o.pc.jobs, o.pc.state, o.state().host.inUse], [[], 'off', true]);
+  o.store.save({ pcGeneration: 2, pcCounts: true });
+  assert.deepEqual([(await o.run('start-pc')).code, o.pc.state], ['in-use', 'off']);
+  // 這台停好了，換另一台來說。
+  const q = await office(t);
+  await group(q.data, '主機的');
+  assert.equal((await q.run('take-over')).ok, true);
+  assert.equal((await q.run('stop-pc')).ok, true);
+  await q.wiring.panel['in-use']!.run({ using: true, generation: 1 }, undefined as never, () => true);
+  assert.equal((await q.run('hand-back')).code, 'in-use');
+  const p = await office(t);
+  await group(p.data, '主機的');
+  assert.equal((await p.run('take-over')).ok, true);
+  p.pc.state = 'off'; // 當掉了，主機還以為在用
+  assert.equal((await p.run('hand-back')).ok, true);
+});
+
+test('時鐘曾經跑掉：備份拿真的最新的；往回撥之後備份、「我在用」照樣做', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '舊的');
+  await hostOn(o);
+  o.clock.jump(400 * DAY);
+  await o.run('back-up');
+  o.clock.jump(-400 * DAY);
+  await o.power.server.stop();
+  await group(o.data, '後來加的一組');
+  assert.equal((await o.run('start-host')).ok, true);
+  o.clock.now += DAY;
+  o.net.asked.length = 0;
+  await o.helper.tick();
+  assert.ok(o.net.asked.includes('export'), '往回撥之後照樣備份');
+  o.net.mode = 'down';
+  assert.equal((await o.run('take-over', { sure: true })).ok, true);
+  assert.deepEqual(await group(o.laptop), ['舊的', '後來加的一組'].sort());
+  o.net.mode = 'up';
+  o.clock.now += 60_000;
+  await o.helper.tick();
+  o.clock.jump(-3_600_000);
+  o.net.asked.length = 0;
+  o.clock.now += 60_000;
+  await o.helper.tick();
+  assert.ok(o.net.asked.includes('in-use'));
+});
+
+test('設定檔寫不進去：照樣跟主機說在用', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await hostOn(o);
+  o.store.save({ hostGeneration: undefined }); // 問主機時就有東西要存
+  fs.mkdirSync(`${o.file}.tmp`);
+  o.pc.state = 'running';
+  o.clock.now += 61_000;
+  await o.helper.tick();
+  assert.deepEqual([o.net.asked.includes('in-use'), o.power.want, o.power.server.state], [true, 'standby', 'off']);
+});
+
+test('兩邊都關著時每一條路都說得出來；電腦其實還開著就不說', linux, async (t) => {
+  const mine = 'b'.repeat(18); // leak-ok: 自編的裝置代號
+  // 主機停了、回答沒送到。
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await hostOn(o);
+  o.net.mode = 'down';
+  o.pc.declined = true;
+  assert.deepEqual([(await o.run('take-over', { sure: true })).bothOff, o.pc.state], [true, 'off'], '用備份接手沒做成');
+  o.pc.declined = false;
+  assert.equal((await o.run('take-over', { sure: true })).ok, true);
+  o.pc.state = 'off';
+  o.net.mode = 'in-use';
+  const lost = await o.run('start-pc');
+  assert.deepEqual([lost.code, lost.bothOff, both(o)], ['unreachable', true, ['standby', 'off']]);
+  // 換回按「否」：電腦還開著，不多問一次、不說都關著。
+  assert.equal((await o.run('start-pc')).ok, true);
+  o.local.revoke = async () => false;
+  await o.run('revoke', { pc: [mine] });
+  o.pc.jobs.length = 0;
+  o.pc.declined = true;
+  const no = await o.run('hand-back');
+  assert.deepEqual([no.code, no.bothOff, o.pc.state], ['declined', undefined, 'running']);
+  o.pc.declined = false;
+  // 換回了，主機沒有開、或一直沒開好。
+  o.net.fake = (name, res) => { if (name !== 'start') return false; res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, code: 'not-now', error: '還不能開' })); return true; };
+  assert.equal((await o.run('hand-back')).bothOff, true);
+  o.net.fake = undefined;
+});
+
+test('接手後電腦沒開好、換回後主機一直沒開好，都說兩邊都關著；留電腦的時主機那份拿不到就不換', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '主機的');
+  o.pc.fails = true;
+  const failed = await o.run('take-over');
+  assert.deepEqual([failed.code, failed.bothOff], ['not-started', true]);
+  o.pc.fails = false;
+  assert.equal((await o.run('start-pc')).ok, true);
+  o.net.fake = (name, res) => { if (name !== 'start') return false; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, result: {} })); return true; };
+  const slow = await o.run('hand-back');
+  assert.deepEqual([slow.code, slow.bothOff], ['not-started', true]);
+  const p = await office(t);
+  await group(p.data, '主機的');
+  await group(p.laptop, '電腦的');
+  p.pc.state = 'running';
+  p.net.mode = 'export';
+  assert.deepEqual([(await p.run('hand-back', { choice: 'pc' })).code, generationOf(p.data), await group(p.data)], ['unreachable', 0, ['主機的']]);
+});
+
+test('這台電腦的服務不見了、資料又比較新：說得出還能怎麼辦', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '主機的');
+  assert.equal((await o.run('take-over')).ok, true);
+  o.pc.state = 'missing';
+  const answer = await o.run('start-host');
+  assert.deepEqual([answer.code, answer.error.includes('./istock use-this-data')], ['pc-gone', true]);
 });

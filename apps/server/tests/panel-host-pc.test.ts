@@ -107,6 +107,7 @@ test('備份：拿最新的一代、同一代拿最晚的；壞的跳過；上�
   assert.deepEqual([fs.readdirSync(folder), backups.latest()], [[], undefined]);
   const T = 1_796_000_000_000;
   for (at of [T + 2, T + 5, T + 3]) { const part = backups.part(); await exportPackage(here, part, T * 2); backups.keep(part, 'host'); }
+  at = T + 9;
   assert.equal(backups.latest().at, T + 5);
   fs.writeFileSync(join(folder, `host-g8-${'9'.repeat(13)}.sqlite`), 'broken');
   assert.equal(backups.latest().at, T + 5);
