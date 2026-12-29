@@ -182,7 +182,9 @@ async function checkInstall() {
   check('別的帳號連不到', knock('10003:10003') === 'EACCES', knock('10003:10003'));
   // 還沒登入 Tailscale：管理介面開著，但轉送的狀態不對，一律不給用。
   const manager = 'manager.sock';
-  check('給控制面板的 socket：tailscale 的帳號連得到、還沒登入時不給用，別的帳號連不到', knock('10002:10010', manager) === '503' && knock('10003:10003', manager) === 'EACCES', knock('10002:10010', manager));
+  // Tailscale 那邊的狀態檔還沒寫、寫了但沒有轉送：看時機，兩種都是不給用。
+  const shut = (code) => code === '503' || code === '421';
+  check('給控制面板的 socket：tailscale 的帳號連得到、還沒登入時不給用，別的帳號連不到', shut(knock('10002:10010', manager)) && knock('10003:10003', manager) === 'EACCES', knock('10002:10010', manager));
   check('tailscale 的帳號放不了自己的 socket', attempt('run', '--rm', '--network', 'none', '--user', '10002:10010', '-v', 'istock-sockets:/run/istock', IMAGES.NODE_IMAGE, 'touch', '/run/istock/probe').text.includes('Permission denied'));
 
   const dist = `/app/versions/${commit}/apps/web/dist`;
@@ -216,7 +218,7 @@ async function checkInstall() {
   sh('istock', '(sleep 4321 &)');
   check('停得下來', command('stop').text.includes('停好了'));
   check('停了之後沒有留下伺服器與它的孤兒', serverPid() === '' && serverIs('關著')() && !sh('istock', "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done").text.split('\n').some((l) => l.startsWith('sleep 4321')));
-  check('伺服器停著，給控制面板的 socket 照樣回答', knock('10002:10010') === 'ENOENT' && knock('10002:10010', manager) === '503', `${knock('10002:10010')}｜${knock('10002:10010', manager)}`);
+  check('伺服器停著，給控制面板的 socket 照樣回答', knock('10002:10010') === 'ENOENT' && shut(knock('10002:10010', manager)), `${knock('10002:10010')}｜${knock('10002:10010', manager)}`);
   docker('restart', '-t', '90', 'istock');
   await until('管家回來', 60_000, () => command('status').code === 0);
   await nap(5000);
