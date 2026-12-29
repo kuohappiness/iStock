@@ -1,11 +1,13 @@
 // tools/run-tests.mjs（pnpm test、pnpm e2e）：找不到測試就失敗，子資料夾與 modules/*/tests/ 的測試也會跑（獨立查核 C1）；分成幾份時一個檔都不漏。
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import complete from '../tools/test-report.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOOL = join(REPO, 'tools', 'run-tests.mjs');
@@ -132,4 +134,78 @@ test('寫了測試檔就只跑那幾個；有一個找不到就 exit 1', () => {
   const missing = run(root, 'packages/p/tests/a.test.ts', 'packages/p/tests/nope.test.ts');
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /有的測試檔找不到/);
+});
+
+// 少報測試（2026-12-29）：node --test 的 --test-force-exit 在結果還沒送完時就結束程序，項數變少、失敗的原因不見，照樣 0 失敗。
+const many = (last) => `import { test } from 'node:test';\nfor (let i = 0; i < 1500; i++) test('第 ' + i + ' 項' + '長'.repeat(40), () => {});\ntest('最後一項', () => { ${last} });\n`;
+const reported = (result) => Number(/^ℹ tests (\d+)$/m.exec(result.stdout)?.[1]);
+
+test('一個檔有很多測試：項數一項不少，最後一項失敗時看得到原因', () => {
+  const root = fakeRepo({ 'packages/p/tests/ok.test.ts': many(''), 'packages/q/tests/bad.test.ts': many("throw new Error('最後一項的原因')") });
+  for (let i = 0; i < 3; i++) {
+    const ok = run(root, 'packages/p/tests/ok.test.ts');
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(reported(ok), 1501);
+  }
+  const bad = run(root, 'packages/q/tests/bad.test.ts');
+  assert.equal(bad.status, 1);
+  assert.equal(reported(bad), 1501);
+  assert.match(bad.stdout, /最後一項的原因/);
+});
+
+test('接輸出的那一頭讀得慢（CI 的 log）：最後的失敗原因與項數照樣印得出來', async () => {
+  const root = fakeRepo({ 'packages/q/tests/bad.test.ts': many("throw new Error('最後一項的原因')") });
+  const child = spawn(process.execPath, [TOOL, '--root', root], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000 });
+  let stdout = '';
+  child.stdout.setEncoding('utf8').on('data', (text) => {
+    stdout += text;
+    child.stdout.pause();
+    setTimeout(() => child.stdout.resume(), 10);
+  });
+  const [status] = await once(child, 'close');
+  assert.equal(status, 1);
+  assert.equal(reported({ stdout }), 1501);
+  assert.match(stdout.slice(stdout.lastIndexOf('failing tests:')), /最後一項的原因/);
+});
+
+test('結果沒收齊就 exit 1、說是哪個檔：後面的結果沒送到、中途 process.exit(0)、檔裡沒有測試', () => {
+  const cases = {
+    // 最後一項跑到一半起，送出去的都丟掉：和原本少報時一樣，後面的結果不見、程序照樣 exit 0。
+    'packages/p/tests/cut.test.ts': "import { test } from 'node:test';\ntest('a', () => {});\ntest('b', () => { process.stdout.write = () => true; });\ntest('c', () => {});\n",
+    'packages/p/tests/exit.test.ts': "import { test } from 'node:test';\ntest('a', () => {});\ntest('b', () => process.exit(0));\ntest('c', () => { throw new Error('沒跑到'); });\n",
+    'packages/p/tests/none.test.ts': 'export {};\n',
+  };
+  const root = fakeRepo({ ...cases, 'packages/p/tests/ok.test.ts': PASS });
+  for (const where of Object.keys(cases)) {
+    const result = run(root, where, 'packages/p/tests/ok.test.ts');
+    assert.equal(result.status, 1, where);
+    assert.match(result.stdout, /^ℹ fail 0$/m, `${where}：node --test 自己看不出來`);
+    assert.match(result.stderr, /測試的結果沒有收齊/, where);
+    assert.match(result.stderr, new RegExp(`${where.split('/').at(-1).replaceAll('.', '\\.')}：收到 \\d+ 項，沒有收到最後的總結`), where);
+    assert.doesNotMatch(result.stderr, /- .*ok\.test\.ts/, where);
+  }
+});
+
+test('總結的項數和收到的不一樣：說少了幾項；一樣、含 suite 時不出聲', async () => {
+  const file = join(REPO, 'x.test.ts');
+  const pass = { type: 'test:pass', data: { entryFile: file, details: { type: 'test' } } };
+  const suite = { type: 'test:pass', data: { entryFile: file, details: { type: 'suite' } } };
+  const summary = { type: 'test:summary', data: { entryFile: file, counts: { tests: 2 } } };
+  const total = { type: 'test:summary', data: { counts: { tests: 2 } } };
+  const { argv, exitCode } = process;
+  const check = async (args, ...events) => {
+    process.argv = [argv[0], ...args];
+    process.exitCode = undefined;
+    try {
+      return { text: (await Array.fromAsync(complete(events))).join(''), code: process.exitCode };
+    } finally {
+      process.argv = argv;
+      process.exitCode = exitCode;
+    }
+  };
+  assert.deepEqual(await check([file], pass, pass, suite, summary, total), { text: '', code: undefined });
+  const less = await check([file], pass, suite, summary, total);
+  assert.equal(less.code, 1);
+  assert.match(less.text, /x\.test\.ts：跑了 2 項，只收到 1 項的結果/);
+  assert.equal((await check([], total)).code, 1, '不知道有哪些檔：不能當成收齊了');
 });
