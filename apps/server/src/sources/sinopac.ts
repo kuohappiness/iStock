@@ -41,7 +41,7 @@ import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/m
 import type { MarketDays } from '@istock/model';
 import { createAccountingProbe } from '../accounting/command.ts';
 import type { AccountingGate, AccountingProbe, AccountingProbeOptions } from '../accounting/command.ts';
-import { ACCOUNT_PREFIX } from '../accounting/accounts.ts';
+import { ACCOUNT_PREFIX, DATABASE_NAME } from '../accounting/accounts.ts';
 import { createAccountingCollector } from '../accounting/collector.ts';
 import type { AccountingCollector, CollectorServerOptions } from '../accounting/collector.ts';
 import { AdminError } from '../admin/channel.ts';
@@ -305,8 +305,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         const stored = (name: string) => { const v = vault.get(name); return v ? [v] : []; };
         const prefixed = [apiKey, ...stored(ACCOUNTING_SECRETS.apiKey)];
         const anywhere = [secretKey, ...stored(ACCOUNTING_SECRETS.secretKey)];
-        // 帳號太短，整段比會和不相干的數字撞在一起：帳務代稱的對照不比。
-        const others = vault.names().filter((n) => !own.includes(n) && !n.startsWith(ACCOUNT_PREFIX)).map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
+        // 帳號太短，整段比會和不相干的數字撞在一起；資料庫的編號本來就在資料庫裡：帳務的這兩種不比。
+        const others = vault.names().filter((n) => !own.includes(n) && !n.startsWith(ACCOUNT_PREFIX) && n !== DATABASE_NAME).map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
         return { full: createMatcher({ prefixed, anywhere, whole: others }), sinopac: createMatcher({ prefixed, anywhere, whole: [] }) };
       };
       const gate: AccountingGate = {};

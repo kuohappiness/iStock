@@ -59,6 +59,8 @@ export interface FakeAccounting {
   failAccounts: Set<string>;
   /** 這個路徑收到之後一直不回（要等 drop 才斷）。 */
   hang: Set<string>;
+  /** 這種請求收到之後一直不回，連線還在。 */
+  stuck: ((path: string, body: Body) => boolean) | undefined;
   simulation: boolean;
   locked: boolean;
   healthy: boolean;
@@ -73,6 +75,8 @@ export interface FakeAccounting {
   clean: boolean;
   override: ((path: string, body: Body) => unknown) | undefined;
   forget(): void;
+  /** 餘額上寫的日期。 */
+  today: () => string;
   /** 真的程序結束時連線會斷：假的由測試叫。 */
   drop(): void;
   close(): Promise<void>;
@@ -95,7 +99,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
   const list = (path: string, id: unknown, rows: Body[], details: Body[][]) => { cache = { path, account: id, rows, details }; return rows; };
   const detail = (path: string, body: Body) => (cache?.path === path && cache.account === body.account_id ? cache.details[body.detail_id as number] ?? [] : []);
   const fake: FakeAccounting = {
-    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), failAccounts: new Set(), failDetails: new Set(), soldOut: false, clean: false, override: undefined, forget: () => { cache = undefined; }, drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false, closed: CLOSED,
+    port: 0, key, secret, requests: [], violations: [], sent, fail: new Map(), hang: new Set(), stuck: undefined, failAccounts: new Set(), failDetails: new Set(), soldOut: false, clean: false, override: undefined, forget: () => { cache = undefined; }, today: () => '2026-12-28', drop: () => server.closeAllConnections(), simulation: false, locked: true, healthy: true, changed: false, closed: CLOSED,
     accounts: [account('S', '7654321'), account('F', '7650987'), account('H', '7651234')],
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
@@ -105,7 +109,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
       case '/api/v1/auth/accounts': return fake.accounts;
       case '/api/v1/auth/usage': return { connections: 2, bytes: 1, limit_bytes: 2, remaining_bytes: 1 };
       case '/api/v1/data/contracts': return { contracts: query.get('page') === '1' ? [{ code: '8801', exchange: 'TSE' }, { code: '8802', exchange: 'OTC' }, { code: '8804', exchange: 'OES' }, { code: '8899', exchange: 'TSE' }] : [], total: 4, max_page: 1 };
-      case '/api/v1/portfolio/account_balance': return b.account_type === 'H' ? { account_type: 'H', currency: 'USD', balance: '8765.43', buying_power: '8111.22' } : { acc_balance: fake.changed ? 1_234_999 : 1_234_567, date: '2026-12-28', errmsg: '', ...(fake.clean ? {} : { [`note_${FAKE_PERSON.person_id}`]: '7654321' }) };
+      case '/api/v1/portfolio/account_balance': return b.account_type === 'H' ? { account_type: 'H', currency: 'USD', balance: '8765.43', buying_power: '8111.22' } : { acc_balance: fake.changed ? 1_234_999 : 1_234_567, date: fake.today(), errmsg: '', ...(fake.clean ? {} : { [`note_${FAKE_PERSON.person_id}`]: '7654321' }) };
       case '/api/v1/portfolio/margin': return Object.fromEntries(MARGIN_FIELDS.map((f, i) => [f, 456_700 + i]));
       case '/api/v1/portfolio/settlements': return b.account_type === 'S' ? [{ date: '2026-12-28', amount: fake.changed ? -98_111 : -98_765, T: 0 }, { date: '2026-12-29', amount: 0, T: 1 }, { date: '2026-12-30', amount: 3_400_806, T: 2 }] : [];
       case '/api/v1/portfolio/position_unit':
@@ -138,7 +142,7 @@ export async function startFakeAccounting(keyStart = 'acc'): Promise<FakeAccount
       fake.requests.push({ path, body });
       if (!isAccountingAllowed(req.method ?? '', path)) { fake.violations.push(path); send(404, {}); return; }
       if (req.headers.authorization !== `Bearer ${key}:${secret}`) { fake.violations.push(`沒帶對的認證 ${path}`); send(401, {}); return; }
-      if (fake.hang.has(path)) return;
+      if (fake.hang.has(path) || fake.stuck?.(path, body)) return;
       if (fake.failAccounts.has(body.account_id as string)) { send(406, { code: 'NOT_ALLOWED' }); return; }
       if (path === '/api/v1/portfolio/profit_loss_detail' && cache?.path === 'closed' && fake.failDetails.has(cache.rows[body.detail_id as number]?.cond)) { send(500, {}); return; }
       const wrong = fake.fail.get(path);

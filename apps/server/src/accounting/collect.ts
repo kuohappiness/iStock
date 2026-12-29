@@ -20,8 +20,12 @@ import type { AccountType, Kind, Row } from './shape.ts';
 export type StopReason = 'cancelled' | 'limited' | 'ended' | 'timeout';
 export class Stop extends Error {
   readonly reason: StopReason;
-  constructor(reason: StopReason) { super(reason); this.reason = reason; }
+  /** 券商那邊一直沒回（不是程序自己結束）：下一次很可能卡在同一個地方。 */
+  readonly hung: boolean;
+  constructor(reason: StopReason, hung = false) { super(reason); this.reason = reason; this.hung = hung; }
 }
+/** 券商明確拒絕（例如沒簽同意書）：馬上再問也一樣。沒登入好、找不到、逾時、太快這幾種不算。 */
+export const isRefused = (error: string): boolean => /^http-4(?!01|03|04|08|29)\d\d$/.test(error);
 
 /** 帳務的回應：原文（存進資料庫），與一般的讀法（只拿來對明細）。 */
 export interface Reply { text: string; value: unknown }
@@ -45,12 +49,16 @@ const ROUNDS = 3;
 
 export interface Account { alias: string; type: AccountType; selector: Selector }
 /** 欄位和預期不一樣：哪一種帳戶、哪一種查詢、哪個欄位（只會是 shape.ts 寫著的名稱）。 */
-export interface FieldChange { type: AccountType; kind: Kind; field: string }
+export interface FieldChange { type: AccountType; kind: Kind; field: string; /** 不是欄位變了：上面寫的日期不是那一天（day）、該有內容的卻是空的（empty）。照存，請使用者看。 */ why?: 'day' | 'empty' }
 export interface CollectorOptions {
   client: ShioajiClient; db: AccountingDb; identities: Identity[];
   alive(): boolean; signal: AbortSignal; now(): number; sleep(ms: number, signal: AbortSignal): Promise<void>;
   /** 看到的證券代號：拿去查是哪個市場。 */
   onCodes(codes: string[]): Promise<void>;
+  /** 存之前問：資料庫還是空的時候，第一次查詢要用哪個編號（accounts.ts 的 DATABASE_NAME）。 */
+  firstId(): Promise<string | undefined>;
+  /** 上一次卡住的「代稱/哪一種」：這次明細倒過來查，卡住的那一筆才不會一直擋著後面的。 */
+  stalled: ReadonlySet<string>;
 }
 
 /** 這一輪明細對不對得上：代號（有寫的話）與股數加總。 */
@@ -64,7 +72,11 @@ function mismatched(parent: Row, lots: readonly Row[]): boolean {
 
 export function createCollect(options: CollectorOptions) {
   const { client, db, identities, now } = options;
-  const out = { requests: 0, failed: new Map<string, string>(), changes: new Map<string, FieldChange>(), /** 有資料、核對過欄位的種類。 */ checked: new Set<string>() };
+  const out = {
+    requests: 0, failed: new Map<string, string>(), changes: new Map<string, FieldChange>(), /** 有資料、核對過欄位的種類。 */ checked: new Set<string>(),
+    /** 現在在查「代稱/哪一種」（往回補是「代稱/backfill」）；查成功的那幾種。 */
+    current: '', done: new Set<string>(),
+  };
   let lastAt = -Infinity;
 
   const ask = async (path: string, body: Record<string, unknown>, one: boolean): Promise<{ ok: true; text: string; rows: Row[]; at: number } | { ok: false; error: string; at: number }> => {
@@ -85,7 +97,7 @@ export function createCollect(options: CollectorOptions) {
     if (options.signal.aborted) throw new Stop('cancelled');
     if (!options.alive()) throw new Stop('ended');
     if (error.kind === 'http' && error.status === 429) throw new Stop('limited');
-    if (error.kind === 'timeout' || error.kind === 'network') throw new Stop('timeout');
+    if (error.kind === 'timeout' || error.kind === 'network') throw new Stop('timeout', error.kind === 'timeout');
     return { ok: false, error: error.kind === 'http' ? `http-${error.status}` : error.kind, at };
   };
   const check = (type: AccountType, kind: Kind, rows: readonly Row[]) => {
@@ -110,7 +122,8 @@ export function createCollect(options: CollectorOptions) {
     const fetchOf = (at: number, rest: Partial<StoredFetch>): StoredFetch => ({ ...base, query: what, ...condition, fetchedAt: Math.round(at * 1000), ...(one ? { one } : {}), ...rest });
     const note = (error: string): Collected => { out.failed.set(`${alias}/${what}`, error); return { ok: false, rows: 0, error }; };
     const tooLate = (at: number) => until !== undefined && at >= until;
-    const failed = async (error: string, at: number): Promise<Collected> => { await db.call('save', { list: fetchOf(at, { error }), lots: [], identities }); return note(error); };
+    const save = async (list: StoredFetch, lots: { seq: number; fetch: StoredFetch }[]) => db.call('save', { list, lots, identities, id: await options.firstId() });
+    const failed = async (error: string, at: number): Promise<Collected> => { await save(fetchOf(at, { error }), []); return note(error); };
 
     let before: string | undefined;
     for (let round = 1; ; round++) {
@@ -119,19 +132,29 @@ export function createCollect(options: CollectorOptions) {
       if (!list.ok) return failed(list.error, list.at);
       const { rows } = list;
       check(type, kind, rows);
+      const written = type === 'S' && what === 'balance' && wanted.tradingDay !== undefined ? /^(\d{4})[-/]?(\d\d)[-/]?(\d\d)/.exec(String(rows[0]!.date ?? '')) : null;
+      if (written && written.slice(1).join('-') !== wanted.tradingDay) out.changes.set(`${type}.${kind}.day`, { type, kind, field: 'date', why: 'day' });
+      if (type === 'S' && what === 'settlements' && !rows.length) out.changes.set(`${type}.${kind}.empty`, { type, kind, field: 'date', why: 'empty' });
       if (what === 'balance' && typeof rows[0]!.errmsg === 'string' && rows[0]!.errmsg.trim() !== '') return failed('errmsg', list.at);
       const lots: { seq: number; fetch: StoredFetch }[] = [];
       let missing = 0;
       let fails = 0;
       const wrong: string[] = [];
+      let hung: Stop | undefined;
       if (detail) {
         if (type === 'S') await options.onCodes(rows.flatMap((r) => (typeof r.code === 'string' ? [r.code] : [])));
         // 當天賣光、還列著的 0 股沒有明細。
         const seqs = what === 'positions' ? rows.flatMap((r, seq) => (type === 'S' && num(r.quantity) === 0 ? [] : [seq])) : await db.call('needsLots', { source: SOURCE, account: alias, text: list.text });
+        if (options.stalled.has(out.current)) seqs.reverse();
         for (const seq of seqs) {
-          if (fails >= LOT_FAILS) { missing++; continue; }
+          if (hung || fails >= LOT_FAILS) { missing++; continue; }
           const parent = rows[seq]!;
-          const got = await ask(detail.path, { ...selector, detail_id: type === 'H' && what === 'realized' ? parent.detail_id : parent.id, unit: 'Share' }, false);
+          const got = await ask(detail.path, { ...selector, detail_id: type === 'H' && what === 'realized' ? parent.detail_id : parent.id, unit: 'Share' }, false).catch((error: unknown) => {
+            // 一筆明細一直沒回：前面查好的先存，這一筆與後面的算沒查到，存完就停。不存的話，下次又卡在這裡，永遠存不到。
+            if (!(error instanceof Stop) || !error.hung) throw error;
+            hung = error;
+            return { ok: false as const, error: 'timeout', at: now() };
+          });
           if (tooLate(got.at)) return note('tooLate');
           const { from: _f, to: _t, tradingDay: _d, ...own } = fetchOf(got.at, {});
           if (!got.ok) { fails++; missing++; lots.push({ seq, fetch: { ...own, query: detail.query, error: got.error } }); continue; }
@@ -143,8 +166,10 @@ export function createCollect(options: CollectorOptions) {
       }
       // 對不上：整輪作廢、重查。和上一輪一模一樣地對不上，或查了好幾輪，就照存。
       const signature = wrong.length ? JSON.stringify([list.text, wrong]) : undefined;
-      if (signature !== undefined && signature !== before && round < ROUNDS) { before = signature; continue; }
-      const saved = await db.call('save', { list: fetchOf(list.at, { text: list.text }), lots, identities });
+      if (!hung && signature !== undefined && signature !== before && round < ROUNDS) { before = signature; continue; }
+      if (hung && wrong.length) { note('timeout'); throw hung; }
+      const saved = await save(fetchOf(list.at, { text: list.text }), lots);
+      if (hung) { note('timeout'); throw hung; }
       if (saved.stored === 'rejected') return note('identity');
       if (missing) return { ...note('details'), rows: rows.length, gaveUp: fails >= LOT_FAILS };
       out.failed.delete(`${alias}/${what}`);
@@ -158,28 +183,34 @@ export function createCollect(options: CollectorOptions) {
     async daily(slot: Slot, account: Account, due: readonly DueKind[], ranges: readonly { from: string; to: string }[], usDay: string | undefined, recheck: readonly Recheck[]): Promise<void> {
       const purpose = (): Purpose => (dayOf(now()) === slot.day ? 'daily' : 'late');
       const tradingDay = account.type === 'H' ? usDay : slot.day;
+      const on = (kind: DueKind) => { out.current = `${account.alias}/${kind}`; };
+      const done = (got: Collected) => { if (got.ok) out.done.add(out.current); };
       for (const r of recheck) {
+        on(r.what);
         if (r.what === 'realized') await collect(account, 'realized', { purpose: purpose(), from: r.from, to: r.to });
         else await collect(account, 'positions', { purpose: purpose(), tradingDay: r.day, until: slot.until });
       }
       for (const kind of due) {
+        on(kind);
         if (kind === 'realized') {
           if (account.type === 'H') await collect(account, 'dividends', { purpose: purpose(), from: `${Number(dayOf(now()).slice(0, 4)) - 2}-01-01`, to: realizedTo(now()) });
           // 照先後查，清單查不到就停：下次從那裡接著，中間不會有洞。
           for (const range of ranges) {
             const got = await collect(account, 'realized', { purpose: purpose(), ...range });
+            done(got);
             if (!got.ok && got.gaveUp !== false) break;
           }
         } else if (tradingDay !== undefined) {
           // 餘額、交割款、保證金過了午夜就換日，不能當成前一天的。
           const midnight = dayOf(now()) !== slot.day;
           if (kind !== 'positions' && midnight) { out.failed.set(`${account.alias}/${kind}`, 'tooLate'); continue; }
-          await collect(account, kind, { purpose: purpose(), tradingDay, until: kind === 'positions' ? slot.until : Math.min(slot.until, Date.parse(`${slot.day}T16:00:00Z`)) });
+          done(await collect(account, kind, { purpose: purpose(), tradingDay, until: kind === 'positions' ? slot.until : Math.min(slot.until, Date.parse(`${slot.day}T16:00:00Z`)) }));
         }
       }
     },
     /** 往回補一個月。清單存了、只有幾筆明細沒查到的也算補過：那幾筆之後另外補（missingLots）。 */
     async backfill(account: Account, range: { from: string; to: string }): Promise<{ ok: boolean; rows: number; error?: string | undefined }> {
+      out.current = `${account.alias}/backfill`;
       const got = await collect(account, 'realized', { purpose: 'backfill', ...range });
       return { ...got, ok: got.ok || got.gaveUp === false };
     },
@@ -196,13 +227,14 @@ export interface BackfillOptions {
   /** 券商不給更早的了（同一個月被拒絕好幾次）。 */
   finished(alias: string): boolean;
   progressText(text: string): void;
+  stalled: ReadonlySet<string>;
 }
 export interface BackfillResult {
   end: 'done' | 'later' | 'failed' | 'prices';
   /** 這一支 shioaji 不能再用了（逾時、結束、被限流）。 */
   stopped?: StopReason;
-  /** 停在哪個帳戶、為什麼。 */
-  failed?: { alias: string; error: string };
+  /** 停在哪個帳戶、從哪一天查起的那個月、為什麼。 */
+  failed?: { alias: string; month: string; error: string };
   prices?: { same: number; near: number; other: number };
 }
 /** 💡 價格寫法最多往前看幾個月：還是沒有兩邊都看得到的，就不等了。 */
@@ -230,8 +262,10 @@ export async function runBackfill(o: BackfillOptions): Promise<BackfillResult> {
     }
   };
   const result = (rest: BackfillResult): BackfillResult => ({ ...rest, ...(prices ? { prices } : {}) });
-  // 只有證券帳戶兩邊都看得到，先補它。
-  for (const account of [...o.accounts].sort((a, b) => Number(b.type === 'S') - Number(a.type === 'S'))) {
+  // 上一次卡住的排最後；只有證券帳戶兩邊都看得到價格，先補它。
+  const late = (a: Account) => Number(o.stalled.has(`${a.alias}/backfill`));
+  const accounts = [...o.accounts].sort((a, b) => late(a) - late(b) || Number(b.type === 'S') - Number(a.type === 'S'));
+  for (const account of accounts) {
     let realized = o.progress.find((p) => p.account === account.alias)?.realized;
     if (await comparePrices(0)) return result({ end: 'prices' });
     if (o.finished(account.alias)) continue;
@@ -241,18 +275,18 @@ export async function runBackfill(o: BackfillOptions): Promise<BackfillResult> {
       if (o.now() >= o.until) return result({ end: 'later' });
       o.progressText(`${account.alias}：往回補 ${range.from.slice(0, 7)}`);
       const got = await tryMonth(account, range);
-      if (got.stopped) return result({ end: 'failed', stopped: got.stopped, failed: { alias: account.alias, error: got.stopped } });
-      if (!got.ok) return result({ end: 'failed', failed: { alias: account.alias, error: got.error ?? 'unknown' } });
+      if (got.stopped) return result({ end: 'failed', stopped: got.stopped, failed: { alias: account.alias, month: range.from.slice(0, 7), error: got.stopped } });
+      if (!got.ok) return result({ end: 'failed', failed: { alias: account.alias, month: range.from.slice(0, 7), error: got.error ?? 'unknown' } });
       realized = { ...realized!, from: range.from, ...(got.rows ? { firstRows: range.from } : {}) };
       if (account.type === 'S' && await comparePrices(month)) return result({ end: 'prices' });
     }
   }
-  for (const account of o.accounts) {
+  for (const account of accounts) {
     for (const month of (o.progress.find((p) => p.account === account.alias)?.missingLots ?? []).slice(0, LOT_MONTHS)) {
       if (o.now() >= o.until) return result({ end: 'later' });
       const [last, today] = [monthEnd(`${month}-01`), realizedTo(o.now())];
       const got = await tryMonth(account, { from: `${month}-01`, to: last < today ? last : today });
-      if (got.stopped) return result({ end: 'failed', stopped: got.stopped, failed: { alias: account.alias, error: got.stopped } });
+      if (got.stopped) return result({ end: 'failed', stopped: got.stopped, failed: { alias: account.alias, month, error: got.stopped } });
     }
   }
   return result({ end: 'done' });

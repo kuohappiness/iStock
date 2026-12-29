@@ -39,6 +39,7 @@ test('AC-2-9 收集到一半被硬殺好幾次：每次都打得開、沒有存�
   const s = await collectKit(t, {}, dataDir);
   only(s);
   await s.vault.set('sinopac-accounting.account-s1', '9X9Z|7654321');
+  await s.rememberDatabase();
   const status = await s.status();
   assert.deepEqual([status.on, status.broken, status.dbError], [true, false, undefined], '開關還開著、設定讀得懂、資料庫打得開');
   assert.deepEqual(s.query('PRAGMA integrity_check'), ['ok']);

@@ -1,6 +1,7 @@
 // 真的帳號 ↔ 代稱（docs/tasks/accounting.md 3.4、AC-2-8）。對照只在保管處，一個帳戶一個值；資料庫裡只有代稱。
 // - 第一次看到的帳戶照順序給代稱（sinopac-S1、F1、H1），存好對照才開始收集。
-// - 資料庫裡有、保管處沒有對照的代稱：資料庫是從別台搬來的，使用者確認之前不收集，不然兩個人的帳會混在一起、分不開。
+// - 對照只對「當初存的那一份資料庫」有效：保管處另外記著那一份最早一次查詢的編號（全域唯一）。資料庫是從別台搬來的、換回舊的、
+//   刪掉之後又放回來的，編號對不上，全部的代稱都要使用者重新確認才收集，不然兩個人的帳會混在一起、分不開。
 import type { AccountProgress, Identity } from '@istock/accounting';
 import type { AccountType } from './shape.ts';
 
@@ -10,6 +11,8 @@ export interface AccountVault { names(): string[]; get(name: string): string | u
 
 /** 保管處裡一個帳戶一個值，名稱從這裡開始。 */
 export const ACCOUNT_PREFIX = 'sinopac-accounting.account-';
+/** 對照是給哪一份資料庫的：最早一次查詢的編號。 */
+export const DATABASE_NAME = 'sinopac-accounting.database';
 const PREFIX = ACCOUNT_PREFIX;
 export const SOURCE = 'sinopac';
 const NONE = '-';
@@ -30,10 +33,11 @@ export function knownAccounts(vault: AccountVault): KnownAccount[] {
 /** selector 是 undefined：記成「這台沒有這個帳戶」。 */
 export const saveAccount = (vault: AccountVault, alias: string, selector: Selector | undefined): Promise<void> => vault.set(vaultName(alias), selector ? `${selector.broker_id}|${selector.account_id}` : NONE);
 
-/** 資料庫裡有、保管處沒有對照的代稱。 */
-export const unconfirmed = (vault: AccountVault, progress: readonly AccountProgress[]): string[] => {
+/** 資料庫裡還沒確認過對到誰的代稱。first：這份資料庫最早一次查詢的編號；和保管處記的不一樣，就全部要確認。 */
+export const unconfirmed = (vault: AccountVault, progress: readonly AccountProgress[], first: string | undefined): string[] => {
   const names = new Set(vault.names());
-  return progress.map((p) => p.account).filter((alias) => !names.has(vaultName(alias)));
+  const known = first !== undefined && vault.get(DATABASE_NAME) === first;
+  return progress.map((p) => p.account).filter((alias) => !known || !names.has(vaultName(alias)));
 };
 
 export interface BrokerAccounts { selectors: Selector[]; people: { person: string[]; name: string[] } }

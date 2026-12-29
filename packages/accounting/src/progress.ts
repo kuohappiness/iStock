@@ -25,7 +25,10 @@ export interface AccountProgress {
   checks: { what: string; reason: string; count: number }[];
   /** 有幾檔找不到市場。 */
   unknownVenue: number;
-  /** 最後一次查成功的時間。 */
+  /** 原文存了、整理層看不懂的（券商改了格式）有幾件：再查也一樣，要改程式再重算。 */
+  unreadable: number;
+  /** 第一次查（成功或失敗都算）與最後一次查成功的時間。 */
+  firstFetchedAt: number;
   lastFetchedAt: number | undefined;
 }
 
@@ -47,10 +50,13 @@ function realizedOf(ranges: readonly Range[], finalAt: (day: string) => number):
 }
 
 export function readProgress(db: DatabaseSync): AccountProgress[] {
-  const accounts = db.prepare('SELECT account, source, account_type AS type, MAX(CASE WHEN status = \'ok\' THEN fetched_at END) AS last FROM fetch GROUP BY account, source, account_type ORDER BY account').all() as unknown as { account: string; source: string; type: AccountType; last: number | null }[];
+  const accounts = db.prepare('SELECT account, source, account_type AS type, MIN(fetched_at) AS first, MAX(CASE WHEN status = \'ok\' THEN fetched_at END) AS last FROM fetch GROUP BY account, source, account_type ORDER BY account').all() as unknown as { account: string; source: string; type: AccountType; first: number; last: number | null }[];
   const ranges = db.prepare("SELECT day_from, day_to, fetched_at, purpose, row_count FROM fetch WHERE account = ? AND query = 'realized' AND status = 'ok'");
   const dated = db.prepare("SELECT DISTINCT query, trading_day AS day FROM fetch WHERE account = ? AND status = 'ok' AND trading_day IS NOT NULL AND query <> 'positions' ORDER BY trading_day");
-  const positions = db.prepare("SELECT day, state FROM covered_day WHERE account = ? AND what = 'positions' ORDER BY day");
+  // 看不懂的不算可疑：原文已經存了，再查也不會變懂。
+  const positions = db.prepare(`SELECT day, state FROM covered_day v WHERE account = ? AND what = 'positions'
+    AND NOT EXISTS (SELECT 1 FROM check_item c WHERE c.account = v.account AND c.what = 'positions' AND c.day = v.day AND c.reason LIKE 'unreadable%') ORDER BY day`);
+  const unreadable = db.prepare("SELECT COUNT(*) AS count FROM check_item WHERE account = ? AND reason LIKE 'unreadable%'");
   // 清單的每一筆（0 股的不算）都查到明細了沒。查到、但加起來和上一層不一樣的也算查到：再查也是一樣，已經列進 check_item。
   const rawPositions = db.prepare(`SELECT p.trading_day AS day, MAX((SELECT COUNT(DISTINCT d.parent_seq) FROM fetch d WHERE d.account = p.account AND d.query = 'position_lots' AND d.parent_fetch = p.id AND d.status = 'ok')
       >= (SELECT COUNT(*) FROM raw_row r WHERE r.fetch_id = COALESCE(p.same_as, p.id) AND CAST(json_extract(r.json, '$.quantity') AS REAL) <> 0)) AS complete
@@ -60,7 +66,7 @@ export function readProgress(db: DatabaseSync): AccountProgress[] {
   const missing = db.prepare("SELECT DISTINCT substr(day, 1, 7) AS month FROM check_item WHERE account = ? AND what = 'realized_lots' AND reason = 'missing' ORDER BY month DESC");
   const checks = db.prepare('SELECT c.what, c.reason, COUNT(*) AS count FROM check_item c LEFT JOIN check_state s ON s.item_id = c.item_id WHERE c.account = ? AND COALESCE(s.handled, 0) = 0 GROUP BY c.what, c.reason ORDER BY c.what, c.reason');
   const unknown = db.prepare("SELECT COUNT(*) AS count FROM (SELECT DISTINCT instrument FROM position_day WHERE account = ?1 UNION SELECT DISTINCT instrument FROM realized WHERE account = ?1) WHERE instrument LIKE 'UNKNOWN:%'");
-  return accounts.map(({ account, source, type, last }) => {
+  return accounts.map(({ account, source, type, first, last }) => {
     const days: AccountProgress['days'] = {};
     for (const { query, day } of dated.all(account) as { query: Query; day: string }[]) (days[query] ??= []).push(day);
     // 證券帳戶的可疑（突然變空）看整理層；期貨與複委託沒有整理層，只看原始層。
@@ -74,10 +80,13 @@ export function readProgress(db: DatabaseSync): AccountProgress[] {
       recheck: (suspicious.all(account) as { what: string; day: string; day_from: string; day_to: string; fetched_at: number }[]).map((r) => (r.what === 'positions' ? { what: 'positions', day: r.day, at: r.fetched_at } : { what: 'realized', from: r.day_from, to: r.day_to, at: r.fetched_at })),
       missingLots: (missing.all(account) as { month: string }[]).map((r) => r.month),
       checks: (checks.all(account) as { what: string; reason: string; count: number }[]).map((r) => ({ ...r })),
-      unknownVenue: (unknown.get(account) as { count: number }).count, lastFetchedAt: last ?? undefined,
+      unknownVenue: (unknown.get(account) as { count: number }).count, unreadable: (unreadable.get(account) as { count: number }).count, firstFetchedAt: first, lastFetchedAt: last ?? undefined,
     };
   });
 }
+
+/** 資料庫裡最早的那一次查詢：編號全域唯一、只增不改，拿來認「還是不是同一份資料庫」。空的是 undefined。 */
+export const firstFetch = (db: DatabaseSync): string | undefined => (db.prepare('SELECT id FROM fetch ORDER BY fetched_at, rowid LIMIT 1').get() as { id: string } | undefined)?.id;
 
 /**
  * 剛查到的已實現清單裡，第幾筆要查明細：明細已經齊的不用再查。內容完全一樣的好幾筆分不出誰是誰，缺一筆就整組都查。

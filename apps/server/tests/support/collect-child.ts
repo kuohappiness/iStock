@@ -6,8 +6,9 @@ const [, , dataDir, nth, delay] = process.argv;
 const s = await collectKit({ after() {} }, {}, dataDir);
 s.onSpawn = (child) => { process.stdout.write(`${child.pid}\n`); };
 s.fake.accounts = s.fake.accounts.filter((a) => a.account_type === 'S');
-// 假的保管處只在記憶體裡：真的會留著的那一筆對照，先放回去。
+// 假的保管處只在記憶體裡：真的會留著的那兩筆（帳戶的對照、是哪一份資料庫），先放回去。
 await s.vault.set('sinopac-accounting.account-s1', '9X9Z|7654321');
+await s.rememberDatabase();
 if (!(await s.status()).on) await s.on();
 let count = 0;
 s.fake.override = () => {

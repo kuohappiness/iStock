@@ -13,6 +13,7 @@ const REASONS: Readonly<Record<string, string>> = {
   ...OPEN_FAILURES, ok: '成功', some: '有的沒查到', cancelled: '中途停下來（伺服器停了或開關關掉）', limited: '券商說查太快了，今天不再查', ended: 'shioaji 自己結束了', timeout: '券商太久沒回應',
   otherAccounts: '登入後看到的帳戶都不認得', noAccounts: '登入後沒有看到帳戶', accounts: '帳戶清單查不到', vault: '帳戶的對照存不進保管處', identity: '回應裡的帳號換不乾淨，沒有存', db: '帳務資料庫打不開或寫不進去',
   notRun: '沒有查（伺服器沒開，或開關關著）', suspicious: '可疑，沒有採用', lots_missing: '有的明細沒查到', details: '有的明細沒查到', tooLate: '太晚查到，已經不是那一天的', errmsg: '券商回錯誤訊息', shape: '回應的格式看不懂', format: '回應的格式看不懂',
+  notListed: '登入後沒看到這個帳戶', connections: '券商那邊的連線一直很滿，先讓給看盤', market: '等看盤那邊接好', probe: 'accounting-probe 一直在跑', marketLimited: '看盤那邊被券商限流，兩邊都停',
   later: '今晚的時間到了，下一個晚上接著補', done: '補完了', prices: '價格寫法不一樣，停著',
 };
 export const reasonText = (reason: string): string => (Object.hasOwn(REASONS, reason) ? REASONS[reason]! : /^http-\d{3}$/.test(reason) ? `券商回 HTTP ${reason.slice(5)}` : '其他錯誤');
@@ -28,8 +29,10 @@ function accountLines(a: AccountStatus): string[] {
     for (const m of a.missing) out.push(`    ${m.day}：${m.kinds.map((k) => `${DUE_NAMES[k.kind]}（${reasonText(k.reason)}）`).join('、')}`);
     if (a.missingDays > a.missing.length) out.push('    更早的不列');
   } else if (a.type !== 'H') out.push('  沒有缺的日子');
+  if (a.failing.length) out.push(`  上一次沒查到：${a.failing.map((f) => `${DUE_NAMES[f.kind] ?? '股利'}（${reasonText(f.reason)}）`).join('、')}`);
   const r = a.realized;
   if (r) out.push(`  已實現：${r.from} 到 ${r.through} 都查過${r.gap ? '，後面還有沒查的' : ''}｜往回補：${{ done: '補完了', limit: '券商不給更早的了', more: '還沒補完', none: '還沒開始' }[a.backfill]}`);
+  if (a.unreadable) out.push(`  看不懂、沒有採用的：${a.unreadable} 件（原文有存，程式修好之後重算）`);
   if (a.suspicious) out.push(`  可疑、等著再查一次：${a.suspicious} 件`);
   if (a.missingLots) out.push(`  平倉的明細沒查齊的：${a.missingLots} 個月`);
   if (a.unknownVenue) out.push(`  找不到市場的：${a.unknownVenue} 檔`);
@@ -43,26 +46,27 @@ export function statusLines(s: CollectStatus): string[] {
   if (s.broken) out.push('設定檔讀不懂，當成關著：重新跑一次 accounting-auto on');
   if (!s.supported) out.push('這個平台不收集：帳務那支 shioaji 的下單鎖還沒在這個平台驗過');
   if (!s.hasKey) out.push(REASONS.noKey!);
-  if (s.confirm.length || s.other) out.push(`先不收集：${s.other ? '登入後看到的帳戶都不認得' : `資料庫是從別台搬來的，${s.confirm.join('、')} 還沒確認是哪個帳戶`}。跑 accounting-confirm`);
+  if (s.confirm.length || s.other) out.push(`先不收集：${s.other ? '登入後看到的帳戶都不認得' : `資料庫是搬來的或換過，${s.confirm.join('、')} 還沒確認是哪個帳戶`}。跑 accounting-confirm`);
   if (s.dbError) out.push(`帳務資料庫打不開（${/^\w{1,40}$/.test(s.dbError) ? s.dbError : '其他錯誤'}）`);
   if (s.running) out.push(`正在跑：${s.running.progress}（${s.running.seconds} 秒）`);
-  if (s.waiting) out.push(`先等一下：${{ connections: '券商那邊的連線快滿了，不把看盤的擠掉', probe: 'accounting-probe 正在跑', marketLimited: '券商說看盤那邊查太快，兩邊都先停' }[s.waiting]}`);
+  if (s.waiting) out.push(`先等一下：${{ connections: '券商那邊的連線快滿了，不把看盤的擠掉', market: '伺服器剛開，等看盤那邊先接好', probe: 'accounting-probe 正在跑', marketLimited: '券商說看盤那邊查太快，兩邊都先停' }[s.waiting]}`);
   if (s.limited) out.push('今天被券商限流，不再查');
   const l = s.last;
   if (l) {
-    out.push(`上次：${taipei(l.at)}｜${reasonText(l.reason)}${l.detail && /^[\w、 ]{1,80}$/.test(l.detail) ? `（${l.detail}）` : ''}｜${l.requests} 次查詢、${l.seconds} 秒${l.connections ? `｜券商那邊的連線：之前 ${l.connections.before ?? '—'}、之後 ${l.connections.after ?? '—'}` : ''}`);
+    out.push(`上次：${taipei(l.at)}｜${reasonText(l.reason)}${l.detail && /^[\w、 ]{1,80}$/.test(l.detail) ? `（${l.detail}）` : ''}｜${l.requests} 次查詢、${l.seconds} 秒${l.connections ? `｜券商那邊的連線：之前 ${l.connections.before ?? '—'}、之後 ${l.connections.after ?? '—'}` : ''}${l.pauseMs === undefined ? '' : `｜伺服器最久停頓 ${l.pauseMs} 毫秒`}`);
     // 金鑰過期時，shioaji 登入不了就自己結束。
     if (l.reason === 'exited' || l.reason === 'timeout') out.push('  連著好幾天都這樣的話，先看帳務的金鑰是不是過期了');
   } else out.push('還沒跑過');
   if (s.next !== undefined) out.push(`下一次：${taipei(s.next)}`);
   if (s.prices) out.push(`價格寫法（還沒賣的批和平倉的批，同一天買的比）：一樣 ${s.prices.same}、寫法不同 ${s.prices.near}、不能比 ${s.prices.other}`);
   if (s.backfillError) out.push(`往回補上次停下來的原因：${reasonText(s.backfillError)}。之後的晚上會接著補`);
-  if (s.hold) out.push('往回補停著：兩邊的價格寫法不一樣，先不要放行，把這幾行回報');
+  if (s.hold) out.push('往回補停著：兩邊的價格寫法可能不一樣（也可能只是同一天差一檔買了兩筆），先不要放行，把這幾行回報');
   if (s.changes.length) {
     out.push('券商的欄位和預期的不一樣（原文照存，修好之後重算）：');
-    for (const c of s.changes) out.push(`  ${TYPE_NAMES[c.type]}的${KIND_NAMES[c.kind]}：${c.field}（${c.day} 起）`);
+    for (const c of s.changes) out.push(`  ${TYPE_NAMES[c.type]}的${KIND_NAMES[c.kind]}：${c.why === 'day' ? '上面的日期不是那一天' : c.why === 'empty' ? '應該有內容，卻是空的' : c.field}（${c.day} 起）`);
   }
   for (const a of s.accounts) out.push('', ...accountLines(a));
+  if (s.notYet.length) out.push('', `登入看得到、還沒查到過的：${s.notYet.map((a) => name(a.alias, a.type)).join('、')}`);
   return out;
 }
 
@@ -71,7 +75,7 @@ export function confirmLines(s: ConfirmStatus): string[] {
   const mapped = s.mapped.map((m) => `  ${name(m.alias, m.type)}：${m.tail === undefined ? '這台沒有這個帳戶' : `帳號最後兩碼 ${m.tail}`}`);
   if (!s.aliases.length) return s.mapped.length ? [warn, '都對好了：', ...mapped] : ['還沒有要確認的帳戶'];
   if (!s.choices.length) return [`沒有查到帳戶清單${s.error ? `：${s.error === 'connections' ? '券商那邊的連線快滿了，等一下再試' : reasonText(s.error)}` : ''}`];
-  return [warn, '請確認資料庫裡的每一個代稱是券商那邊的哪個帳戶（舊的那台跑 accounting-confirm 看得到）：', ...s.choices.map((c) => `  ${c.n}：${TYPE_NAMES[c.type]}，帳號最後兩碼 ${c.tail}`)];
+  return [warn, '只能有一台在收集：舊的那台先跑 accounting-auto off。', '請確認資料庫裡的每一個代稱是券商那邊的哪個帳戶（舊的那台跑 accounting-confirm 看得到）：', ...s.choices.map((c) => `  ${c.n}：${TYPE_NAMES[c.type]}，帳號最後兩碼 ${c.tail}`)];
 }
 /** 問一個代稱：只列種類一樣的；0 是這台沒有。 */
 export function choicesFor(alias: { alias: string; type: AccountType }, choices: ConfirmStatus['choices']): { text: string; allowed: string[] } {

@@ -123,13 +123,13 @@ export function dueKinds(slot: Slot, type: AccountType, progress: AccountProgres
   });
 }
 
-/** 💡 可疑的隔多久再查一次（packages/accounting 的 CONFIRM_AFTER 是 10 分鐘，多等一點）；一段最多幾次。 */
+/** 💡 可疑的隔多久再查一次（packages/accounting 的 CONFIRM_AFTER 是 10 分鐘，多等一點）；一段最多幾次（晚上和隔天早上合起來算）。 */
 const RECHECK_MS = 10 * MINUTE + 20_000;
 const MAX_RECHECKS = 2;
 export type Recheck = AccountProgress['recheck'][number];
 /** 這一段裡查到、還沒有下文的可疑：什麼時候再查、查哪幾個。 */
-export function recheckDue(slot: Slot, progress: AccountProgress | undefined, attempts: Attempts | undefined): { at: number; list: Recheck[] } | undefined {
-  if ((attempts?.rechecks ?? 0) >= MAX_RECHECKS) return undefined;
+export function recheckDue(slot: Slot, progress: AccountProgress | undefined, rechecks: number): { at: number; list: Recheck[] } | undefined {
+  if (rechecks >= MAX_RECHECKS) return undefined;
   const list = (progress?.recheck ?? []).filter((r) => r.at / 1000 >= slot.from && (r.what === 'realized' || r.day === slot.day));
   return list.length ? { at: Math.max(...list.map((r) => r.at / 1000)) + RECHECK_MS, list } : undefined;
 }

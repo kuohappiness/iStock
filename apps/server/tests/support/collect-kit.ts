@@ -44,6 +44,7 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
   for (const [name, value] of [[SINOPAC_SECRETS.apiKey, 'market-key-1'], [SINOPAC_SECRETS.secretKey, 'market-secret-1'], [ACCOUNTING_SECRETS.apiKey, fake.key], [ACCOUNTING_SECRETS.secretKey, fake.secret]] as const) await vault.set(name, value);
   const clock = { now: at('2026-12-28T20:30') };
   const sleeps: number[] = [];
+  fake.today = () => new Date(clock.now + 8 * 3_600_000).toISOString().slice(0, 10);
   const links = { count: (): number | undefined => 1 };
   const gate: AccountingGate = {};
   const script = `require('fs').writeFileSync(process.env.SJ_LOG_DIR + '/shioaji.log', 'login ${FAKE_PERSON.person_id} 7654321 ok'); setInterval(() => {}, 1000)`;
@@ -80,6 +81,7 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     fake, vault, clock, links, sleeps, gate, logs, children, dataDir, shioajiDir, dbFile, options, install, stateFile: join(dataDir, 'accounting', 'state.json'),
     call: <T = CollectStatus>(name: string, args: Record<string, unknown> = {}) => Promise.resolve(collector.commands[name]!(args)) as Promise<T>,
     commands: () => collector.commands,
+    begin: () => collector.begin(),
     status: () => kit.call('accounting-status'),
     /** 打開開關，不等馬上跑的那一次：時間先放在不用跑的時候。 */
     async on() { const { now } = clock; clock.now = at('2026-12-11T12:00'); await kit.call('accounting-auto', { on: true }); clock.now = now; },
@@ -94,6 +96,8 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
       const db = new DatabaseSync(dbFile, { readOnly: true });
       try { return db.prepare(sql).all().map((r) => Object.values(r as object).map((v) => v ?? '-').join(' ')); } finally { db.close(); }
     },
+    /** 保管處記得的「對照是給哪一份資料庫的」：假的保管處換了程序就沒了，照現在的檔放回去。 */
+    async rememberDatabase() { const [first] = existsSync(dbFile) ? kit.query('SELECT id FROM fetch ORDER BY fetched_at, rowid LIMIT 1') : []; if (first) await vault.set('sinopac-accounting.database', first); },
     /** 送出去的請求：路徑的最後一段（從 from 起）。 */
     asked: (from = 0) => fake.requests.slice(from).filter((r) => r.path.startsWith('/api/v1/portfolio/')).map((r) => ({ what: r.path.split('/').at(-1)!, ...r.body })) as ({ what: string } & Record<string, unknown>)[],
     /** 資料夾裡所有檔的內容。 */

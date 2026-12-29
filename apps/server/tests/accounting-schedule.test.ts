@@ -10,7 +10,7 @@ import type { Slot } from '../src/accounting/schedule.ts';
 const at = (text: string) => Date.parse(`${text}:00+08:00`);
 const [tw, futures, us] = [marketDays('TWSE'), marketDays('TAIFEX'), marketDays('US')];
 const slot = (text: string): Slot | undefined => slotAt(at(text), tw, futures);
-const progress = (over: Partial<AccountProgress> = {}): AccountProgress => ({ account: 'sinopac-S1', source: 'sinopac', type: 'securities', days: {}, unsettled: [], realized: undefined, recheck: [], missingLots: [], checks: [], unknownVenue: 0, lastFetchedAt: undefined, ...over });
+const progress = (over: Partial<AccountProgress> = {}): AccountProgress => ({ account: 'sinopac-S1', source: 'sinopac', type: 'securities', days: {}, unsettled: [], realized: undefined, recheck: [], missingLots: [], checks: [], unknownVenue: 0, unreadable: 0, firstFetchedAt: 0, lastFetchedAt: undefined, ...over });
 
 test('哪個時間在哪一段：交易日 14:45、20:30，過了午夜到下一個交易日 08:45', () => {
   // 2026-12-24 星期四、12-25 休市、12-28 星期一。
@@ -64,9 +64,9 @@ test('該查哪幾種：過了午夜餘額、交割款補不回來；查到的�
   assert.deepEqual(due(night, 'S', empty, '2026-12-28T20:35'), []);
   assert.deepEqual(due(night, 'S', { ...empty, recheck: [], unsettled: [{ day: '2026-12-28', state: 'lots_missing' }] }, '2026-12-28T20:35'), ['positions'], '缺明細的要重查');
   // 可疑的：10 分鐘後、最多兩次、只看這一段查到的。
-  assert.deepEqual(recheckDue(night, empty, undefined)?.at, at('2026-12-28T20:40') + 20_000);
-  assert.equal(recheckDue(night, empty, { n: 0, nextAt: 0, reason: 'ok', rechecks: 2 }), undefined);
-  assert.equal(recheckDue(slot('2026-12-29T20:30')!, empty, undefined), undefined, '昨天的可疑，今天照常查就會再看到');
+  assert.deepEqual(recheckDue(night, empty, 0)?.at, at('2026-12-28T20:40') + 20_000);
+  assert.equal(recheckDue(night, empty, 2), undefined);
+  assert.equal(recheckDue(slot('2026-12-29T20:30')!, empty, 0), undefined, '昨天的可疑，今天照常查就會再看到');
 });
 
 test('複委託的那一天：最近一個收盤了的美股交易日，又開盤了就不知道', () => {

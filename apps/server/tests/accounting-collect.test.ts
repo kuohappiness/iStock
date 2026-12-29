@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { statusLines } from '../src/accounting/collect-report.ts';
+import { isRefused } from '../src/accounting/collect.ts';
 import { at, collectKit } from './support/collect-kit.ts';
 import { FAKE_PERSON } from './support/fake-accounting.ts';
 
@@ -485,12 +486,13 @@ test('AC-2-4 重算與寫入在另一個執行緒：等它的時候伺服器照�
   const { openAccountingDb } = await import('../src/accounting/db.ts');
   mkdirSync(`${s.dataDir}/accounting`);
   const db = await openAccountingDb(s.dbFile, () => {});
-  t.after(() => db.close());
   let turns = 0;
   const count = () => { turns++; timer = setImmediate(count); };
   let timer = setImmediate(count);
   await db.call('rebuild', undefined);
   clearImmediate(timer);
+  // 這裡就關：Windows 上檔案開著，測試台刪不掉資料夾。
+  await db.close();
   assert.ok(turns > 0, '同步做的話，做完之前一輪都轉不到');
 });
 
@@ -586,4 +588,263 @@ test('每次查詢隔半秒以上', async (t) => {
   // 最後一次是登出之後等連線退回去。第一次查詢不用等。
   assert.equal(s.sleeps.length, s.asked().length - 1 + 1);
   assert.ok(s.sleeps.slice(0, -1).every((ms) => ms > 0 && ms <= 550));
+});
+
+/** 另一個人的證券帳戶。 */
+const OTHER = { account_type: 'S', broker_id: '9X9Z', account_id: '7659999', signed: true, ...FAKE_PERSON };
+
+test('AC-2-8 這台有自己的對照，資料庫檔卻換成別台的：全部重新確認；確認之後是同一份就不再問', async (t) => {
+  const { copyFileSync } = await import('node:fs');
+  const [mine, theirs] = [await collectKit(t), await collectKit(t)];
+  for (const s of [mine, theirs]) s.fake.accounts = [s.fake.accounts[0]!];
+  theirs.fake.accounts = [OTHER];
+  for (const s of [mine, theirs]) { await s.on(); await s.tick(); }
+  assert.deepEqual((await mine.status()).confirm, []);
+  await mine.restart();
+  copyFileSync(theirs.dbFile, mine.dbFile);
+  mine.clock.now = at('2026-12-29T20:30');
+  const before = mine.children.length;
+  await mine.tick();
+  assert.deepEqual([mine.children.length, (await mine.status()).confirm], [before, ['sinopac-S1']]);
+  const confirm = (args: Record<string, unknown>) => mine.call<import('../src/accounting/collector.ts').ConfirmStatus>('accounting-confirm', args);
+  let c = await confirm({ action: 'start' });
+  while (c.running) { await new Promise((r) => setTimeout(r, 20)); c = await confirm({ action: 'status' }); }
+  await confirm({ action: 'accept', choose: { 'sinopac-S1': 0 } });
+  await mine.idle();
+  assert.deepEqual(mine.query("SELECT DISTINCT account FROM fetch WHERE trading_day = '2026-12-29'"), ['sinopac-S2'], '別人的 S1 沒有混進來，自己的另外給代稱');
+  assert.deepEqual((await mine.status()).confirm, []);
+});
+
+test('AC-2-8 刪掉之後又把舊的資料庫放回來：要確認，不會另外開一個代稱；在看過之後、登入以前被換掉的也擋得住', async (t) => {
+  const { copyFileSync } = await import('node:fs');
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  await s.tick();
+  const saved = `${s.dataDir}/saved.sqlite`;
+  copyFileSync(s.dbFile, saved);
+  await s.call('accounting-delete', { sure: true });
+  s.install();
+  await s.on();
+  s.clock.now = at('2026-12-29T10:00');
+  assert.deepEqual((await s.status()).confirm, []);
+  // 狀態已經看過「沒有資料庫」了，才放回來。
+  mkdirSync(`${s.dataDir}/accounting`, { recursive: true });
+  copyFileSync(saved, s.dbFile);
+  s.clock.now = at('2026-12-29T20:30');
+  const before = s.children.length;
+  await s.tick();
+  assert.deepEqual([s.children.length, (await s.status()).confirm], [before, ['sinopac-S1']]);
+});
+
+test('狀態不說「沒有缺」：晚上才開的期貨帳戶、整晚查不到的複委託、一直沒輪到的帳戶', async (t) => {
+  const s = await collectKit(t);
+  await s.on();
+  s.fake.override = (path, b) => { if (path.endsWith('/account_balance') && b.account_type === 'H') throw 500; return undefined; };
+  for (const day of ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24']) { s.clock.now = at(`${day}T20:30`); await s.tick(); }
+  const status = await s.status();
+  const [f, h] = [status.accounts.find((a) => a.type === 'F')!, status.accounts.find((a) => a.type === 'H')!];
+  assert.deepEqual(f.missing.map((m) => m.day), ['2026-12-24', '2026-12-23', '2026-12-22'], '第一天晚上才第一次看到這個帳戶，不算');
+  assert.deepEqual(h.failing, [{ kind: 'balance', reason: 'http-500' }]);
+  assert.match(statusLines(status).join('\n'), /上一次沒查到：餘額（券商回 HTTP 500）/);
+  const t2 = await collectKit(t);
+  await t2.on();
+  t2.fake.hang.add('/api/v1/portfolio/margin');
+  t2.fake.hang.add('/api/v1/portfolio/account_balance');
+  await t2.tick();
+  assert.deepEqual((await t2.status()).notYet.map((a) => a.alias), ['sinopac-F1', 'sinopac-H1', 'sinopac-S1']);
+});
+
+test('往回補被拒絕：不同的月份、中間補得過去的不算；同一個月三個晚上才算券商不給', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  let refuse = '';
+  s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && b.begin_date === refuse) { refuse = ''; throw 400; } return undefined; };
+  for (const [day, month] of [['2026-12-21', '2026-08-01'], ['2026-12-22', '2026-05-01'], ['2026-12-23', '2026-02-01']] as const) {
+    s.clock.now = at(`${day}T20:30`);
+    refuse = month;
+    await s.tick();
+    // 同一晚再試就補得過去，但只補到下一個要拒絕的月份以前。
+    s.clock.now = at(`${day}T20:51`);
+    refuse = day === '2026-12-21' ? '2026-05-01' : day === '2026-12-22' ? '2026-02-01' : '';
+    await s.tick();
+  }
+  assert.equal((await s.status()).accounts[0]!.backfill, 'done');
+});
+
+test('伺服器剛開、問不到看盤那支有幾條連線：先等，不登入；五分鐘還問不到才照跑', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  s.clock.now = at('2026-12-28T20:40');
+  s.links.count = () => undefined;
+  s.begin();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual([s.children.length, (await s.status()).waiting], [0, 'market']);
+  s.clock.now += 2 * 60_000;
+  s.links.count = () => 5;
+  await s.tick();
+  assert.deepEqual([s.children.length, (await s.status()).waiting], [0, 'connections'], '接好之後看得到滿了');
+  s.links.count = () => undefined;
+  s.clock.now += 6 * 60_000;
+  await s.tick();
+  assert.equal(s.children.length, 1);
+});
+
+test('整晚連線都滿：隔天寫的原因是連線，不是沒開', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  await s.tick();
+  s.links.count = () => 5;
+  s.clock.now = at('2026-12-29T20:30');
+  await s.until('2026-12-30T10:00', 30);
+  assert.deepEqual((await s.status()).accounts[0]!.missing[0], { day: '2026-12-29', kinds: ['balance', 'settlements', 'positions'].map((kind) => ({ kind, reason: 'connections' })) });
+});
+
+test('某一種一直不回：下一次排到最後，別的種類、別的帳戶都存得到；一筆明細一直不回：前後的明細都存得到', async (t) => {
+  const s = await collectKit(t);
+  await s.on();
+  // 券商那邊沒回（不是斷線）：請求一直掛著，1 秒後逾時。
+  s.fake.stuck = (path, b) => path.endsWith('/position_unit') && b.account_type === 'S';
+  await s.tick();
+  assert.equal((await s.status()).last?.reason, 'timeout');
+  s.clock.now += 6 * 60_000;
+  await s.tick();
+  let status = await s.status();
+  assert.deepEqual(status.accounts.map((a) => `${a.alias} ${a.realized !== undefined} ${a.kinds.map((k) => k.days).join('')}`), ['sinopac-F1 true 00', 'sinopac-H1 true 111', 'sinopac-S1 true 110']);
+  assert.equal(status.last?.reason, 'timeout');
+  // 隔天多了三筆平倉，中間那筆的明細不回（清單的第 0 筆是前一天的，已經齊了）。
+  const rows = ['8811', '8812', '8813'].map((code): (typeof s.fake.closed)[0] => [{ ...s.fake.closed[0]![0], code }, [{ ...s.fake.closed[0]![1][0], code }]]);
+  s.fake.closed = [s.fake.closed[0]!, ...rows.map(([r, l]): (typeof s.fake.closed)[0] => [{ ...r, date: '2026-12-29' }, l]), ...s.fake.closed.slice(1)];
+  s.fake.stuck = (path, b) => path.endsWith('/profit_loss_detail') && b.detail_id === 2;
+  s.clock.now = at('2026-12-29T20:30');
+  await s.tick();
+  assert.deepEqual(s.query("SELECT i.symbol, r.lots_complete FROM realized r JOIN instrument i ON i.instrument = r.instrument WHERE close_day = '2026-12-29' ORDER BY 1"), ['8811 1', '8812 0', '8813 0']);
+  s.clock.now = at('2026-12-30T20:30');
+  await s.tick();
+  assert.deepEqual(s.query("SELECT i.symbol, r.lots_complete FROM realized r JOIN instrument i ON i.instrument = r.instrument WHERE close_day = '2026-12-29' ORDER BY 1"), ['8811 1', '8812 0', '8813 1']);
+  status = await s.status();
+  assert.equal(status.accounts.find((a) => a.type === 'S')!.missingLots, 1);
+});
+
+test('對照裡有、登入後沒看到的帳戶：一段只登入一次，狀態寫出來；別的帳戶照查', async (t) => {
+  const s = await collectKit(t);
+  await s.on();
+  await s.tick();
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.clock.now = at('2026-12-29T14:45');
+  const before = s.children.length;
+  await s.until('2026-12-30T08:45');
+  assert.equal(s.children.length - before, 3, '14:45、20:30、隔天早上各一次');
+  const status = await s.status();
+  assert.deepEqual(status.accounts.find((a) => a.type === 'F')!.missing[0], { day: '2026-12-29', kinds: [{ kind: 'margin', reason: 'notListed' }, { kind: 'positions', reason: 'notListed' }] });
+  assert.deepEqual(s.query(DATED).at(-1), '2026-12-29 balance positions settlements');
+  assert.match(statusLines(status).join('\n'), /登入後沒看到這個帳戶/);
+});
+
+test('每天的重試不會一再往回補：一晚還是最多三次', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  s.fake.fail.set('/api/v1/portfolio/settlements', { status: 500 });
+  s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && String(b.end_date) < '2026-12-14') s.clock.now += 10 * 60_000; return undefined; };
+  await s.until('2026-12-29T00:00');
+  assert.equal((await s.status()).accounts[0]!.realized!.from, '2026-07-01', '補了 60 分鐘就停');
+});
+
+test('可疑的，晚上和隔天早上合起來最多再查兩次', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  await s.tick();
+  s.fake.soldOut = true;
+  s.clock.now = at('2026-12-29T20:30');
+  const before = s.children.length;
+  await s.until('2026-12-30T08:45');
+  assert.equal(s.children.length - before, 3);
+});
+
+test('庫存整批看不懂：原文存了就不再重查，狀態寫看不懂；資料庫壞了不會每半分鐘重開', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  s.fake.override = (path) => (path.endsWith('/position_unit') ? [{ id: 0, code: '8801', direction: '買', quantity: 1000, price: 50, last_price: 60, pnl: 1, yd_quantity: 0, cond: '不認得', margin_purchase_amount: 0, collateral: 0, short_sale_margin: 0, interest: 0 }]
+    : path.endsWith('/position_detail') ? [{ date: '2026-11-02', code: '8801', quantity: 1000, price: 50, last_price: 60, dseq: 'A1', direction: '買', pnl: 1, currency: 'TWD', fee: 1, cond: '不認得', ex_dividends: 0, interest: 0, margintrading_amt: 0, collateral: 0 }] : undefined);
+  await s.until('2026-12-29T08:45');
+  assert.equal(s.children.length, 1);
+  const status = await s.status();
+  assert.ok(status.accounts[0]!.unreadable > 0);
+  assert.match(statusLines(status).join('\n'), /看不懂、沒有採用的：\d+ 件/);
+  await s.restart();
+  const { writeFileSync } = await import('node:fs');
+  for (const f of readdirSync(`${s.dataDir}/accounting`)) if (f.startsWith('accounting.sqlite')) writeFileSync(`${s.dataDir}/accounting/${f}`, 'not a database at all'.repeat(100));
+  const logged = () => s.logs.filter((l) => l.includes('accounting.db-failed')).length;
+  s.clock.now = at('2026-12-29T20:30');
+  for (let i = 0; i < 20; i++) { await s.tick(); s.clock.now += 30_000; }
+  assert.equal(logged(), 2, '10 分鐘裡兩次');
+});
+
+test('餘額上寫的日期不是那一天、交割款是空的：照存，狀態講出來', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  s.fake.today = () => '2026-12-24 20:30:01';
+  s.fake.override = (path) => (path.endsWith('/settlements') ? [] : undefined);
+  await s.tick();
+  const status = await s.status();
+  assert.deepEqual(status.changes.map((c) => [c.kind, c.why]), [['balance', 'day'], ['settlements', 'empty']]);
+  assert.match(statusLines(status).join('\n'), /證券的餘額：上面的日期不是那一天/);
+  assert.deepEqual(status.accounts[0]!.kinds.map((k) => k.days), [1, 1, 1]);
+});
+
+test('AC-2-8 換了資料庫、確認之後：一個帳戶只有一個代稱，原本的對照不留著', async (t) => {
+  const { copyFileSync } = await import('node:fs');
+  const [mine, theirs] = [await collectKit(t), await collectKit(t)];
+  mine.fake.accounts = [mine.fake.accounts[0]!, OTHER];
+  theirs.fake.accounts = [OTHER];
+  for (const s of [mine, theirs]) { await s.on(); await s.tick(); }
+  await mine.restart();
+  copyFileSync(theirs.dbFile, mine.dbFile);
+  mine.clock.now = at('2026-12-29T20:30');
+  const confirm = (args: Record<string, unknown>) => mine.call<import('../src/accounting/collector.ts').ConfirmStatus>('accounting-confirm', args);
+  let c = await confirm({ action: 'start' });
+  while (c.running) { await new Promise((r) => setTimeout(r, 20)); c = await confirm({ action: 'status' }); }
+  await confirm({ action: 'accept', choose: { 'sinopac-S1': 2 } });
+  await mine.idle();
+  assert.deepEqual(['s1', 's2'].map((n) => mine.vault.get(`sinopac-accounting.account-${n}`)), ['9X9Z|7659999', '9X9Z|7654321']);
+});
+
+test('券商明確拒絕的那一種，別種重試時也不再問；沒登入好、逾時這類的會再試', async (t) => {
+  assert.deepEqual(['http-400', 'http-406', 'http-422', 'http-401', 'http-403', 'http-404', 'http-408', 'http-429', 'http-500', 'shape'].map(isRefused), [true, true, true, false, false, false, false, false, false, false]);
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter((a) => a.account_type !== 'H');
+  s.fake.failAccounts.add('7650987');
+  s.fake.fail.set('/api/v1/portfolio/settlements', { status: 500 });
+  await s.on();
+  await s.until('2026-12-28T23:59');
+  assert.deepEqual([s.children.length, s.asked().filter((a) => a.account_id === '7650987').length], [6, 1]);
+});
+
+test('有一筆明細對不上、又有一筆一直不回：這一輪不存', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  await s.on();
+  s.fake.override = (path, b) => (path.endsWith('/position_detail') && b.detail_id === 0 ? [{ date: '2026-11-03', code: '8802', quantity: 300, price: 123.5, dseq: 'X', direction: 'Buy', cond: 'Cash' }] : undefined);
+  s.fake.stuck = (path, b) => path.endsWith('/position_detail') && b.detail_id === 2;
+  await s.tick();
+  assert.deepEqual(s.query("SELECT COUNT(*) FROM fetch WHERE query LIKE 'position%'"), ['0']);
+});
+
+test('清單和它的明細一起存：有一筆存不進去，整份都沒有', async (t) => {
+  const s = await collectKit(t);
+  const { openAccountingDb } = await import('../src/accounting/db.ts');
+  const db = await openAccountingDb(s.dbFile, () => {});
+  const base = { source: 'sinopac', account: 'sinopac-S1', accountType: 'securities', unit: 'Share', purpose: 'daily', clientVersion: '1', fetchedAt: 1_800_000_000_000_000 } as const;
+  const list = { ...base, query: 'positions', tradingDay: '2026-12-28', text: '[{"id":0,"code":"8801"}]' } as const;
+  const lot = { ...base, query: 'position_lots', text: '[]' } as const;
+  await assert.rejects(db.call('save', { list, lots: [{ seq: 0, fetch: lot }, { seq: 5, fetch: lot }], identities: [{ real: '7654321', alias: 'sinopac-S1' }] }), /TypeError/);
+  await db.close();
+  assert.deepEqual(s.query('SELECT COUNT(*) FROM fetch'), ['0']);
 });

@@ -1,5 +1,5 @@
 // 帳務資料庫的背景執行緒（db-worker.ts）怎麼叫。它出錯、死掉都只讓這次收集失敗，不影響看盤。
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { AccountProgress, FetchInput, Identity, Recorded, SymbolFact } from '@istock/accounting';
@@ -9,12 +9,13 @@ export interface DbInit { path: string }
 export type StoredFetch = Omit<FetchInput, 'rows' | 'parent'> & { text?: string; one?: boolean };
 export interface DbCalls {
   /** 一份清單和它的明細。 */
-  save: { args: { list: StoredFetch; lots: { seq: number; fetch: StoredFetch }[]; identities: Identity[] }; result: { stored: Recorded['stored'] } };
+  save: { args: { list: StoredFetch; lots: { seq: number; fetch: StoredFetch }[]; identities: Identity[]; /** 清單那一次的編號；平常不用給。 */ id?: string | undefined }; result: { stored: Recorded['stored'] } };
   symbols: { args: { facts: SymbolFact[] }; result: void };
   /** 剛查到的已實現清單，第幾筆要查明細。 */
   needsLots: { args: { source: string; account: string; text: string }; result: number[] };
   rebuild: { args: undefined; result: void };
-  progress: { args: undefined; result: AccountProgress[] };
+  /** first：最早那一次查詢的編號（空的資料庫沒有）。 */
+  progress: { args: undefined; result: { accounts: AccountProgress[]; first: string | undefined } };
   prices: { args: undefined; result: { same: number; near: number; other: number } };
   close: { args: undefined; result: void };
 }
@@ -36,8 +37,9 @@ export interface AccountingDb {
 const CLOSE_MS = 5_000;
 
 export async function openAccountingDb(path: string, preparePrivateDir: (dir: string) => void): Promise<AccountingDb> {
-  mkdirSync(dirname(path), { recursive: true });
-  preparePrivateDir(dirname(path));
+  // 權限只在資料夾剛建好時設：Windows 上每次都設會跑一個同步的程序，卡住推播。
+  const dir = dirname(path);
+  if (!existsSync(dir)) { mkdirSync(dir, { recursive: true }); preparePrivateDir(dir); }
   const worker = new Worker(new URL('./db-worker.ts', import.meta.url), { workerData: { path } satisfies DbInit });
   const waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   let dead: AccountingDbError | undefined;
