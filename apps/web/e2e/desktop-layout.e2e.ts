@@ -415,8 +415,8 @@ test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一�
   const before = Number(await alertTabCount(page) || 0);
   await triggerAlert('SIM:A003');
   assert.equal(Number(await alertTabCount(page)), before + 1, '標籤的數字加一');
-  await page.locator('.alert-toast-desk').waitFor({ state: 'visible', timeout: 15_000 });
-  assert.match(await page.locator('.alert-toast-desk .at-title').textContent() ?? '', /漲到/);
+  await page.locator('.alert-toast-desk').first().waitFor({ state: 'visible', timeout: 15_000 });
+  assert.match(await page.locator('.alert-toast-desk .at-title').first().textContent() ?? '', /漲到/);
   assert.equal(await page.locator('.topbar .alert-badge, .topbar [aria-label*="提醒"]').count(), 0, '頂端沒有鈴鐺');
   assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '分價', '到價提醒'], '鎖定時不會多出「全部提醒」那一頁');
   // 左欄最窄（200 px，1180 寬的 iPad 預設）時，四個標籤加數字都看得到，不會收進「∨」（第 1 輪 M2）
@@ -454,15 +454,15 @@ test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一�
   await page.locator('[data-panel="stock-alerts"] .sa-all .al-events .al-event', { hasText: 'A003' }).first().waitFor();
   // 提示的「查看」：換到那一檔、切到「到價提醒」那一頁
   await showTab(page, '今日走勢');
-  await page.locator('.alert-toast-desk .at-view').click();
-  await page.locator('.alert-toast-desk').waitFor({ state: 'hidden' });
+  await page.locator('.alert-toast-desk', { hasText: '模擬四號' }).locator('.at-view').click();
+  await page.locator('.alert-toast-desk', { hasText: '模擬四號' }).waitFor({ state: 'detached' });
   await page.locator('[data-panel="stock-alerts"]').waitFor({ state: 'visible' });
   await page.waitForFunction(() => new RegExp('A004 .*，\\d+ 根$').test(document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('aria-label') ?? ''), undefined, { timeout: 15_000 });
   // 那一頁開著時按提示的「查看」：數字也消失（第 2 輪 R2-M1）
   await triggerAlert('SIM:A005');
   await page.waitForTimeout(500);
   assert.equal(await alertTabCount(page), '1', '開著的時候新觸發的照樣寫數字（第二次）');
-  await page.locator('.alert-toast-desk .at-view').click();
+  await page.locator('.alert-toast-desk', { hasText: '模擬五號' }).locator('.at-view').click();
   await page.waitForFunction(() => !document.querySelector('.dv-tab .dock-badge'));
   // 在那一頁裡按鍵也算看過（第 2 輪 S3）
   await triggerAlert('SIM:A003');

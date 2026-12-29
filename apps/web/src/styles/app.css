@@ -411,11 +411,9 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 
 /* 面板的模組載不起來（apps/web/src/layout/host.ts）。 */
 .panel-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-md); padding: var(--space-xl); color: var(--muted); }
-/* 到價提示（alert-toast.ts）：手機在底部快捷列上方的細框，左右滑掉；電腦浮在左下角（左下那組分頁的上面） */
+/* 到價提示（alert-toast.ts）：手機在底部快捷列上方的細框，左右滑掉 */
 .alert-toast { position: fixed; z-index: 25; left: var(--space-md); right: var(--space-md); bottom: calc(45px + max(var(--space-xs), calc(env(safe-area-inset-bottom) - 14px)) + var(--space-md)); display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-md) 0 var(--space-md) var(--space-2xl); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--panel) 94%, transparent); touch-action: pan-y; transition: transform 0.15s, opacity 0.15s; }
 .alert-toast[hidden] { display: none; }
-.alert-toast.alert-toast-desk { left: var(--space-md); right: auto; bottom: var(--space-md); width: min(360px, calc(100vw - 2 * var(--space-md))); box-sizing: border-box; border-radius: var(--radius-md); }
-.alert-toast-desk .at-view { min-height: 32px; }
 .at-icon { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
 .at-text { flex: 1; min-width: 0; }
 .at-title { display: flex; gap: var(--space-md); align-items: baseline; white-space: nowrap; overflow: hidden; }
@@ -424,6 +422,45 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .at-sub { font-size: calc(var(--fs-sm) * 0.92); color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-hint { margin-left: var(--space-md); opacity: 0.7; }
 .at-view { min-height: 44px; padding: 0 var(--space-2xl); border: none; background: none; color: var(--accent); font-weight: var(--weight-strong); font-size: var(--fs-md); }
+/* 電腦、iPad 的到價提示（alert-desk.ts）：上方中間往下疊，蓋在頂端一行（中間平常是空的）上，只有一張時不擋 K 棒。跳出來時往下滑進來、邊框亮三下 */
+.alert-desk { position: fixed; z-index: 55; top: calc(env(safe-area-inset-top) + var(--space-xs)); left: 50%; width: min(460px, calc(100vw - 2 * var(--space-md))); transform: translateX(-50%); display: flex; flex-direction: column; gap: var(--space-sm); }
+/* 窄一點的電腦、iPad：K 線標題列中間沒有空位，壓成一行、整張放在頂端一行裡，不蓋到股價 */
+@media (max-width: 1399px) {
+  .alert-desk { top: calc(env(safe-area-inset-top) + var(--space-hair)); width: min(560px, calc(100vw - 2 * var(--space-md))); }
+  .alert-toast-desk.alert-toast-desk { padding: 0 var(--space-xs) 0 var(--space-lg); gap: var(--space-md); }
+  .alert-toast-desk .at-text { display: flex; align-items: baseline; gap: var(--space-lg); }
+  /* 放不下時先縮時間、再縮股名，條件與現價一定看得到 */
+  .alert-toast-desk .at-title, .alert-toast-desk .at-sub { display: contents; }
+  .alert-toast-desk :is(.at-name, .at-when) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .alert-toast-desk .at-when { flex-shrink: 1000; }
+  .alert-toast-desk :is(.at-when, .at-now) { color: var(--muted); font-size: var(--fs-base); font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+  .alert-toast-desk :is(.at-cond, .at-now) { flex: none; white-space: pre; }
+  .alert-toast-desk .at-now { margin-left: calc(-1 * var(--space-lg)); }
+  .alert-toast-desk .at-icon.at-icon { width: 22px; height: 22px; }
+  .alert-toast-desk .at-view.at-view { min-height: 28px; padding: 0 var(--space-lg); }
+  .alert-toast-desk .at-close.at-close { height: 34px; }
+}
+/* 寬的螢幕往右挪一點：落在 K 線標題列的股價與週期列中間的空白，兩邊都不蓋到 */
+@media (min-width: 1400px) { .alert-desk { left: calc(50% + 140px); } }
+@media (any-pointer: coarse) { .alert-desk { top: calc(env(safe-area-inset-top) + var(--space-md)); } }
+.alert-desk[hidden], .alert-desk [hidden] { display: none; }
+.alert-toast-desk { --glow: color-mix(in srgb, var(--accent) 60%, transparent); display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-md) var(--space-md) var(--space-md) var(--space-2xl); border: 2px solid var(--accent); border-radius: 10px; background: var(--selected-bg); box-shadow: 0 6px 24px var(--backdrop); touch-action: pan-y; transition: transform 0.15s, opacity 0.15s; animation: ad-in 0.25s ease-out, ad-glow 0.9s ease-in-out 0.25s 3; }
+@keyframes ad-in { from { transform: translateY(-110%); opacity: 0; } }
+@keyframes ad-glow { 50% { box-shadow: 0 0 0 4px var(--glow), 0 0 28px 4px var(--glow); } }
+@media (prefers-reduced-motion: reduce) { .alert-toast-desk { animation: none; } }
+.alert-toast-desk .at-icon { width: 30px; height: 30px; }
+.alert-toast-desk .at-name, .alert-toast-desk .at-cond { font-size: var(--fs-lg); }
+.alert-toast-desk .at-cond { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; }
+.alert-toast-desk .at-sub { font-size: var(--fs-base); }
+.alert-toast-desk .at-view { flex: none; min-height: 36px; border: 1px solid var(--accent); border-radius: var(--radius-md); }
+.alert-toast-desk .at-close { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: none; background: none; color: var(--text); }
+.alert-toast-desk .at-close:hover { background: var(--control-bg); color: var(--text-strong); }
+.at-close svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+@media (pointer: coarse) { .alert-toast-desk .at-view.at-view { min-height: 36px; } .ad-close-all { min-height: 44px; } .alert-toast-desk .at-close.at-close { width: 44px; height: 44px; } }
+.ad-foot { align-self: flex-end; max-width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-lg); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--muted); font-size: var(--fs-sm); }
+.ad-mute { color: var(--warn); }
+.ad-more:empty { display: none; }
+.ad-close-all { flex: none; color: var(--accent); }
 
 /* 面板放不進這一檔（說明書的 hideFor，例如五檔遇到指數；D-011）：只寫一行字 */
 .panel-body > .panel-skip { display: none; padding: var(--space-md) var(--space-lg); color: var(--muted); font-size: var(--fs-sm); }

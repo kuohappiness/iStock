@@ -1,5 +1,6 @@
 // 裝置的一條 WebSocket（docs/tasks/skeleton.md 4a 第 4 點、5a 第 2 點）。
-// - 斷線後重連：💡 1 秒起每次加倍、最多 30 秒，加上隨機的 0～50%；頁面在背景時不重試，切回前景、網路恢復時馬上重連。
+// - 斷線後重連：💡 1 秒起每次加倍、最多 30 秒，加上隨機的 0～50%；切回前景、網路恢復時馬上重連。頁面在背景時手機不重試；
+//   電腦（retryHidden）💡 一分鐘試一次：視窗縮小時斷過線，到價提示照樣要響。
 // - 握手失敗（連不上就關了）時問一次伺服器：回 401 就是配對撤銷了（api.ts 交給 onUnauthorized）。
 // - 協定的版本和這個 App 不同：先拿到新版的外殼（update.ts），再重新載入一次；載入過還是不同就停下，顯示要更新。
 // - 💡 每 10 秒送一次 ping：量來回時間、校正行情時鐘；伺服器 30 秒沒收到訊息會斷線。
@@ -9,6 +10,8 @@ import * as api from './api.ts';
 
 export const PROTOCOL_VERSION = 0;
 const PING_MS = 10_000;
+/** 在背景時隔多久重連一次（毫秒）。 */
+export const HIDDEN_RETRY_MS = 60_000;
 const RELOAD_FLAG = 'istock.protocol-reload';
 
 export interface ConnectionEvents {
@@ -28,11 +31,13 @@ export class Connection {
   #opened = false;
   readonly #events: ConnectionEvents;
   readonly #localNow: () => number;
+  readonly #retryHidden: boolean;
   /** 下一次重連的時間（裝置的時鐘，毫秒）；沒排就是 undefined。 */
   retryAt: number | undefined;
 
-  constructor(events: ConnectionEvents, localNow: () => number) {
+  constructor(events: ConnectionEvents, localNow: () => number, retryHidden = false) {
     this.#events = events;
+    this.#retryHidden = retryHidden;
     this.#localNow = localNow;
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.#now(); });
     window.addEventListener('online', () => this.#now());
@@ -109,8 +114,9 @@ export class Connection {
 
   #schedule(): void {
     if (this.#stopped) return;
-    if (document.visibilityState !== 'visible') return; // 背景不重試，切回前景時 #now()
-    const base = Math.min(30_000, 1000 * 2 ** this.#attempt);
+    const hidden = document.visibilityState !== 'visible';
+    if (hidden && !this.#retryHidden) return; // 背景不重試，切回前景時 #now()
+    const base = hidden ? HIDDEN_RETRY_MS : Math.min(30_000, 1000 * 2 ** this.#attempt);
     this.#attempt++;
     const delay = base * (1 + Math.random() * 0.5);
     this.retryAt = Date.now() + delay;

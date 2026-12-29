@@ -14,6 +14,7 @@
   import { phoneSwitchBar, setPhoneSwitchBar } from '../switch-bar-pref.ts';
   import { setTopIndex, setTopSearch, topIndex, topSearch } from '../top-prefs.ts';
   import { shortcutLabel } from '../palette.ts';
+  import { setSoundOn, soundOn, testAlertSound } from '../alert-sound.ts';
 
   // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
   let { phone = false }: { phone?: boolean } = $props();
@@ -22,6 +23,8 @@
   let switchBar = $state(phoneSwitchBar());
   let search = $state(topSearch());
   let topIdx = $state(topIndex());
+  let sound = $state(soundOn());
+  let soundNote = $state('');
   let status = $state('檢查中…');
   let message = $state('');
   let busy = $state(false);
@@ -59,6 +62,10 @@
     busy = false;
   }
 
+  async function trySound() {
+    soundNote = (await testAlertSound()) ? '' : '沒有馬上出聲：等一兩秒再試一次，還是沒有就看這個網頁有沒有被靜音。';
+  }
+
   const change = (fn: (a: Appearance) => void) => setAppearance(fn);
   const numberOf = (e: Event) => Number((e.currentTarget as HTMLInputElement).value);
   /** 改一個顏色：漲跌對調時存到對面那一個（storedToken），畫面上看到的就是改的這一個。 */
@@ -87,6 +94,15 @@
     {#if message}<p role="status">{message}</p>{/if}
     <p class="hint">iPhone、iPad 要先把 iStock 加到主畫面、從主畫面打開，才收得到通知。</p>
   </section>
+  {#if !phone}
+    <section class="settings-sound">
+      <h2>到價提示音</h2>
+      <label><input type="checkbox" data-testid="alert-sound" checked={sound} onchange={(e) => { sound = e.currentTarget.checked; setSoundOn(sound); }} /> 到價時響一聲</label>
+      <button type="button" data-testid="alert-sound-test" onclick={trySound}>試聽</button>
+      {#if soundNote}<p role="status">{soundNote}</p>{/if}
+      <p class="hint">iStock 要開著才會響（縮小也可以）；打開後要先點一下畫面，瀏覽器才准出聲。設定只存在這台裝置上。</p>
+    </section>
+  {/if}
   <section class="settings-trades">
     <h2>逐筆</h2>
     <label><input type="checkbox" data-testid="show-trades" checked={trades} onchange={(e) => { trades = e.currentTarget.checked; setShowTrades(trades); }} /> 顯示逐筆（每一筆成交）</label>

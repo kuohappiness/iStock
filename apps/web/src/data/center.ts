@@ -84,6 +84,8 @@ export interface CenterOptions {
   onIncompatible(): void;
   /** 提供自動群組的模組（說明書有 provides.groups）：它們的同步設定不存在裝置上（規格 3.2，自動群組的內容只在伺服器上）。 */
   groupModules?: readonly string[];
+  /** 頁面在背景時斷線也重連（電腦版：視窗縮小時到價提示照樣要響）。 */
+  retryHidden?: boolean;
   /** 這台裝置配對的 id：畫線存在裝置上的資料庫名稱用（cache-names.ts 的 drawingDatabaseName）。沒有時線只放記憶體。 */
   deviceId?: string | undefined;
 }
@@ -238,7 +240,7 @@ export class DataCenter implements DeviceData {
         for (const l of [...this.#drawingListeners]) l.close();
       },
       onIncompatible: options.onIncompatible,
-    }, () => performance.now());
+    }, () => performance.now(), options.retryHidden);
     document.addEventListener('visibilitychange', () => {
       // 在背景時告訴伺服器沒在看（即時名額讓給別台正在看的群組）；切回來時再告訴它（自選股第 2 段）
       this.#syncWatchlistStreams();
