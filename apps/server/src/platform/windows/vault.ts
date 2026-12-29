@@ -63,7 +63,8 @@ export function createDpapiVault(file: string): Vault {
 
   const save = () => {
     const tmp = `${file}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ format: 1, entries: stored } satisfies VaultFile));
+    // 真的寫到硬碟才換名：斷電留下空的檔的話，裡面帳務檔的鑰匙就沒了，加密的帳務再也打不開。
+    writeFileSync(tmp, JSON.stringify({ format: 1, entries: stored } satisfies VaultFile), { flush: true });
     restrict(tmp, false);
     renameSync(tmp, file);
   };

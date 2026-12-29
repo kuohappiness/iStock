@@ -2,9 +2,14 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { AccountProgress, FetchInput, Identity, Imported, Recorded, SymbolFact, Unrelated } from '@istock/accounting';
+import type { AccountProgress, Bytes, FetchInput, Identity, Imported, OpenedAccounting, Recorded, Summary, SymbolFact, Unrelated } from '@istock/accounting';
 
-export interface DbInit { path: string }
+/** 加密的檔要給它的鑰匙（file-key.ts），沒有就是一般的檔。 */
+export interface DbInit { path: string; key?: Bytes | undefined }
+/** 退回上一版時換下來的（.replaced）、壞掉收起來而現在讀得到的（.damaged）裡，現在的資料庫沒有的：幾次查詢、哪幾天。why：讀不了的原因（tooNew 是要更新之後才讀得了）。 */
+export interface Aside { file: string; fetches: number; days: string[]; why?: string }
+/** 匯入之後和來源比：來源有幾次查詢現在還找不到；兩份的內容是不是完全一樣；現在這一份的個數與日子。 */
+export interface Checked { missing: number; same: boolean; summary: Summary }
 /** 一次查詢：條件，和券商回應的原文（查失敗的沒有）。one：回應是一個物件，不是清單。 */
 export type StoredFetch = Omit<FetchInput, 'rows' | 'parent'> & { text?: string; one?: boolean };
 export interface DbCalls {
@@ -20,7 +25,12 @@ export interface DbCalls {
   /** 匯出到剛建好的空資料夾：完整的副本，csv 時再加每個檢視表一個 CSV。回寫了哪幾個檔。 */
   export: { args: { dir: string; csv: boolean }; result: string[] };
   /** 合併另一份進來。ask：這幾個代稱不知道是不是同一個帳戶，什麼都還沒動；使用者說是的寫在 sure 再叫一次。 */
-  import: { args: { path: string; sure: string[] }; result: { done: Imported } | { ask: Unrelated[] } };
+  import: { args: { path: string; sure: string[]; /** 是這台自己換下來、收起來的，用同一把鑰匙。 */ own?: boolean; /** 那個檔是用這把加密的（別台傳來的）。 */ key?: Bytes | undefined }; result: { done: Imported } | { ask: Unrelated[] } };
+  /** 從硬碟重新讀這一份，和加密的檔比。 */
+  check: { args: { path: string; key: Bytes }; result: Checked };
+  /** 另外做一份給別台：用 key 加密。 */
+  seal: { args: { path: string; key: Bytes }; result: void };
+  aside: { args: undefined; result: Aside[] };
   close: { args: undefined; result: void };
 }
 export interface DbRequest { id: number; name: keyof DbCalls; args: unknown }
@@ -33,6 +43,8 @@ export class AccountingDbError extends Error {
 }
 
 export interface AccountingDb {
+  /** 檔不見或壞了，這次打開改用前一晚留的那一份。 */
+  recovered: OpenedAccounting['recovered'];
   call<K extends keyof DbCalls>(name: K, args: DbCalls[K]['args']): Promise<DbCalls[K]['result']>;
   close(): Promise<void>;
 }
@@ -40,11 +52,11 @@ export interface AccountingDb {
 /** 關不掉時最多等多久就直接結束那個執行緒（原始層一筆一筆寫完才算，中斷了不會有半套）。 */
 const CLOSE_MS = 5_000;
 
-export async function openAccountingDb(path: string, preparePrivateDir: (dir: string) => void): Promise<AccountingDb> {
+export async function openAccountingDb(path: string, preparePrivateDir: (dir: string) => void, key?: Bytes): Promise<AccountingDb> {
   // 權限只在資料夾剛建好時設：Windows 上每次都設會跑一個同步的程序，卡住推播。
   const dir = dirname(path);
   if (!existsSync(dir)) { mkdirSync(dir, { recursive: true }); preparePrivateDir(dir); }
-  const worker = new Worker(new URL('./db-worker.ts', import.meta.url), { workerData: { path } satisfies DbInit });
+  const worker = new Worker(new URL('./db-worker.ts', import.meta.url), { workerData: { path, key } satisfies DbInit });
   const waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   let dead: AccountingDbError | undefined;
   const fail = (error: AccountingDbError) => { dead ??= error; for (const w of waiting.values()) w.reject(dead); waiting.clear(); };
@@ -61,8 +73,9 @@ export async function openAccountingDb(path: string, preparePrivateDir: (dir: st
     if (send) worker.postMessage(send);
   });
   let last = 0;
-  await ask(0);
+  const recovered = await ask(0) as AccountingDb['recovered'];
   return {
+    recovered,
     call: (name, args) => { const id = ++last; return ask(id, { id, name, args }) as Promise<never>; },
     async close() {
       if (dead) return;

@@ -5,6 +5,7 @@
 // - 真的券商金鑰要先在主機的終端機准許、驗過下單鎖才用得了（key-gate.ts）。
 // - Tailscale 的轉送狀態讀那個容器寫的檔。伺服器碰不到 Tailscale 的控制通道，所以檔不見就是查詢失敗，不會自己跑指令。
 import { chmodSync, closeSync, constants, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { posix } from 'node:path';
 import type { ServeQuery } from '../../net/funnel.ts';
 import { judgeServeFiles, SERVE_ERROR_FILE, SERVE_STATUS_FILE } from '../shared.ts';
@@ -221,6 +222,7 @@ export function createContainerDeployment(paths: ContainerPaths): ContainerDeplo
       },
       queryServe: async () => readContainerServeStatus(paths.serveStatusDir, Date.now()),
       keyGate: createKeyGate(paths.dataDir),
+      accountingHost: { scratchDir: tmpdir() },
       vaultChecks: () => ([
         ['保管處的資料夾', posix.join(paths.dataDir, VAULT_DIR), 'dir'], ['放鑰匙檔的資料夾', paths.keyDir, 'dir'], ['保管處的鑰匙檔', posix.join(paths.keyDir, VAULT_KEY_FILE), 'file'],
       ] as const).map(([name, path, kind]) => ({ name: `權限：${name}只有伺服器的帳號`, ...ownPrivate(path, kind) })),

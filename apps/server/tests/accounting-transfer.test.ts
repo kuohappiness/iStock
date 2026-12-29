@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { importedLines } from '../src/accounting/collect-report.ts';
 import type { ExportStatus, ImportStatus } from '../src/accounting/transfer.ts';
 import { cloudSynced } from '../src/storage/user-dir.ts';
-import { at, collectKit } from './support/collect-kit.ts';
+import { at, collectKit, plainKit } from './support/collect-kit.ts';
 import { FAKE_PERSON } from './support/fake-accounting.ts';
 
 type Kit = Awaited<ReturnType<typeof collectKit>>;
@@ -17,8 +17,8 @@ const OTHER = { account_type: 'S', broker_id: '9X9Z', account_id: '7659999', sig
 const ANCHOR = 'sinopac-accounting.database';
 
 /** 只有證券帳戶、收集過一天的一台。 */
-async function machine(t: Parameters<typeof collectKit>[0], day = '2026-12-28') {
-  const s = await collectKit(t);
+async function machine(t: Parameters<typeof collectKit>[0], day = '2026-12-28', kit: typeof plainKit = collectKit) {
+  const s = await kit(t);
   s.fake.accounts = s.fake.accounts.filter(only('S'));
   s.clock.now = at(`${day}T20:00`);
   await s.on();
@@ -71,7 +71,7 @@ test('認得出的雲端硬碟：看每一層的名稱，不看名稱的一部�
 });
 
 test('匯出到一半失敗：剛建的那一層拿掉；正在收集時不匯出、不匯入', async (t) => {
-  const s = await machine(t);
+  const s = await machine(t, undefined, plainKit);
   const dir = folder(t);
   await s.restart();
   const db = new DatabaseSync(s.dbFile);
@@ -133,7 +133,7 @@ test('AC-2-8 自己也收集過的一台匯入別台的：不知道是不是同�
   assert.deepEqual((await s.status()).confirm, ['sinopac-S1']);
   const backups = () => readdirSync(join(s.dataDir, 'accounting', 'backups'));
   assert.equal(backups().length, 1);
-  const inside = (name: string) => { const db = new DatabaseSync(join(s.dataDir, 'accounting', 'backups', name), { readOnly: true }); try { return db.prepare('SELECT COUNT(*) AS n FROM fetch').get()!.n; } finally { db.close(); } };
+  const inside = (name: string) => { const db = s.openDb(join(s.dataDir, 'accounting', 'backups', name)); try { return db.prepare('SELECT COUNT(*) AS n FROM fetch').get()!.n; } finally { db.close(); } };
   assert.equal(inside(backups()[0]!), before);
   // 再匯入同一份：沒有東西要加，匯入前的那一份不能被換掉。
   await importFrom(s, file);
@@ -149,7 +149,7 @@ test('AC-2-8 自己也收集過的一台匯入別台的：不知道是不是同�
   const merged = fetches(first);
   await importFrom(first, file, ['sinopac-S1']);
   const left = readdirSync(join(first.dataDir, 'accounting', 'backups'));
-  const db = new DatabaseSync(join(first.dataDir, 'accounting', 'backups', left[0]!), { readOnly: true });
+  const db = first.openDb(join(first.dataDir, 'accounting', 'backups', left[0]!));
   const n = db.prepare('SELECT COUNT(*) AS n FROM fetch').get()!.n;
   db.close();
   assert.deepEqual([left.length, n], [1, merged], '真的加了東西才換成最近一份');
@@ -162,7 +162,7 @@ test('AC-2-8 自己也收集過的一台匯入別台的：不知道是不是同�
   await assert.rejects(importFrom(s, bad), /沒有匯入/);
   assert.deepEqual([backups(), fetches(s)], [had, count]);
   // 寫到一半寫不進去（像磁碟滿了）：一樣退回去，對照照舊、不用重新確認。
-  const full = await machine(t);
+  const full = await machine(t, undefined, plainKit);
   await full.restart();
   const own = new DatabaseSync(join(full.dataDir, 'accounting', 'accounting.sqlite'));
   own.exec("CREATE TRIGGER full BEFORE INSERT ON raw_row BEGIN SELECT RAISE(ABORT, 'full'); END");

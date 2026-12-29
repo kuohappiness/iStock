@@ -68,6 +68,8 @@ export interface Platform {
   // ── 帳密保管處（4b 第 3 點）──
   /** 保管處的檔放在資料夾的哪裡。 */
   vaultFile(dataDir: string): string;
+  /** 使用者自己帳號的保管處放哪裡（帳務備份的鑰匙，不給伺服器）；這個平台沒有是 undefined。 */
+  userVaultFile(): string | undefined;
   /** 這個平台的保管處：Windows 是 DPAPI，Linux 一律拒絕存真的帳密（Linux 部署除外）。file 是保管處的檔（vaultFile 給的）。 */
   createVault(file: string, log: Pick<Logger, 'info' | 'warn'>): Vault;
 
@@ -76,6 +78,8 @@ export interface Platform {
    * 伺服器只能讀與關上；打開要在主機的終端機。
    */
   readonly keyGate?: KeyGate;
+  /** Linux 部署才有：帳務的檔一律加密（不收沒加密的）；帳務那支 shioaji 自己寫的檔放 scratchDir（在記憶體，容器重開就沒有）。 */
+  readonly accountingHost?: { readonly scratchDir: string };
   /** check-source 另外看的保管處的檢查（Linux 部署：終端機用的就是伺服器的帳號，「讀不讀得到」沒有意義，改查權限與放的地方）。 */
   vaultChecks?(): { name: string; ok: boolean; detail: string }[];
   /** check-secrets 掃不到、要另外說明的 log（Linux 部署：容器的記錄在容器外面）。 */

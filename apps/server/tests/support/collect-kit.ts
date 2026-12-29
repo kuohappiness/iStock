@@ -5,12 +5,13 @@ import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { isSealed, openAccounting, openReadOnly } from '@istock/accounting';
 import { ACCOUNTING_SECRETS, accountingDirs, SINOPAC_SECRETS, sinopacPlatform } from '@istock/adapter-sinopac';
 import type { ShioajiPin } from '@istock/adapter-sinopac';
 import { marketDays } from '@istock/model';
 import '../../src/markets.ts';
 import { sha256 } from '../../../../adapters/sinopac/src/binary.ts';
+import { FILE_KEY } from '../../src/accounting/file-key.ts';
 import { createAccountingCollector } from '../../src/accounting/collector.ts';
 import type { AccountingCollector, CollectorServerOptions, CollectStatus, ConfirmStatus } from '../../src/accounting/collector.ts';
 import type { AccountingGate } from '../../src/accounting/command.ts';
@@ -24,7 +25,7 @@ export const alive = (c: ChildProcess) => c.exitCode === null && c.signalCode ==
 export const at = (text: string) => Date.parse(`${text}:00+08:00`);
 const MINUTE = 60_000;
 
-export async function collectKit(t: { after(fn: () => void | Promise<void>): void }, over: Partial<CollectorServerOptions> = {}, /** 用已經有的資料夾：上一個程序被硬殺掉之後接著跑。 */ old?: string) {
+export async function collectKit(t: { after(fn: () => void | Promise<void>): void }, over: Partial<CollectorServerOptions> = {}, /** 用已經有的資料夾：上一個程序被硬殺掉之後接著跑。 */ old?: string, /** 先放一份沒加密的空帳務檔：Windows 上原本就有的那種。 */ plain = false) {
   const fake = await startFakeAccounting();
   t.after(() => fake.close());
   fake.clean = true;
@@ -42,6 +43,8 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
   const log: Logger = { info: write, warn: write, error: write, flush: async () => {}, close: async () => {} };
   const vault = createMemoryVault();
   for (const [name, value] of [[SINOPAC_SECRETS.apiKey, 'market-key-1'], [SINOPAC_SECRETS.secretKey, 'market-secret-1'], [ACCOUNTING_SECRETS.apiKey, fake.key], [ACCOUNTING_SECRETS.secretKey, fake.secret]] as const) await vault.set(name, value);
+  // 假的保管處換了程序就沒了：接著跑的要用同一把鑰匙。
+  if (old) await vault.set(FILE_KEY, Buffer.alloc(32, 5).toString('base64'));
   const clock = { now: at('2026-12-28T20:00') };
   const sleeps: number[] = [];
   fake.today = () => new Date(clock.now + 8 * 3_600_000).toISOString().slice(0, 10);
@@ -68,6 +71,8 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     },
     ...over,
   };
+  const dbFile = join(dataDir, 'accounting', 'accounting.sqlite');
+  if (plain) { mkdirSync(join(dataDir, 'accounting')); currentPlatform().preparePrivateDir(join(dataDir, 'accounting')); (await openAccounting(dbFile, { now: Date.now })).db.close(); }
   let collector: AccountingCollector = createAccountingCollector(options);
   t.after(async () => {
     await collector.close();
@@ -75,7 +80,6 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     assert.deepEqual(fake.violations, [], '沒有清單外、沒帶認證的請求');
   });
-  const dbFile = join(dataDir, 'accounting', 'accounting.sqlite');
   const kit = {
     onSpawn: undefined as ((child: ChildProcess) => void) | undefined,
     fake, vault, clock, links, sleeps, gate, logs, children, dataDir, shioajiDir, dbFile, options, install, stateFile: join(dataDir, 'accounting', 'state.json'),
@@ -99,8 +103,10 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     async until(to: string, step = 5) { for (; clock.now < at(to); clock.now += step * MINUTE) await collector.tick(); clock.now = at(to); },
     /** 伺服器重開：記憶體裡的都沒了，檔案還在。 */
     async restart(more: Partial<CollectorServerOptions> = {}) { await collector.close(); Object.assign(options, more); collector = createAccountingCollector(options); },
+    /** 唯讀打開一份帳務檔（沒給就是正在用的那一份）；加密的用保管處的鑰匙。 */
+    openDb(path = dbFile) { return openReadOnly(path, undefined, isSealed(path) ? Buffer.from(vault.get(FILE_KEY)!, 'base64') : undefined); },
     query(sql: string): string[] {
-      const db = new DatabaseSync(dbFile, { readOnly: true });
+      const db = kit.openDb();
       try { return db.prepare(sql).all().map((r) => Object.values(r as object).map((v) => v ?? '-').join(' ')); } finally { db.close(); }
     },
     /** 保管處記得的「對照是給哪一份資料庫的」：假的保管處換了程序就沒了，照現在的檔放回去。 */
@@ -112,3 +118,6 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
   };
   return kit;
 }
+
+/** 原本就有一份沒加密的（Windows）：照舊不加密，檔案搬到別台也打得開。 */
+export const plainKit = (t: Parameters<typeof collectKit>[0]) => collectKit(t, {}, undefined, true);

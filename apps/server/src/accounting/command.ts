@@ -88,7 +88,7 @@ export interface AccountingProbeOptions {
   gate?: AccountingGate | undefined;
   /** 帳務那支說下單鎖沒開（它自己已經關掉、登出）。 */
   onUnlocked?: (() => void) | undefined;
-  platform: Pick<Platform, 'preparePrivateDir' | 'measure'>;
+  platform: Pick<Platform, 'preparePrivateDir' | 'measure' | 'accountingHost'>;
   /** 伺服器的保管處：讀、存。 */
   secret(name: string): string | undefined;
   store(name: string, value: string): Promise<void>;
@@ -122,9 +122,13 @@ export const wait = (ms: number, signal: AbortSignal) => new Promise<void>((reso
 });
 const taipei = (ms: number) => new Date(ms + 8 * 3_600_000).toISOString();
 
+/** 帳務那支 shioaji 的檔放哪裡：程式在伺服器的資料夾；它自己寫的（有身分證字號，查完就刪）在 Linux 部署放記憶體，斷電也不會留在硬碟。 */
+export const accountingPlace = (dataDir: string, platform: Pick<Platform, 'accountingHost'>): { shioajiDir: string; scratchDir: string | undefined } => ({
+  shioajiDir: join(dataDir, 'accounting-shioaji'), scratchDir: platform.accountingHost && join(platform.accountingHost.scratchDir, 'istock-accounting-shioaji'),
+});
 /** 刪掉帳務那支的 log、工作資料夾與登入暫存；刪不掉回 false。 */
-export async function removeLeft(dir: string): Promise<boolean> {
-  const dirs = accountingDirs(dir);
+export async function removeLeft(dir: string, scratchDir?: string): Promise<boolean> {
+  const dirs = accountingDirs(dir, scratchDir);
   let ok = true;
   for (const path of [dirs.logs, dirs.work, dirs.home]) {
     try { await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { ok = false; }
@@ -146,9 +150,9 @@ async function scanFile(file: string, needles: Readonly<Record<ScanKind, readonl
 }
 
 /** 數一數它留下的檔裡有沒有這些字（UTF-8 與 UTF-16 都看），然後整個刪掉。 */
-async function scanAndRemove(dir: string, words: Record<ScanKind, string[]>): Promise<LeftBehind> {
+async function scanAndRemove(dir: string, scratchDir: string | undefined, words: Record<ScanKind, string[]>): Promise<LeftBehind> {
   const out: LeftBehind = { compared: words.account.length > 0, files: 0, unread: 0, account: 0, person: 0, name: 0, key: 0, removed: false };
-  const dirs = accountingDirs(dir);
+  const dirs = accountingDirs(dir, scratchDir);
   const forms = (list: readonly string[]) => list.filter((w) => w.length >= 2).flatMap((w) => [Buffer.from(w, 'utf8'), Buffer.from(w, 'utf16le')]);
   const needles = { account: forms(words.account), person: forms(words.person), name: forms(words.name), key: forms(words.key) };
   const walk = async (path: string): Promise<void> => {
@@ -166,7 +170,7 @@ async function scanAndRemove(dir: string, words: Record<ScanKind, string[]>): Pr
     }
   };
   for (const path of [dirs.logs, dirs.work, dirs.home]) await walk(path);
-  out.removed = await removeLeft(dir);
+  out.removed = await removeLeft(dir, scratchDir);
   return out;
 }
 
@@ -184,14 +188,14 @@ export function compareRuns(runs: readonly SavedRun[]): CompareRow[] {
 }
 
 export function createAccountingProbe(options: AccountingProbeOptions): AccountingProbe {
-  const dir = join(options.dataDir, 'accounting-shioaji');
+  const { shioajiDir: dir, scratchDir } = accountingPlace(options.dataDir, options.platform);
   const stateFile = join(dir, 'probe-state.json');
   const nowMs = options.nowMs ?? Date.now;
   let running: { run: ProbeRun; progress: string; startedAt: number; done: Promise<void>; stop: AbortController } | undefined;
   let last: ProbeResult | undefined;
   let closed = false;
 
-  const prepare = () => { if (!existsSync(dir)) { mkdirSync(dir, { recursive: true }); options.platform.preparePrivateDir(dir); } };
+  const prepare = () => { for (const path of [dir, scratchDir]) if (path && !existsSync(path)) { mkdirSync(path, { recursive: true }); options.platform.preparePrivateDir(path); } };
   const readState = (): SavedState | undefined => {
     try { const s = JSON.parse(readFileSync(stateFile, 'utf8')) as SavedState; return s.v === 1 && Array.isArray(s.runs) ? s : undefined; } catch { return undefined; }
   };
@@ -217,7 +221,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     expiring.unref?.();
     if (!existsSync(dir)) return;
     try { cleanupAccounting(dir, options.log, options.session?.platform); } catch { options.log.warn('accounting.cleanup-failed'); }
-    if (!(await removeLeft(dir))) options.log.warn('accounting.remove-failed');
+    if (!(await removeLeft(dir, scratchDir))) options.log.warn('accounting.remove-failed');
     tidy();
   })());
 
@@ -264,7 +268,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     try {
       linksBefore = await links();
       progress('啟動帳務的 shioaji、登入');
-      const opened = await openAccountingSession({ secret: options.secret, dir, today: () => taipei(nowMs()).slice(0, 10), log: options.log, signal, ...options.session });
+      const opened = await openAccountingSession({ secret: options.secret, dir, scratchDir, today: () => taipei(nowMs()).slice(0, 10), log: options.log, signal, ...options.session });
       result.startSeconds = seconds();
       if (!opened.ok) {
         if (opened.reason === 'unlocked') options.onUnlocked?.();
@@ -327,7 +331,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
       sampler.close();
     }
     const keys = [options.secret(ACCOUNTING_SECRETS.apiKey), options.secret(ACCOUNTING_SECRETS.secretKey)].filter((k): k is string => !!k).map((k) => k.slice(0, 10)); // leak-ok: 保管處裡的名稱，不是金鑰
-    result.left = await scanAndRemove(dir, { ...identifiers, key: keys });
+    result.left = await scanAndRemove(dir, scratchDir, { ...identifiers, key: keys });
     if (result.saved === 'none' && readState()?.runs.length) result.saved = 'earlier';
     result.totalSeconds = seconds();
     // 它的檔刪掉之後才等：裡面有帳號與身分證字號，不多留。

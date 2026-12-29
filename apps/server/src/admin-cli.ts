@@ -2,9 +2,9 @@
 // 經管理通道連到正在跑的伺服器：先確認對方是真的伺服器（互相確認），才送任何東西。
 // - 金鑰與私人網路的網址只從鍵盤或標準輸入讀（打字時不顯示），不放命令列參數、不讀環境變數：命令列會被別的程式與指令歷史看到。
 // - 印出來的只有「通過、沒通過」、數字、裝置的代號與種類；配對碼只印在這裡（伺服器的 log 沒有）。不印路徑、網址、金鑰。
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { probeExit, probeLines } from './accounting/report.ts';
@@ -16,12 +16,16 @@ import { SCAN_VERSION } from './admin/secret-scan.ts';
 import { scanUserSide, scanningLine } from './admin/user-scan.ts';
 import type { ScanCost } from './admin/user-scan.ts';
 import { parseArgs } from 'node:util';
+import { accountingFiles } from './admin/accounting-files.ts';
+import { openUserVault } from './admin/backup-key.ts';
 import { connectAdmin, NotServerError } from './admin/client.ts';
-import { adminKeyFile } from './admin/channel.ts';
+import type { AdminClient } from './admin/client.ts';
+import { adminKeyFile, AdminError } from './admin/channel.ts';
 import { userDataCommand } from './admin/user-data.ts';
 import { doctorExit, doctorLines } from './admin/doctor-report.ts';
 import type { DoctorCheck } from './admin/doctor-report.ts';
-import { currentPlatform } from './platform/index.ts';
+import { createContainerDeployment, currentPlatform } from './platform/index.ts';
+import type { Platform } from './platform/index.ts';
 import { checkAdminDataDir } from './storage/data-dir.ts';
 import type { FrameStats, PerfGroup } from '@istock/model';
 
@@ -99,6 +103,22 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
                        資料夾要已經存在、服務的帳號寫得進去、不在 git 的工作樹裡、不會同步到雲端硬碟
   accounting-import <檔>
                        重裝或搬家時，把匯出的那一份合併進來（不蓋掉現在的）；之後要先跑 accounting-confirm 才會再收集
+  accounting-import --replaced
+                       退回上一版時換下來的那一份（accounting-status 會說有沒有）合併回來
+兩台之間搬帳務、備份（檔都用備份的鑰匙加密；鑰匙存在這個 Windows 帳號，伺服器不留）：
+  accounting-backup-key [--restore]
+                       產生備份的鑰匙，印出復原碼（收進密碼管理程式；電腦重裝之後，沒有它就打不開舊備份）。
+                       --restore 是輸入復原碼放回去（從鍵盤輸入，不顯示）
+  accounting-backup <資料夾或新的檔>
+                       做一份加密的備份，做好之後真的打開核對一次；伺服器要開著
+  accounting-backup-done
+                       只給主機的管家用：電腦收到備份、核對過了，記下時間（狀態印的「上次備份」）
+  accounting-check <備份檔或資料夾>
+                       打開一份備份（資料夾就挑最新的）整份驗過，印幾次查詢、存了哪幾天與核對碼；不用開伺服器
+  accounting-import <備份檔>
+                       和上面的 accounting-import 一樣，加密的檔自己認得出來；匯入之後會和檔裡的核對
+  accounting-export <資料夾> --from <備份檔或資料夾> [--csv]
+                       從備份匯出，不用開伺服器，也不用連主機
   accounting-delete    刪掉全部的帳務資料與收集的設定（要再輸入一次確認）；匯出過的、別台的備份要自己刪
 FinLab 的帳號（docs/tasks/finlab-adapter.md；不印憑證）：
   finlab-login         登入 FinLab：在瀏覽器打開登入頁，登入後憑證直接存進保管處（畫面上不顯示）
@@ -164,16 +184,30 @@ async function readHidden(prompt: string): Promise<string> {
   });
 }
 
+/** 連到正在跑的伺服器；連不上的原因寫在錯誤裡。 */
+async function connect(dataDir: string, platform: Platform): Promise<AdminClient> {
+  let passcode: Buffer;
+  try {
+    passcode = Buffer.from(readFileSync(adminKeyFile(dataDir), 'utf8').trim(), 'hex');
+  } catch { throw new AdminError('伺服器沒在跑（找不到管理通道的通行碼），或這個帳號讀不到它', 'not-running'); }
+  if (passcode.length !== 32) throw new AdminError('管理通道的通行碼看不懂：重開伺服器', 'not-running');
+  try { return await connectAdmin(platform.adminEndpoint(dataDir), passcode); } catch (error) {
+    throw new AdminError(error instanceof NotServerError ? error.message : '連不上伺服器的管理通道', 'not-running');
+  }
+}
+
 async function main(): Promise<number> {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, newest: { type: 'string' }, discard: { type: 'boolean' } } });
+    parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, replaced: { type: 'boolean' }, newest: { type: 'string' }, discard: { type: 'boolean' },
+      // 加密的帳務備份（admin/accounting-files.ts）；vault-key-dir、key-stdin、same 是主機的管家用的。
+      from: { type: 'string' }, restore: { type: 'boolean' }, 'vault-key-dir': { type: 'string' }, 'key-stdin': { type: 'boolean' }, same: { type: 'string' } } });
   } catch {
     console.error(USAGE);
     return 2;
   }
   const [command, ...rest] = parsed.positionals;
-  if (!command || (parsed.values.csv && command !== 'accounting-export')) { console.error(USAGE); return 2; }
+  if (!command || (parsed.values.csv && command !== 'accounting-export') || (parsed.values.replaced && command !== 'accounting-import') || (parsed.values.from !== undefined && command !== 'accounting-export') || (parsed.values.restore && command !== 'accounting-backup-key')) { console.error(USAGE); return 2; }
 
   const platform = currentPlatform();
   let dir: string;
@@ -187,6 +221,25 @@ async function main(): Promise<number> {
   if (!checked.ok) { console.error(`資料夾不能用：${checked.reason}`); return 2; }
   if (command.startsWith('user-data')) return userDataCommand(checked.dir, command, rest, parsed.values) ?? (console.error(USAGE), 2);
   if (parsed.values.newest !== undefined || parsed.values.discard) { console.error(USAGE); return 2; }
+
+  if (command.startsWith('accounting-')) {
+    const keyDir = parsed.values['vault-key-dir'];
+    const done = await accountingFiles(command, rest, parsed.values, {
+      dataDir: checked.dir, hidden: readHidden, connect: () => connect(checked.dir, platform), sameQuestion: allSame,
+      host: keyDir === undefined ? undefined : createContainerDeployment({ dataDir: checked.dir, keyDir, socketDir: checked.dir, serveStatusDir: checked.dir }).platform,
+      question: async (text) => await withQuestions((ask) => ask(text)) ?? '',
+      platform,
+      async userVault(restoring = false) {
+        const file = platform.userVaultFile();
+        if (!file) throw new AdminError('備份的鑰匙存在 Windows 的帳號裡，這個平台沒有地方存', 'key');
+        mkdirSync(dirname(file), { recursive: true });
+        return openUserVault(file, () => platform.createVault(file, { info() {}, warn() {} }), restoring);
+      },
+    });
+    if (done === 2) console.error(USAGE);
+    if (done !== undefined) return done;
+  }
+  if (parsed.values['vault-key-dir'] !== undefined || parsed.values['key-stdin'] || parsed.values.same !== undefined) { console.error(USAGE); return 2; }
 
   let request: { cmd: string; args?: Record<string, unknown> };
   switch (command) {
@@ -208,9 +261,9 @@ async function main(): Promise<number> {
       request = { cmd: command };
       break;
     case 'accounting-export': case 'accounting-import':
-      if (rest.length !== 1) { console.error(USAGE); return 2; }
+      if (rest.length !== (parsed.values.replaced ? 0 : 1)) { console.error(USAGE); return 2; }
       // 服務那邊檢查：路徑照原樣送。
-      request = { cmd: command, args: command === 'accounting-export' ? { dir: rest[0], csv: parsed.values.csv === true } : { path: rest[0] } };
+      request = { cmd: command, args: command === 'accounting-export' ? { dir: rest[0], csv: parsed.values.csv === true } : parsed.values.replaced ? { replaced: true } : { path: rest[0] } };
       break;
     case 'kbars-export':
       if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
@@ -275,22 +328,8 @@ async function main(): Promise<number> {
       return 2;
   }
 
-  let passcode: Buffer;
-  try {
-    passcode = Buffer.from(readFileSync(adminKeyFile(checked.dir), 'utf8').trim(), 'hex');
-  } catch {
-    console.error('伺服器沒在跑（找不到管理通道的通行碼），或這個帳號讀不到它');
-    return 1;
-  }
-  if (passcode.length !== 32) { console.error('管理通道的通行碼看不懂：重開伺服器'); return 1; }
-
   let client;
-  try {
-    client = await connectAdmin(platform.adminEndpoint(checked.dir), passcode);
-  } catch (error) {
-    console.error(error instanceof NotServerError ? error.message : '連不上伺服器的管理通道');
-    return 1;
-  }
+  try { client = await connect(checked.dir, platform); } catch (error) { console.error((error as Error).message); return 1; }
   try {
     // 先確認對方是真的伺服器，才讀要送的值。
     if (command === 'set-host') request.args = { host: await readHidden('私人網路的網址（不顯示）：') };
@@ -407,15 +446,15 @@ async function accountingConfirm(client: { call(cmd: string, args?: Record<strin
 }
 
 /** 匯入：看不出同一個代稱是不是同一個帳戶時，一個一個問，都說是才真的匯入。 */
+const allSame = ({ ask: accounts }: Extract<ImportStatus, { ask: unknown }>) => withQuestions(async (ask) => {
+  for (const account of accounts) if (await ask(sameQuestion(account)) !== 'yes') return false;
+  return true;
+});
 async function accountingImport(client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }, args: Record<string, unknown>): Promise<number> {
   let status = await client.call('accounting-import', args) as ImportStatus;
   if ('ask' in status) {
     const { ask: accounts } = status;
-    const yes = await withQuestions(async (ask) => {
-      for (const account of accounts) if (await ask(sameQuestion(account)) !== 'yes') return false;
-      return true;
-    });
-    if (!yes) { console.log('沒有匯入，什麼都沒改'); return 1; }
+    if (!await allSame(status)) { console.log('沒有匯入，什麼都沒改'); return 1; }
     status = await client.call('accounting-import', { ...args, sure: accounts.map((a) => a.account) }) as ImportStatus;
     if ('ask' in status) { console.log('檔的內容在確認之後變了，沒有匯入：再跑一次'); return 1; }
   }
