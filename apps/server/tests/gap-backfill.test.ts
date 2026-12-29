@@ -311,7 +311,7 @@ test('GB-9 一直斷斷續續：同一檔盤中最多查 10 次，之後等收�
     when += 10 * MINUTE;
   }
   assert.equal(historyCalls(h), 10);
-  assert.deepEqual(skipped, [{ instrument: id, reason: 'backfillUsed', intraday: true }], '用完了只記一行，不是每個 tick 都再試');
+  assert.deepEqual(skipped, [{ venue: 'SIM', reason: 'backfillUsed', intraday: true }], '用完了只記一行，不是每個 tick 都再試');
   assert.ok((await openGapsOf(h, id)).length > 0);
   await h.advance(at('14:05:00'), 2_000_000);
   assert.ok(await h.waitFor(async () => !h.core.bars.pending(id) && (await h.storage.openGaps()).length === 0));
@@ -666,7 +666,7 @@ test('收盤後查兩次：第二次補齊的不記「放棄」；沒查成的�
   };
   await walkAfterClose(h, at('14:10:00'));
   assert.deepEqual(ids.map((id) => calls.get(id)), [2, 2, 2, 2]);
-  assert.deepEqual(gaveUp().map((f) => f?.instrument).sort(), [never, short, late].sort());
+  assert.deepEqual(gaveUp().map((f) => f?.venue), ['SIM', 'SIM', 'SIM'], '三檔各一行，只寫市場');
   assert.deepEqual(await missing(h, second, at('13:30:00')), []);
   // 重新連上：只有最後一次沒查成的再試；查到了、來源就是還沒有的不再查。
   source(h, 'reconnecting');

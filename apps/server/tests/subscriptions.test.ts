@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AdapterResult, LiveKind } from '@istock/sdk';
+import type { Logger } from '../src/core/log.ts';
 import { createSubscriptionManager } from '../src/core/subscriptions.ts';
 import { at, manualTimers, startHarness, tempDir } from './harness.ts';
 
@@ -469,6 +470,37 @@ test('3-7 用途的優先順序：正在看的先於自選股（就算自選股�
   next.m.tick();
   await next.m.settled();
   assert.deepEqual([...next.adapter.active].sort(), ['SIM:R|book', 'SIM:R|trade']);
+});
+
+test('帳務 AC-3-4 訂不到、退不掉時的 log 只寫市場，不寫是哪一檔（庫存那幾檔也是這樣訂的）', async () => {
+  const lines: string[] = [];
+  const note = (event: string, ...rest: unknown[]) => { lines.push(JSON.stringify([event, ...rest])); };
+  const log: Logger = { info: note, warn: note, error: note, async flush() {}, async close() {} };
+  let now = 1_000_000_000;
+  let mode: 'refuse' | 'throw' | 'ok' = 'refuse';
+  const m = createSubscriptionManager({
+    limit: 20, systemNow: () => now, retentionMicros: 1_000_000, log, events: { onStarted() {}, onStopped() {} },
+    adapter: {
+      async subscribe(instrument) {
+        if (mode === 'throw') throw new TypeError(`no ${instrument}`);
+        return mode === 'ok' ? { ok: true, value: undefined } : { ok: false, error: { code: 'disconnected', message: `down ${instrument}` } };
+      },
+      async unsubscribe(instrument) { throw new Error(`cannot drop ${instrument}`); },
+    },
+  });
+  for (const next of ['refuse', 'throw', 'ok'] as const) {
+    mode = next;
+    now += 120_000_000;
+    m.setDemand('d1', 'watchlist', ['SIM:9188']);
+    m.tick();
+    await m.settled();
+  }
+  m.setDemand('d1', 'watchlist', []);
+  now += 120_000_000;
+  m.tick();
+  await m.settled();
+  for (const event of ['subscriptions.subscribe-failed', 'subscriptions.subscribe-threw', 'subscriptions.unsubscribe-failed']) assert.ok(lines.some((l) => l.includes(event) && l.includes('SIM')), event);
+  assert.ok(!lines.join('\n').includes('9188'), lines.join('\n'));
 });
 
 test('3-7 來源說「沒有這一檔」的當天不再訂，換日之後再試一次（backlog N7）', async () => {

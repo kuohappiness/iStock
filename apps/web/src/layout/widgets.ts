@@ -2,12 +2,14 @@
 // 這裡照說明書的 provides.widgets 找出提供給這個位置的小元件（例如自選股的 ☆），每個一塊、照模組的順序放進去。
 // 面板不認得小元件的規則，只在換股票時叫 setInstrument；小元件的程式用到才載入（和面板一樣），載入失敗只少那一塊、面板照常。
 import type { InstrumentId, Widget, WidgetContext, WidgetHost, WidgetSlot } from '@istock/sdk';
+import type { AccountHub } from '../data/account.ts';
 import { loadWidget, widgetTypes } from '../modules.ts';
 import type { WidgetType } from '../modules.ts';
 
-export type WidgetDeps = Omit<WidgetContext<HTMLElement>, 'element'>;
+/** accountFor：帳務照模組各給一份（data/account.ts）。 */
+export type WidgetDeps = Omit<WidgetContext<HTMLElement>, 'element' | 'account'> & Partial<AccountHub>;
 
-export function mountWidgets(slot: WidgetSlot, element: HTMLElement, deps: WidgetDeps, types: readonly WidgetType[] = widgetTypes, load = loadWidget): WidgetHost {
+export function mountWidgets(slot: WidgetSlot, element: HTMLElement, { accountFor, ...deps }: WidgetDeps, types: readonly WidgetType[] = widgetTypes, load = loadWidget): WidgetHost {
   let instrument: InstrumentId | undefined;
   let disposed = false;
   const built: { widget: Widget; box: HTMLElement }[] = [];
@@ -27,7 +29,8 @@ export function mountWidgets(slot: WidgetSlot, element: HTMLElement, deps: Widge
       if (disposed) return;
       let widget: Widget | undefined;
       try {
-        widget = factory({ ...deps, element: box });
+        const account = accountFor?.(type.module);
+        widget = factory({ ...deps, ...(account ? { account } : {}), element: box });
         if (instrument) widget.setInstrument(instrument);
         // 第一次換股票也成功了才算建好：之後換股票、關掉才會叫它（獨立查核第 1 輪）
         built.push({ widget, box });

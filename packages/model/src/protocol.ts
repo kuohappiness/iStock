@@ -3,6 +3,7 @@
 import type { AlertCondition, AlertSide } from './alert.ts';
 import type { Bar, Book, CorporateAction, InstrumentId, Micros, Snapshot, SourceStatus, Trade, TradingDay } from './types.ts';
 import type { Drawing, DrawingRejectCode } from './drawing/format.ts';
+import type { HoldingsState } from './holdings.ts';
 import type { ContinuousRoll } from './rolls.ts';
 import type { UserSettingChange, UserSettingResult } from './user-settings.ts';
 
@@ -300,11 +301,15 @@ export type ServerMessage =
   /** 畫的線（docs/tasks/drawing.md 第 2 段）：自己送的指令的結果、任何一台改了推給每一台（改的那一台也收到）。 */
   | { type: 'drawing.result'; opId: string | null; result: DrawingResult }
   | { type: 'drawing.change'; change: DrawingChange }
+  /** 庫存（holdings.ts）：連上時送一次，變了再送，整份換掉；null 是清掉畫面。 */
+  | { type: 'holdings'; state: HoldingsState | null }
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number | null; now: Micros }
   | { type: 'error'; code: string; message: string };
 
 export type DeviceMessage =
+  /** 按「更新」庫存、取消排著的。 */
+  | { type: 'holdings.refresh' | 'holdings.cancel' }
   | { type: 'subscribe' | 'unsubscribe'; purpose: Purpose; instruments: InstrumentId[] }
   | { type: 'resume'; purpose: Purpose; instruments: InstrumentId[]; streams: StreamPosition[] }
   | { type: 'watchlist.command'; opId: string; command: WatchlistCommand }

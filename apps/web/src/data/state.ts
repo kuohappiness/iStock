@@ -4,7 +4,7 @@
 // - 資料是不是活的：看該活著的那條資料流，不看多久沒成交。
 import { ownDayMarket } from './days.ts';
 import { kindRules, limitPrices, localParts, mainName, marketDays, marketOf, parseInstrumentId, tickRule } from '@istock/sdk';
-import type { Book, ConnectionState, Instrument, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
+import type { Book, ConnectionState, HoldingQuote, Instrument, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
 
 // ---- 行情時鐘 ----
 
@@ -184,6 +184,15 @@ export function applyTrade(q: QuoteState, t: Trade, day: TradingDay = marketDays
   // 盤後的成交，照來源標的時段分：價格剛好等於收盤價的也算
   if (outside && q.close !== undefined && session.start >= regularEnd(q.instrument, day)) q.after = true;
   return true;
+}
+
+/**
+ * 算損益用的報價：今天最後一筆真的成交（不用試撮價；今天還沒成交的沒有，有的來源會給前一天的價格）。
+ * 開 App 先畫的那一份可能是舊的，不算；接著先到的是試撮時，手上只有存著的參考價，也不算，等快照。
+ */
+export function tradedOf(q: QuoteState, priceDecimals: number): HoldingQuote | undefined {
+  if (q.cached || q.day === undefined || (q.partial && q.close === undefined)) return undefined;
+  return { tradingDay: q.day, priceDecimals, last: q.volume === 0 ? undefined : q.close, referencePrice: q.referencePrice };
 }
 
 // ---- 資料是不是活的 ----

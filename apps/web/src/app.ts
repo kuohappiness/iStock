@@ -8,11 +8,12 @@
 //    手機的版面還沒建好的話，BoardNav 記著、建好再滑（審查 M4）。
 // 任何要鑰匙的請求回 401（配對撤銷）：清掉 IndexedDB 與裝置上存的東西，重新載入（記憶體也一起清掉）→ 配對頁。
 import { mount } from 'svelte';
-import { DataCenter } from './data/center.ts';
+import { createAccountHub } from './data/account.ts';
+import { DataCenter, hostOf } from './data/center.ts';
 import { Cache, deleteAllCaches, expired } from './data/idb.ts';
 import { BoardNav } from './layout/nav.ts';
 import { Links } from './links.ts';
-import { groupTypes, indicatorList, loadGroup, loadIndicator } from './modules.ts';
+import { groupTypes, indicatorList, loadGroup, loadIndicator, readsAccount } from './modules.ts';
 import { PerfRecorder } from './perf/recorder.ts';
 import { resubscribeIfKeyChanged } from './push.ts';
 import { APPEARANCE_KEY } from './theme.ts';
@@ -102,8 +103,12 @@ export async function boot(target: HTMLElement): Promise<void> {
     },
     onIncompatible: () => { document.body.dataset.incompatible = '1'; },
   });
+  const { accountFor } = createAccountHub(center, readsAccount);
   // 自動群組（自選股第 5 段）：開 App 時就建好提供者（例如最近看過要一直記），不等自選股面板打開
-  void center.autoGroups.start(groupTypes, loadGroup, (module) => ({ data: center, settings: center.settingsFor(module) }));
+  void hostOf(center).autoGroups.start(groupTypes, loadGroup, (module) => {
+    const account = accountFor(module);
+    return { data: center, settings: center.settingsFor(module), ...(account ? { account } : {}) };
+  });
   const recorder = new PerfRecorder({
     marketNow: () => center.now(),
     rttMs: () => center.rttMs(),
@@ -114,7 +119,7 @@ export async function boot(target: HTMLElement): Promise<void> {
     onBegin: (instrument, input) => { void recorder.begin(instrument, input); },
   });
   const nav = new BoardNav();
-  mount(App, { target, props: { center, recorder, links, phone, nav } });
+  mount(App, { target, props: { center, accountFor, recorder, links, phone, nav } });
   await center.start();
   // 群組還沒選過股票：A 用自選股的第一檔、B 用第二檔。自選股還不夠的時候，加了再選（B 不和 A 選同一檔）。
   const ensure = () => {

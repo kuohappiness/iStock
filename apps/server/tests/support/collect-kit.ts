@@ -86,6 +86,7 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     call: <T = CollectStatus>(name: string, args: Record<string, unknown> = {}) => Promise.resolve(collector.commands[name]!(args)) as Promise<T>,
     commands: () => collector.commands,
     begin: () => collector.begin(),
+    holdings: () => collector.holdings,
     status: () => kit.call('accounting-status'),
     /** 換電腦的確認：登入、等帳戶清單出來。 */
     async confirming() {

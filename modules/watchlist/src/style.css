@@ -519,3 +519,8 @@
 .wl-desk-table .wl-hours { flex: none; margin-left: auto; padding-left: 4px; color: var(--muted); font-size: calc(var(--fs-sm) * 0.85); }
 .wl-desk-table .wl-hours:empty { display: none; }
 .wl:not(.wl-roomy) .wl-desk-table .wl-side, .wl-h .wl-desk-table .wl-side { display: none; }
+/* 有自己面板的自動群組（例如庫存）：清單、排序列與手機的橫捲提示收起來，那一塊放它的面板 */
+.wl-own { display: none; flex: 1; min-height: 0; position: relative; }
+.wl-h > .wl-own { grid-area: scroll; }
+.wl-own-on > .wl-own { display: flex; flex-direction: column; }
+.wl-own-on > .wl-scroll, .wl-own-on > .wl-sortbar, .wl-own-on > .wl-keys, .wl-own-on > .wl-hbar { display: none; }

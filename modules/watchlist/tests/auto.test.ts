@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { InstrumentId, WatchlistAccess, WatchlistGroupView, WatchlistResult } from '@istock/sdk';
-import { copyAutoGroup, copyName, copyText, isAuto, shownGroups } from '../src/auto.ts';
+import { canCopy, copyAutoGroup, copyName, copyText, isAuto, shownGroups } from '../src/auto.ts';
 
 const T = (code: string): InstrumentId => `TW:${code}`;
 
@@ -77,4 +77,14 @@ test('copyName：加「（複製）」，太長的把原本的名稱截短到 50
   const long = copyName('長'.repeat(60));
   assert.equal([...long].length, 50);
   assert.ok(long.endsWith('（複製）'));
+});
+
+test('AC-3-9 不給看內容的群組（private）不能複製成一般群組：按鈕不出現，直接叫也一個指令都不送', async () => {
+  const { access, auto, calls } = fake();
+  assert.equal(canCopy(auto), true);
+  const secret: WatchlistGroupView = { ...auto, items: [], private: true };
+  assert.equal(canCopy(secret), false);
+  assert.equal(canCopy(access.groups()[0]), false);
+  assert.equal((await copyAutoGroup(access, secret)).ok, false);
+  assert.deepEqual(calls, []);
 });

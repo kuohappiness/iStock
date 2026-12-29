@@ -31,8 +31,8 @@ export interface AccountProgress {
   unknownVenue: number;
   /** 原文存了、整理層看不懂的（券商改了格式）有幾件：再查也一樣，要改程式再重算。 */
   unreadable: number;
-  /** 第一次查（成功或失敗都算）與最後一次查成功的時間。 */
-  firstFetchedAt: number;
+  /** 第一次查（成功或失敗都算；按「更新」的不算，那不是哪一天的）與最後一次查成功的時間。 */
+  firstFetchedAt: number | undefined;
   lastFetchedAt: number | undefined;
 }
 
@@ -55,7 +55,7 @@ function realizedOf(ranges: readonly Range[], finalAt: (day: string) => number):
 
 /** rebuilt 是最近一次重算回來的。 */
 export function readProgress(db: DatabaseSync, rebuilt: Rebuilt = {}): AccountProgress[] {
-  const accounts = db.prepare('SELECT account, source, account_type AS type, MIN(fetched_at) AS first, MAX(CASE WHEN status = \'ok\' THEN fetched_at END) AS last FROM fetch GROUP BY account, source, account_type ORDER BY account').all() as unknown as { account: string; source: string; type: AccountType; first: number; last: number | null }[];
+  const accounts = db.prepare('SELECT account, source, account_type AS type, MIN(CASE WHEN purpose <> \'manual\' THEN fetched_at END) AS first, MAX(CASE WHEN status = \'ok\' THEN fetched_at END) AS last FROM fetch GROUP BY account, source, account_type ORDER BY account').all() as unknown as { account: string; source: string; type: AccountType; first: number | null; last: number | null }[];
   const ranges = db.prepare("SELECT day_from, day_to, fetched_at, purpose, row_count FROM fetch WHERE account = ? AND query = 'realized' AND status = 'ok'");
   const dated = db.prepare("SELECT DISTINCT query, trading_day AS day FROM fetch WHERE account = ? AND status = 'ok' AND trading_day IS NOT NULL AND query <> 'positions' ORDER BY trading_day");
   // 看不懂的不算可疑：原文已經存了，再查也不會變懂。
@@ -86,7 +86,7 @@ export function readProgress(db: DatabaseSync, rebuilt: Rebuilt = {}): AccountPr
       missingLots: [...new Set([...(missing.all(account) as { month: string }[]).map((r) => r.month), ...(rebuilt[account]?.again ?? [])])].sort().reverse(),
       clues: rebuilt[account]?.clues ?? [],
       checks: (checks.all(account) as { what: string; reason: string; count: number }[]).map((r) => ({ ...r })),
-      unknownVenue: (unknown.get(account) as { count: number }).count, unreadable: (unreadable.get(account) as { count: number }).count, firstFetchedAt: first, lastFetchedAt: last ?? undefined,
+      unknownVenue: (unknown.get(account) as { count: number }).count, unreadable: (unreadable.get(account) as { count: number }).count, firstFetchedAt: first ?? undefined, lastFetchedAt: last ?? undefined,
     };
   });
 }

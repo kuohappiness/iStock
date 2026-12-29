@@ -3,7 +3,7 @@
 //   整行同一種字型、同一個大小，各項之間拉寬，不寫昨收（docs/plans/ui-design.md〈電腦版樣式修正〉，草稿 P10）。
 //   試撮、快照、不是即時的時候在最後寫一小段字（原本報價面板寫的）。
 //   右邊的週期列與「⋯」由 index.ts 接在後面。
-// - 下面一整行留給別的模組（instrumentNote，例如自選股的備註）；沒有模組放東西時那一行不佔高度。
+// - 下面一整行留給別的模組（instrumentNote，例如自選股的備註；instrumentHolding，這一檔持有多少）；沒有模組放東西時那一行不佔高度。
 // - 這裡只留位置、換股票時告訴小元件，不認得 ☆ 與備註的規則（模組原子化）。
 // - 價格寫進畫面在 requestAnimationFrame 的回呼裡，換股後第一次寫好回報效能紀錄（和原本的報價面板一樣，價格延遲才量得到）。
 // - 有兩張以上的 K 線時（第 5 段）：股名變成按鈕（旁邊 ▾），點了打開換股清單（pick.ts），挑了就固定看那一檔，股名後面標「固定」；
@@ -85,6 +85,8 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   link.title = '同步：一起縮放、拖動日期，十字線停在同一天，週期一起換';
   link.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1.2 1.2"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1.2-1.2"/></svg>';
   const widgets = context.widgets('instrumentActions', actions);
+  // 備註那一行的左邊再留一塊給「這一檔持有多少」（instrumentHolding）
+  const holdingWidgets = context.widgets('instrumentHolding', el('div', 'kl-holding', note));
   const noteWidgets = context.widgets('instrumentNote', note);
 
   let current: InstrumentId | undefined;
@@ -157,6 +159,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
       current = id;
       widgets.setInstrument(id);
       noteWidgets.setInstrument(id);
+      holdingWidgets.setInstrument(id);
       unwatch();
       // 資料中心本來就在畫面更新時才通知（和報價面板一樣直接寫）
       unwatch = context.data.watch([id], () => render());
@@ -167,6 +170,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
       narrow?.disconnect();
       widgets.dispose();
       noteWidgets.dispose();
+      holdingWidgets.dispose();
       beforeLast.dispose();
       unwatch();
       cancelAnimationFrame(frame);

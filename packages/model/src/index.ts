@@ -19,3 +19,4 @@ export * from './user-settings.ts';
 export * from './warmup.ts';
 export * from './watchlist.ts';
 export * from './schedule.ts';
+export * from './holdings.ts';

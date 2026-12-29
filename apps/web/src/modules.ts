@@ -3,6 +3,7 @@
 // 模組的樣式（src/style.css，有的話）跟著程式一起載入；模組的程式本身不引用 CSS（Node 的說明書檢查要載得了進入點）。
 import type { GroupProviderFactory, IndicatorFunction, IndicatorInfo, LayerFactory, PanelFactory, WidgetFactory, WidgetSlot } from '@istock/sdk';
 import { collectThemes } from './appearance.ts';
+import { accountReaders } from './data/account.ts';
 import type { ThemeDef } from './appearance.ts';
 
 interface ManifestJson {
@@ -10,10 +11,11 @@ interface ManifestJson {
   name: string;
   runsOn: string[];
   activation: string[];
+  permissions?: string[];
   provides: {
     panels?: { id: string; title: string; tab?: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[]; hideFor?: string[] }[];
     widgets?: { id: string; title: string; slot: WidgetSlot }[];
-    groups?: { id: string; title: string }[];
+    groups?: { id: string; title: string; panel?: string; private?: boolean }[];
     layers?: { id: string; title: string }[];
     indicators?: (Omit<IndicatorInfo, 'module' | 'short' | 'defaults'> & { short?: string; defaults?: IndicatorInfo['defaults'] })[];
     themes?: { id: string; title: string; scheme: 'dark' | 'light'; tokens: Record<string, string> }[];
@@ -45,6 +47,9 @@ const modules: Loaded[] = Object.entries(manifests).map(([path, manifest]) => ({
 export const panelTypes: readonly PanelType[] = modules.flatMap(({ manifest }) =>
   manifest.runsOn.includes('device') ? (manifest.provides.panels ?? []).map((p) => ({ ...p, module: manifest.id })) : []);
 
+/** 這個模組拿得到帳務嗎（說明書的 permissions 寫了 account.read；data/account.ts）。 */
+export const readsAccount = accountReaders(modules.map(({ manifest }) => manifest));
+
 /** 小元件（自選股第 3 段）：模組交給別的面板放的一小塊畫面；面板留位置（slot），主程式照這裡放。 */
 export interface WidgetType { id: string; title: string; slot: WidgetSlot; module: string }
 
@@ -52,7 +57,7 @@ export const widgetTypes: readonly WidgetType[] = modules.flatMap(({ manifest })
   manifest.runsOn.includes('device') ? (manifest.provides.widgets ?? []).map((w) => ({ ...w, module: manifest.id })) : []);
 
 /** 自動群組（自選股第 5 段）：模組提供的唯讀群組；主程式開 App 時照這裡建好提供者（apps/web/src/data/auto-groups.ts）。 */
-export interface GroupType { id: string; title: string; module: string }
+export interface GroupType { id: string; title: string; module: string; panel?: string; private?: boolean }
 
 export const groupTypes: readonly GroupType[] = modules.flatMap(({ manifest }) =>
   manifest.runsOn.includes('device') ? (manifest.provides.groups ?? []).map((g) => ({ ...g, module: manifest.id })) : []);

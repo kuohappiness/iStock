@@ -34,7 +34,7 @@ test('請求：證交所用 GET 與 yyyymmdd，櫃買用 POST 表單與 yyyy/mm/
 
 const twseFields = ['資料日期', '股票代號', '股票名稱', '除權息前收盤價', '除權息參考價', '權值+息值'];
 
-test('E-1 證交所除權息表：每一列的日期、代號、兩個價格、種類對；價格看不懂的那列不收、記筆數', () => {
+test('E-1 證交所除權息表：每一列的日期、代號、兩個價格、種類對；價格看不懂的那列不收、記下是哪一檔哪一天', () => {
   const body = {
     stat: 'OK', fields: twseFields,
     data: [
@@ -44,7 +44,7 @@ test('E-1 證交所除權息表：每一列的日期、代號、兩個價格、�
   };
   assert.deepEqual(parseReport(report('twse.dividend'), body), {
     rows: [{ report: 'twse.dividend', venue: 'TWSE', code: '000011', tradingDay: '2026-07-15', prevClose: '1050.00', referencePrice: '1000.00', kind: 'dividend' }],
-    skipped: 1,
+    skipped: [{ venue: 'TWSE', code: '000012', tradingDay: '2026-07-16' }],
   });
 });
 
@@ -71,8 +71,8 @@ test('E-1 每一種表都讀得到第幾欄的價格（ETF 分割的證交所表
 });
 
 test('查無資料：證交所的 stat、櫃買的空表都回空的，不算錯', () => {
-  assert.deepEqual(parseReport(report('twse.reduction'), { stat: '很抱歉，沒有符合條件的資料!' }), { rows: [], skipped: 0 });
-  assert.deepEqual(parseReport(report('tpex.parValue'), { tables: [{ data: [], totalCount: 0 }] }), { rows: [], skipped: 0 });
+  assert.deepEqual(parseReport(report('twse.reduction'), { stat: '很抱歉，沒有符合條件的資料!' }), { rows: [], skipped: [] });
+  assert.deepEqual(parseReport(report('tpex.parValue'), { tables: [{ data: [], totalCount: 0 }] }), { rows: [], skipped: [] });
 });
 
 test('E-2 格式變了：欄位名稱對不上、少一欄、代號或日期看不懂、找不到資料表、不是物件、stat 是別的字，都整份丟 FormatError', () => {
