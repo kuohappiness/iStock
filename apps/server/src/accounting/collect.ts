@@ -61,6 +61,9 @@ export interface CollectorOptions {
   stalled: ReadonlySet<string>;
 }
 
+const backfillKey = (alias: string) => `${alias}/backfill`;
+const lotsKey = (alias: string, month: string) => `${alias}/lots/${month}`;
+
 /** 這一輪明細對不對得上：代號（有寫的話）與股數加總。 */
 function mismatched(parent: Row, lots: readonly Row[]): boolean {
   const quantity = num(parent.quantity);
@@ -73,9 +76,9 @@ function mismatched(parent: Row, lots: readonly Row[]): boolean {
 export function createCollect(options: CollectorOptions) {
   const { client, db, identities, now } = options;
   const out = {
-    requests: 0, failed: new Map<string, string>(), changes: new Map<string, FieldChange>(), /** 有資料、核對過欄位的種類。 */ checked: new Set<string>(),
-    /** 現在在查「代稱/哪一種」（往回補是「代稱/backfill」）；查成功的那幾種。 */
-    current: '', done: new Set<string>(),
+    requests: 0, failed: new Map<string, string>(), /** 查成功的「代稱/哪一種」，往回補的也算。 */ fine: new Set<string>(), changes: new Map<string, FieldChange>(), /** 有資料、核對過欄位的種類。 */ checked: new Set<string>(),
+    /** 現在在查「代稱/哪一種」（往回補是「代稱/backfill」、補明細是「代稱/lots/月份」）；查成功的；補了還是沒齊、下次換別的月份先補的。 */
+    current: '', done: new Set<string>(), again: new Set<string>(),
   };
   let lastAt = -Infinity;
 
@@ -155,7 +158,7 @@ export function createCollect(options: CollectorOptions) {
             hung = error;
             return { ok: false as const, error: 'timeout', at: now() };
           });
-          if (tooLate(got.at)) return note('tooLate');
+          if (tooLate(got.at)) { const late = note('tooLate'); if (hung) throw hung; return late; }
           const { from: _f, to: _t, tradingDay: _d, ...own } = fetchOf(got.at, {});
           if (!got.ok) { fails++; missing++; lots.push({ seq, fetch: { ...own, query: detail.query, error: got.error } }); continue; }
           fails = 0;
@@ -173,6 +176,7 @@ export function createCollect(options: CollectorOptions) {
       if (saved.stored === 'rejected') return note('identity');
       if (missing) return { ...note('details'), rows: rows.length, gaveUp: fails >= LOT_FAILS };
       out.failed.delete(`${alias}/${what}`);
+      out.fine.add(`${alias}/${what}`);
       return { ok: true, rows: rows.length };
     }
   };
@@ -193,12 +197,16 @@ export function createCollect(options: CollectorOptions) {
       for (const kind of due) {
         on(kind);
         if (kind === 'realized') {
-          if (account.type === 'H') await collect(account, 'dividends', { purpose: purpose(), from: `${Number(dayOf(now()).slice(0, 4)) - 2}-01-01`, to: realizedTo(now()) });
           // 照先後查，清單查不到就停：下次從那裡接著，中間不會有洞。
           for (const range of ranges) {
             const got = await collect(account, 'realized', { purpose: purpose(), ...range });
             done(got);
             if (!got.ok && got.gaveUp !== false) break;
+          }
+          // 股利在已實現之後、另外記：它一直不回，不會擋住已實現。
+          if (account.type === 'H') {
+            out.current = `${account.alias}/dividends`;
+            done(await collect(account, 'dividends', { purpose: purpose(), from: `${Number(dayOf(now()).slice(0, 4)) - 2}-01-01`, to: realizedTo(now()) }));
           }
         } else if (tradingDay !== undefined) {
           // 餘額、交割款、保證金過了午夜就換日，不能當成前一天的。
@@ -210,9 +218,16 @@ export function createCollect(options: CollectorOptions) {
     },
     /** 往回補一個月。清單存了、只有幾筆明細沒查到的也算補過：那幾筆之後另外補（missingLots）。 */
     async backfill(account: Account, range: { from: string; to: string }): Promise<{ ok: boolean; rows: number; error?: string | undefined }> {
-      out.current = `${account.alias}/backfill`;
+      out.current = backfillKey(account.alias);
       const got = await collect(account, 'realized', { purpose: 'backfill', ...range });
       return { ...got, ok: got.ok || got.gaveUp === false };
+    },
+    /** 再補一次一個月裡沒查齊的明細。 */
+    async lots(account: Account, month: string, range: { from: string; to: string }): Promise<{ ok: boolean; rows: number; error?: string | undefined }> {
+      out.current = lotsKey(account.alias, month);
+      const got = await collect(account, 'realized', { purpose: 'backfill', ...range });
+      (got.ok ? out.done : out.again).add(out.current);
+      return got;
     },
   };
 }
@@ -233,8 +248,8 @@ export interface BackfillResult {
   end: 'done' | 'later' | 'failed' | 'prices';
   /** 這一支 shioaji 不能再用了（逾時、結束、被限流）。 */
   stopped?: StopReason;
-  /** 停在哪個帳戶、從哪一天查起的那個月、為什麼。 */
-  failed?: { alias: string; month: string; error: string };
+  /** 停在哪個帳戶、哪個月、為什麼。一個帳戶沒查到，別的帳戶照補。 */
+  failed: { alias: string; month: string; error: string }[];
   prices?: { same: number; near: number; other: number };
 }
 /** 💡 價格寫法最多往前看幾個月：還是沒有兩邊都看得到的，就不等了。 */
@@ -255,39 +270,52 @@ export async function runBackfill(o: BackfillOptions): Promise<BackfillResult> {
     if (prices.same > 0 || months >= PRICE_MONTHS) checked = true;
     return false;
   };
-  const tryMonth = async (account: Account, range: { from: string; to: string }): Promise<Awaited<ReturnType<Collect['backfill']>> & { stopped?: StopReason }> => {
-    try { return await o.collect.backfill(account, range); } catch (error) {
+  const failed: BackfillResult['failed'] = [];
+  const result = (end: BackfillResult['end'], stopped?: StopReason): BackfillResult => ({ end, failed, ...(stopped ? { stopped } : {}), ...(prices ? { prices } : {}) });
+  /** 查一個月。這一支不能再用了，回為什麼。 */
+  const ask = async (account: Account, month: string, query: () => ReturnType<Collect['backfill']>): Promise<Awaited<ReturnType<Collect['backfill']>> & { stopped?: StopReason }> => {
+    try { return await query(); } catch (error) {
       if (!(error instanceof Stop) || error.reason === 'cancelled') throw error;
+      failed.push({ alias: account.alias, month, error: error.reason });
       return { ok: false, rows: 0, stopped: error.reason };
     }
   };
-  const result = (rest: BackfillResult): BackfillResult => ({ ...rest, ...(prices ? { prices } : {}) });
-  // 上一次卡住的排最後；只有證券帳戶兩邊都看得到價格，先補它。
-  const late = (a: Account) => Number(o.stalled.has(`${a.alias}/backfill`));
-  const accounts = [...o.accounts].sort((a, b) => late(a) - late(b) || Number(b.type === 'S') - Number(a.type === 'S'));
-  for (const account of accounts) {
-    let realized = o.progress.find((p) => p.account === account.alias)?.realized;
-    if (await comparePrices(0)) return result({ end: 'prices' });
-    if (o.finished(account.alias)) continue;
-    for (let month = 1; ; month++) {
+  const progressOf = (account: Account) => o.progress.find((p) => p.account === account.alias);
+  /** 回東西：整次往回補到這裡為止。 */
+  const history = async (account: Account): Promise<BackfillResult | undefined> => {
+    let realized = progressOf(account)?.realized;
+    if (await comparePrices(0)) return result('prices');
+    if (o.finished(account.alias)) return undefined;
+    for (let count = 1; ; count++) {
       const range = backfillNext(realized);
-      if (!range) break;
-      if (o.now() >= o.until) return result({ end: 'later' });
-      o.progressText(`${account.alias}：往回補 ${range.from.slice(0, 7)}`);
-      const got = await tryMonth(account, range);
-      if (got.stopped) return result({ end: 'failed', stopped: got.stopped, failed: { alias: account.alias, month: range.from.slice(0, 7), error: got.stopped } });
-      if (!got.ok) return result({ end: 'failed', failed: { alias: account.alias, month: range.from.slice(0, 7), error: got.error ?? 'unknown' } });
+      if (!range) return undefined;
+      if (o.now() >= o.until) return result('later');
+      const month = range.from.slice(0, 7);
+      o.progressText(`${account.alias}：往回補 ${month}`);
+      const got = await ask(account, month, () => o.collect.backfill(account, range));
+      if (got.stopped) return result('failed', got.stopped);
+      if (!got.ok) { failed.push({ alias: account.alias, month, error: got.error ?? 'unknown' }); return undefined; }
       realized = { ...realized!, from: range.from, ...(got.rows ? { firstRows: range.from } : {}) };
-      if (account.type === 'S' && await comparePrices(month)) return result({ end: 'prices' });
+      if (account.type === 'S' && await comparePrices(count)) return result('prices');
     }
+  };
+  const lots = async (account: Account, month: string): Promise<BackfillResult | undefined> => {
+    if (o.now() >= o.until) return result('later');
+    const [last, today] = [monthEnd(`${month}-01`), realizedTo(o.now())];
+    // 補了還是沒齊的不算往回補失敗：狀態另外列還有幾個月。
+    const { stopped } = await ask(account, month, () => o.collect.lots(account, month, { from: `${month}-01`, to: last < today ? last : today }));
+    return stopped && result('failed', stopped);
+  };
+  // 上一次卡住或沒補齊的排最後，照卡住的先後輪流；只有證券帳戶兩邊都看得到價格，先補它。
+  const order = [...o.stalled];
+  const turn = (key: string) => order.indexOf(key);
+  const jobs = [
+    ...[...o.accounts].sort((a, b) => Number(b.type === 'S') - Number(a.type === 'S')).map((account) => ({ key: backfillKey(account.alias), run: () => history(account) })),
+    ...o.accounts.flatMap((account) => (progressOf(account)?.missingLots ?? []).map((month) => ({ key: lotsKey(account.alias, month), run: () => lots(account, month) })).sort((a, b) => turn(a.key) - turn(b.key)).slice(0, LOT_MONTHS)),
+  ].sort((a, b) => turn(a.key) - turn(b.key));
+  for (const job of jobs) {
+    const end = await job.run();
+    if (end) return end;
   }
-  for (const account of accounts) {
-    for (const month of (o.progress.find((p) => p.account === account.alias)?.missingLots ?? []).slice(0, LOT_MONTHS)) {
-      if (o.now() >= o.until) return result({ end: 'later' });
-      const [last, today] = [monthEnd(`${month}-01`), realizedTo(o.now())];
-      const got = await tryMonth(account, { from: `${month}-01`, to: last < today ? last : today });
-      if (got.stopped) return result({ end: 'failed', stopped: got.stopped, failed: { alias: account.alias, month, error: got.stopped } });
-    }
-  }
-  return result({ end: 'done' });
+  return result(failed.length ? 'failed' : 'done');
 }

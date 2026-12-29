@@ -12,7 +12,7 @@ import { marketDays } from '@istock/model';
 import '../../src/markets.ts';
 import { sha256 } from '../../../../adapters/sinopac/src/binary.ts';
 import { createAccountingCollector } from '../../src/accounting/collector.ts';
-import type { AccountingCollector, CollectorServerOptions, CollectStatus } from '../../src/accounting/collector.ts';
+import type { AccountingCollector, CollectorServerOptions, CollectStatus, ConfirmStatus } from '../../src/accounting/collector.ts';
 import type { AccountingGate } from '../../src/accounting/command.ts';
 import type { Logger } from '../../src/core/log.ts';
 import { currentPlatform } from '../../src/platform/index.ts';
@@ -83,6 +83,13 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     commands: () => collector.commands,
     begin: () => collector.begin(),
     status: () => kit.call('accounting-status'),
+    /** 換電腦的確認：登入、等帳戶清單出來。 */
+    async confirming() {
+      const call = (args: Record<string, unknown>) => kit.call<ConfirmStatus>('accounting-confirm', args);
+      let c = await call({ action: 'start' });
+      while (c.running) { await new Promise((r) => setTimeout(r, 20)); c = await call({ action: 'status' }); }
+      return { c, accept: (choose: Record<string, number>) => call({ action: 'accept', choose }) };
+    },
     /** 打開開關，不等馬上跑的那一次：時間先放在不用跑的時候。 */
     async on() { const { now } = clock; clock.now = at('2026-12-11T12:00'); await kit.call('accounting-auto', { on: true }); clock.now = now; },
     tick: () => collector.tick(),

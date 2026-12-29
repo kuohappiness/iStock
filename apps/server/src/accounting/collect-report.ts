@@ -32,6 +32,7 @@ function accountLines(a: AccountStatus): string[] {
   if (a.failing.length) out.push(`  上一次沒查到：${a.failing.map((f) => `${DUE_NAMES[f.kind] ?? '股利'}（${reasonText(f.reason)}）`).join('、')}`);
   const r = a.realized;
   if (r) out.push(`  已實現：${r.from} 到 ${r.through} 都查過${r.gap ? '，後面還有沒查的' : ''}｜往回補：${{ done: '補完了', limit: '券商不給更早的了', more: '還沒補完', none: '還沒開始' }[a.backfill]}`);
+  else out.push('  已實現：還沒查到過');
   if (a.unreadable) out.push(`  看不懂、沒有採用的：${a.unreadable} 件（原文有存，程式修好之後重算）`);
   if (a.suspicious) out.push(`  可疑、等著再查一次：${a.suspicious} 件`);
   if (a.missingLots) out.push(`  平倉的明細沒查齊的：${a.missingLots} 個月`);
@@ -74,7 +75,7 @@ export function confirmLines(s: ConfirmStatus): string[] {
   const warn = '下面有帳號的最後兩碼：不要把這一段貼到聊天或給別人。';
   const mapped = s.mapped.map((m) => `  ${name(m.alias, m.type)}：${m.tail === undefined ? '這台沒有這個帳戶' : `帳號最後兩碼 ${m.tail}`}`);
   if (!s.aliases.length) return s.mapped.length ? [warn, '都對好了：', ...mapped] : ['還沒有要確認的帳戶'];
-  if (!s.choices.length) return [`沒有查到帳戶清單${s.error ? `：${s.error === 'connections' ? '券商那邊的連線快滿了，等一下再試' : reasonText(s.error)}` : ''}`];
+  if (!s.listed) return [`沒有查到帳戶清單${s.error ? `：${s.error === 'connections' ? '券商那邊的連線快滿了，等一下再試' : reasonText(s.error)}` : ''}`];
   return [warn, '只能有一台在收集：舊的那台先跑 accounting-auto off。', '請確認資料庫裡的每一個代稱是券商那邊的哪個帳戶（舊的那台跑 accounting-confirm 看得到）：', ...s.choices.map((c) => `  ${c.n}：${TYPE_NAMES[c.type]}，帳號最後兩碼 ${c.tail}`)];
 }
 /** 問一個代稱：只列種類一樣的；0 是這台沒有。 */

@@ -17,8 +17,8 @@ import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { Logger } from '../core/log.ts';
 import type { Platform } from '../platform/index.ts';
-import { DATABASE_NAME, identitiesOf, knownAccounts, matchAccounts, readAccounts, saveAccount, SOURCE, typeOf, unconfirmed } from './accounts.ts';
-import type { AccountVault, BrokerAccounts, Selector } from './accounts.ts';
+import { DATABASE_NAME, identitiesOf, knownAccounts, matchAccounts, readAccounts, sameAccount, saveAccount, SOURCE, typeOf, unconfirmed } from './accounts.ts';
+import type { AccountVault, BrokerAccounts, KnownAccount, Selector } from './accounts.ts';
 import { createCollect, isRefused, parseReply, runBackfill, Stop } from './collect.ts';
 import type { Account, BackfillResult, FieldChange, StopReason } from './collect.ts';
 import { removeLeft, wait } from './command.ts';
@@ -44,7 +44,7 @@ interface Saved {
   hold?: boolean;
   /** 往回補被券商拒絕的：代稱 → 哪一個月、哪幾個晚上。換了月份就重新數。 */
   refused: Record<string, { month: string; days: string[] }>;
-  /** 上一次一直沒回、卡住整次收集的「代稱/哪一種」：下一次排到最後。 */
+  /** 一直沒回、卡住整次收集的「代稱/哪一種」，與補了還沒齊的明細：下一次排到最後，照卡住的先後輪流。 */
   stalled: string[];
   changes: (FieldChange & { day: string })[];
   /** 被限流的那天不再查。 */
@@ -53,6 +53,8 @@ interface Saved {
   other?: boolean;
   last?: LastRun;
 }
+
+const sameChange = (a: FieldChange, b: FieldChange) => a.type === b.type && a.kind === b.kind && a.field === b.field && a.why === b.why;
 
 export interface CollectorServerOptions {
   dataDir: string;
@@ -153,6 +155,8 @@ export interface ConfirmStatus {
   /** 要對的代稱，與券商那邊的帳戶（tail 是帳號最後兩碼）。 */
   aliases: { alias: string; type: AccountType }[];
   choices: { n: number; type: AccountType; tail: string }[];
+  /** 拿到帳戶清單了（全部都對好了的話，choices 是空的）。 */
+  listed: boolean;
 }
 
 export function createAccountingCollector(options: CollectorServerOptions): AccountingCollector {
@@ -230,10 +234,10 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const wantsBackfill = () => !saved.hold && !!progress?.some((p) => mapped().some((k) => k.alias === p.account) && !refusedOut(p.account) && backfillNext(p.realized));
   /** 這一段再試也一樣的：登入後沒看到那個帳戶；期貨與複委託被券商明確拒絕（例如沒簽同意書）。不然每天白登入好幾次。 */
   const hopeless = (key: string, error: string) => error === 'notListed' || (typeOf(key.slice(0, key.indexOf('/'))) !== 'S' && isRefused(error));
-  /** 這一段還缺、而且還值得再試的。 */
-  const openKinds = (slot: Slot, alias: string, type: AccountType, now: number): DueKind[] => {
+  /** 這一段還缺、而且還值得再試的。listed：這次登入看得到這個帳戶，先前沒看到的不算。 */
+  const openKinds = (slot: Slot, alias: string, type: AccountType, now: number, listed = false): DueKind[] => {
     const failed = saved.tried[slot.id]?.failed ?? {};
-    return dueKinds(slot, type, progressOf(alias), now, us).filter((kind) => !hopeless(`${alias}/${kind}`, failed[`${alias}/${kind}`] ?? ''));
+    return dueKinds(slot, type, progressOf(alias), now, us).filter((kind) => { const error = failed[`${alias}/${kind}`] ?? ''; return (listed && error === 'notListed') || !hopeless(`${alias}/${kind}`, error); });
   };
   const anyOpen = (slot: Slot, now: number) => { const known = mapped(); return known.length ? known.some((a) => openKinds(slot, a.alias, a.type, now).length > 0) : slot.kind !== 'close'; };
   /** 可疑的、已經隔夠久、可以再查一次的。 */
@@ -281,7 +285,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     return got.ok ? readAccounts(got.value) : undefined;
   };
 
-  interface Outcome { reason: RunReason; detail?: string; requests: number; failed: Record<string, string>; backfill?: BackfillResult | undefined }
+  interface Outcome { reason: RunReason; detail?: string; requests: number; failed: Record<string, string>; /** 登入後看得到的帳戶、查成功的「代稱/哪一種」。 */ listed?: readonly string[]; fine?: ReadonlySet<string>; backfill?: BackfillResult | undefined }
   const work = async ({ slot, what }: Plan, session: AccountingSession, db: AccountingDb, signal: AbortSignal, say: (text: string) => void): Promise<Outcome> => {
     const none = { requests: 0, failed: {} };
     say('查帳戶');
@@ -318,28 +322,33 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       if (!accounts.some((a) => a.alias === alias)) for (const kind of openKinds(slot, alias, type, now)) collect.out.failed.set(`${alias}/${kind}`, 'notListed');
     }
     const outcome = (reason: RunReason, backfill?: BackfillResult): Outcome => {
-      const { done, current } = collect.out;
-      if (backfill && backfill.end !== 'failed') for (const a of accounts) done.add(`${a.alias}/backfill`);
-      saved.stalled = saved.stalled.filter((k) => !done.has(k) && k !== current);
-      if ((backfill?.stopped ?? reason) === 'timeout') saved.stalled.push(current);
+      const { done, again, current, failed } = collect.out;
+      const hung = (backfill?.stopped ?? reason) === 'timeout';
+      saved.stalled = [...saved.stalled.filter((k) => !done.has(k) && !again.has(k) && k !== current), ...[...again].filter((k) => k !== current), ...(hung ? [current] : [])];
+      if (hung && !backfill) failed.set(current, 'timeout');
       // 這次看過的種類以這次為準：修好了、券商改回來了就不再列。
       const old = saved.changes;
+      const found = [...collect.out.changes.values()];
       saved.changes = [
-        ...old.filter((c) => !collect.out.checked.has(`${c.type}.${c.kind}`)),
-        ...[...collect.out.changes.values()].map((c) => ({ ...c, day: old.find((o) => o.type === c.type && o.kind === c.kind && o.field === c.field)?.day ?? dayOf(nowMs()) })),
+        ...old.filter((c) => !collect.out.checked.has(`${c.type}.${c.kind}`) && !found.some((f) => sameChange(f, c))),
+        ...found.map((f) => ({ ...f, day: old.find((c) => sameChange(f, c))?.day ?? dayOf(nowMs()) })),
       ];
-      return { reason, requests: collect.out.requests, failed: Object.fromEntries(collect.out.failed), backfill };
+      return { reason, requests: collect.out.requests, failed: Object.fromEntries(failed), listed: accounts.map((a) => a.alias), fine: collect.out.fine, backfill };
     };
     let backfill: BackfillResult | undefined;
     try {
       if (what === 'collect') {
-        // 上一次卡住的那一種排到全部的最後：它再卡住，別的帳戶、別的種類也已經存好了。
-        for (const last of [false, true]) for (const account of accounts) {
+        // 卡住過的排到全部的最後，照卡住的先後一種一種輪流：最近才卡住的最後問，它再卡住，別的也已經存好了。
+        const turns = [
+          ...accounts.map((account) => ({ account, only: undefined as string | undefined })),
+          ...saved.stalled.flatMap((key) => accounts.filter((a) => key.startsWith(`${a.alias}/`)).map((account) => ({ account, only: key.slice(account.alias.length + 1) }))),
+        ];
+        for (const { account, only } of turns) {
           const now = nowMs();
-          const kinds = openKinds(slot, account.alias, account.type, now).filter((kind) => stalled.has(`${account.alias}/${kind}`) === last);
-          if (last && !kinds.length) continue;
+          const kinds = openKinds(slot, account.alias, account.type, now, true).filter((kind) => (only === undefined ? !stalled.has(`${account.alias}/${kind}`) : kind === only));
+          if (only !== undefined && !kinds.length) continue;
           say(`${account.alias}：每天的`);
-          await collect.daily(slot, account, kinds, realizedRanges(now, tw, progressOf(account.alias)?.realized?.next), us ? usDay(now, us) : undefined, last ? [] : recheckNow(slot, account.alias, now));
+          await collect.daily(slot, account, kinds, realizedRanges(now, tw, progressOf(account.alias)?.realized?.next), us ? usDay(now, us) : undefined, only !== undefined ? [] : recheckNow(slot, account.alias, now));
         }
       }
       say('整理');
@@ -366,13 +375,16 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   /** 跑完之後記下：還缺就等一下再試，不缺就清掉失敗次數。 */
   const settle = ({ slot, what, recheck }: Plan, outcome: Outcome) => {
     const now = nowMs();
-    const { reason, failed, backfill } = outcome;
+    const { reason, failed, listed, fine, backfill } = outcome;
     if (reason === 'limited') saved.limited = dayOf(now);
+    // 查到了的，先前記的原因拿掉（往回補時補齊的也算）。
+    const kept = saved.tried[slot.id]?.failed;
+    if (kept) for (const key of fine ?? []) delete kept[key];
     if (what === 'collect') {
       const before = saved.tried[slot.id];
       const rechecks = (before?.rechecks ?? 0) + (recheck ? 1 : 0);
-      // 再試也一樣的留著，這一段的下一次才不會又去試。
-      const all = { ...Object.fromEntries(Object.entries(before?.failed ?? {}).filter(([key, error]) => hopeless(key, error))), ...failed };
+      // 這次沒查成功的原因都留著：再試也一樣的，這一段才不會又去試；過了時間不再問的，狀態才寫得出來。
+      const all = { ...Object.fromEntries(Object.entries(before?.failed ?? {}).filter(([key, error]) => !(error === 'notListed' && listed?.includes(key.slice(0, key.indexOf('/')))))), ...failed };
       saved.tried[slot.id] = { n: 0, nextAt: now + MINUTE, reason, rechecks, ...(Object.keys(all).length ? { failed: all } : {}) };
       if (anyOpen(slot, now)) {
         const n = (before?.n ?? 0) + 1;
@@ -382,8 +394,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (backfill) {
       if (backfill.prices) { saved.prices = backfill.prices; if (backfill.end !== 'prices' && (backfill.prices.same > 0 || backfill.end === 'done')) saved.checked = true; }
       if (backfill.end === 'prices') saved.hold = true;
-      const f = backfill.failed;
-      if (f && isRefused(f.error)) {
+      for (const f of backfill.failed) {
+        if (!isRefused(f.error)) continue;
         const old = saved.refused[f.alias];
         saved.refused[f.alias] = { month: f.month, days: [...new Set([...(old?.month === f.month ? old.days : []), slot.day])] };
       }
@@ -392,7 +404,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       const id = `${slot.day}/backfill`;
       const n = (saved.tried[id]?.n ?? 0) + 1;
       // 時間到了的，今晚就到這裡。
-      saved.tried[id] = { n: backfill?.end === 'later' ? BACKFILL_TRIES : n, nextAt: now + BACKFILL_WAIT_MS, reason: backfill ? backfill.failed?.error ?? backfill.end : reason };
+      saved.tried[id] = { n: backfill?.end === 'later' ? BACKFILL_TRIES : n, nextAt: now + BACKFILL_WAIT_MS, reason: backfill ? backfill.failed[0]?.error ?? backfill.end : reason };
     }
   };
 
@@ -500,8 +512,11 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const firstMs = p.firstFetchedAt / 1000;
     const firstDay = type === 'F' && futures && firstMs >= at(dayOf(firstMs), '15:00') ? futures.next(dayOf(firstMs)) : dayOf(firstMs);
     const all = [...have.flatMap((h) => [...h.days]), ...p.unsettled.map((u) => u.day), firstDay].sort();
-    const lastSlot = Object.keys(saved.tried).filter((id) => /\/(daily|late)$/.test(id)).sort().at(-1);
-    const failing = Object.entries((lastSlot && saved.tried[lastSlot]!.failed) || {}).filter(([key]) => key.startsWith(`${p.account}/`)).map(([key, reason]) => ({ kind: key.slice(p.account.length + 1) as DueKind, reason }));
+    // 晚上沒查到、隔天早上不再問的（複委託的餘額）也列：同一天的兩段一起看，後來查到了的不列。
+    const lastDay = Object.keys(saved.tried).filter((id) => /\/(daily|late)$/.test(id)).sort().at(-1)?.slice(0, 10);
+    const failedOf = (what: string) => (lastDay && saved.tried[`${lastDay}/${what}`]?.failed) || {};
+    const savedSince = (kind: string) => (kind === 'realized' ? p.realized !== undefined && p.realized.next > lastDay! : have.some((h) => h.kind === kind && h.days.has((type === 'H' && us && usDay(at(lastDay!, '20:30'), us)) || lastDay!)));
+    const failing = Object.entries({ ...failedOf('daily'), ...failedOf('late') }).filter(([key]) => key.startsWith(`${p.account}/`)).map(([key, reason]) => ({ kind: key.slice(p.account.length + 1) as DueKind, reason })).filter((f) => f.reason === 'details' || !savedSince(f.kind));
     const missing: AccountStatus['missing'] = [];
     let missingDays = 0;
     if (type !== 'H' && days) {
@@ -555,6 +570,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   };
 
   // ---- 換電腦的確認（AC-2-8）----
+  /** 不用再問、照舊的對照：確認過，而且這份資料庫裡有它。 */
+  const keeps = (k: KnownAccount, asked: readonly string[]) => k.selector !== undefined && !asked.includes(k.alias) && progressOf(k.alias) !== undefined;
   const confirmStatus = async (): Promise<ConfirmStatus> => {
     if (!progress && !job) await readDb();
     if (pending && nowMs() - pending.at > CONFIRM_MS) pending = undefined;
@@ -562,8 +579,10 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const need = saved.other ? [...new Set([...known.filter((k) => k.selector).map((k) => k.alias), ...toConfirm()])].sort() : toConfirm();
     const tail = (s: Selector) => s.account_id.slice(-2);
     return {
-      running: job !== undefined, progress: job?.progress, error: confirmError, mapped: known.map((k) => ({ alias: k.alias, type: k.type, tail: k.selector && tail(k.selector) })),
-      aliases: need.map((alias) => ({ alias, type: typeOf(alias) })), choices: (pending?.selectors ?? []).map((s, i) => ({ n: i + 1, type: s.account_type, tail: tail(s) })),
+      running: job !== undefined, progress: job?.progress, error: confirmError, listed: pending !== undefined, mapped: known.map((k) => ({ alias: k.alias, type: k.type, tail: k.selector && tail(k.selector) })),
+      aliases: need.map((alias) => ({ alias, type: typeOf(alias) })),
+      // 已經是別的代稱的帳戶不給選：一個帳戶只有一個代稱。
+      choices: (pending?.selectors ?? []).map((s, i) => ({ n: i + 1, type: s.account_type, tail: tail(s) })).filter((_, i) => !known.some((k) => keeps(k, need) && sameAccount(k.selector!, pending!.selectors[i]!))),
     };
   };
   const login = async (signal: AbortSignal, say: (text: string) => void) => {
@@ -584,6 +603,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   };
   const accept = async (choose: unknown): Promise<void> => {
     const { aliases, choices } = await confirmStatus();
+    if (!progress) throw new AdminError('帳務資料庫打不開，或正在用：等一下再試');
     if (!pending) throw new AdminError('帳戶清單過期了：再跑一次 accounting-confirm');
     const picks = typeof choose === 'object' && choose !== null ? choose as Record<string, unknown> : {};
     const used = new Set<number>();
@@ -595,8 +615,10 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       used.add(choice.n);
       return { alias, selector: pending!.selectors[choice.n - 1] };
     });
-    // 沒在問的代稱（這份資料庫裡沒有）清掉：那個帳戶下次登入時重新給。最後才記是哪一份資料庫：中間斷了就再確認一次。
-    for (const { alias, selector } of [...knownAccounts(options.vault()).filter((k) => k.selector && !aliases.some((a) => a.alias === k.alias)).map(({ alias }) => ({ alias, selector: undefined })), ...result]) await saveAccount(options.vault(), alias, selector);
+    // 這份資料庫裡沒有的代稱清掉：那個帳戶下次登入時重新給。資料庫裡有、沒在問的照舊。最後才記是哪一份資料庫：中間斷了就再確認一次。
+    const asked = aliases.map((a) => a.alias);
+    const gone = knownAccounts(options.vault()).filter((k) => k.selector && !asked.includes(k.alias) && !keeps(k, asked));
+    for (const { alias, selector } of [...gone.map(({ alias }) => ({ alias, selector: undefined })), ...result]) await saveAccount(options.vault(), alias, selector);
     if (first !== undefined) await options.vault().set(DATABASE_NAME, first);
     pending = undefined;
     delete saved.other;
@@ -639,7 +661,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       'accounting-confirm': async (args) => {
         if (args.action === 'accept') { await accept(args.choose); void safeTick(); return confirmStatus(); }
         const now = await confirmStatus();
-        if (args.action === 'start' && now.aliases.length && !now.choices.length) {
+        if (args.action === 'start' && now.aliases.length && !pending) {
           need('確認帳戶');
           if (job || options.gate.holder) throw new AdminError('帳務的 shioaji 正在用：等它跑完再試');
           confirmError = undefined;

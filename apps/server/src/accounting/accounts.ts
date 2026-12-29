@@ -19,7 +19,7 @@ const NONE = '-';
 export const vaultName = (alias: string): string => `${PREFIX}${alias.slice(SOURCE.length + 1).toLowerCase()}`;
 const aliasOf = (type: AccountType, n: number): string => `${SOURCE}-${type}${n}`;
 export const typeOf = (alias: string): AccountType => alias.slice(SOURCE.length + 1, SOURCE.length + 2) as AccountType;
-const same = (a: Selector, b: Selector): boolean => a.account_type === b.account_type && a.broker_id === b.broker_id && a.account_id === b.account_id;
+export const sameAccount = (a: Selector, b: Selector): boolean => a.account_type === b.account_type && a.broker_id === b.broker_id && a.account_id === b.account_id;
 
 export function knownAccounts(vault: AccountVault): KnownAccount[] {
   return vault.names().flatMap((name): KnownAccount[] => {
@@ -73,12 +73,12 @@ export type Matched = { ok: true; accounts: { alias: string; type: AccountType; 
 export async function matchAccounts(vault: AccountVault, list: readonly Selector[], used: readonly string[]): Promise<Matched> {
   if (!list.length) return { ok: false, reason: 'noAccounts' };
   const mapped = knownAccounts(vault).filter((k) => k.selector);
-  if (mapped.length && !mapped.some((k) => list.some((s) => same(s, k.selector!)))) return { ok: false, reason: 'otherAccounts' };
+  if (mapped.length && !mapped.some((k) => list.some((s) => sameAccount(s, k.selector!)))) return { ok: false, reason: 'otherAccounts' };
   const taken = new Set([...mapped.map((k) => k.alias), ...used]);
   const accounts: { alias: string; type: AccountType; selector: Selector }[] = [];
   for (const selector of list) {
     const type = selector.account_type;
-    let alias = mapped.find((k) => same(selector, k.selector!))?.alias;
+    let alias = mapped.find((k) => sameAccount(selector, k.selector!))?.alias;
     if (!alias) {
       let n = 1;
       while (taken.has(aliasOf(type, n))) n++;

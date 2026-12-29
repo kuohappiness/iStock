@@ -361,7 +361,7 @@ async function accountingConfirm(client: { call(cmd: string, args?: Record<strin
   }
   console.log(confirmLines(status).join('\n'));
   if (!status.aliases.length) return 0;
-  if (!status.choices.length) return 1;
+  if (!status.listed) return 1;
   const { aliases, choices } = status;
   const choose = await withQuestions(async (ask) => {
     const picked: Record<string, number> = {};
