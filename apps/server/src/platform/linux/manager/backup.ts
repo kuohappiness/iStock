@@ -5,10 +5,9 @@
 //   換下來的那一份不刪，改名留著（.replaced）。行情檔的格式變了就改名收起來，舊版會重新下載。
 //   帳務的那幾天可能只有換下來的那一份有：已經有一份就用下一個名稱（.replaced.2），不蓋掉。
 // - 加密的帳務檔照抄，格式從檔頭讀；管家沒有它的鑰匙。
-import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { sealedFormat } from '@istock/accounting';
 import { ACCOUNTING_FOLDER, DATABASE_FILE, SETTINGS_FILE } from '../../../accounting/files.ts';
 import { parseObject } from './files.ts';
 
@@ -21,6 +20,17 @@ const KEEP = 3;
 const folderOf = (dir: string) => join(dir, 'update-backups');
 /** 使用者的資料在哪幾個資料夾；沒收集過帳務就沒有後面那個。 */
 const placesOf = (dataDir: string) => [dataDir, join(dataDir, ACCOUNTING_FOLDER)].filter((dir, i) => i === 0 || existsSync(dir));
+
+/**
+ * 加密的帳務檔裡面資料庫的格式版本；不是加密的是 undefined。和 @istock/accounting 的 sealedFormat 一樣（有測試比），
+ * 這裡另外寫：管家要在套件還沒裝好時就開得起來，不能引用它。
+ */
+export function sealedFormat(path: string): number | undefined {
+  const head = Buffer.alloc(44);
+  const fd = openSync(path, 'r');
+  try { if (readSync(fd, head, 0, head.length, 0) < head.length || head.toString('latin1', 0, 16) !== 'iStock-acct-seal') return undefined; } finally { closeSync(fd); }
+  return head.readUInt32BE(20);
+}
 
 /** 檔的格式版本（資料庫是 meta 表裡的 format、formatVersion，設定檔是 v），只拿來比一不一樣；讀不出來是 undefined。 */
 function formatOf(path: string): string | undefined {

@@ -8,9 +8,11 @@ import fs from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { backupUserData, restoreUserData, sameFormats } from '../src/platform/linux/manager/backup.ts';
+import { fileURLToPath } from 'node:url';
+import { openAccounting, sealedFormat as realSealedFormat } from '@istock/accounting';
+import { backupUserData, restoreUserData, sameFormats, sealedFormat } from '../src/platform/linux/manager/backup.ts';
 import { askWeb, clockProblem, TIME_URLS, waitForClock } from '../src/platform/linux/manager/clock.ts';
 import { marketOpen } from '../src/platform/linux/manager/hours.ts';
 import type { Launch } from '../src/platform/linux/manager/launch.ts';
@@ -162,6 +164,31 @@ test('加密的帳務檔：沒有鑰匙也備份得了、換得回來；換下�
   restoreUserData(dir, NEW);
   same(file, before);
   assert.deepEqual([fs.readFileSync(`${file}.replaced.3-wal`, 'utf8'), fs.existsSync(`${file}-wal`), fs.existsSync(`${file}.replaced.4`)], ['紀錄', false, false]);
+});
+
+test('管家讀的檔頭和帳務套件寫的一樣', linux, async (t) => {
+  const dir = tempDir(t);
+  const [sealed, plain, short] = [join(dir, 'sealed'), join(dir, 'plain'), join(dir, 'short')];
+  (await openAccounting(sealed, { now: Date.now, key: Buffer.alloc(32, 7) })).db.close();
+  database(plain, 1, 'x');
+  fs.writeFileSync(short, 'iStock-acct-seal');
+  assert.ok(sealedFormat(sealed)! > 0);
+  for (const path of [sealed, plain, short]) assert.equal(sealedFormat(path), realSealedFormat(path), path.slice(dir.length));
+});
+
+test('管家只用 Node 內建的模組：套件是它裝的，引用了就開不起來', linux, () => {
+  const seen = new Set<string>();
+  const outside: string[] = [];
+  const visit = (file: string) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    for (const [, name] of fs.readFileSync(file, 'utf8').matchAll(/^(?:import|export) (?!type )(?:[^'";]*? from )?'([^']+)'/gm)) {
+      if (name!.startsWith('.')) visit(join(dirname(file), name!)); else if (!name!.startsWith('node:')) outside.push(`${file.split('/src/').at(-1)}：${name}`);
+    }
+  };
+  visit(fileURLToPath(new URL('../src/platform/linux/manager/main.ts', import.meta.url)));
+  assert.ok([...seen].some((f) => f.endsWith('manager/backup.ts')));
+  assert.deepEqual(outside, []);
 });
 
 test('換版期間收集到的帳務：格式沒變時退回照樣在；格式變了才換回備份，新版那一份留著，舊版當天再收一次', linux, async (t) => {
