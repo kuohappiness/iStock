@@ -315,7 +315,7 @@ test('能做的事就是列出來的這些：別的名稱、多的少的內容�
     assert.deepEqual([status, body.code], [404, 'no-action'], name);
   }
   const wrong: [string, unknown][] = [
-    ['start', { force: true }], ['in-use', {}], ['in-use', { using: 'yes', generation: 0 }], ['in-use', { using: true }], ['in-use', { using: true, generation: -1 }], ['in-use', { using: true, generation: 1.5 }], ['update', {}], ['update', { anytime: 1 }], ['revoke-device', { id: '../x' }], ['revoke-device', { id: ['ab'] }], ['revoke-panel', { id: 'all' }],
+    ['start', { force: true }], ['in-use', {}], ['in-use', { using: 'yes', generation: 0 }], ['in-use', { using: true }], ['in-use', { using: true, generation: -1 }], ['in-use', { using: true, generation: 1.5 }], ['in-use', { using: true, generation: 1_000_001 }], ['update', {}], ['update', { anytime: 1 }], ['revoke-device', { id: '../x' }], ['revoke-device', { id: ['ab'] }], ['revoke-panel', { id: 'all' }],
     ['set-secret', { name: 'web-push.private', value: 'x' }], ['set-secret', { name: SECRET_NAMES[0], value: 1 }], ['set-secret', { name: SECRET_NAMES[0] }], ['support-ends', { day: '2030-02-30' }], ['log', { name: null }],
     ['in-use', JSON.parse('{"__proto__":true}')],
   ];

@@ -22,6 +22,9 @@ export class SendFile {
   }
 }
 
+/** 聽來的世代遠小於存得下的：說錯了也還加得上去，`./istock use-this-data` 救得回來。 */
+const isHeard = (value: unknown) => isGeneration(value) && value <= 1_000_000;
+
 export interface PanelAction {
   /** 寫在記錄裡的名稱。 */
   title: string;
@@ -65,7 +68,7 @@ export function panelActions({ status, power, inUse, updater, marketOpen, device
     // 停乾淨了才回答，最久約 1 分半。
     stop: { title: '停止', run: () => power.stop() },
     standby: { title: '待命', run: () => power.standby() },
-    'in-use': { title: '另一台在用', args: { using: isFlag, generation: isGeneration }, quiet: true, run: ({ using, generation }) => inUse.say(using as boolean, generation as number) },
+    'in-use': { title: '另一台在用', args: { using: isFlag, generation: isHeard }, quiet: true, run: ({ using, generation }) => inUse.say(using as boolean, generation as number) },
     // 只回答「開始做了」：下載與打包要好幾分鐘，做到哪、成不成功看狀態的 updating、lastUpdate。
     update: { title: '更新', args: { anytime: isFlag }, run: async ({ anytime }) => {
       const refusal = updater.refusal();

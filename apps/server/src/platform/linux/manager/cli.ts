@@ -123,7 +123,7 @@ async function main(): Promise<number> {
   const { layout, rest } = parseLayout(process.argv.slice(2));
   const [command, ...args] = rest;
   // 這兩個在主機上直接做，管家不知道，會忘了另一台比較新。
-  if (command === 'admin' && /^user-data-(?:import|keep)$/.test(args[0] ?? '')) { console.error('主機上放資料包用控制面板；要用主機自己的資料用 ./istock use-this-data'); return 2; }
+  if (command === 'admin' && args.some((arg) => /^user-data-(?:import|keep)$/.test(arg))) { console.error('主機上放資料包用控制面板；要用主機自己的資料用 ./istock use-this-data'); return 2; }
   if (command === 'admin') return spawnSync(process.execPath, [join(versionDir(layout), 'apps/server/src/admin-cli.ts'), '--data-dir', layout.data, ...args], { stdio: 'inherit' }).status ?? 1;
   if (command === 'revoke-panel') {
     if (args.length !== 1 || !/^(?:all|[0-9a-f]+)$/.test(args[0]!)) { console.error(USAGE); return 2; }

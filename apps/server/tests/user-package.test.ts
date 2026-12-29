@@ -190,7 +190,7 @@ test('世代一樣也看得出這一台有對方沒有的改動：先問；接�
   await take(host, await pack(t, laptop));
   // 每一種改動都算：放進來之後改了哪一種，再放同一份都要先問。
   const sent = await pack(t, await machine(t, 'old'));
-  for (const sql of ["UPDATE watchlist_group SET name = 'x'", "UPDATE watchlist_group SET live = 'off'", 'UPDATE watchlist_group SET position = 1 - position', 'DELETE FROM watchlist_item WHERE position = 0', "UPDATE watchlist_note SET note = 'x'",
+  for (const sql of ["UPDATE watchlist_group SET name = 'x'", "UPDATE watchlist_group SET live = 'off'", 'UPDATE watchlist_group SET position = 1 - position', 'DELETE FROM watchlist_item WHERE position = 0', 'UPDATE watchlist_item SET position = 9 - position', "UPDATE watchlist_note SET note = 'x'",
     'DELETE FROM alert', 'UPDATE alert SET value = 1', 'UPDATE alert SET enabled = 0', 'UPDATE alert SET daily = 1', "UPDATE user_setting SET value = '1'", "UPDATE drawing SET body = '{}'", 'UPDATE drawing SET deleted_at = 1', 'DELETE FROM market_closed']) {
     const one = tempDir(t);
     await take(one, sent);

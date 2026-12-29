@@ -441,7 +441,7 @@ test('伺服器自己結束、等著再開的時候不換資料；主機的終�
   assert.ok(await until(() => w.power.server.state === 'waiting'));
   assert.equal((await w.run('use-this-data')).code, 'server-on');
   const cli = (...args: string[]) => spawnSync(process.execPath, [fileURLToPath(new URL('../src/platform/linux/manager/cli.ts', import.meta.url)), ...layoutArgs(w.layout), '--', ...args], { encoding: 'utf8' });
-  for (const args of [['admin', 'user-data-import', 'x', '--newest', '0'], ['admin', 'user-data-keep', '--newest', '0']]) assert.match(cli(...args).stderr, /use-this-data/);
+  for (const args of [['admin', 'user-data-import', 'x', '--newest', '0'], ['admin', '--json', 'user-data-keep', '--newest', '0']]) assert.match(cli(...args).stderr, /use-this-data/);
   const asked = cli('use-this-data');
   assert.deepEqual([asked.status, /加 --yes/.test(asked.stderr)], [1, true], '不在終端機裡不會自己做');
 });
