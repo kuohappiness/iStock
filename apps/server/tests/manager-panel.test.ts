@@ -82,7 +82,7 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
     actions: panelActions({
       status: () => ({ server: 'off' }), power, inUse, updater: { refusal: () => undefined, update: async (anytime) => { did.push(`update ${anytime}`); return { to: null }; } }, marketOpen: async () => false,
       devices: createHostDevices({ dataDir: data, stopped: () => true, ask: off }), pairDevice: off, ask: off,
-      files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); }, keys, ...change,
+      files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); }, closeKeys: () => { did.push('close'); return { kind: 'closed' }; }, keys, ...change,
     }),
   });
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -308,14 +308,14 @@ test('能做的事就是列出來的這些：別的名稱、多的少的內容�
   const { key } = await p.pair();
   const actions = panelActions({} as PanelActionOptions);
   assert.deepEqual(Object.keys(actions).sort(), [
-    'devices', 'export', 'import', 'import-discard', 'in-use', 'kbar', 'kbars', 'log', 'logs', 'pair-device', 'panels', 'revoke-device', 'revoke-panel', 'set-secret', 'standby', 'start', 'status', 'stop', 'support-ends', 'update', 'use-this-data', 'user-data',
+    'devices', 'export', 'import', 'import-discard', 'in-use', 'kbar', 'kbars', 'keys-close', 'log', 'logs', 'pair-device', 'panels', 'revoke-device', 'revoke-panel', 'set-secret', 'standby', 'start', 'status', 'stop', 'support-ends', 'update', 'use-this-data', 'user-data',
   ]);
   for (const name of ['none', 'exec', 'get-secret', 'restore', 'userdata', 'allow-keys', 'keys', 'toString', '__proto__', 'constructor', 'status/', 'status?x=1', '../status', 'STATUS', '']) {
     const { status, body } = await p.send(`/${name}`, {}, { key });
     assert.deepEqual([status, body.code], [404, 'no-action'], name);
   }
   const wrong: [string, unknown][] = [
-    ['start', { force: true }], ['in-use', {}], ['in-use', { using: 'yes', generation: 0 }], ['in-use', { using: true }], ['in-use', { using: true, generation: -1 }], ['in-use', { using: true, generation: 1.5 }], ['in-use', { using: true, generation: 1_000_001 }], ['update', {}], ['update', { anytime: 1 }], ['revoke-device', { id: '../x' }], ['revoke-device', { id: ['ab'] }], ['revoke-panel', { id: 'all' }],
+    ['start', { force: true }], ['keys-close', { allow: true }], ['in-use', {}], ['in-use', { using: 'yes', generation: 0 }], ['in-use', { using: true }], ['in-use', { using: true, generation: -1 }], ['in-use', { using: true, generation: 1.5 }], ['in-use', { using: true, generation: 1_000_001 }], ['update', {}], ['update', { anytime: 1 }], ['revoke-device', { id: '../x' }], ['revoke-device', { id: ['ab'] }], ['revoke-panel', { id: 'all' }],
     ['set-secret', { name: 'web-push.private', value: 'x' }], ['set-secret', { name: SECRET_NAMES[0], value: 1 }], ['set-secret', { name: SECRET_NAMES[0] }], ['support-ends', { day: '2030-02-30' }], ['log', { name: null }],
     ['in-use', JSON.parse('{"__proto__":true}')],
   ];

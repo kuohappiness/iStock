@@ -1,6 +1,5 @@
 // 管家的接線（manager/wiring.ts）：面板與終端機的動作真的接到開關、伺服器、資料夾上。開關用真的子程序，伺服器是真的（同一個資料夾、同一個管理通道）。
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -10,55 +9,20 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { readSupportEnds } from '../src/platform/linux/host-facts.ts';
 import { allowKeyTrial, createKeyGate, readKeyGate } from '../src/platform/linux/key-gate.ts';
-import { askManager, listenControl } from '../src/platform/linux/manager/control.ts';
-import type { Launch } from '../src/platform/linux/manager/launch.ts';
 import { layoutArgs } from '../src/platform/linux/manager/layout.ts';
 import { SECRET_NAMES } from '../src/platform/linux/manager/panel-actions.ts';
 import { createSwitch } from '../src/platform/linux/manager/switch.ts';
-import type { SwitchOptions } from '../src/platform/linux/manager/switch.ts';
 import { wire } from '../src/platform/linux/manager/wiring.ts';
-import type { WiringOptions } from '../src/platform/linux/manager/wiring.ts';
 import { SERVE_STATUS_FILE } from '../src/platform/shared.ts';
 import { PRIVATE_HOST_SETTING } from '../src/server.ts';
 import { generationOf } from '../src/storage/generation.ts';
 import { lockDir } from '../src/storage/lock.ts';
 import { exportPackage, importPackage, PACKAGE_MAX, readPackage } from '../src/storage/user-package.ts';
-import { openStorage } from '../src/storage/storage.ts';
 import { tempDir } from './harness.ts';
+import { forwarded, group, HOST, linux, running, wired } from './manager-harness.ts';
 import { startServer, until } from './server-harness.ts';
 
-const linux = { skip: process.platform === 'linux' ? false : '只在 Linux 跑', timeout: 60_000 };
-const HOST = 'example-host.example.ts.net'; // leak-ok: 自編的測試主機名稱
 const FAKE = 'fake-credential-3a-Zx7Nq2Bt5Lw9'; // leak-ok: 自編的假金鑰
-
-async function wired(t: TestContext, change: Partial<SwitchOptions> = {}) {
-  const make = (mode: number) => { const dir = tempDir(t); fs.chmodSync(dir, mode); return dir; };
-  const [app, data, sockets, serveStatus] = [make(0o700), make(0o700), make(0o750), make(0o755)];
-  const layout = { app, data, sockets, serveStatus, keys: '/none', ask: '/none', build: '/none', version: 'a'.repeat(40) }; // leak-ok: 資料夾，不是金鑰
-  fs.writeFileSync(join(serveStatus, SERVE_STATUS_FILE), JSON.stringify({ Web: { [`${HOST}:443`]: {}, [`${HOST}:8443`]: {} } }));
-  const log: string[] = [];
-  const exits: number[] = [];
-  const options: SwitchOptions = {
-    file: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: app, healthy: () => Promise.resolve(true), strays: () => [], log() {}, stopMs: 3000, strayMs: 20, backoffMs: [20], steadyMs: 60_000, pollMs: 5,
-    watchMs: 60_000, silentMax: 5, wantFile: join(app, 'desired.json'), ready: () => true, exit: (code) => { exits.push(code); }, ...change,
-  };
-  const power = createSwitch(options);
-  t.after(async () => { await power.server.stop(); });
-  const updates: boolean[] = [];
-  const at = { open: true, launch: undefined as Launch | undefined, usable: false };
-  const wires: WiringOptions = {
-    layout, power, log: (text) => { log.push(text); }, marketOpen: async () => at.open, summary: async () => ['一行'],
-    updater: { doing: '下載', last: { at: 5, to: null }, refusal: () => undefined, update: async (anytime) => { updates.push(anytime); return { to: null }; } },
-    state: () => ({ ready: true, usable: at.usable, problem: '有問題', launch: at.launch }),
-  };
-  const wiring = wire(wires);
-  const run = async (name: string, args: Record<string, unknown> = {}, body = Readable.from([]), allowed = () => true) => { try { return { ok: await wiring.panel[name]!.run(args, body, allowed) as any }; } catch (error) { return { code: (error as { code?: string }).code, error: (error as Error).message }; } };
-  const control = join(app, 'control.sock');
-  const server = await listenControl(control, wiring.control);
-  t.after(() => { server.close(); });
-  return { layout, app, data, log, exits, power, updates, at, options, wires, wiring, run, term: (name: string) => askManager(control, name) as Promise<any> };
-}
-const running = (w: { power: { server: { state: string } } }) => until(() => w.power.server.state === 'running');
 
 test('伺服器開著：配對碼、裝置、撤銷都是問它，撤銷當下就生效', linux, async (t) => {
   const w = await wired(t);
@@ -97,6 +61,14 @@ test('存金鑰：收不收由伺服器的閘決定，照它的話說；准許�
   assert.equal((await w.run('status')).ok.keyGate.kind, 'trial');
   for (const name of broker) assert.match(await save(name), name.startsWith('sinopac-accounting') ? /下單鎖還沒驗過/ : /^saved$/, name);
   assert.equal(real.vault.get('sinopac.api-key'), FAKE);
+
+  // 面板只關得上；關上之後再按也不會回到准許。
+  assert.deepEqual([(await w.run('keys-close')).ok, readKeyGate(w.data)], [{ kind: 'closed' }, { kind: 'closed' }]);
+  assert.match(await save(broker[0]!), /還沒准許存券商的金鑰/);
+  // 因為下單鎖沒開而關上的，原因留著：使用者要看得到「先作廢那把金鑰」。
+  allowKeyTrial(w.data);
+  createKeyGate(w.data).close(true);
+  assert.deepEqual([(await w.run('keys-close')).ok, (await w.run('status')).ok.keyGate], [{ kind: 'closed', unlocked: true }, { kind: 'closed', unlocked: true }]);
 });
 
 test('伺服器一直自己結束、等著再開：照樣直接看資料庫，不用等它好', linux, async (t) => {
@@ -116,6 +88,7 @@ test('終端機與面板看到、開關的是同一份；檔案與日期用的�
   assert.equal(readSupportEnds(w.data), '2020-01-31');
   const status = (await w.run('status')).ok;
   assert.deepEqual(await w.term('status'), status);
+  assert.equal(status.source, 'sinopac');
   assert.deepEqual([status.want, status.server, status.problem, status.unproven, status.failed, status.failedWhy, status.inUse, status.supportEnds, status.supportEndsSoon], ['on', 'running', '有問題', true, 'b'.repeat(40), '開不起來', false, '2020-01-31', true]);
   assert.deepEqual([status.ready, status.hold, status.updating, status.lastUpdate, status.crashes, Math.abs(status.since - Date.now()) < 60_000], [true, null, '下載', { at: 5, to: null }, 0, true]);
   fs.mkdirSync(join(w.data, 'logs'));
@@ -147,9 +120,7 @@ test('給面板的連線：真的配對、問狀態，終端機撤銷得掉；�
   const server = await w.wiring.openPanel();
   t.after(() => { server?.close(); });
   const socketPath = join(w.layout.sockets, 'manager.sock');
-  fs.writeFileSync(join(w.layout.serveStatus, SERVE_STATUS_FILE), JSON.stringify({
-    TCP: { 443: { HTTPS: true }, 8443: { HTTPS: true } }, Web: Object.fromEntries([['443', 'server.sock'], ['8443', 'manager.sock']].map(([port, name]) => [`${HOST}:${port}`, { Handlers: { '/': { Proxy: `unix:${join(w.layout.sockets, name!)}` } } }])),
-  }));
+  forwarded(w.layout);
   const post = (path: string, args: unknown, key?: string) => new Promise<{ status: number; body: any }>((resolve, reject) => {
     const asked = request({ socketPath, path, method: 'POST', agent: false, headers: { Host: 'localhost', 'X-Forwarded-Host': `${HOST}:8443`, 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) } }, (response) => {
       let text = '';
@@ -230,16 +201,6 @@ test('待命、停止記不進去（空間滿了）：照樣停好、說原因�
   assert.deepEqual(JSON.parse(fs.readFileSync(join(again.app, 'desired.json'), 'utf8')), { want: 'on' });
   assert.deepEqual([w.exits, JSON.parse(fs.readFileSync(join(w.app, 'desired.json'), 'utf8'))], [[0], { want: 'standby' }]);
 });
-
-/** 在這一台建一組自選股，回傳所有的組名。 */
-async function group(dir: string, name?: string): Promise<string[]> {
-  const storage = await openStorage({ dir });
-  try {
-    const id = `g${name?.length}`;
-    if (name) assert.equal((await storage.applyWatchlist({ opId: id, deviceId: 'dev', command: { op: 'createGroup', groupId: id, name } }, 1000)).applied.result.ok, true);
-    return (await storage.getWatchlist()).groups.map((g) => g.name).sort();
-  } finally { await storage.close(); }
-}
 
 test('主機停電：筆電接手、改自選股；主機回來發現自己比較舊就不開；換回來一筆不少，接著照常', linux, async (t) => {
   const w = await wired(t);

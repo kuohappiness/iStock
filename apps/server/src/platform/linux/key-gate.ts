@@ -93,6 +93,13 @@ export function closeKeyGate(dataDir: string): void {
   rmSync(gateFile(dataDir), { force: true });
 }
 
+/** 使用者自己關上（主機的終端機、面板）。因為下單鎖沒開而關上的留著：不把那句說明清掉。 */
+export function closeKeysByUser(dataDir: string): KeyGateState {
+  const before = readKeyGate(dataDir);
+  if (!(before.kind === 'closed' && before.unlocked)) closeKeyGate(dataDir);
+  return readKeyGate(dataDir);
+}
+
 /** 給伺服器的：讀得到、關得上，打不開。刪不掉檔時這次啟動之內照樣當成關上了。 */
 export function createKeyGate(dataDir: string): KeyGate {
   let shut: KeyGateState | undefined;

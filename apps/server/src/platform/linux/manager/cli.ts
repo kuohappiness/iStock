@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { allowKeyTrial, closeKeyGate, readKeyGate, TRIAL_MS } from '../key-gate.ts';
+import { allowKeyTrial, closeKeysByUser, readKeyGate, TRIAL_MS } from '../key-gate.ts';
 import { pairDevice } from './ask-server.ts';
 import { askManager, CONTROL_SOCKET } from './control.ts';
 import { parseLayout, versionDir } from './layout.ts';
@@ -54,8 +54,7 @@ function keysText(layout: Layout): string {
 /** 准不准用真的金鑰。打開只在這裡（../key-gate.ts）：要真的終端機、要輸入確認，管家與面板都叫不到。 */
 async function keys(layout: Layout, action: string | undefined): Promise<number> {
   const before = readKeyGate(layout.data);
-  // 因為下單鎖沒開而關上的留著：不把那句說明清掉。
-  if (action === 'close' && !(before.kind === 'closed' && before.unlocked)) closeKeyGate(layout.data);
+  if (action === 'close') closeKeysByUser(layout.data);
   if (action === 'allow' && before.kind !== 'open') {
     if (!process.stdin.isTTY) { console.error('keys allow 要在主機的終端機裡自己輸入確認'); return 1; }
     if (before.kind === 'closed' && before.unlocked) console.log('⚠ 上次看到下單鎖沒開：那把金鑰要先作廢，原因查清楚之前不要再准許');

@@ -2,7 +2,7 @@
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { readSupportEnds, saveSupportEnds, supportEndsSoon } from '../host-facts.ts';
-import { readKeyGate } from '../key-gate.ts';
+import { closeKeysByUser, readKeyGate } from '../key-gate.ts';
 import { askServer, pairDevice } from './ask-server.ts';
 import type { ControlActions } from './control.ts';
 import { ActionError } from './action-error.ts';
@@ -29,6 +29,8 @@ export interface WiringOptions {
   summary(): Promise<string[]>;
   /** 只有管家自己知道的：裝好了沒（含還原好了沒）、有什麼問題、要用哪一版。 */
   state(): { ready: boolean; usable: boolean; problem: string | undefined; launch: Launch | undefined };
+  /** 行情從哪來：模擬行情時和另一台同時開也沒關係。 */
+  source: 'sim' | 'sinopac';
   log(text: string): void;
 }
 
@@ -39,7 +41,7 @@ export interface Wiring {
   openPanel(): Promise<Server | undefined>;
 }
 
-export function wire({ layout, power, updater, marketOpen, summary, state, log }: WiringOptions): Wiring {
+export function wire({ layout, power, updater, marketOpen, summary, state, source, log }: WiringOptions): Wiring {
   const { data, serveStatus } = layout;
   const userData = createHostData({
     dataDir: data, file: join(layout.app, 'newest-data.json'), power, log,
@@ -52,7 +54,7 @@ export function wire({ layout, power, updater, marketOpen, summary, state, log }
     const { ready, problem, launch } = state();
     const supportEnds = readSupportEnds(data);
     return {
-      version: layout.version, ready, want: power.want, server: power.server.state, since: power.server.since ?? null, crashes: power.server.crashes,
+      version: layout.version, source, ready, want: power.want, server: power.server.state, since: power.server.since ?? null, crashes: power.server.crashes,
       hold: power.hold ?? null, updating: updater.doing ?? null, lastUpdate: updater.last ?? null, problem: problem ?? null,
       unproven: launch?.unproven ?? false, failed: launch?.failed ?? null, failedWhy: launch?.failedWhy ?? null, inUse: inUse.now,
       supportEnds: supportEnds ?? null, supportEndsSoon: supportEnds !== undefined && supportEndsSoon(supportEnds, Date.now()),
@@ -63,7 +65,7 @@ export function wire({ layout, power, updater, marketOpen, summary, state, log }
     status, power, inUse, updater, marketOpen, keys, ask,
     devices: createHostDevices({ dataDir: data, stopped: () => power.server.pid === undefined, ask }),
     pairDevice: () => pairDevice(data, serveStatus),
-    files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); },
+    files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); }, closeKeys: () => closeKeysByUser(data),
   });
   return {
     panel,
