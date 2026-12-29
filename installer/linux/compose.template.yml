@@ -134,6 +134,8 @@ services:
       ISTOCK_REF: main
       ISTOCK_API: https://api.github.com/repos/kuohappiness/istock
       ISTOCK_TAR: https://codeload.github.com/kuohappiness/istock/tar.gz
+      # 主機開機後等幾秒才開伺服器：另一台電腦可能正在用。
+      ISTOCK_BOOT_WAIT: "90"
     volumes:
       - app:/app
       - data:/data

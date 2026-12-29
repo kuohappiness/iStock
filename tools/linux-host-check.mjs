@@ -2,12 +2,13 @@
 // 裝得起來、權限真的有效（不只是寫在檔裡）、互相看不到不該看的、停得乾淨、當掉會自己回來。
 // 用的就是使用者會上傳的那一個檔，只另外蓋掉「從哪裡下載」：改成這支程式開的小伺服器，給的是現在這個工作樹，沒合併的也測得到。
 // 登入 Tailscale 不在這裡測（要帳號）：連不到真的登入伺服器，容器會停在等登入。
-// 用法：node tools/linux-host-check.mjs [--keep]
+// 用法：node tools/linux-host-check.mjs [install|update] [--keep]
+//   install（不寫時是它）查第一次安裝、權限、開關與當掉；update 查更新、裝不起來的新版、換過去之後開不起來要換回來。
 //   --keep 做完不刪容器與儲存區（除錯用）。只在沒有裝 iStock 的機器上跑：已經有同名的容器或儲存區就不跑。
 // 要經過代理才連得到網路的環境：照 HTTPS_PROXY（只收 http://主機:埠）與 NODE_EXTRA_CA_CERTS 轉進容器裡。
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect, createServer as createRelay } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -17,6 +18,8 @@ import { IMAGES, OUTPUT } from './linux-compose.mjs';
 
 const REPO = fileURLToPath(new URL('../', import.meta.url));
 const keep = process.argv.includes('--keep');
+const part = process.argv.slice(2).find((arg) => arg !== '--keep') ?? 'install';
+if (!['install', 'update'].includes(part)) { console.error('用法：node tools/linux-host-check.mjs [install|update] [--keep]'); process.exit(2); }
 const CONTAINERS = ['istock-prepare', 'istock-forward', 'istock-tailscale', 'istock', 'istock-builder'];
 const VOLUMES = ['istock-app', 'istock-data', 'istock-keys', 'istock-ask', 'istock-sockets', 'istock-tailscale', 'istock-control', 'istock-serve-status', 'istock-build'];
 const HOST = 'istock-check-host';
@@ -48,8 +51,26 @@ function snapshot(folder) {
   writeFileSync(list, execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: REPO, maxBuffer: 64 << 20 }));
   const file = join(folder, 'source.tgz');
   execFileSync('tar', ['-czf', file, '--null', '--ignore-failed-read', '-T', list, '--transform', 's,^,istock/,'], { cwd: REPO, stdio: ['ignore', 'ignore', 'ignore'] });
-  const bytes = readFileSync(file);
-  return { bytes, commit: createHash('sha1').update(bytes).digest('hex') };
+  return pack(file);
+}
+const pack = (file) => { const bytes = readFileSync(file); return { bytes, commit: createHash('sha1').update(bytes).digest('hex') }; };
+
+/** 把那一包改幾個檔（檔名 → 怎麼改），當成新的一版。 */
+function changed(changes) {
+  const dir = mkdtempSync(join(folder, 'version-'));
+  mkdirSync(join(dir, 'istock'));
+  execFileSync('tar', ['-xzf', join(folder, 'source.tgz'), '-C', dir]);
+  for (const [name, change] of Object.entries(changes)) {
+    const path = join(dir, 'istock', name);
+    const before = readFileSync(path, 'utf8');
+    const after = change(before);
+    if (after === before) throw new Error(`沒有改到 ${name}`);
+    writeFileSync(path, after);
+  }
+  execFileSync('tar', ['-czf', join(dir, 'source.tgz'), '-C', dir, 'istock']);
+  const version = pack(join(dir, 'source.tgz'));
+  sources.set(version.commit, version.bytes);
+  return version.commit;
 }
 
 const listen = (server) => new Promise((resolve) => server.listen(0, '0.0.0.0', () => resolve(server.address().port)));
@@ -65,15 +86,22 @@ if (taken.length) {
 
 const folder = mkdtempSync(join(tmpdir(), 'istock-host-check-'));
 const { bytes, commit } = snapshot(folder);
-/** main 現在的最新提交。 */
+/** main 現在的最新提交；下載得到的各版。 */
 let latest = commit;
+const sources = new Map([[commit, bytes]]);
+/** 下載到一半斷線的那一版。 */
+let cut;
 const web = createServer((request, response) => {
   if (request.url === '/api/commits/main') response.end(latest);
-  else if (request.url === `/tar/${commit}`) response.end(bytes);
+  else if (request.url === `/tar/${cut}`) {
+    response.setHeader('Content-Length', bytes.length);
+    response.write(bytes.subarray(0, bytes.length / 2), () => response.destroy());
+  } else if (sources.has(request.url.slice('/tar/'.length))) response.end(sources.get(request.url.slice('/tar/'.length)));
   else { response.statusCode = 404; response.end(); }
 });
 const port = await listen(web);
-const environment = { ISTOCK_API: `http://${HOST}:${port}/api`, ISTOCK_TAR: `http://${HOST}:${port}/tar` };
+const BOOT_WAIT = 4;
+const environment = { ISTOCK_BOOT_WAIT: String(BOOT_WAIT), ISTOCK_API: `http://${HOST}:${port}/api`, ISTOCK_TAR: `http://${HOST}:${port}/tar` };
 const volumes = [];
 let relay;
 if (process.env.HTTPS_PROXY) {
@@ -99,6 +127,8 @@ writeFileSync(override, JSON.stringify({ services: {
 }, networks: { tailscale: { internal: true } } }));
 const compose = (...args) => execFileSync('docker', ['compose', '-p', 'istock', '-f', OUTPUT, '-f', override, ...args], { stdio: ['ignore', 'inherit', 'inherit'] });
 const command = (...args) => attempt('exec', 'istock', '/app/istock', ...args);
+/** 更新時管家要從這支程式的小伺服器下載：不能用會卡住這裡的 spawnSync。 */
+const update = () => new Promise((resolve) => { execFile('docker', ['exec', 'istock', '/app/istock', 'update', '--yes'], { encoding: 'utf8', timeout: 300_000 }, (error, stdout, stderr) => resolve({ code: error ? error.code ?? 1 : 0, text: `${stdout}${stderr}`.trim() })); });
 const serverIs = (text) => () => command('status').text.includes(`伺服器：${text}`);
 const serverPid = () => sh('istock', `for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^[^ ]*node .*src/main.ts --deployment' && basename $p; done`).text;
 /** 用某個帳號連一次伺服器的 socket，回 HTTP 的狀態或錯誤代碼。 */
@@ -106,14 +136,8 @@ const knock = (user) => attempt('run', '--rm', '--network', 'none', '--user', us
   "require('http').get({ socketPath: '/run/istock/server.sock', path: '/' }, (r) => { console.log(r.statusCode); process.exit(); }).on('error', (e) => console.log(e.code))").text;
 const inspect = (name) => JSON.parse(docker('inspect', name))[0];
 
-try {
-  const started = Date.now();
-  compose('up', '-d');
-  await until('伺服器開起來', 20 * 60_000, () => {
-    if (attempt('logs', 'istock').text.includes('還沒裝好')) throw new Error('沒有裝好');
-    return serverIs('開著')();
-  });
-  console.log(`第一次安裝到伺服器開好：${Math.round((Date.now() - started) / 1000)} 秒`);
+/** 第一次安裝之後：權限、互相看不看得到、開關、當掉。 */
+async function checkInstall() {
   // 之後 main 又有新的（這裡下載不到）：重開照舊用裝好的那一版，不會自己換。
   latest = 'f'.repeat(40);
 
@@ -204,6 +228,94 @@ try {
   const builderAt = Date.now();
   docker('stop', '-t', '10', 'istock-builder');
   check('builder 停得下來', inspect('istock-builder').State.ExitCode === 0 && Date.now() - builderAt < 8000, `${inspect('istock-builder').State.ExitCode}`);
+}
+
+/** 使用者的資料庫裡的東西：看換版、換回來之後在不在。write 是另外要寫的 SQL。 */
+const userdata = (write = '') => attempt('exec', 'istock', 'node', '-e', `const db = new (require('node:sqlite').DatabaseSync)('/data/userdata.sqlite'); db.exec(${JSON.stringify(write)});
+  console.log(JSON.stringify([db.prepare("SELECT value FROM setting WHERE key = 'check'").get()?.value, db.prepare("SELECT value FROM meta WHERE key = 'format'").get().value]))`).text;
+const setting = (value) => `INSERT OR REPLACE INTO setting VALUES ('check', '${value}', 0)`;
+const versions = () => sh('istock', 'ls -A /app/versions').text.split('\n').sort().join();
+const starts = () => attempt('logs', 'istock').text.split('開始，版本').length - 1;
+
+/** 更新：裝不起來的不換；換過去開不起來的自己換回來；好的換過去、說開好了。 */
+async function checkUpdate() {
+  await until('安裝之後', 10_000, serverIs('開著'));
+  // 換版時資料要留著的東西。
+  command('stop');
+  userdata(setting('換版前'));
+  command('start');
+  await until('再開起來', 120_000, serverIs('開著'));
+  const [, format] = JSON.parse(userdata());
+  const pid = serverPid();
+
+  const same = await update();
+  check('已經是最新的就不動', same.code === 0 && same.text.includes('已經是最新的版本'), same.text);
+  const refused = async (name, version, why) => {
+    latest = version;
+    const { code, text } = await update();
+    check(`${name}：說沒有成功，現在這一版照跑、沒有留下東西`, code !== 0 && why.test(text) && serverPid() === pid && versions() === commit && serverIs('開著')(), `${code}｜${text}｜${versions()}`);
+  };
+  cut = 'c'.repeat(40);
+  await refused('下載到一半斷線', cut, /沒有成功/);
+  await refused('外部套件的雜湊不對', changed({ 'pnpm-lock.yaml': (text) => text.replace(/(zod@[\d.]+:\n\s+resolution: \{integrity: sha512-)..../, '$1AAAA') }), /沒有成功/);
+  await refused('網頁打包失敗', changed({ 'apps/web/vite.config.ts': (text) => `throw new Error('壞了');\n${text}` }), /沒有成功/);
+
+  /** 換成開不起來的一版：容器重開兩次之後自己換回來。 */
+  const comesBack = async (name, version, more = () => true) => {
+    latest = version;
+    const before = starts();
+    const { code, text } = await update();
+    if (code !== 0) { check(name, false, text); return; }
+    await until(`${name}：換回來`, 180_000, () => command('status').text.includes(`上一次換成 ${version.slice(0, 7)} 沒有開好`) && serverIs('開著')());
+    const logs = attempt('logs', 'istock').text;
+    const tries = logs.split(`開始，版本 ${version.slice(0, 7)}`).length - 1;
+    check(`${name}：試兩次之後換回上一版，開得起來`, command('status').text.includes(`版本：${commit.slice(0, 7)}`) && versions() === commit && more(tries), `試了 ${tries} 次，管家開過 ${before}→${starts()} 次｜${versions()}｜${userdata()}`);
+  };
+  await comesBack('新版的伺服器一開就當掉', changed({ 'apps/server/src/main.ts': (text) => `throw new Error('壞了');\n${text}` }), (tries) => tries === 2 && userdata() === JSON.stringify(['換版前', format]));
+  // 管家自己壞掉，而且壞掉之前已經把資料的格式升級、改過內容。
+  const breaks = `import { DatabaseSync } from 'node:sqlite';
+const broken = new DatabaseSync('/data/userdata.sqlite');
+broken.exec("UPDATE meta SET value = '${Number(format) + 1}' WHERE key = 'format'; ${setting('新版改的')}");
+broken.close();
+throw new Error('壞了');
+`;
+  await comesBack('資料格式升級之後管家自己壞掉', changed({ 'apps/server/src/platform/linux/manager/main.ts': (text) => breaks + text }), (tries) => tries === 0 && userdata() === JSON.stringify(['換版前', format]) && attempt('logs', 'istock').text.includes('還原：userdata.sqlite'));
+
+  const good = changed({ 'AGENTS.md': (text) => `${text}\n新的一版\n` });
+  latest = good;
+  const { code, text } = await update();
+  check('更新：說裝好了、要換過去', code === 0 && text.includes(good.slice(0, 7)), text);
+  await until('換成新版', 120_000, () => command('status').text.includes(`版本：${good.slice(0, 7)}`) && serverIs('開著')());
+  check('還沒確定開得好時寫得出來、不收下一次更新', command('status').text.includes('剛換成新版') && (await update()).text.includes('還沒確定開得好'), command('status').text);
+  // 試的時候停容器、當成斷電，都不算它開不好；等確定。
+  docker('restart', '-t', '90', 'istock');
+  await until('新版說開好了', 180_000, () => serverIs('開著')() && !command('status').text.includes('剛換成新版'));
+  check('換成新版、開好了，留兩版，資料都在', command('status').text.includes(`版本：${good.slice(0, 7)}`) && versions() === [commit, good].sort().join() && userdata() === JSON.stringify(['換版前', format]), `${versions()}｜${userdata()}`);
+
+  // 待命；開機等待。
+  check('待命停得下來', command('standby').code === 0 && serverIs('關著')());
+  docker('restart', '-t', '90', 'istock');
+  await until('管家回來', 60_000, () => command('status').code === 0);
+  await nap((BOOT_WAIT + 3) * 1000);
+  check('重開後維持待命', serverIs('關著')() && command('status').text.includes('待命'), command('status').text);
+  command('start');
+  await until('再開起來', 120_000, serverIs('開著'));
+  docker('kill', 'istock');
+  docker('start', 'istock');
+  await until('管家回來', 60_000, () => command('status').code === 0);
+  check('重開後先等一下才開伺服器', command('status').text.includes('剛開機') && serverIs('關著')(), command('status').text);
+  await until('等完自己開起來', 120_000, serverIs('開著'));
+}
+
+try {
+  const started = Date.now();
+  compose('up', '-d');
+  await until('伺服器開起來', 20 * 60_000, () => {
+    if (attempt('logs', 'istock').text.includes('還沒裝好')) throw new Error('沒有裝好');
+    return serverIs('開著')();
+  });
+  console.log(`第一次安裝到伺服器開好：${Math.round((Date.now() - started) / 1000)} 秒`);
+  await (part === 'install' ? checkInstall() : checkUpdate());
   const lines = (text) => text.split('\n').filter((l) => l.startsWith('istock')).join('、');
   console.log(`儲存區：${lines(docker('system', 'df', '-v', '--format', '{{range .Volumes}}{{.Name}} {{.Size}}\n{{end}}'))}`);
   console.log(`記憶體：${lines(docker('stats', '--no-stream', '--format', '{{.Name}} {{.MemUsage}}'))}`);

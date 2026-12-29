@@ -14,6 +14,11 @@ export interface PrivateCheck {
 export interface Platform {
   readonly name: 'windows' | 'linux';
   /**
+   * 這個程序是什麼時候開始的，只拿來比是不是同一個：編號會被作業系統給別的程式再用一次（容器裡每次重開都差不多）。
+   * 裡面沒有空白。查不到、這個平台沒有便宜的做法（Windows）時是 undefined。
+   */
+  processStart(pid: number): string | undefined;
+  /**
    * 沒用設定改時的資料夾（docs/tasks/skeleton.md 3a 第 6 點）：Windows 是 %LOCALAPPDATA%\iStock，
    * Linux 是 $XDG_DATA_HOME/istock（沒設或不是完整路徑時用 ~/.local/share/istock）。找不到時丟出錯誤，訊息不帶路徑。
    */

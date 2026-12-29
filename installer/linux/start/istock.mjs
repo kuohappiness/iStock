@@ -1,7 +1,7 @@
 // 挑要用哪一版（寫死在 compose 檔裡，不跟著更新）：選過就用選好的那一版；第一次安裝就下載最新的一版，交給它自己的管家裝完。
 // 程式直接向 GitHub 下載、放在 istock 自己的地方，不經過 builder：builder 會執行網路上來的套件，不能讓它改得到這裡跑的程式。
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 const { ISTOCK_API: api, ISTOCK_TAR: tar, ISTOCK_REF: ref } = process.env;
 const VERSIONS = '/app/versions';
@@ -21,11 +21,32 @@ async function folders() {
   }
 }
 
+const have = (version) => COMMIT.test(version) && existsSync(`${VERSIONS}/${version}`);
+function save(launch) {
+  const fd = openSync('/app/launch.new', 'w', 0o600);
+  writeFileSync(fd, JSON.stringify(launch));
+  fsyncSync(fd);
+  closeSync(fd);
+  renameSync('/app/launch.new', '/app/launch.json');
+}
+
+/**
+ * 記著的那一版。剛換的新版（trial 是開過幾次）開過兩次都沒有說開好了，就換回上一版；資料要不要還原由上一版的管家看（rolledBack）。
+ * 新版的管家自己壞掉、停住也一樣：它說開好了才會把 trial 拿掉，停住的由 pid1.sh 結束。
+ */
 function chosen() {
-  try {
-    const { current } = JSON.parse(readFileSync('/app/launch.json', 'utf8'));
-    return COMMIT.test(current) && existsSync(`${VERSIONS}/${current}`) ? current : undefined;
-  } catch { return undefined; }
+  let launch;
+  try { launch = JSON.parse(readFileSync('/app/launch.json', 'utf8')); } catch { return undefined; }
+  const { current, previous, trial, backup, boot } = launch ?? {};
+  if (!Number.isInteger(trial)) return have(current) ? current : undefined;
+  if ((trial >= 2 || !have(current)) && have(previous)) {
+    say(`新版 ${String(current).slice(0, 7)} 沒有開好，換回上一版 ${previous.slice(0, 7)}`);
+    save({ current: previous, boot, rolledBack: { from: current, backup } });
+    return previous;
+  }
+  if (!have(current)) return undefined;
+  save({ ...launch, trial: trial + 1 });
+  return current;
 }
 
 async function get(url, accept) {

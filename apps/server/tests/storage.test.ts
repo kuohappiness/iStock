@@ -5,12 +5,13 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import { localToMicros } from '@istock/model';
 import type { Bar } from '@istock/model';
+import { currentPlatform } from '../src/platform/index.ts';
 import type { BarRow } from '../src/storage/market-db.ts';
 import { createBus } from '../src/core/bus.ts';
 import { at, DAY, ohlcv, openTestStorage, startHarness, tempDir } from './harness.ts';
@@ -428,6 +429,38 @@ test('3-9 鎖檔裡是另一個還在跑的程序：拒絕啟動，訊息寫出�
   await once(other, 'exit');
   const storage = await openTestStorage({ dir });
   await storage.close();
+});
+
+test('3-9 鎖檔的編號被作業系統給了別的程序（Linux 看得出開始的時間不一樣）：接手，不用使用者刪檔', { skip: process.platform === 'linux' ? false : '只在 Linux 跑' }, async (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'server.lock');
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => { other.kill(); });
+  await once(other, 'spawn');
+  const own = await openTestStorage({ dir });
+  const [pid, started] = readFileSync(file, 'utf8').split(' ');
+  assert.deepEqual([pid, started], [String(process.pid), currentPlatform().processStart(process.pid)]);
+  await own.close();
+  const real = currentPlatform().processStart(other.pid!);
+  assert.match(real ?? '', /^[0-9a-f-]{36}\/\d+$/);
+  assert.notEqual(real, started);
+  // 同一個程序還在跑：拒絕。
+  writeFileSync(file, `${other.pid} ${real}`);
+  await assert.rejects(openTestStorage({ dir }), { code: 'LOCKED' });
+  // 編號一樣、不是同一個：接手。
+  for (const stale of [started, real!.replace(/^[^/]+/, 'f'.repeat(36))]) {
+    writeFileSync(file, `${other.pid} ${stale}`);
+    await (await openTestStorage({ dir })).close();
+  }
+  // 名稱裡有空白、括號的程序也讀得對。
+  const odd = join(dir, 'a) b (c');
+  copyFileSync('/bin/sleep', odd);
+  chmodSync(odd, 0o755);
+  const named = spawn(odd, ['60'], { stdio: 'ignore' });
+  t.after(() => { named.kill(); });
+  await once(named, 'spawn');
+  assert.ok(Number(currentPlatform().processStart(named.pid!)!.split('/')[1]) >= Number(real!.split('/')[1]));
+  assert.equal(currentPlatform().processStart(2 ** 22 + 1), undefined);
 });
 
 test('3-9 缺口還沒記進資料庫之前強制結束：重開後從水位補回來', async (t) => {

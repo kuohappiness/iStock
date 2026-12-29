@@ -1,0 +1,379 @@
+// 管家的更新、備份與還原、開機等待與對時鐘（docs/tasks/linux-host.md 3.3）。整套換版與退回由 tools/linux-host-check.mjs 在真的 Docker 上走過。
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { backupUserData, restoreUserData } from '../src/platform/linux/manager/backup.ts';
+import { clockProblem, TIME_URLS, waitForClock } from '../src/platform/linux/manager/clock.ts';
+import { marketOpen } from '../src/platform/linux/manager/hours.ts';
+import type { Launch } from '../src/platform/linux/manager/launch.ts';
+import { bootId, readLaunch, writeLaunch } from '../src/platform/linux/manager/launch.ts';
+import type { ServerState } from '../src/platform/linux/manager/supervisor.ts';
+import { createSwitch } from '../src/platform/linux/manager/switch.ts';
+import { notCounted, PROVE, watchTrial } from '../src/platform/linux/manager/trial.ts';
+import { downloadVersion, latestVersion, proveServer, pruneVersions } from '../src/platform/linux/manager/update.ts';
+import { openTestStorage, tempDir } from './harness.ts';
+import { until } from './server-harness.ts';
+
+const linux = { skip: process.platform === 'linux' ? false : '只在 Linux 跑', timeout: 60_000 };
+const [OLD, NEW] = ['a'.repeat(40), 'b'.repeat(40)];
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+test('要用哪一版的檔：寫什麼讀回什麼；版本不對當成沒有，看不懂的欄位不收', linux, (t) => {
+  const file = join(tempDir(t), 'launch.json');
+  assert.equal(readLaunch(file), undefined);
+  const full = { current: NEW, previous: OLD, trial: 1, unproven: true as const, backup: NEW, boot: 'x', rolledBack: { from: NEW, backup: NEW }, failed: NEW };
+  writeLaunch(file, full);
+  assert.deepEqual(readLaunch(file), full);
+  for (const bad of ['{', '[]', '{}', `{"current":"../${OLD}"}`]) { fs.writeFileSync(file, bad); assert.equal(readLaunch(file), undefined, bad); }
+  fs.writeFileSync(file, JSON.stringify({ current: OLD, previous: '../x', trial: '1', unproven: 1, backup: '..', boot: 3, rolledBack: { from: '/' }, failed: 1 }));
+  assert.deepEqual(readLaunch(file), { current: OLD });
+  assert.match(bootId() ?? '', /^[0-9a-f-]{36}$/);
+});
+
+/** 一個有格式版本的小資料庫；note 是裡面的內容。 */
+function database(path: string, version: number, note: string): void {
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT); CREATE TABLE IF NOT EXISTS notes(text TEXT)");
+  db.prepare("INSERT OR REPLACE INTO meta VALUES ('formatVersion', ?)").run(String(version));
+  db.prepare('DELETE FROM notes').run();
+  db.prepare('INSERT INTO notes VALUES (?)').run(note);
+  db.close();
+}
+const note = (path: string) => { const db = new DatabaseSync(path, { readOnly: true }); try { return db.prepare('SELECT text FROM notes').get()?.text; } finally { db.close(); } };
+
+test('備份與還原：新版升級過格式的才換回備份、換下來的留著；沒升級過的照舊；行情檔收起來不還原', linux, (t) => {
+  const dir = tempDir(t);
+  const [user, accounting, market] = ['userdata', 'accounting', 'market'].map((name) => join(dir, `${name}.sqlite`)) as [string, string, string];
+  for (const path of [user, accounting, market]) database(path, 1, '換版前');
+  backupUserData(dir, NEW);
+  assert.deepEqual(fs.readdirSync(join(dir, 'update-backups', NEW)).sort(), ['accounting.sqlite', 'formats.json', 'userdata.sqlite']);
+  assert.equal(fs.statSync(join(dir, 'update-backups')).mode & 0o777, 0o700);
+
+  database(user, 1, '新版寫的');
+  assert.deepEqual(restoreUserData(dir, NEW), []);
+  assert.equal(note(user), '新版寫的', '格式沒變：新版期間改的留著');
+
+  database(user, 2, '升級過');
+  database(market, 2, '升級過');
+  // 沒停乾淨時留下的紀錄檔要一起收走：不然會套到還原的檔上。
+  fs.writeFileSync(`${user}-wal`, '');
+  assert.deepEqual(restoreUserData(dir, NEW).sort(), ['market.sqlite', 'userdata.sqlite']);
+  assert.deepEqual([note(user), note(`${user}.replaced`), note(accounting)], ['換版前', '升級過', '換版前']);
+  assert.deepEqual([fs.existsSync(market), note(`${market}.replaced`), fs.existsSync(`${user}-wal`)], [false, '升級過', false]);
+  // 做到一半斷電：再做一次也對，不會把換下來的蓋掉。
+  assert.deepEqual(restoreUserData(dir, NEW), ['market.sqlite'], '行情檔不在，沒有東西要收');
+  assert.equal(note(`${user}.replaced`), '升級過');
+  fs.renameSync(user, `${user}.lost`);
+  assert.ok(restoreUserData(dir, NEW).includes('userdata.sqlite'), '收起來之後、放回去之前斷電');
+  assert.equal(note(user), '換版前');
+});
+
+test('備份：檔壞了就丟錯、不留半份；只留最近三次', linux, (t) => {
+  const dir = tempDir(t);
+  const root = join(dir, 'update-backups');
+  fs.writeFileSync(join(dir, 'userdata.sqlite'), '不是資料庫');
+  assert.throws(() => { backupUserData(dir, OLD); });
+  assert.ok(!fs.existsSync(join(root, OLD)));
+  fs.rmSync(join(dir, 'userdata.sqlite'));
+  const bare = new DatabaseSync(join(dir, 'userdata.sqlite'));
+  bare.exec('CREATE TABLE notes(text TEXT)');
+  bare.close();
+  assert.throws(() => { backupUserData(dir, OLD); }, /讀不出格式/, '不知道格式就看不出要不要還原');
+  // 上一次做到一半留下的（這裡就有）不影響下一次。
+  assert.deepEqual(fs.readdirSync(root), ['.new']);
+  fs.rmSync(join(dir, 'userdata.sqlite'));
+  database(join(dir, 'userdata.sqlite'), 1, '一');
+  const names = ['1', '2', '3', '4'].map((n) => n.repeat(40));
+  for (const [i, name] of names.entries()) {
+    backupUserData(dir, name);
+    fs.utimesSync(join(root, name), i + 1, i + 1);
+  }
+  assert.deepEqual(fs.readdirSync(root).sort(), names.slice(1));
+  database(join(dir, 'userdata.sqlite'), 1, '二');
+  backupUserData(dir, names[1]!);
+  assert.deepEqual([fs.readdirSync(root).sort(), note(join(root, names[1]!, 'userdata.sqlite'))], [names.slice(1), '二'], '同一版再備份一次是換新的');
+});
+
+test('真的伺服器的資料庫讀得出格式：不然退回時看不出升級過', linux, async (t) => {
+  const dir = tempDir(t);
+  await (await openTestStorage({ dir })).close();
+  backupUserData(dir, NEW);
+  const formats = JSON.parse(fs.readFileSync(join(dir, 'update-backups', NEW, 'formats.json'), 'utf8')) as Record<string, string>;
+  assert.deepEqual(Object.keys(formats).sort(), ['market.sqlite', 'userdata.sqlite']);
+  for (const format of Object.values(formats)) assert.match(format, /"value":"\d+"/);
+  const db = new DatabaseSync(join(dir, 'userdata.sqlite'));
+  db.exec("UPDATE meta SET value = value + 1 WHERE key = 'format'");
+  db.close();
+  assert.deepEqual(restoreUserData(dir, NEW), ['userdata.sqlite']);
+  await (await openTestStorage({ dir })).close();
+});
+
+test('時鐘：差 5 秒以內才準；第一個問不到就問下一個；都問不到不算準', linux, async (t) => {
+  const dataDir = tempDir(t);
+  const { signal } = new AbortController();
+  const at = Date.parse('2026-03-02T01:00:00Z');
+  // 標頭只到秒：真的時間在那一秒的中間上下。
+  const ask = async () => at;
+  const problem = (off: number) => clockProblem({ dataDir, ask, now: () => at + 500 + off }, signal);
+  for (const off of [0, 4900, -4900]) assert.equal(await problem(off), undefined, String(off));
+  assert.match(await problem(5100) ?? '', /快了約 5 秒/);
+  assert.match(await problem(-60_000) ?? '', /慢了約 60 秒/);
+
+  const asked: string[] = [];
+  assert.equal(await clockProblem({ dataDir, now: () => at, ask: async (url) => { asked.push(url); return asked.length < 3 ? undefined : at; } }, signal), undefined);
+  assert.deepEqual(asked, TIME_URLS);
+  assert.ok(TIME_URLS.every((url) => url.startsWith('https://')));
+  const none = { dataDir, ask: async () => undefined };
+  assert.match(await clockProblem(none, signal) ?? '', /連不到網路/);
+  fs.writeFileSync(join(dataDir, 'market.sqlite'), '');
+  assert.match(await clockProblem({ ...none, now: () => Date.now() - 60_000 }, signal) ?? '', /比上次存資料的時間還早/);
+});
+
+test('等時鐘：準了自己接著做，同一個原因只說一次；叫停馬上回來', linux, async (t) => {
+  const dataDir = tempDir(t);
+  const said: string[] = [];
+  let asked = 0;
+  await waitForClock({ dataDir, retryMs: 5, log: (text) => { said.push(text); }, ask: async () => (++asked <= 12 ? Date.now() + 60_000 * asked : Date.now()) }, new AbortController().signal);
+  assert.equal(asked, 13);
+  assert.equal(said.length, 2);
+  assert.match(said[0]!, /慢了.*先不開伺服器/);
+  const stop = new AbortController();
+  const waiting = waitForClock({ dataDir, retryMs: 60_000, log() {}, ask: async () => undefined }, stop.signal);
+  setTimeout(() => { stop.abort(); }, 20);
+  const started = Date.now();
+  await waiting;
+  assert.ok(Date.now() - started < 5000);
+  // 剛好在問的時候叫停：不寫記錄、不再等。
+  said.length = 0;
+  const late = new AbortController();
+  await waitForClock({ dataDir, retryMs: 60_000, log: (text) => { said.push(text); }, ask: async () => { late.abort(); return undefined; } }, late.signal);
+  assert.deepEqual(said, []);
+});
+
+test('盤中：台股、美股的正規盤與期貨夜盤算；休市日、收盤後不算', () => {
+  const open = (time: string) => marketOpen(Date.parse(time));
+  assert.deepEqual(['2026-12-29T10:00+08:00', '2026-12-29T22:45+08:00', '2026-12-29T16:00+08:00'].map(open), [true, true, true]);
+  assert.deepEqual(['2026-12-29T08:30+08:00', '2026-12-29T14:30+08:00', '2026-12-27T10:00+08:00', '2027-01-01T10:00+08:00'].map(open), [false, false, false, false]);
+});
+
+/** 假的下載來源。 */
+async function source(t: TestContext, answers: Record<string, Buffer | string>) {
+  const server = createServer((request, response) => {
+    const body = answers[request.url!];
+    if (body === undefined) response.statusCode = 404;
+    response.end(body);
+  });
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { api: base, tar: `${base}/tar`, ref: 'main' };
+}
+
+const write = (path: string) => { fs.mkdirSync(join(path, '..'), { recursive: true }); fs.writeFileSync(path, ''); };
+
+function archive(t: TestContext, file: string): Buffer {
+  const dir = tempDir(t);
+  fs.mkdirSync(join(dir, 'repo', file, '..'), { recursive: true });
+  fs.writeFileSync(join(dir, 'repo', file), '內容'.repeat(5000));
+  execFileSync('tar', ['-czf', join(dir, 'a.tgz'), '-C', dir, 'repo']);
+  return fs.readFileSync(join(dir, 'a.tgz'));
+}
+const MANAGER = 'apps/server/src/platform/linux/manager/main.ts';
+
+test('查最新的版本：不是版本代號的不收；指定了某一版就用它', linux, async (t) => {
+  const { signal } = new AbortController();
+  assert.equal(await latestVersion(await source(t, { '/commits/main': `${NEW}\n` }), signal), NEW);
+  await assert.rejects(latestVersion(await source(t, { '/commits/main': `${NEW}/../x` }), signal), /查不到/);
+  await assert.rejects(latestVersion(await source(t, {}), signal), /HTTP 404/);
+  assert.equal(await latestVersion({ ...await source(t, {}), ref: OLD }, signal), OLD);
+});
+
+test('下載新版：下載到一半、少了管家的都不留；好的整份換上去；只留要留的', linux, async (t) => {
+  const { signal } = new AbortController();
+  const folder = tempDir(t);
+  fs.mkdirSync(join(folder, OLD));
+  const good = archive(t, MANAGER);
+  const bad: [Record<string, Buffer>, RegExp][] = [
+    [{}, /HTTP 404/],
+    [{ [`/tar/${NEW}`]: good.subarray(0, good.length - 20) }, /解不開/],
+    [{ [`/tar/${NEW}`]: archive(t, 'README.md') }, /不能在這裡跑/],
+  ];
+  for (const [answers, why] of bad) {
+    await assert.rejects(downloadVersion(await source(t, answers), NEW, folder, signal), why);
+    assert.deepEqual(fs.readdirSync(folder), [OLD]);
+  }
+  fs.mkdirSync(join(folder, NEW));
+  fs.writeFileSync(join(folder, NEW, '上次留下的'), '');
+  write(join(folder, '.new', '做到一半的'));
+  assert.equal(await downloadVersion(await source(t, { [`/tar/${NEW}`]: good }), NEW, folder, signal), join(folder, NEW));
+  assert.deepEqual([fs.readdirSync(folder), fs.readdirSync(join(folder, NEW))], [[OLD, NEW], ['apps']]);
+  fs.mkdirSync(join(folder, '.new'));
+  pruneVersions(folder, [NEW, undefined]);
+  assert.deepEqual(fs.readdirSync(folder), [NEW]);
+});
+
+test('新版開得好不好：好了還要穩一段時間；當掉、太久沒好是不行；被停掉沒有結論', async () => {
+  const run = async (steps: [number, Partial<{ state: ServerState; crashes: number }>][], abortAt?: number) => {
+    const server = { state: 'starting' as ServerState, crashes: 2 };
+    const stop = new AbortController();
+    for (const [ms, change] of steps) setTimeout(() => { Object.assign(server, change); }, ms);
+    if (abortAt) setTimeout(() => { stop.abort(); }, abortAt);
+    const started = performance.now();
+    const good = await proveServer({ server, startMs: 300, steadyMs: 200, pollMs: 5, signal: stop.signal });
+    return { good, ms: performance.now() - started };
+  };
+  const [fine, late, crashed, crashedLater, stopped, ended] = await Promise.all([
+    run([[150, { state: 'running' }]]), run([]), run([[50, { state: 'waiting', crashes: 3 }]]),
+    run([[10, { state: 'running' }], [100, { state: 'waiting', crashes: 3 }]]), run([[50, { state: 'stopping' }]]), run([], 50),
+  ]);
+  assert.equal(fine.good, true);
+  assert.ok(fine.ms >= 340, `${fine.ms}`);
+  assert.equal(late.good, false);
+  assert.ok(late.ms >= 290 && late.ms < 1500, `${late.ms}`);
+  assert.ok(crashed.ms < 250 && crashedLater.ms < 250, `當掉馬上知道：${crashed.ms}、${crashedLater.ms}`);
+  assert.deepEqual([crashed.good, crashedLater.good, stopped.good, ended.good], [false, false, undefined, undefined]);
+});
+
+test('換版後的結論：開好了定下來；不好就記第一次、結束；關著時先算數、之後開才看；停容器不算', linux, async () => {
+  const boot = bootId();
+  const swapped = { current: NEW, previous: OLD, backup: NEW, trial: 1, unproven: true as const };
+  const { trial: _, ...unproven } = swapped;
+  const run = async (launch: Launch, steps: [number, Partial<{ state: ServerState; crashes: number }>][], first: ServerState = 'starting') => {
+    const server = { state: first, crashes: 0 };
+    const saved: Launch[] = [launch];
+    let gaveUp = 0;
+    const stop = new AbortController();
+    for (const [ms, change] of steps) setTimeout(() => { Object.assign(server, change); }, ms);
+    const timer = setTimeout(() => { stop.abort(); }, 1500);
+    await watchTrial({ launch: () => saved.at(-1), save: (next) => { saved.push(next); }, server, giveUp: async () => { gaveUp++; }, log() {}, startMs: 300, steadyMs: 50, pollMs: 5, signal: stop.signal });
+    clearTimeout(timer);
+    return { saved: saved.slice(1), gaveUp };
+  };
+  const settled = { current: NEW, previous: OLD };
+  const failed = { ...swapped, boot };
+  const [good, crashed, later, laterBad, off, plain] = await Promise.all([
+    run(swapped, [[20, { state: 'running' }]]), run(swapped, [[20, { state: 'waiting', crashes: 1 }]]),
+    run(swapped, [[30, { state: 'starting' }], [60, { state: 'running' }]], 'off'), run(swapped, [[30, { state: 'waiting', crashes: 1 }], [20, { state: 'starting' }]], 'off'),
+    run(swapped, [], 'off'), run(settled, [[20, { state: 'waiting', crashes: 1 }]]),
+  ]);
+  assert.deepEqual(good, { saved: [settled], gaveUp: 0 });
+  assert.deepEqual(crashed, { saved: [failed], gaveUp: 1 });
+  assert.deepEqual(later, { saved: [unproven, settled], gaveUp: 0 });
+  assert.deepEqual(laterBad, { saved: [unproven, failed], gaveUp: 1 });
+  assert.deepEqual(off, { saved: [unproven], gaveUp: 0 });
+  assert.deepEqual(plain, { saved: [], gaveUp: 0 }, '早就開好的版本當掉，不歸這裡管');
+  assert.deepEqual([notCounted(swapped), notCounted(settled)], [{ ...swapped, trial: 0 }, settled]);
+  assert.ok(PROVE.startMs + PROVE.steadyMs + 60_000 < 600_000, '要比 pid1.sh 當它停住的時間短');
+});
+
+function switching(t: TestContext, change: Partial<Parameters<typeof createSwitch>[0]> = {}) {
+  const exits: number[] = [];
+  const wantFile = join(tempDir(t), 'desired.json');
+  const power = createSwitch({
+    file: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: tempDir(t), healthy: () => Promise.resolve(true), strays: () => [], log() {},
+    stopMs: 3000, strayMs: 20, backoffMs: [20], steadyMs: 60_000, pollMs: 5, wantFile, ready: () => true, exit: (code) => { exits.push(code); }, ...change,
+  });
+  t.after(async () => { await power.server.stop(); });
+  return { power, exits, wantFile };
+}
+
+test('開機先等一段時間、再等時鐘準；等的時候按停止、待命就不開，按開始不等時間但還是等時鐘', linux, async (t) => {
+  let right: () => void = () => undefined;
+  let asked = 0;
+  const clockReady = (signal: AbortSignal) => new Promise<void>((resolve) => { asked++; right = resolve; signal.addEventListener('abort', () => { resolve(); }); });
+  const { power } = switching(t, { clockReady });
+  await power.resume({ waitMs: 100 });
+  assert.deepEqual([power.hold, power.server.state, asked], ['boot', 'off', 0]);
+  assert.ok(await until(() => power.hold === 'clock'));
+  assert.equal(power.server.state, 'off');
+  right();
+  assert.ok(await until(() => power.server.state === 'running'));
+  assert.equal(power.hold, undefined);
+
+  await power.stop();
+  for (const cancel of ['stop', 'standby', 'end'] as const) {
+    for (const waitMs of [30, 0]) {
+      const other = switching(t, { clockReady });
+      await other.power.resume({ waitMs });
+      await other.power[cancel]();
+      await pause(60);
+      right();
+      await pause(20);
+      assert.deepEqual([other.power.server.state, other.power.hold], ['off', undefined], `${cancel} ${waitMs}`);
+    }
+  }
+  const hurry = switching(t, { clockReady });
+  await hurry.power.resume({ waitMs: 60_000 });
+  await hurry.power.start();
+  assert.equal(hurry.power.hold, 'clock');
+  right();
+  assert.ok(await until(() => hurry.power.server.state === 'running'));
+  // 開機等到一半按開始、又按停止：前面那一次等的也不能再把它開起來。
+  const twice = switching(t);
+  await twice.power.resume({ waitMs: 60 });
+  await twice.power.start();
+  await twice.power.stop();
+  await pause(120);
+  assert.equal(twice.power.server.state, 'off');
+  const before = asked;
+  const swapped = switching(t, { clockReady });
+  await swapped.power.resume({ trusted: true });
+  assert.notEqual(swapped.power.server.state, 'off');
+  assert.equal(asked, before, '換版重開的不再等');
+});
+
+test('待命：停好、記得住，重開之後也不開；再按開始就開', linux, async (t) => {
+  const { power, wantFile } = switching(t);
+  await power.resume();
+  await power.standby();
+  assert.deepEqual([power.server.state, fs.readFileSync(wantFile, 'utf8')], ['off', '{"want":"standby"}']);
+  const again = switching(t, { wantFile });
+  await again.power.resume();
+  assert.deepEqual([again.power.want, again.power.server.state], ['standby', 'off']);
+  await again.power.start();
+  assert.deepEqual([again.power.want, again.power.server.state === 'off'], ['on', false]);
+});
+
+test('換版：停乾淨才備份，做完結束；備份失敗就照原本的開回來、不結束；關著的維持關著', linux, async (t) => {
+  const { power, exits } = switching(t, { clockReady: () => new Promise(() => undefined) });
+  await power.resume({ trusted: true });
+  assert.ok(await until(() => power.server.state === 'running'));
+  await assert.rejects(power.swap(() => { throw new Error('空間不夠'); }), /空間不夠/);
+  assert.deepEqual([power.server.state === 'off', power.hold, exits], [false, undefined, []], '剛才還在跑：不用再對時鐘');
+  const seen: unknown[] = [];
+  await power.swap((wasOn) => { seen.push(wasOn, power.server.state); });
+  assert.deepEqual([seen, exits, power.want], [[true, 'off'], [0], 'on']);
+  const off = switching(t);
+  await off.power.stop();
+  await assert.rejects(off.power.swap(() => { throw new Error('空間不夠'); }));
+  assert.equal(off.power.server.state, 'off');
+  await off.power.swap((wasOn) => { seen.push(wasOn); });
+  assert.deepEqual([seen.at(-1), off.exits], [false, [0]]);
+  await off.power.start();
+  assert.equal(off.power.server.state, 'off', '要結束了就不再開');
+
+  const held = switching(t, { clockReady: () => new Promise(() => undefined) });
+  await held.power.resume();
+  await assert.rejects(held.power.swap(() => { throw new Error('空間不夠'); }));
+  assert.deepEqual([held.power.hold, held.power.server.state], ['clock', 'off'], '本來就在等時鐘的，接著等');
+
+  const ending = switching(t);
+  await ending.power.resume();
+  void ending.power.end();
+  await ending.power.swap(() => { seen.push('不該做'); });
+  assert.ok(!seen.includes('不該做'), '容器要停了就不換');
+
+  const failed = switching(t);
+  await failed.power.resume();
+  await failed.power.giveUp();
+  assert.deepEqual([failed.power.server.state, failed.exits, failed.power.want], ['off', [1], 'on']);
+  await failed.power.start();
+  assert.equal(failed.power.server.state, 'off');
+});

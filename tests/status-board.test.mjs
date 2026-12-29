@@ -222,16 +222,17 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   // check：型別檢查與 pnpm check。
   assert.match(jobs.check, /^ {6}- run: pnpm typecheck$/m);
   assert.match(jobs.check, /^ {6}- run: pnpm check$/m);
-  // 分成好幾台的只有 test 與 web，一台紅了別台照樣跑完；matrix 只有寫死的清單，沒有 include、exclude。
-  assert.equal((workflow.match(/^\s*strategy:/gm) ?? []).length, 2);
+  // 分成好幾台的只有 test、web 與 linux-host，一台紅了別台照樣跑完；matrix 只有寫死的清單，沒有 include、exclude。
+  assert.equal((workflow.match(/^\s*strategy:/gm) ?? []).length, 3);
   const matrix = (job) => /^ {4}strategy:\n(?: {6}#.*\n)?( {6}fail-fast: false\n {6}matrix:\n {8}\w+: \[.+\]\n) {4}\S/m.exec(jobs[job])?.[1].split('\n')[2].trim();
   // test：三個時區各跑一次全部的測試。
   assert.equal(matrix('test'), 'tz: [UTC, Asia/Taipei, America/New_York]');
   assert.deepEqual(runs(jobs.test), [...install, 'pnpm test']);
   assert.match(jobs.test, /^ {6}- run: pnpm test\n {8}env:\n {10}TZ: \$\{\{ matrix\.tz \}\}$/m);
-  // linux-host：Linux 主機那一份在真的 Docker 上整套跑一次。
+  // linux-host：Linux 主機那一份在真的 Docker 上整套跑一次，安裝與更新各一台。
   assert.match(jobs['linux-host'], /^ {4}runs-on: ubuntu-latest$/m);
-  assert.deepEqual(runs(jobs['linux-host']), ['node tools/toolchain.mjs install node >> "$GITHUB_PATH"', 'node tools/linux-host-check.mjs']);
+  assert.deepEqual(runs(jobs['linux-host']), ['node tools/toolchain.mjs install node >> "$GITHUB_PATH"', 'node tools/linux-host-check.mjs ${{ matrix.part }}']);
+  assert.equal(matrix('linux-host'), 'part: [install, update]');
   // windows-test、windows：真的在 Windows 上、用 bash（pipefail）；一台跑測試，一台跑檢查、只裝正式套件的乾淨部署、自我檢查與探針。
   for (const name of ['windows-test', 'windows']) {
     assert.match(jobs[name], /^ {4}runs-on: windows-latest$/m, name);

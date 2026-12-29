@@ -11,26 +11,41 @@ export interface SwitchOptions extends Omit<SupervisorOptions, 'onStuck'> {
   ready(): boolean;
   /** 結束管家（整個容器跟著結束）。 */
   exit(code: number): void;
+  /** 等到時鐘準了（clock.ts）；被叫停也要回來。 */
+  clockReady?(signal: AbortSignal): Promise<void>;
 }
 
+/** 記著的：開、關、待命（另一台在用，這一台先不開）。 */
+export type Want = 'on' | 'off' | 'standby';
+/** 要開、但還在等什麼：剛開機的那一段時間、時鐘。 */
+export type Hold = 'boot' | 'clock';
+
 export interface Switch {
-  readonly want: 'on' | 'off';
+  readonly want: Want;
+  readonly hold: Hold | undefined;
   readonly server: Supervisor;
   /** 使用者按開始。 */
   start(): Promise<void>;
   /** 使用者按停止；停乾淨了才回來。 */
   stop(): Promise<void>;
-  /** 照記下來的做：要開就開。裝好之後叫一次。 */
-  resume(): Promise<void>;
+  /** 待命：停好，重開之後也維持。 */
+  standby(): Promise<void>;
+  /** 照記下來的做：要開就開。裝好之後叫一次。waitMs 是先等多久；trusted 是剛才還在跑、只是換版，不用等時鐘。 */
+  resume(options?: { waitMs?: number; trusted?: boolean }): Promise<void>;
   /** 容器要停了：停乾淨、結束，不改「要開還是關」。之後不再開。 */
   end(): Promise<void>;
+  /** 停乾淨、做 work（知道剛才伺服器有沒有開著）、結束讓容器重開（換版用），不改「要開還是關」。work 失敗就照原本的開回來，丟出錯誤。 */
+  swap(work: (wasOn: boolean) => void): Promise<void>;
+  /** 新版開不好：停乾淨、以失敗結束。 */
+  giveUp(): Promise<void>;
 }
 
 export function createSwitch(options: SwitchOptions): Switch {
   const { wantFile, log, exit } = options;
   let saved: string | undefined;
   try { saved = readFileSync(wantFile, 'utf8'); } catch { /* 第一次 */ }
-  let want: 'on' | 'off' = parseObject(saved)?.want === 'off' ? 'off' : 'on';
+  const was = parseObject(saved)?.want;
+  let want: Want = was === 'off' || was === 'standby' ? was : 'on';
   let ending = false;
   // 要開還是關已經記好了，重開之後照那個做。
   const stuck = () => { log('有程序清不掉，重開整個容器'); exit(1); };
@@ -42,24 +57,69 @@ export function createSwitch(options: SwitchOptions): Switch {
     queue = turn.catch(() => undefined);
     return turn;
   };
-  const setWant = (value: 'on' | 'off') => { want = value; writeAtomic(wantFile, JSON.stringify({ want })); };
-  const open = () => { if (options.ready() && !ending) server.start(); };
+  const setWant = (value: Want) => { want = value; writeAtomic(wantFile, JSON.stringify({ want })); };
+
+  let opening: AbortController | undefined;
+  let hold: Hold | undefined;
+  const cancel = () => { opening?.abort(); opening = undefined; hold = undefined; };
+  /** 開伺服器；要先等的話在背景等，期間按停止、待命就不開了。 */
+  const open = ({ waitMs = 0, trusted = false } = {}) => {
+    cancel();
+    if (!options.ready() || ending || server.state !== 'off') return;
+    const { clockReady } = options;
+    if (!waitMs && (trusted || !clockReady)) { server.start(); return; }
+    const mine = opening = new AbortController();
+    const { signal } = mine;
+    void (async () => {
+      if (waitMs) {
+        hold = 'boot';
+        log(`${Math.round(waitMs / 1000)} 秒後開伺服器`);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, waitMs);
+          signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+      }
+      if (!signal.aborted && !trusted && clockReady) { hold = 'clock'; await clockReady(signal); }
+      if (signal.aborted) return;
+      cancel();
+      server.start();
+    })();
+  };
   /** 停乾淨了才是 true；清不掉的話已經在結束了。 */
   const close = async () => {
+    cancel();
     if ((await server.stop()) === 'stopped') return true;
     stuck();
     return false;
   };
 
+  const rest = (value: 'off' | 'standby') => inTurn(async () => {
+    setWant(value);
+    if (!(await close())) throw new Error('有程序清不掉，整個容器會重開；重開後維持關著');
+  });
+
   return {
     get want() { return want; },
+    get hold() { return hold; },
     server,
     start: () => inTurn(() => { setWant('on'); open(); }),
-    stop: () => inTurn(async () => {
-      setWant('off');
-      if (!(await close())) throw new Error('有程序清不掉，整個容器會重開；重開後維持關著');
+    stop: () => rest('off'),
+    standby: () => rest('standby'),
+    resume: (how) => inTurn(() => { if (want === 'on') open(how); else log(`上次是${want === 'off' ? '關著' : '待命'}的，先不開伺服器`); }),
+    swap: (work) => inTurn(async () => {
+      const wasOn = server.state !== 'off';
+      if (ending || !(await close())) return;
+      try { work(wasOn); } catch (error) {
+        if (want === 'on') open({ trusted: wasOn });
+        throw error;
+      }
+      ending = true;
+      exit(0);
     }),
-    resume: () => inTurn(() => { if (want === 'on') open(); else log('上次是關著的，先不開伺服器'); }),
+    giveUp: () => {
+      ending = true;
+      return inTurn(async () => { if (await close()) exit(1); });
+    },
     end: () => {
       ending = true;
       return inTurn(async () => { if (await close()) exit(0); });

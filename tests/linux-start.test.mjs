@@ -174,3 +174,83 @@ test('打包：開始之前先清掉上一次留下的，做完只留結果；�
   assert.deepEqual(JSON.parse(readFileSync(join(build, 'result.json'), 'utf8')), { ...request, ok: true });
   assert.equal(readFileSync(join(build, 'done.json'), 'utf8'), JSON.stringify(request));
 });
+
+test('挑版本：剛換的新版開過兩次還沒說開好就換回上一版；壞掉、不見的也一樣', { ...linux, timeout: 30_000 }, (t) => {
+  const { dir } = run(t, 'forward.sh', '');
+  const app = join(dir, 'app');
+  const [old, next] = ['a'.repeat(40), 'b'.repeat(40)];
+  for (const version of [old, next]) mkdirSync(join(app, 'versions', version), { recursive: true });
+  const source = readFileSync(new URL('../installer/linux/start/istock.mjs', import.meta.url), 'utf8')
+    .replace("['/app', '/data', '/keys', '/ask', '/run/istock']", '[]').replaceAll("'/app/", `'${app}/`).replace('/tmp/istock-version', join(dir, 'version'));
+  const file = join(app, 'launch.json');
+  const boot = (launch) => {
+    if (launch) writeFileSync(file, JSON.stringify(launch));
+    const { status, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', timeout: 10_000, env: { ...process.env, ISTOCK_API: 'http://127.0.0.1:9', ISTOCK_TAR: 'http://127.0.0.1:9', ISTOCK_REF: 'main' } });
+    assert.equal(status, 0, stderr);
+    return [readFileSync(join(dir, 'version'), 'utf8'), JSON.parse(readFileSync(file, 'utf8'))];
+  };
+  const swapped = { current: next, previous: old, backup: next, boot: 'x', trial: 0, unproven: true };
+  assert.deepEqual(boot(swapped), [next, { ...swapped, trial: 1 }]);
+  assert.deepEqual(boot(), [next, { ...swapped, trial: 2 }], '再試一次');
+  const back = { current: old, boot: 'x', rolledBack: { from: next, backup: next } };
+  assert.deepEqual(boot(), [old, back]);
+  assert.deepEqual(boot(), [old, back], '還原到一半斷電：記著的還在，上一版的管家再做一次');
+  assert.deepEqual(readdirSync(app).sort(), ['launch.json', 'versions'], '沒有留下暫存檔');
+  // 說開好了（沒有 trial）就不再算。
+  const settled = { current: next, previous: old };
+  assert.deepEqual([boot(settled), boot()], [[next, settled], [next, settled]]);
+  // 新版的資料夾不見：不等第二次。上一版不在：只能繼續試新的。
+  assert.equal(boot({ ...swapped, current: 'c'.repeat(40) })[0], old);
+  assert.equal(boot({ ...swapped, previous: 'c'.repeat(40), trial: 5 })[0], next);
+  // 看不懂的 trial 當成沒有在試。
+  assert.deepEqual(boot({ ...settled, trial: '9' }), [next, { ...settled, trial: '9' }]);
+});
+
+/** 跑 pid1.sh：挑版本換成 pick，管家換成 manager（Node 程式），等新版的時間換短。 */
+function first(t, { launch, manager, seconds = 2, patience = 2 }) {
+  const { dir } = run(t, 'forward.sh', '');
+  const app = join(dir, 'app');
+  const file = join(app, 'versions/v/apps/server/src/platform/linux/manager/main.ts');
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, manager);
+  if (launch) writeFileSync(join(app, 'launch.json'), launch);
+  const source = readFileSync(new URL('../installer/linux/start/pid1.sh', import.meta.url), 'utf8')
+    .replaceAll('/tmp/istock-', `${dir}/istock-`).replaceAll('/app/', `${app}/`).replace('SECONDS + 600', `SECONDS + ${seconds}`).replace('SECONDS + 100', `SECONDS + ${patience}`).replaceAll('-t 2 ', '-t 0.2 ');
+  const pick = `import { writeFileSync } from 'node:fs'; writeFileSync('${dir}/istock-version', 'v')`;
+  const child = spawn('bash', ['-c', source, 'istock', pick], { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
+  // 連它開的管家一起：沒收到訊號的管家會留著，測試就結束不了。
+  t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 都結束了 */ } });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  return { child, app, exited: once(child, 'exit'), out: () => out, says: async (text) => { while (!out.includes(text)) { assert.equal(child.exitCode, null, out); await new Promise((done) => setTimeout(done, 20)); } } };
+}
+const RUNNING = "console.log('開始'); setInterval(() => {}, 1000);";
+
+test('新版太久沒說開好：先請它結束（不是當成使用者要停），還是不走就強制結束', { ...linux, timeout: 30_000 }, async (t) => {
+  const trial = '{"current":"v","trial":1}';
+  const asked = first(t, { launch: trial, manager: `process.on('SIGTERM', () => process.exit(9)); process.on('SIGUSR2', () => { console.log('收到'); process.exit(1); }); ${RUNNING}` });
+  const stuck = first(t, { launch: trial, manager: "console.log('開始'); process.on('SIGUSR2', () => {}); for (;;);" });
+  assert.deepEqual(await asked.exited, [1, null]);
+  assert.match(asked.out(), /沒有開好[^]*收到/);
+  assert.deepEqual(await stuck.exited, [137, null]);
+});
+
+test('說開好了、本來就不是剛換的：不管跑多久都不結束它；停止的訊號照樣轉給管家', { ...linux, timeout: 30_000 }, async (t) => {
+  const stopping = `process.on('SIGTERM', () => { console.log('停好了'); process.exit(0); }); ${RUNNING}`;
+  const plain = first(t, { launch: '{"current":"v"}', manager: stopping, seconds: 1 });
+  const none = first(t, { manager: stopping, seconds: 1 });
+  const proven = first(t, { launch: '{"current":"v","trial":1}', manager: stopping, seconds: 2 });
+  const trying = first(t, { launch: '{"current":"v","trial":1}', manager: stopping, seconds: 60 });
+  const all = [plain, none, proven, trying];
+  await Promise.all(all.map(({ says }) => says('開始')));
+  writeFileSync(join(proven.app, 'launch.json'), '{"current":"v"}');
+  await new Promise((done) => setTimeout(done, 3500));
+  // 等的時候不多開程序：會被管家當成伺服器留下的清掉。
+  assert.equal(readFileSync(`/proc/${trying.child.pid}/task/${trying.child.pid}/children`, 'utf8').trim().split(' ').length, 1);
+  for (const one of all) {
+    assert.equal(one.child.exitCode, null, one.out());
+    one.child.kill('SIGTERM');
+    assert.deepEqual(await one.exited, [0, null]);
+    assert.match(one.out(), /停好了/);
+  }
+});
