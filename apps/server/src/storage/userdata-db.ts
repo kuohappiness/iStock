@@ -401,6 +401,8 @@ export interface LedgerRecord {
   sent: number;
   /** 收盤後送出去的 K 線歷史的次數（不算進一天的上限，docs/tasks/minute-kbars.md 3.1）。 */
   historyAfterClose?: number;
+  /** 今天剛從另一台換過來：不查歷史（docs/tasks/linux-host.md 3.5）。 */
+  tookOver?: true;
   /** 盤中補過 K 棒的那幾檔與次數。 */
   backfills: Record<string, number>;
   /** 最近送出去的時間（系統時鐘，epoch 微秒）：短時間窗用。 */
@@ -895,6 +897,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         recent: Array.isArray(value.recent) ? value.recent.filter((t): t is number => typeof t === 'number') : [],
       };
       if (value.historyAfterClose !== undefined) ledger.historyAfterClose = count(value.historyAfterClose);
+      if (value.tookOver === true) ledger.tookOver = true;
       for (const key of ['reported', 'previousUsed', 'carried'] as const) if (value[key] !== undefined) ledger[key] = count(value[key]);
       const slots = (from: Partial<MarketLedger>, to: LedgerRecord | MarketLedger) => {
         if (typeof from.snapshotSlot === 'number') to.snapshotSlot = from.snapshotSlot;

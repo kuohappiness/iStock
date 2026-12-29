@@ -348,7 +348,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       market: s.market,
       instruments: instrumentsText(s),
       ...(s.markets ? { otherMarkets: Object.fromEntries(Object.entries(s.markets).map(([id, m]) => [id, { tradingDay: m.tradingDay ?? null, market: m.market, instruments: instrumentsText(m) }])) } : {}),
-      queries: s.scheduler?.halted ? `今天停掉了（${s.scheduler.halted.reason}），換日才恢復` : '正常',
+      queries: s.scheduler?.halted ? `今天停掉了（${s.scheduler.halted.reason}），換日才恢復` : s.scheduler?.tookOver ? '今天剛從另一台換過來，不查歷史 K，換日才恢復' : '正常',
       vault: vaultFailure === undefined ? vault!.kind : `打不開（${vaultFailure}）：來源沒有啟動、推播關閉、不能存金鑰；弄好之後重新啟動`,
       ...(vaultFailure === undefined ? {} : { vaultFailure }),
       secrets: vault!.names().length,

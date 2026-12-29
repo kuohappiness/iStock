@@ -34,9 +34,9 @@ const REFUSED = '主機現在還不收金鑰';
 const leftOpen = (dir: string) => fs.readdirSync('/proc/self/fd').flatMap((fd) => { try { const path = fs.readlinkSync(`/proc/self/fd/${fd}`); return path.startsWith(dir) ? [path] : []; } catch { return []; } });
 
 interface Reply { status: number; body: any; raw: Buffer; headers: IncomingMessage['headers'] }
-interface Sending { key?: string; method?: string; headers?: Record<string, string | undefined>; raw?: string }
+interface Sending { key?: string; method?: string; headers?: Record<string, string | undefined>; raw?: string | Buffer }
 
-async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, now?: () => number) {
+async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, now?: () => number, bodyMs?: number) {
   const make = (mode: number) => { const dir = tempDir(t); fs.chmodSync(dir, mode); return dir; };
   const [app, data, sockets, serve] = [make(0o700), make(0o700), make(0o750), make(0o755)];
   const socketPath = join(sockets, 'manager.sock');
@@ -49,6 +49,7 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
   serving();
   const log: string[] = [];
   const did: string[] = [];
+  const heard: number[] = [];
   const clock = { tick: 0 };
   const file = join(app, 'panels.json');
   const say = (text: string) => { log.push(text); };
@@ -58,14 +59,30 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
     server: { state: 'off' } as Switch['server'], check: () => {}, guard(check: () => void) { power.check = check; },
     start: async () => { power.check(); did.push('start'); power.want = 'on'; }, stop: async () => { did.push('stop'); power.want = 'off'; }, standby: async () => { did.push('standby'); power.want = 'standby'; },
   };
-  const inUse = createInUse({ power, log: say, tick: () => clock.tick });
+  const inUse = createInUse({ power, log: say, heard: (generation) => { heard.push(generation); return false; }, tick: () => clock.tick });
+  const received: Buffer[] = [];
+  const still: boolean[] = [];
+  /** 收完之後排隊等多久。 */
+  const slow = { now: Promise.resolve() };
+  const userData: PanelActionOptions['userData'] = {
+    info: async () => null, send: async () => { throw new ActionError('no-data', '還沒有使用者的資料'); }, keep: async () => { did.push('keep'); return { generation: 9 }; },
+    take: async (body, discard, allowed) => {
+      did.push(`take ${discard}`);
+      const chunks: Buffer[] = [];
+      for await (const chunk of body) chunks.push(chunk as Buffer);
+      received.push(Buffer.concat(chunks));
+      await slow.now;
+      still.push(allowed());
+      return { generation: 3 };
+    },
+  };
   const off = async () => { throw new ActionError('server-off', '伺服器沒有開著'); };
   const server = await listenPanel({
-    socketDir: sockets, serveStatusDir: serve, keys, log: say, tick: () => clock.tick,
+    socketDir: sockets, serveStatusDir: serve, keys, log: say, tick: () => clock.tick, ...(bodyMs ? { bodyMs } : {}),
     actions: panelActions({
       status: () => ({ server: 'off' }), power, inUse, updater: { refusal: () => undefined, update: async (anytime) => { did.push(`update ${anytime}`); return { to: null }; } }, marketOpen: async () => false,
-      devices: createHostDevices({ dataDir: data, stopped: () => true, ask: off }), pairDevice: off, ask: off, secretRefusal: () => REFUSED,
-      files: sharedFiles(data), setSupportEnds: (day) => { saveSupportEnds(data, day); }, keys, ...change,
+      devices: createHostDevices({ dataDir: data, stopped: () => true, ask: off }), pairDevice: off, ask: off,
+      files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); }, keys, ...change,
     }),
   });
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -84,7 +101,7 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
     asked.end(raw ?? (args === undefined ? undefined : JSON.stringify(args)));
   });
   const pair = async () => { const { status, body } = await send('/pair', { code: keys.newCode() }); assert.equal(status, 200); return body.result as { id: string; key: string }; };
-  return { app, data, sockets, socketPath, file, log, did, clock, keys, power, inUse, send, pair, serving };
+  return { app, data, sockets, socketPath, file, log, did, clock, keys, power, inUse, heard, received, still, slow, server, send, pair, serving };
 }
 
 test('沒有對的鑰匙就什麼都不說：路徑在不在、有沒有配對過、伺服器開著沒，答的都一字不差', linux, async (t) => {
@@ -286,19 +303,19 @@ test('一直用錯的鑰匙：那個位址先擋一段時間，別的位址照�
   assert.equal((await from('address-new')).status, 429);
 });
 
-test('能做的事就是列出來的這些：別的名稱、多的少的內容都不做；沒有執行指令、沒有搬整份資料、沒有「開始收金鑰」', linux, async (t) => {
+test('能做的事就是列出來的這些：別的名稱、多的少的內容都不做；沒有執行指令、沒有「開始收金鑰」', linux, async (t) => {
   const p = await panel(t);
   const { key } = await p.pair();
   const actions = panelActions({} as PanelActionOptions);
   assert.deepEqual(Object.keys(actions).sort(), [
-    'devices', 'in-use', 'kbar', 'kbars', 'log', 'logs', 'pair-device', 'panels', 'revoke-device', 'revoke-panel', 'set-secret', 'standby', 'start', 'status', 'stop', 'support-ends', 'update',
+    'devices', 'export', 'import', 'import-discard', 'in-use', 'kbar', 'kbars', 'log', 'logs', 'pair-device', 'panels', 'revoke-device', 'revoke-panel', 'set-secret', 'standby', 'start', 'status', 'stop', 'support-ends', 'update', 'use-this-data', 'user-data',
   ]);
-  for (const name of ['none', 'exec', 'get-secret', 'restore', 'import', 'userdata', 'allow-keys', 'keys', 'toString', '__proto__', 'constructor', 'status/', 'status?x=1', '../status', 'STATUS', '']) {
+  for (const name of ['none', 'exec', 'get-secret', 'restore', 'userdata', 'allow-keys', 'keys', 'toString', '__proto__', 'constructor', 'status/', 'status?x=1', '../status', 'STATUS', '']) {
     const { status, body } = await p.send(`/${name}`, {}, { key });
     assert.deepEqual([status, body.code], [404, 'no-action'], name);
   }
   const wrong: [string, unknown][] = [
-    ['start', { force: true }], ['in-use', {}], ['in-use', { using: 'yes' }], ['update', {}], ['update', { anytime: 1 }], ['revoke-device', { id: '../x' }], ['revoke-device', { id: ['ab'] }], ['revoke-panel', { id: 'all' }],
+    ['start', { force: true }], ['in-use', {}], ['in-use', { using: 'yes', generation: 0 }], ['in-use', { using: true }], ['in-use', { using: true, generation: -1 }], ['in-use', { using: true, generation: 1.5 }], ['in-use', { using: true, generation: 1_000_001 }], ['update', {}], ['update', { anytime: 1 }], ['revoke-device', { id: '../x' }], ['revoke-device', { id: ['ab'] }], ['revoke-panel', { id: 'all' }],
     ['set-secret', { name: 'web-push.private', value: 'x' }], ['set-secret', { name: SECRET_NAMES[0], value: 1 }], ['set-secret', { name: SECRET_NAMES[0] }], ['support-ends', { day: '2030-02-30' }], ['log', { name: null }],
     ['in-use', JSON.parse('{"__proto__":true}')],
   ];
@@ -327,7 +344,7 @@ test('開始、停止、待命、狀態：伺服器停著也照樣回答；每�
 test('另一台說在用：開著的就待命、關著的不動；說在用的期間不開；太久沒說或說不用了就可以開', linux, async (t) => {
   const p = await panel(t);
   const { key } = await p.pair();
-  const say = async (using: boolean) => { assert.equal((await p.send('/in-use', { using }, { key })).status, 200); };
+  const say = async (using: boolean) => { assert.equal((await p.send('/in-use', { using, generation: 0 }, { key })).status, 200); };
   const start = async () => (await p.send('/start', {}, { key })).body.code ?? 'ok';
   await say(true);
   await say(true);
@@ -346,6 +363,8 @@ test('另一台說在用：開著的就待命、關著的不動；說在用的�
   p.did.length = 0;
   await say(true);
   assert.deepEqual([p.did, p.power.want], [[], 'off'], '使用者按停止的不改成待命');
+  await p.send('/in-use', { using: false, generation: 7 }, { key });
+  assert.equal(p.heard.at(-1), 7, '順便說那一邊的資料是第幾代');
 });
 
 test('更新：馬上回答、在背景做；正在做、盤中先說，再按一次才做', linux, async (t) => {
@@ -367,14 +386,14 @@ test('更新：馬上回答、在背景做；正在做、盤中先說，再按�
   assert.deepEqual(asked, [true, false]);
 });
 
-test('存金鑰：現在一律拒絕、不去問伺服器；准了之後只寫不讀，值不出現在任何回答與記錄裡', linux, async (t) => {
-  const closed = await panel(t);
+test('存金鑰：照轉給伺服器，它不收就照它的話說；只寫不讀，值不出現在任何回答與記錄裡', linux, async (t) => {
+  const closed = await panel(t, { ask: (work) => work(async () => { throw new Error(REFUSED); }) });
   const { key: first } = await closed.pair();
-  for (const name of SECRET_NAMES) assert.deepEqual((await closed.send('/set-secret', { name, value: FAKE }, { key: first })).body, { ok: false, code: 'no-keys', error: REFUSED });
+  for (const name of SECRET_NAMES) assert.deepEqual((await closed.send('/set-secret', { name, value: FAKE }, { key: first })).body, { ok: false, code: 'failed', error: REFUSED });
   assert.ok(!closed.log.join().includes(FAKE));
 
   const kept = new Map<unknown, unknown>();
-  const p = await panel(t, { secretRefusal: () => undefined, ask: (work) => work(async (cmd, args) => { assert.equal(cmd, 'set-secret'); kept.set(args!.name, args!.value); return {}; }) });
+  const p = await panel(t, { ask: (work) => work(async (cmd, args) => { assert.equal(cmd, 'set-secret'); kept.set(args!.name, args!.value); return {}; }) });
   const { key } = await p.pair();
   const said: string[] = [];
   for (const name of SECRET_NAMES) said.push((await p.send('/set-secret', { name, value: FAKE }, { key })).raw.toString());
@@ -443,6 +462,63 @@ test('拿檔案拿到一半，那個面板被撤銷：當下就斷；別的面�
   p.keys.revoke(a.id);
   assert.deepEqual([await one.go(), await two.go()], ['cut', size]);
   assert.ok(await until(() => leftOpen(p.data).length === 0), '檔案都有關掉');
+});
+
+test('放資料包進來：整個檔原封不動交過去，不是檔的不收；沒有鑰匙的不讀；送到一半被撤銷或斷線就放棄', linux, async (t) => {
+  const p = await panel(t);
+  const [a, b] = [await p.pair(), await p.pair()];
+  const file = { 'Content-Type': 'application/octet-stream' };
+  const big = Buffer.alloc(3 << 20, 'data');
+  assert.deepEqual((await p.send('/import', undefined, { key: a.key, headers: file, raw: big })).body, { ok: true, result: { generation: 3 } });
+  assert.deepEqual((await p.send('/import-discard', undefined, { key: a.key, headers: file, raw: 'x' })).body, { ok: true, result: { generation: 3 } });
+  assert.deepEqual([p.did, p.received[0]!.equals(big), p.received[1]!.toString()], [['take false', 'take true'], true, 'x']);
+  assert.deepEqual((await p.send('/import', {}, { key: a.key })).body.code, 'bad-args');
+  assert.equal((await p.send('/import', undefined, { headers: file, raw: 'x' })).status, 401);
+  assert.equal((await p.send('/start', undefined, { key: a.key, headers: file, raw: '{}' })).status, 400, '一般的動作不收檔');
+  assert.deepEqual((await p.send('/export', {}, { key: a.key })).body, { ok: false, code: 'no-data', error: '還沒有使用者的資料' });
+  assert.deepEqual([(await p.send('/user-data', {}, { key: a.key })).body, (await p.send('/use-this-data', {}, { key: a.key })).body.result], [{ ok: true, result: null }, { generation: 9 }]);
+  assert.equal(p.did.length, 3);
+
+  /** 送一段就停在那裡。 */
+  const half = (key: string) => {
+    const asked = request({ socketPath: p.socketPath, path: '/import', method: 'POST', agent: false, headers: { Host: 'localhost', 'X-Forwarded-Host': `${HOST}:8443`, ...file, Authorization: `Bearer ${key}`, 'Content-Length': '1000' } });
+    const cut = new Promise((resolve) => { asked.on('error', () => { resolve('cut'); }); asked.on('response', () => { resolve('answered'); }); });
+    asked.write('half');
+    return { asked, cut };
+  };
+  const one = half(a.key);
+  assert.ok(await until(() => p.did.length === 4));
+  p.keys.revoke(a.id);
+  assert.equal(await one.cut, 'cut');
+  const two = half(b.key);
+  assert.ok(await until(() => p.did.length === 5));
+  two.asked.destroy();
+  assert.ok(await until(() => p.log.filter((line) => /放進使用者資料包：沒有做/.test(line)).length === 2), p.log.join('\n'));
+  assert.equal(p.received.length, 2, '不完整的沒有當成收完');
+  assert.deepEqual(p.still, [true, true]);
+  // 收完了、排隊等著放的時候被撤銷。
+  let go = () => { /* 還沒開始等 */ };
+  p.slow.now = new Promise((resolve) => { go = resolve; });
+  const queued = p.send('/import', undefined, { key: b.key, headers: file, raw: 'x' }).catch(() => 'cut');
+  assert.ok(await until(() => p.received.length === 3));
+  p.keys.revoke(b.id);
+  go();
+  assert.equal(await queued, 'cut');
+  assert.deepEqual(p.still, [true, true, false]);
+});
+
+test('慢慢送的：一般的內容過了時限就切斷，沒有鑰匙的也一樣；整個檔慢一點沒關係；回答很慢不算', linux, async (t) => {
+  const p = await panel(t, { power: { start: async () => undefined, stop: () => new Promise((resolve) => { setTimeout(resolve, 400); }), standby: async () => undefined } }, undefined, 150);
+  const { key } = await p.pair();
+  const slow = (path: string, type: string) => new Promise((resolve) => {
+    const asked = request({ socketPath: p.socketPath, path, method: 'POST', agent: false, headers: { Host: 'localhost', 'X-Forwarded-Host': `${HOST}:8443`, 'Content-Type': type, Authorization: `Bearer ${key}`, 'Content-Length': '2' } }, (response) => { response.resume(); resolve(response.statusCode); });
+    asked.on('error', () => { resolve('cut'); });
+    asked.write('{');
+    setTimeout(() => { asked.end('}'); }, 400);
+  });
+  assert.deepEqual(await Promise.all([slow('/pair', 'application/json'), slow('/status', 'application/json'), slow('/import', 'application/octet-stream')]), ['cut', 'cut', 200]);
+  assert.equal((await p.send('/stop', {}, { key })).status, 200, '停止要等停乾淨');
+  assert.equal(p.server.requestTimeout, 600_000, '整個檔最多 10 分鐘');
 });
 
 test('裝置：伺服器停著也列得出來、撤銷得了，下次開伺服器就不能用；資料的格式不一樣不動；開著就問伺服器', linux, async (t) => {

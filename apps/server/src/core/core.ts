@@ -50,6 +50,7 @@ import type { AlertService } from './alerts.ts';
 import type { ExtendedHours } from './alert-hours.ts';
 import { createStaleWatch } from './stale.ts';
 import type { StaleLimits, StaleWatch } from './stale.ts';
+import { TOOK_OVER_SETTING } from '../storage/generation.ts';
 import type { Storage, StorageStats } from '../storage/storage.ts';
 import type { InstrumentCache } from '../storage/market-db.ts';
 
@@ -511,6 +512,16 @@ export function createCore(options: CoreOptions): Core {
         clear: () => storage.clearHalt(adapter.source),
       },
       ledger: { load: () => storage.loadLedger(adapter.source), save: (ledger) => storage.saveLedger(ledger) },
+      tookOver: {
+        // 換過來之後隔了一天以上才開的不算。
+        load: async () => {
+          const at = await storage.getSetting(TOOK_OVER_SETTING);
+          if (at === undefined || calendar.tradingDayAt(venue, Number(at)) === day) return at !== undefined;
+          await storage.setSetting(TOOK_OVER_SETTING, undefined);
+          return false;
+        },
+        clear: () => storage.setSetting(TOOK_OVER_SETTING, undefined),
+      },
     });
     await scheduler.start();
   };

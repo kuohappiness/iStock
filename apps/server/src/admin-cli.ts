@@ -18,6 +18,7 @@ import type { ScanCost } from './admin/user-scan.ts';
 import { parseArgs } from 'node:util';
 import { connectAdmin, NotServerError } from './admin/client.ts';
 import { adminKeyFile } from './admin/channel.ts';
+import { userDataCommand } from './admin/user-data.ts';
 import { doctorExit, doctorLines } from './admin/doctor-report.ts';
 import type { DoctorCheck } from './admin/doctor-report.ts';
 import { currentPlatform } from './platform/index.ts';
@@ -73,6 +74,16 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   watch-status         訂到幾個、收到逐筆與五檔的有幾檔（8-4）
   compare-bars         即時合成的 1 分 K 和永豐的歷史 1 分 K 逐根比對（收盤後；8-5）。第一次開始，之後再打一次看結果
   resources [日期]     資源取樣的摘要（伺服器要加 --measure；量測、8-8）
+使用者資料包（docs/tasks/linux-host.md 3.5；自選股、備註、提醒、畫線、設定，在兩台電腦之間搬；直接讀寫伺服器的資料夾，要用讀得到它的帳號跑）：
+  user-data [檔] [--json]
+                       這一台（或那個資料包）是第幾代、什麼時候改的、有幾組自選股幾條線；只印個數與時間
+  user-data-export <檔> [--json]
+                       做一個資料包；檔不能已經有，不能放在 git 的工作樹裡、會同步到雲端硬碟的資料夾
+  user-data-import <檔> --newest <世代> [--discard] [--json]
+                       把資料包放進這一台，整份換掉（先備份原本的）；伺服器要先停。--newest 是另一台的第幾代，
+                       沒聽說過寫 0；會蓋掉比較新的、或只有這一台有的改動時不收，--discard 是放棄它們
+  user-data-keep --newest <世代> [--json]
+                       用這一台的，放棄另一台比較新的改動；伺服器要先停
 帳務（docs/tasks/accounting.md；只印個數、日期、類別與欄位名稱，不印金額、股數、代號與帳號）：
   accounting-probe <test|1|2|3|result>
                        用帳務專用的金鑰另外開一支 shioaji，看券商查得到什麼，跑完就關（看盤的不動）。test 是試跑，隨時都能跑；
@@ -156,7 +167,7 @@ async function readHidden(prompt: string): Promise<string> {
 async function main(): Promise<number> {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' } } });
+    parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, newest: { type: 'string' }, discard: { type: 'boolean' } } });
   } catch {
     console.error(USAGE);
     return 2;
@@ -174,6 +185,8 @@ async function main(): Promise<number> {
   }
   const checked = checkAdminDataDir(dir, platform);
   if (!checked.ok) { console.error(`資料夾不能用：${checked.reason}`); return 2; }
+  if (command.startsWith('user-data')) return userDataCommand(checked.dir, command, rest, parsed.values) ?? (console.error(USAGE), 2);
+  if (parsed.values.newest !== undefined || parsed.values.discard) { console.error(USAGE); return 2; }
 
   let request: { cmd: string; args?: Record<string, unknown> };
   switch (command) {

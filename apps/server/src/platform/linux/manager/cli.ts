@@ -21,6 +21,7 @@ const USAGE = `用法：./istock <指令>
   panel           產生控制面板的配對碼，在電腦的控制面板輸入
   panels          配對過的控制面板
   revoke-panel <代號>  撤銷一個控制面板；寫 all 全部撤銷（電腦弄丟時用）
+  use-this-data   用這一台的資料，放棄另一台比較新的改動（另一台壞了、拿不回來時用）；會先問，加 --yes 不問
   admin <指令>    伺服器的其他管理指令，不寫指令會列出全部`;
 
 const STATES: Record<string, string> = { off: '關著', starting: '正在啟動', running: '開著', stopping: '正在停止', waiting: '自己結束了，等一下再開' };
@@ -28,7 +29,7 @@ const STATES: Record<string, string> = { off: '關著', starting: '正在啟動'
 const WANTS: Record<string, string> = { on: '自己開起來', off: '維持關著', standby: '維持待命（關著）' };
 
 async function status(layout: Layout): Promise<void> {
-  const now = await askManager(CONTROL_SOCKET, 'status') as { version: string; ready: boolean; want: string; server: string; since: number | null; crashes: number; hold: string | null; updating: string | null; problem: string | null; unproven: boolean; failed: string | null; failedWhy: string | null; inUse: boolean; supportEnds: string | null; supportEndsSoon: boolean };
+  const now = await askManager(CONTROL_SOCKET, 'status') as { version: string; ready: boolean; want: string; server: string; since: number | null; crashes: number; hold: string | null; updating: string | null; problem: string | null; unproven: boolean; failed: string | null; failedWhy: string | null; inUse: boolean; generation: number | null; newest: number; supportEnds: string | null; supportEndsSoon: boolean };
   console.log(`版本：${now.version.slice(0, 7)}${now.ready ? '' : '（還在安裝，看 istock 與 istock-builder 的記錄）'}`);
   console.log(`伺服器：${STATES[now.server] ?? now.server}${now.since ? `，從 ${new Date(now.since).toLocaleString('sv-SE')}` : ''}${now.crashes ? `；自己結束過 ${now.crashes} 次` : ''}`);
   if (now.hold) console.log(now.hold === 'boot' ? '剛開機，等一下就開伺服器（要馬上開：./istock start）' : '等主機的時鐘校正好才開伺服器，原因看 istock 的記錄');
@@ -39,6 +40,7 @@ async function status(layout: Layout): Promise<void> {
   console.log(keysText(layout));
   if (now.failed) console.log(`更新：上一次換成 ${now.failed.slice(0, 7)} 沒有開好，已經換回這一版${now.failedWhy ? `：${now.failedWhy}` : ''}`);
   if (now.inUse) console.log('另一台說它在用：這一台先不開');
+  if (now.generation !== null && now.generation < now.newest) console.log('另一台的資料比較新：從控制面板把那一邊的資料放進來才能開；拿不回來的話用 ./istock use-this-data');
   if (now.supportEndsSoon) console.log(`注意：這台主機的作業系統 ${now.supportEnds} 起沒有安全更新`);
 }
 
@@ -106,9 +108,22 @@ async function update(yes: boolean): Promise<number> {
   return 0;
 }
 
+async function useThisData(yes: boolean): Promise<number> {
+  if (!yes) {
+    if (!process.stdin.isTTY) { console.error('會放棄另一台比較新的改動，沒有做。確定要的話加 --yes'); return 1; }
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    try { if (!/^y(?:es)?$/i.test((await terminal.question('另一台上比較新的自選股、提醒與畫線都不要了，用這一台的。確定嗎？(y/N) ')).trim())) return 1; } finally { terminal.close(); }
+  }
+  await askManager(CONTROL_SOCKET, 'use-this-data');
+  console.log('好了，之後以這一台的為準；要開伺服器用 ./istock start');
+  return 0;
+}
+
 async function main(): Promise<number> {
   const { layout, rest } = parseLayout(process.argv.slice(2));
   const [command, ...args] = rest;
+  // 這兩個在主機上直接做，管家不知道，會忘了另一台比較新。
+  if (command === 'admin' && args.some((arg) => /^user-data-(?:import|keep)$/.test(arg))) { console.error('主機上放資料包用控制面板；要用主機自己的資料用 ./istock use-this-data'); return 2; }
   if (command === 'admin') return spawnSync(process.execPath, [join(versionDir(layout), 'apps/server/src/admin-cli.ts'), '--data-dir', layout.data, ...args], { stdio: 'inherit' }).status ?? 1;
   if (command === 'revoke-panel') {
     if (args.length !== 1 || !/^(?:all|[0-9a-f]+)$/.test(args[0]!)) { console.error(USAGE); return 2; }
@@ -116,7 +131,7 @@ async function main(): Promise<number> {
     console.log(count ? `撤銷了 ${count} 個` : '沒有這個面板，或已經撤銷了');
     return count ? 0 : 1;
   }
-  const allowed: Record<string, string[]> = { update: ['--yes'], keys: ['allow', 'close'] };
+  const allowed: Record<string, string[]> = { update: ['--yes'], 'use-this-data': ['--yes'], keys: ['allow', 'close'] };
   if (args.length && !(args.length === 1 && allowed[command ?? '']?.includes(args[0]!))) { console.error(USAGE); return 2; }
   switch (command) {
     case 'status': await status(layout); return 0;
@@ -129,6 +144,7 @@ async function main(): Promise<number> {
     case 'summary': for (const line of await askManager(CONTROL_SOCKET, 'summary') as string[]) console.log(line); return 0;
     case 'standby': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'standby'); console.log('停好了，待命中；要再開用 ./istock start'); return 0;
     case 'update': return update(args.length > 0);
+    case 'use-this-data': return useThisData(args.length > 0);
     case 'keys': return keys(layout, args[0]);
     case 'pair': await pair(layout); return 0;
     case 'panel': await pairPanel(); return 0;
