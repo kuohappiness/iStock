@@ -95,12 +95,13 @@ function lastApplied(cwd) {
 
 /**
  * 控制面板連接過一直開著的主機沒（tools/panel-host/store.mjs 存的設定）。連接過時這台電腦平常關著當備援：
- * 更新不能把關著的伺服器開起來，不然兩台同時登入券商、資料也是舊的。只看有沒有，不讀內容；讀不懂的當成連接過。
+ * 更新不能把關著的伺服器開起來，不然兩台同時登入券商、資料也是舊的。中斷連接之後也算（was 記得上一台）：那台主機照樣開著。
+ * 只看有沒有，不讀內容；讀不懂的當成連接過。
  */
 function pairedWithHost(service, env) {
   const file = env.APPDATA && join(env.APPDATA, 'iStock', `host-${service}.json`);
   if (!file || !existsSync(file)) return false;
-  try { return Boolean(JSON.parse(readFileSync(file, 'utf8')).host); } catch { return true; }
+  try { const { host, was } = JSON.parse(readFileSync(file, 'utf8')); return Boolean(host || was); } catch { return true; }
 }
 
 const isAncestor = (cwd, a, b) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd }).status === 0;
@@ -176,11 +177,14 @@ export async function update({
   }
   if (steps.restart) {
     let node;
-    const idle = standby();
-    if (idle && idle !== 'Stopped') {
+    let idle;
+    const unsure = () => {
+      idle = standby();
+      if (!idle || idle === 'Stopped') return false;
       log('看不出這台電腦的伺服器開著沒，沒有重開（連接過主機：不能把關著的開起來）。等一下再跑一次一鍵更新。');
-      return { status: 'failed', files, steps };
-    }
+      return true;
+    };
+    if (unsure()) return { status: 'failed', files, steps };
     if (platform !== 'win32') {
       log(`伺服器的程式改了，請自己重開伺服器（Windows 上是系統管理員的 PowerShell：Restart-Service ${service}）。`);
     } else if (queryWindowsService(service, capture).exists && !(node = checkServiceNode(service, { repo: cwd, read, capture })).ok
@@ -190,6 +194,9 @@ export async function update({
       // 換不成或沒有人在電腦前就不重開，舊版照跑；不記這一版，修好再跑一次會補重開。
       log(`沒有重開伺服器：服務設定裡的 Node 不對，新版的伺服器一啟動就會停下（${node.reason}）。${idle ? '這台電腦的伺服器本來就關著。' : '舊版的伺服器還在跑。'}`);
       log(`${fixServiceNode(service)}做完再跑一次一鍵更新。`);
+      return { status: 'failed', files, steps };
+    // 換 Node 要等人按「是」，這段時間可能在面板換回主機了：重開之前再看一次。
+    } else if (unsure()) {
       return { status: 'failed', files, steps };
     } else if (idle) {
       log('這台電腦的伺服器關著（當備援），沒有開它；下次開就是新版。');

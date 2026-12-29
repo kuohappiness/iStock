@@ -46,7 +46,7 @@ export function createPanel({ store, capture, repo, emit, now = Date.now, ...res
   };
 
   const commands = {
-    look: async () => { asking.clear(); await readDay('HEAD'); await helper.tick(); say(); return { ok: true, result: null }; },
+    look: async () => { asking.clear(); await readDay('HEAD'); await helper.run('look'); say(); return { ok: true, result: null }; },
     press: async ({ act, args }) => ({ ok: true, result: await ui.press(act, args) }),
     devices, pair,
   };

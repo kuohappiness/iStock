@@ -1,4 +1,6 @@
 // 控制面板上的時間與大小怎麼寫（ui.mjs、ui-pages.mjs 共用）；時間都是這台電腦的。
+/** 換到一半沒做成、原本開著的也開不回去時接在原因後面（flows.mjs）；之後看到有一邊開著，畫面會把它收掉。 */
+export const BOTH_OFF = '現在兩邊可能都關著';
 const pad = (n) => String(n).padStart(2, '0');
 /** 「12-28」；不是今年的帶年份。 */
 export function day(ms, now = Date.now()) {

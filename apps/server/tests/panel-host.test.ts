@@ -227,12 +227,12 @@ test('整個接起來：給面板的只有要畫的樣子；按鈕真的換過�
 });
 
 /** 整個面板的後半，照畫面上真的有的鈕按。 */
-const desk = async (o: Office) => {
+const desk = async (o: Office, git = (_: string[]) => ({ code: 1, stdout: '' })) => {
   const { createPanel } = await load('panel-host/panel.mjs');
   const views: any[] = [];
   const { store } = await o.open();
   const { local, home } = o;
-  const panel = createPanel({ store, local, folder: join(home, 'folder'), repo: home, capture: async () => ({ code: 1, stdout: '' }), env: { APPDATA: home }, emit: (event: any) => { if (event.event === 'view') views.push(event.view); }, connect: (options: object) => createClient({ ...options, tls: o.reach }), now: () => o.clock.now, wait: async () => {} });
+  const panel = createPanel({ store, local, folder: join(home, 'folder'), repo: home, capture: async (_: string, args: string[]) => git(args), env: { APPDATA: home }, emit: (event: any) => { if (event.event === 'view') views.push(event.view); }, connect: (options: object) => createClient({ ...options, tls: o.reach }), now: () => o.clock.now, wait: async () => {} });
   await panel.load();
   await panel.tick();
   return { panel, views, view: () => views.at(-1), press: async (act: string, args = {}) => (await panel.run('press', { act, args })).result };
@@ -279,6 +279,51 @@ test('兩邊都改過、原本開著的又開不回去：選的那一頁先說�
   assert.deepEqual([both(o), page.blocks[0].title], [['standby', 'off'], '現在兩邊可能都關著']);
   await press('close');
   assert.match(JSON.stringify(view().tabs.pc.blocks), /兩邊可能都關著/);
+});
+
+test('兩邊都關著時再做一次又沒做成：還是說兩邊都關著', linux, async (t) => {
+  for (const act of ['take-over-now', 'hand-back']) {
+    const o = await office(t);
+    await group(o.data, '主機的');
+    await group(o.laptop, '這台電腦的');
+    await hostOn(o);
+    const { press, view } = await desk(o);
+    o.net.fake = (name, res) => { if (name !== 'start') return false; res.writeHead(409, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, code: 'failed', error: '開不起來' })); return true; };
+    await press('take-over-now');
+    o.pc.declined = true;
+    const { side } = await press(act, { choice: act === 'hand-back' ? 'pc' : 'host' });
+    assert.deepEqual([both(o), view().tabs[side].blocks[0].title], [['standby', 'off'], '沒有做成，兩邊可能都關著'], act);
+  }
+});
+
+test('換版時主機回 502：說正在更新，不叫人改用這台電腦；更新了這台電腦，馬上看得出主機可以更新', linux, async (t) => {
+  const o = await office(t);
+  await hostOn(o);
+  const status = await o.wiring.panel['status']!.run({}, undefined as never, () => true) as object;
+  const [old, fresh] = ['a'.repeat(40), 'b'.repeat(40)];
+  let head = old;
+  let now: { code: number; more?: object } = { code: 200, more: { updating: '換成 abc1234' } };
+  o.net.fake = (name, res) => {
+    if (now.code !== 200) { res.writeHead(now.code).end(); return true; }
+    if (name === 'status') res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, result: { ...status, updating: null, unproven: false, version: old, ...now.more } }));
+    return name === 'status';
+  };
+  const git = (args: string[]) => (args.includes('rev-parse') ? { code: 0, stdout: `${head}\n` } : args.includes('merge-base') ? { code: head === fresh ? 0 : 1, stdout: '' } : { code: 1, stdout: '' });
+  const { panel, view } = await desk(o, git);
+  const big = async () => { o.clock.now += 10_000; await panel.tick(); return view().tabs.host.big; };
+  now = { code: 502 };
+  assert.equal(await big(), '正在更新主機');
+  now = { code: 200 };
+  assert.equal(await big(), '主機開著');
+  now = { code: 502 };
+  assert.equal(await big(), '連不到主機', '沒在更新的 502 是真的壞了');
+  now = { code: 200 };
+  await big();
+  const has = () => JSON.stringify(view().tabs.host.blocks).includes('主機可以更新');
+  assert.equal(has(), false);
+  head = fresh;
+  await panel.run('look');
+  assert.equal(has(), true);
 });
 
 test('配對新手機：主機那一下連不到，拿記得的舊清單比會認錯，就不說哪一台是新的', linux, async (t) => {

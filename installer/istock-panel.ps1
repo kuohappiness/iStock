@@ -905,6 +905,8 @@ function Hide-ToTray {
   }
 }
 function Show-Panel {
+  # 結束到一半：舊的畫面已經不動了，不叫回來，跳一則通知。
+  if ($script:exiting) { if ($script:tray) { $script:tray.ShowBalloonTip(5000, 'iStock', '還在做完剛才的，好了會自己結束；等一下再打開。', [System.Windows.Forms.ToolTipIcon]::Info) }; return }
   $window.Show()
   $window.WindowState = 'Normal'
   [void]$window.Activate()
@@ -1061,7 +1063,7 @@ $exitItem.Add_Click({ Exit-Panel })
 $script:tray = [System.Windows.Forms.NotifyIcon]::new()
 $script:tray.ContextMenuStrip = $menu
 $script:tray.Add_MouseClick({ param($sender, $e) if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Show-Panel } })
-$script:tray.Add_BalloonTipClicked({ Show-Panel })
+$script:tray.Add_BalloonTipClicked({ if (-not $script:exiting) { Show-Panel } })
 Update-Panel
 $script:tray.Visible = $true
 
@@ -1072,10 +1074,7 @@ $timer.Start()
 # 再點一次桌面的捷徑：另一個面板發信號，這裡出來。
 $signalTimer = New-Object System.Windows.Threading.DispatcherTimer
 $signalTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$signalTimer.Add_Tick({
-  if (-not $script:showSignal.WaitOne(0)) { return }
-  if ($script:exiting) { $script:tray.ShowBalloonTip(5000, 'iStock', '還在做完剛才的，好了會自己結束；等一下再打開。', [System.Windows.Forms.ToolTipIcon]::Info) } else { Show-Panel }
-})
+$signalTimer.Add_Tick({ if ($script:showSignal.WaitOne(0)) { Show-Panel } })
 $signalTimer.Start()
 $blinkTimer = New-Object System.Windows.Threading.DispatcherTimer
 $blinkTimer.Interval = [TimeSpan]::FromMilliseconds(600)

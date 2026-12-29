@@ -6,7 +6,7 @@
 // 同時只會有一台在跑：在關著的那一頁按大開關是「換過來」，先說會停掉另一台、手機要換網址，再確認。
 import { inTradingHours } from '../update-server.mjs';
 import { pages } from './ui-pages.mjs';
-import { day, moment } from './ui-text.mjs';
+import { BOTH_OFF, day, moment } from './ui-text.mjs';
 
 /** 按鈕開得到的頁。 */
 const OPEN = ['more', 'connect', 'disconnect', 'kbars', 'support', 'keys'];
@@ -40,7 +40,8 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
   const say = (side, answer) => { said = answer && { side, ...answer }; changed(); };
   /** 上次看到主機在換版是什麼時候：換的那一下連不到，不是壞了。 */
   let updatingAt = -Infinity;
-  const swapping = (s) => s.error?.code === 'unreachable' && now() - updatingAt < SWAP_MS;
+  // 換版時只有 iStock 那個容器重開，Tailscale 照樣開著：回的是 502（not-ready），不是連不到。
+  const swapping = (s) => ['unreachable', 'not-ready'].includes(s.error?.code) && now() - updatingAt < SWAP_MS;
 
   /** 主機更新沒成功：換回上一版的，或根本沒換成的。看過（知道了）就不再提。 */
   const updateFailed = (host) => {
@@ -153,7 +154,11 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
       const tab = tabs[side];
       if (s.revoking[side]) tab.blocks.push({ kind: 'small', text: `還有 ${s.revoking[side]} 台弄丟的裝置要在${WHO[side]}上撤銷，開之前會先做` });
       if (s.interrupted && s.pc !== 'running' && s.host?.server !== 'running') tab.blocks.unshift(card('red', '上次換到一半，控制面板被關掉了', '現在兩邊可能都關著。看一下哪一台要開，再按一次。'));
-      if (said?.side === side) tab.blocks.unshift(card(said.tone, said.title, said.text, said.button ?? button('知道了', 'dismiss')));
+      if (said?.side === side) {
+        // 說過兩邊都關著，之後看到有一邊開著：原因留著，那一句收掉。
+        const on = said.both && (pcOn(s) || s.host?.server === 'running');
+        tab.blocks.unshift(card(said.tone, on ? '沒有做成' : said.title, on ? said.text.replace(`。${BOTH_OFF}`, '') : said.text, said.button ?? button('知道了', 'dismiss')));
+      }
     }
     if (s.trial) tabs.host.blocks.push({ kind: 'small', text: '主機還在用模擬行情試跑：兩台各開各的，還不能換來換去。' });
     if (DOING[s.doing]) {
@@ -183,7 +188,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
       if (name === 'hand-back') say('host', { tone: 'gold', title: '換好了，現在用主機', text: '手機和平板改回開主機的網址。' });
       return { page: null, side };
     }
-    const failed = () => { say(side, { tone: 'red', title: answer.bothOff ? '沒有做成，兩邊可能都關著' : '沒有做成', text: answer.error }); };
+    const failed = () => { say(side, { tone: 'red', title: answer.bothOff ? '沒有做成，兩邊可能都關著' : '沒有做成', text: answer.error, both: answer.bothOff }); };
     if (answer.compare) {
       // 選之前按了取消，主畫面也要說。
       if (answer.bothOff) failed();

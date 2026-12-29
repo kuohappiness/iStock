@@ -107,6 +107,8 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
 
   let saidAt = -Infinity;
   let triedAt = -Infinity;
+  /** 這台電腦可能剛更新過：兩邊的版本要再比一次。 */
+  let again = false;
   const look = async () => {
     const here = await local.state();
     // 不等主機：連不到時要等好幾秒。
@@ -121,7 +123,7 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
     const on = here === 'running' || here === 'starting' || here === 'stopping';
     if (on && !trial() && elapsed() - saidAt >= IN_USE_EVERY_MS && (await flows.sayUse(true)).ok) saidAt = elapsed();
     if (Math.abs(now() - (store.data.seenAt ?? 0)) > 60_000) store.note({ seenAt: now() });
-    if (changed || versions === 'pc-old') await compareVersions(asked.result.version);
+    if (changed || again || versions === 'pc-old') { again = false; await compareVersions(asked.result.version); }
     if (store.data.revoke.host.length) await retry('host');
     if (trial()) return;
     // 有一邊好好開著：上次做到一半的不用再提。
@@ -152,7 +154,7 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
 
   const actions = {
     state: async () => yes(state()),
-    look: async () => { await tick(); return yes(state()); },
+    look: async () => { again = true; await tick(); return yes(state()); },
 
     /** 用 `./istock panel` 印的網址與配對碼連接。forgot 是上一台主機上還沒撤銷到、現在不會再補做的有幾台。 */
     connect: then(({ address, code }) => settings('connect', async () => {

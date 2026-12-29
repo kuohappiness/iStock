@@ -367,7 +367,19 @@ test('連接過一直開著的主機：關著當備援的不會被更新開起�
   const node = await go({ saved: PAIRED, status: 'Stopped', nodeCode: 3, interactive: false });
   assert.deepEqual(short(node), ['failed', false, false, 0]);
   assert.match(node.said, /本來就關著/);
-  // 沒連接過、中斷了的和以前一樣；設定讀不懂的當成連接過。
+  // 沒有人在電腦前（遠端更新）一樣不開。
+  for (const now of [AFTER_CLOSE, MIDDAY]) assert.deepEqual(short(await go({ saved: PAIRED, status: 'Stopped', interactive: false, now })), ['updated', false, true, 0]);
+  // 等確認視窗換 Node 的時候，在面板換回主機了：這台電腦剛停好，不能又開起來。
+  for (const [after, expected] of [['Stopped', ['updated', false, true, 0]], ['fails', ['failed', false, false, 0]], ['Running', ['updated', true, true, 0]]]) {
+    let swapped = false;
+    const answer = (cmd) => (cmd === 'powershell.exe' ? { code: swapped && after === 'fails' ? 1 : 0, stdout: `${swapped ? after : 'Running'}|Manual\r\n`, stderr: '' } : { code: swapped ? 0 : 3, stdout: '', stderr: '' });
+    const calls = [];
+    const during = await go({ saved: PAIRED, status: 'Running', capture: answer, run: (cmd, args) => { const line = [cmd, ...args].join(' '); if (line.includes('-EncodedCommand')) swapped = true; calls.push(line); return 0; } });
+    assert.ok(swapped);
+    assert.deepEqual([during.status, calls.some((line) => line.includes('Restart-Service')), during.noted, during.questions], expected, after);
+  }
+  // 沒連接過的和以前一樣；設定讀不懂的當成連接過。
+  assert.deepEqual(short(await go({ saved: JSON.stringify({ was: 'a'.repeat(64) }), status: 'Stopped' })), ['updated', false, true, 0], '中斷了的：那台主機照樣開著');
   for (const saved of [undefined, '{}', '{"host":null}']) assert.deepEqual(short(await go({ saved, status: 'Stopped' })), ['updated', true, true, 0], String(saved));
   assert.deepEqual(short(await go({ saved: '{"host":', status: 'Stopped' })), ['updated', false, true, 0]);
   assert.deepEqual(short(await go({ saved: PAIRED, status: 'Stopped', service: 'istock-dev' })), ['updated', true, true, 0], '連接過的是另一個服務');

@@ -7,6 +7,7 @@
 // 同一時間只做一件；開始之前等 settled（每 30 秒說的那一句還在路上）：晚到的「我在用」會把剛說的「停好了」蓋掉。
 // 每個動作回 { ok: true, result } 或 { ok: false, code, error, compare?, bothOff? }。
 import { PACKAGE_MAX, UserDataError } from '../../apps/server/src/storage/user-package.ts';
+import { BOTH_OFF } from './ui-text.mjs';
 
 const no = (code, error, more) => ({ ok: false, code, error, ...more });
 /** 說過「在用」之後，主機記得多久。 */
@@ -27,7 +28,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     undo = undefined;
     return on ? answer : bothOff(answer);
   };
-  const bothOff = (answer) => ({ ...answer, error: `${answer.error}。現在兩邊可能都關著`, bothOff: true });
+  const bothOff = (answer) => ({ ...answer, error: `${answer.error}。${BOTH_OFF}`, bothOff: true });
   let moved = false;
   const attempt = async (work) => {
     moved = false;
@@ -140,7 +141,9 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
       if (others(asked.result)) return OTHERS;
       moving();
       // 那一步沒有回話時，資料可能已經換過來、這台電腦也可能開了：主機不能用舊的開回去。
-      if (asked.result.want === 'on') undo = async () => !isOff(await local.state()) || (store.data.unsure === undefined && !pcHolds() && (await openHost()).ok);
+      // 主機本來就沒開的話沒有東西要開回去，兩邊都關著要說。
+      const wasOn = asked.result.want === 'on';
+      undo = async () => !isOff(await local.state()) || (wasOn && store.data.unsure === undefined && !pcHolds() && (await openHost()).ok);
       step('stop-host');
       const stopped = await host().call('standby');
       if (!stopped.ok) return back(stopped);
@@ -210,7 +213,7 @@ export function createFlows({ store, host, local, backups, revokeHost, revoked, 
     if (!wasOn && asked.result.want === 'on' && !pcHolds()) return no('host-on', '主機本來就開著，用的也是最新的資料');
     // 主機可能不知道這台電腦在用而開著，用的是舊的：停了就不開回去，沒做成時說兩邊都關著。
     moving();
-    if (!wasOn && asked.result.want === 'on') undo = async () => false;
+    if (!wasOn) undo = async () => false;
     step('stop-host');
     const stopped = await host().call('standby');
     if (!stopped.ok) return back(stopped);

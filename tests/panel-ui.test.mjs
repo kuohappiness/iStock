@@ -136,11 +136,11 @@ test('換過來、換回：先回主畫面看步驟；做好了說要開哪一�
   const a = fakeUi({}, { 'take-over': { ok: true, result: { generation: 4 } } });
   assert.deepEqual(await a.press('take-over-now', { checks: {} }), { page: null, side: 'pc' });
   assert.deepEqual([a.events, a.asked], [[{ page: null, side: 'pc' }], [['take-over', { choice: undefined, sure: false }]]]);
-  assert.match(words(a.view().tabs.pc.blocks), /改開這台電腦的網址/);
+  assert.match(words(a.view().tabs.pc.blocks), /換好了，現在用這台電腦.*改開這台電腦的網址/);
   assert.deepEqual(buttons(a.view().tabs.pc.blocks), [['知道了', 'dismiss']]);
   await a.press('dismiss');
   assert.deepEqual(a.view().tabs.pc.blocks, []);
-  const b = fakeUi({}, { 'take-over': no('failed', '磁碟滿了。現在兩邊可能都關著', { bothOff: true }), 'hand-back': no('unreachable', '連不到主機') });
+  const b = fakeUi({ host: STANDBY }, { 'take-over': no('failed', '磁碟滿了。現在兩邊可能都關著', { bothOff: true }), 'hand-back': no('unreachable', '連不到主機') });
   await b.press('take-over-now');
   assert.match(words(b.view().tabs.pc.blocks), /沒有做成，兩邊可能都關著.*磁碟滿了/);
   await b.press('hand-back');
@@ -168,12 +168,20 @@ test('換過來、換回：先回主畫面看步驟；做好了說要開哪一�
   assert.deepEqual(f.view().tabs.host.blocks, []);
   // 換過來時電腦沒開好，再按一次開好了：紅字收掉，而且馬上重畫。
   let drawn = 0;
-  const g = fakeUi({ holder: 'pc' }, { 'take-over': no('not-started', '沒有開好', { bothOff: true }) }, { changed: () => { drawn++; } });
+  const g = fakeUi({ holder: 'pc', host: STANDBY }, { 'take-over': no('not-started', '沒有開好', { bothOff: true }) }, { changed: () => { drawn++; } });
   await g.press('take-over-now');
   assert.match(words(g.view().tabs.pc.blocks), /兩邊可能都關著/);
   const before = drawn;
   await g.press('start-pc');
   assert.deepEqual([g.view().tabs.pc.blocks, drawn - before], [[], 2]);
+  // 說過兩邊都關著，之後看到有一邊開著：那一句收掉，原因留著。
+  for (const [change, still] of [[{ host: HOST }, false], [{ host: STANDBY, pc: 'running' }, false], [{ host: STANDBY, pc: 'starting' }, false], [{ host: STANDBY }, true], [AWAY, true]]) {
+    const slow = fakeUi({ host: STANDBY }, { 'take-over': no('not-started', '沒有開好。現在兩邊可能都關著', { bothOff: true }) });
+    await slow.press('take-over-now');
+    slow.set(change);
+    const [card] = slow.view().tabs.pc.blocks;
+    assert.deepEqual([card.title, card.text], still ? ['沒有做成，兩邊可能都關著', '沒有開好。現在兩邊可能都關著'] : ['沒有做成', '沒有開好'], words(change));
+  }
   for (const [act, side] of [['stop-host-now', 'host'], ['stop-pc', 'pc'], ['start-pc', 'pc']]) { const one = fakeUi(); await one.press(act); assert.deepEqual(one.events, [{ page: null, side }], act); }
   // 正在做的時候兩頁都看得到做到哪。
   const { tabs, tray } = fakeUi({ doing: 'take-over', step: 'put' }).view();
@@ -192,6 +200,11 @@ test('兩邊都改過：並排給他選，不一樣的標出來；選了照選�
     assert.match(words(page), /沒留的那一份會先備份/);
     assert.doesNotMatch(words(page), /都關著/);
   }
+  // 沒勾過「確定」的，選擇頁不能替他說：選之前主機連不到的話要回去問。
+  for (const args of [undefined, { checks: {} }, { checks: { sure: false } }]) {
+    const { page } = await fakeUi({}, { 'take-over': both }).press('take-over-now', args);
+    for (const one of page.blocks.filter((block) => block.args)) assert.deepEqual(Object.keys(one.args), ['choice'], words(args));
+  }
   // 選的帶得到底：留哪一份、連不到主機時勾過的「確定」。
   const away = fakeUi(AWAY, { 'take-over': (args) => (args.choice ? { ok: true, result: {} } : both) });
   const picks = (await away.press('take-over-now', { checks: { sure: true } })).page.blocks.filter((one) => one.args?.choice);
@@ -206,7 +219,7 @@ test('兩邊都改過：並排給他選，不一樣的標出來；選了照選�
   assert.deepEqual(plain.asked.at(-1), ['take-over', { choice: 'host', sure: false }], '沒說過確定的不替他說');
   // 原本開著的又開不回去：選的那一頁先說，按了取消主畫面也看得到。
   for (const [act, name, side] of [['take-over-now', 'take-over', 'pc'], ['hand-back', 'hand-back', 'host']]) {
-    const off = fakeUi({}, { [name]: { ...both, bothOff: true } });
+    const off = fakeUi({ host: STANDBY }, { [name]: { ...both, bothOff: true } });
     const { page } = await off.press(act);
     assert.deepEqual([page.blocks[0].tone, page.blocks[0].title], ['red', '現在兩邊可能都關著']);
     assert.match(words(off.view().tabs[side].blocks), /沒有做成，兩邊可能都關著/);
@@ -261,6 +274,7 @@ test('換成新版的那一下連不到：說正在更新、不叫人先用這�
   assert.match(host.hint, /斷一兩分鐘是正常的/);
   assert.match(pc.hint, /正在換成新版/);
   assert.equal(run({ unproven: true }).host.big, '正在更新主機');
+  assert.equal(run({ updating: '換成 abc' }, { error: { code: 'not-ready', text: '主機的 iStock 還沒開好：等一下再試' } }).host.big, '正在更新主機', '換版時回的是 502');
   for (const [name, tabs] of Object.entries({
     太久: run({ updating: '換成 abc' }, { minutes: 6 }), 沒在更新: run({}), 關掉的那一版: run({ ...OFF, unproven: true }), 別的錯: run({ updating: '換成 abc' }, { error: { code: 'bad-key', text: '不認得' } }),
   })) assert.equal(tabs.host.big, '連不到主機', name);
