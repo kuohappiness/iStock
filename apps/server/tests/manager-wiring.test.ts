@@ -17,6 +17,7 @@ import type { WiringOptions } from '../src/platform/linux/manager/wiring.ts';
 import { SERVE_STATUS_FILE } from '../src/platform/shared.ts';
 import { PRIVATE_HOST_SETTING } from '../src/server.ts';
 import { generationOf } from '../src/storage/generation.ts';
+import { lockDir } from '../src/storage/lock.ts';
 import { exportPackage, importPackage, PACKAGE_MAX, readPackage } from '../src/storage/user-package.ts';
 import { openStorage } from '../src/storage/storage.ts';
 import { tempDir } from './harness.ts';
@@ -305,7 +306,16 @@ test('放資料包：另一台在用、還在安裝時不做；太大的、不�
   await w.run('in-use', { using: false, generation: 0 });
   assert.equal((await w.run('status')).ok.newest, 3, '聽過的不會變小');
   assert.equal((await put('import', Buffer.alloc(PACKAGE_MAX + 1))).code, 'not-package');
+  // 一直送不停的：超過上限就不讀了。
+  let read = 0;
+  const endless = Readable.from((function* () { for (; read < 4 * PACKAGE_MAX; read += 1 << 20) yield Buffer.alloc(1 << 20); })());
+  assert.equal((await w.run('import', {}, endless)).code, 'not-package');
+  assert.ok(read < 2 * PACKAGE_MAX);
   assert.equal((await put('import', Buffer.from('x'))).code, 'not-package');
+  // 主機的終端機正在直接改資料夾。
+  const lock = lockDir(w.data);
+  assert.equal((await put('import-discard')).code, 'server-on');
+  lock.release();
   assert.equal((await put('import')).code, 'old-generation');
   assert.deepEqual([await group(w.data), fs.readdirSync(join(w.data, 'user-data-transfer'))], [['這一台的'], []]);
   // 一放好就開：開始排在後面，開起來的是新的那一份。
@@ -325,4 +335,23 @@ test('放資料包：另一台在用、還在安裝時不做；太大的、不�
   await starting;
   assert.ok(await running(w));
   assert.deepEqual(await group(w.data), ['別台的']);
+});
+
+test('等著要開的時候不換資料；資料庫壞了照樣開，由伺服器說', linux, async (t) => {
+  const w = await wired(t);
+  w.at.usable = true;
+  await group(w.data, '這一台的');
+  fs.writeFileSync(join(w.app, 'desired.json'), JSON.stringify({ want: 'on' }));
+  const again = createSwitch(w.options);
+  t.after(async () => { await again.server.stop(); });
+  const wiring = wire({ ...w.wires, power: again });
+  await again.resume({ waitMs: 60_000 });
+  assert.equal(again.server.state, 'off');
+  await assert.rejects(async () => wiring.control['use-this-data']!(''), { code: 'server-on' });
+  await again.stop();
+
+  fs.writeFileSync(join(w.data, 'userdata.sqlite'), 'broken');
+  await w.run('in-use', { using: false, generation: 2 });
+  assert.equal((await w.run('status')).ok.generation, null);
+  assert.deepEqual(await w.run('start'), { ok: undefined });
 });

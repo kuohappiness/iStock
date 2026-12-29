@@ -121,7 +121,7 @@ export function createSwitch(options: SwitchOptions): Switch {
     server,
     guard: (check) => { checks.push(check); },
     whileOff: (work) => inTurn(() => {
-      if (server.state !== 'off' || opening || ending) throw new ActionError('server-on', '伺服器開著或正要開：先待命');
+      if (server.state !== 'off' || opening) throw new ActionError('server-on', '伺服器開著或正要開：先待命');
       return work();
     }),
     start: async () => {

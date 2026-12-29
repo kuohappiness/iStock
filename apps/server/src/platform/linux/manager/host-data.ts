@@ -48,22 +48,27 @@ export function createHostData({ dataDir, file, power, refusal, log }: HostDataO
     // 記不進去也先照這個：重開之後面板會再說。
     try { writeAtomic(file, JSON.stringify({ newest })); } catch { log('記不進去另一台的資料是第幾代，可能空間滿了'); }
   };
+  const state = () => {
+    let generation: number | null = null;
+    try { generation = generationOf(dataDir); } catch { /* 壞了：伺服器開的時候會說 */ }
+    return { generation, newest };
+  };
   power.guard(() => {
-    if (newest > 0 && generationOf(dataDir) < newest) throw new ActionError('old-data', '另一台的資料比較新：先把那一邊的資料放進來，或說就用這一台的（./istock use-this-data）');
+    const { generation } = state();
+    if (generation !== null && generation < newest) throw new ActionError('old-data', '另一台的資料比較新：先把那一邊的資料放進來，或說就用這一台的（./istock use-this-data）');
   });
 
   const folder = join(dataDir, 'user-data-transfer');
   // 上次做到一半就斷電的。
   try { rmSync(folder, { recursive: true, force: true }); } catch { /* 用的時候再說 */ }
   let count = 0;
-  const temporary = () => { mkdirSync(folder, { recursive: true, mode: 0o700 }); return join(folder, `${++count}.sqlite`); };
+  const temporary = () => { mkdirSync(folder, { recursive: true }); return join(folder, `${++count}.sqlite`); };
 
-  /** 換資料：前後都看能不能做，輪到的時候伺服器要關著。 */
+  /** 換資料：輪到的時候才看能不能做，伺服器要關著。 */
   const change = async (work: () => Promise<number>) => {
-    const check = () => { const refused = refusal(); if (refused) throw refused; };
-    check();
     const generation = await power.whileOff(async () => {
-      check();
+      const refused = refusal();
+      if (refused) throw refused;
       try { return await work(); } catch (error) {
         const { UserDataError } = await load();
         throw error instanceof UserDataError ? new ActionError(error.code === 'running' ? 'server-on' : error.code, error.message) : error;
@@ -75,11 +80,7 @@ export function createHostData({ dataDir, file, power, refusal, log }: HostDataO
   };
 
   return {
-    state() {
-      let generation: number | null = null;
-      try { generation = generationOf(dataDir); } catch { /* 壞了：伺服器開的時候會說 */ }
-      return { generation, newest };
-    },
+    state,
     async info() { return (await load()).ownUserData(dataDir) ?? null; },
     heard,
     async send() {
@@ -105,7 +106,7 @@ export function createHostData({ dataDir, file, power, refusal, log }: HostDataO
             if (size > PACKAGE_MAX) throw new ActionError('not-package', '檔案太大，不是使用者資料包');
             yield chunk;
           }
-        }, createWriteStream(path, { fd: openSync(path, 'wx', 0o600) }));
+        }, createWriteStream(path, { fd: openSync(path, 'wx') }));
         return await change(() => importPackage({ dataDir, file: path, newest, discard, now: Date.now() }));
       } finally { rmSync(path, { force: true }); }
     },

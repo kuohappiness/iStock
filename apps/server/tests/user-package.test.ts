@@ -95,6 +95,9 @@ test('每一張表格都選了邊；資料包裡只有跟著人走的，刪掉�
 
 test('放進來：跟著人走的一筆不少、整份換掉；裝置、網址、進度、查詢的帳一個字都沒變；先備份原本的', async (t) => {
   const [from, to] = [await machine(t, 'old'), await machine(t, 'new')];
+  // 這一台改得比較多次；各自的版本號不能混在一起。
+  await editing(to, (_, db) => { db.exec("UPDATE watchlist_group SET revision = 50; UPDATE alert SET revision = 60; UPDATE meta SET value = '70' WHERE key IN ('groups_revision', 'drawings_revision', 'user_settings_revision')"); });
+  fs.mkdirSync(join(to, 'user-data-incoming')); // 上次做到一半斷電留下的
   const before = { machine: dump(file(to), MACHINE), personal: dump(file(to), PERSONAL), meta: meta(to) };
   const sent = pack(t, from);
   assert.equal(await take(to, sent), 1);
@@ -114,6 +117,7 @@ test('放進來：跟著人走的一筆不少、整份換掉；裝置、網址�
   assert.notEqual(after.drawings_epoch, before.meta.drawings_epoch);
   assert.notEqual(after.drawings_epoch, meta(from).drawings_epoch);
   assert.equal(after.package, undefined);
+  assert.deepEqual([after.drawings_revision, after.user_settings_revision], [meta(from).drawings_revision, meta(from).user_settings_revision]);
   assert.ok(Number(after.groups_revision) > Number(before.meta.groups_revision));
   const top = (rows: unknown[]) => Math.max(...rows.map((row) => (row as { revision: number }).revision));
   const low = (rows: unknown[]) => Math.min(...rows.map((row) => (row as { revision: number }).revision));
@@ -164,6 +168,9 @@ test('只留最近三份備份，別的備份不動；新的一台沒有資料�
   }
   assert.deepEqual(fs.readdirSync(join(fresh, 'backups')).sort(), ['userdata-before-generation3.sqlite', 'userdata-before-generation4.sqlite', 'userdata-before-generation5.sqlite', 'userdata-format1-x.sqlite']);
   assert.equal(ownUserData(tempDir(t)), undefined);
+  const empty = tempDir(t);
+  fs.writeFileSync(file(empty), '');
+  assert.equal(generationOf(empty), 0, '剛建好、還沒有表格');
   assert.throws(() => exportPackage(tempDir(t), join(tempDir(t), 'x.sqlite'), T), refused('no-data'));
 });
 
@@ -186,6 +193,10 @@ test('每一種格式的資料包都收得進來；比程式新的、不是資�
   fs.writeFileSync(text, 'not a database');
   const cut = pack(t, to);
   fs.truncateSync(cut, Math.floor(fs.statSync(cut).size / 2));
+  const spoiled = pack(t, to);
+  const bytes = fs.readFileSync(spoiled);
+  bytes.fill(0xff, bytes.length - 4096 * 3);
+  fs.writeFileSync(spoiled, bytes);
   const huge = pack(t, to);
   fs.truncateSync(huge, PACKAGE_MAX + 1);
   for (const [path, code] of [
@@ -194,13 +205,15 @@ test('每一種格式的資料包都收得進來；比程式新的、不是資�
     [changed("INSERT INTO meta (key, value) VALUES ('generation', '-1') ON CONFLICT (key) DO UPDATE SET value = excluded.value"), 'not-package'],
     [changed("DELETE FROM meta WHERE key = 'format'"), 'not-package'],
     [changed('CREATE TRIGGER sneaky AFTER INSERT ON meta BEGIN DELETE FROM meta; END'), 'not-package'], [changed('CREATE VIEW sneaky AS SELECT 1'), 'not-package'],
-    [text, 'not-package'], [cut, 'not-package'], [huge, 'not-package'], [join(text, 'none'), 'not-package'], [file(to), 'not-package'],
+    [text, 'not-package'], [cut, 'not-package'], [spoiled, 'not-package'], [huge, 'not-package'], [join(text, 'none'), 'not-package'], [file(to), 'not-package'],
   ] as const) await assert.rejects(take(to, path, { discard: true }), refused(code), path);
   assert.deepEqual(dump(file(to), [...PERSONAL, ...MACHINE, 'meta']), before);
   // 這一台自己比程式新：不碰。
   await editing(to, (_, db) => { db.exec(`UPDATE meta SET value = '${USERDATA_FORMAT + 1}' WHERE key = 'format'`); });
   await assert.rejects(take(to, pack(t, await machine(t, 'old')), { discard: true }), refused('too-new'));
-  assert.throws(() => pack(t, to), refused('too-new'));
+  const never = join(tempDir(t), 'never.sqlite');
+  assert.throws(() => exportPackage(to, never, T), refused('too-new'));
+  assert.ok(!fs.existsSync(never), '沒做成的不留下');
 });
 
 test('伺服器開著：可以匯出，不能放進來也不能改世代；做到一半失敗時整個退回', async (t) => {
@@ -220,6 +233,8 @@ test('伺服器開著：可以匯出，不能放進來也不能改世代；做�
   await editing(to, (_, own) => { own.exec("CREATE TRIGGER stop BEFORE INSERT ON market_closed BEGIN SELECT RAISE(ABORT, 'stop'); END"); });
   await assert.rejects(take(to, sent));
   assert.deepEqual(dump(file(to), [...PERSONAL, ...MACHINE, 'meta']), before);
+  await editing(to, (_, own) => { own.exec('DROP TRIGGER stop'); });
+  assert.equal(await take(to, sent), 1, '再做一次就好');
   assert.ok(!fs.readdirSync(to).some((name) => name === 'server.lock' || name === 'user-data-incoming'));
 });
 

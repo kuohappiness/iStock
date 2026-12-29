@@ -79,8 +79,8 @@ export function readPackage(file: string): UserDataInfo {
   try {
     if (statSync(file).size > PACKAGE_MAX) throw new Error('too big');
     info = reading(file, (db) => {
-      // 我們做的只有表格與索引。
-      if (metaOf(db, MARK) === undefined || db.prepare("SELECT 1 FROM sqlite_master WHERE type NOT IN ('table', 'index')").get()) throw new Error('not ours');
+      // 我們做的只有表格與索引；沒有記什麼時候做的（exportedAt 是空的）下面會擋。
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type NOT IN ('table', 'index')").get()) throw new Error('not ours');
       if ((db.prepare('PRAGMA quick_check').get() as { quick_check: string }).quick_check !== 'ok') throw new Error('damaged');
       return describe(db);
     });
@@ -108,17 +108,15 @@ export function exportPackage(dataDir: string, target: string, now: number): Use
     throw error;
   }
   try {
-    reading(ownFile(dataDir), (db) => {
-      if (readFormat(db) > USERDATA_FORMAT) throw new UserDataError('too-new', '這一台的資料是比較新的版本寫的：先更新程式');
-      db.prepare('VACUUM INTO ?').run(target);
-    });
+    reading(ownFile(dataDir), (db) => { db.prepare('VACUUM INTO ?').run(target); });
     const copy = new DatabaseSync(target);
     try {
-      // 清到一半就壞掉的話整個檔不要了，不用留回復的紀錄（裡面有剛刪掉的）。
-      copy.exec('PRAGMA journal_mode = OFF; PRAGMA foreign_keys = OFF; PRAGMA secure_delete = ON');
+      // 清到一半就壞掉的話整個檔不要了，不用在旁邊留回復的紀錄（裡面有剛刪掉的）。
+      copy.exec('PRAGMA journal_mode = OFF');
       const keep = new Set<string>([...PERSONAL, 'meta']);
       for (const table of tablesOf(copy)) if (!keep.has(table)) copy.exec(`DELETE FROM "${table}"`);
       setMeta(copy, MARK, String(now));
+      // 刪掉的內容還在檔裡，重新整理一次才真的不見。
       copy.exec('VACUUM');
     } finally { copy.close(); }
     flush(target);
@@ -149,9 +147,7 @@ async function changing<T>(dataDir: string, now: number, work: (db: DatabaseSync
   const { db } = opened;
   try {
     db.exec('PRAGMA synchronous = FULL');
-    const value = work(db);
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    return value;
+    return work(db);
   } finally { db.close(); }
 }
 
@@ -214,18 +210,17 @@ export function importPackage({ dataDir, file, newest, discard, now }: ImportOpt
 /** 在交易裡：跟著人走的表格整份換成 incoming 的。 */
 function replacePersonal(db: DatabaseSync): void {
   const max = (from: string) => Number((db.prepare(`SELECT ${from}`).get() as { n: number | string | null }).n ?? 0);
-  // 裝置存著舊的那一份：版本要比它看過的都大，伺服器才擋得掉照舊的內容做的修改。
+  // 裝置存著舊的那一份：版本要比它在這一台看過的都大，伺服器才擋得掉照舊的內容做的修改。
   const groups = max('max(revision) AS n FROM main.watchlist_group');
   const alerts = max('max(revision) AS n FROM main.alert');
-  const list = Math.max(...['main', 'incoming'].map((side) => max(`value AS n FROM ${side}.meta WHERE key = 'groups_revision'`)));
   for (const table of [...PERSONAL].reverse()) db.exec(`DELETE FROM main.${table}`);
   for (const table of PERSONAL) {
     const columns = (db.prepare(`PRAGMA main.table_info(${table})`).all() as { name: string }[]).map((column) => column.name).join(', ');
     db.exec(`INSERT INTO main.${table} (${columns}) SELECT ${columns} FROM incoming.${table}`);
   }
-  db.prepare('UPDATE main.watchlist_group SET revision = max(revision, ?) + 1').run(groups);
-  db.prepare('UPDATE main.alert SET revision = max(revision, ?) + 1').run(alerts);
-  setMeta(db, 'groups_revision', String(list + 1));
+  db.prepare('UPDATE main.watchlist_group SET revision = ?').run(groups + 1);
+  db.prepare('UPDATE main.alert SET revision = ?').run(alerts + 1);
+  setMeta(db, 'groups_revision', String(max("value AS n FROM main.meta WHERE key = 'groups_revision'") + 1));
   // 設定與畫線有自己的身分（epoch）：換掉，裝置就丟掉存著的、重拿整份。
   for (const what of ['user_settings', 'drawings']) {
     setMeta(db, `${what}_revision`, String(max(`value AS n FROM incoming.meta WHERE key = '${what}_revision'`)));
