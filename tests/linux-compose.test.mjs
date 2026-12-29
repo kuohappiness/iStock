@@ -118,7 +118,7 @@ test('每個服務都唯讀、拿掉特權、鎖定映像，沒有別的設定�
 
 test('環境變數只有這幾個，都不是金鑰；builder 的裡面沒有別的容器的事', () => {
   const names = Object.fromEntries(Object.entries(compose.services).map(([name, service]) => [name, Object.keys(service.environment ?? {})]));
-  assert.deepEqual(names, { prepare: [], tailscale: ['HOME', 'ISTOCK_NAME'], forward: ['HOME'], istock: ['HOME', 'TZ', 'ISTOCK_SOURCE', 'ISTOCK_REF', 'ISTOCK_API', 'ISTOCK_TAR'], builder: ['HOME', 'ISTOCK_TAR'] });
+  assert.deepEqual(names, { prepare: [], tailscale: ['HOME', 'ISTOCK_NAME'], forward: ['HOME'], istock: ['HOME', 'TZ', 'ISTOCK_SOURCE', 'ISTOCK_REF', 'ISTOCK_API', 'ISTOCK_TAR', 'ISTOCK_BOOT_WAIT'], builder: ['HOME', 'ISTOCK_TAR'] });
   const { istock, builder } = compose.services;
   assert.equal(istock.environment.ISTOCK_SOURCE, 'sim');
   assert.equal(istock.environment.ISTOCK_API, 'https://api.github.com/repos/kuohappiness/istock');

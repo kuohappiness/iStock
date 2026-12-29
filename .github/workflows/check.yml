@@ -163,18 +163,23 @@ jobs:
       - run: node tools/hook-fuzz/git-diff.mjs
 
   # 一直開著的 Linux 主機那一份（docs/tasks/linux-host.md 第 2 段）：真的 Docker 上照使用者會上傳的 compose 檔裝一次，
-  # 查權限真的有效、互相看不到不該看的、停得乾淨、當掉會自己回來。用模擬行情，不登入 Tailscale、不放任何金鑰。
+  # install 查權限真的有效、互相看不到不該看的、停得乾淨、當掉會自己回來；update 查更新、壞掉的新版會自己換回來。
+  # 用模擬行情，不登入 Tailscale、不放任何金鑰。
   linux-host:
     needs: [scope]
     if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [install, update]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: node tools/toolchain.mjs install node >> "$GITHUB_PATH"
-      - run: node tools/linux-host-check.mjs
+      - run: node tools/linux-host-check.mjs ${{ matrix.part }}
 
   # Windows 的執行機（docs/tasks/skeleton.md 第 1 段 1-9）：公開的 repo 不收費，不放任何 secret。分兩台同時跑：
   # windows-test 跑各套件的測試（模擬行情的雜湊和 Linux 算出同一個值、node:sqlite 的探針）；其餘的在 windows。

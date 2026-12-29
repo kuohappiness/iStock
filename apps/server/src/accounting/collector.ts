@@ -25,6 +25,7 @@ import { removeLeft, wait } from './command.ts';
 import type { AccountingGate } from './command.ts';
 import { AccountingDbError, openAccountingDb } from './db.ts';
 import type { AccountingDb } from './db.ts';
+import { ACCOUNTING_FOLDER, DATABASE_FILE, SETTINGS_FILE } from './files.ts';
 import { at, backfillNext, dayOf, dueKinds, nextTry, realizedRanges, recheckDue, retryAt, slotAt, usDay } from './schedule.ts';
 import type { Attempts, Days, DueKind, Slot } from './schedule.ts';
 import type { AccountType } from './shape.ts';
@@ -163,9 +164,9 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const { log } = options;
   const nowMs = options.nowMs ?? Date.now;
   const sleep = options.sleep ?? wait;
-  const dir = join(options.dataDir, 'accounting');
-  const dbFile = join(dir, 'accounting.sqlite');
-  const stateFile = join(dir, 'state.json');
+  const dir = join(options.dataDir, ACCOUNTING_FOLDER);
+  const dbFile = join(dir, DATABASE_FILE);
+  const stateFile = join(dir, SETTINGS_FILE);
   const shioajiDir = join(options.dataDir, 'accounting-shioaji');
   const { tw, futures, us } = options.days;
 
