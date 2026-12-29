@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { confirmLines, statusLines } from '../src/accounting/collect-report.ts';
 import { at, collectKit } from './support/collect-kit.ts';
 import { FAKE_PERSON } from './support/fake-accounting.ts';
@@ -364,14 +365,21 @@ test('AC-2-4 重算與寫入在另一個執行緒：等它的時候伺服器照�
   const { openAccountingDb } = await import('../src/accounting/db.ts');
   mkdirSync(`${s.dataDir}/accounting`);
   const db = await openAccountingDb(s.dbFile, () => {});
-  let turns = 0;
-  const count = () => { turns++; timer = setImmediate(count); };
-  let timer = setImmediate(count);
-  await db.call('rebuild', undefined);
-  clearImmediate(timer);
-  // 這裡就關：Windows 上檔案開著，測試台刪不掉資料夾。
-  await db.close();
-  assert.ok(turns > 0, '同步做的話，做完之前一輪都轉不到');
+  // 別的連線先佔住寫入：重算一定做不完，直到這邊轉過幾輪才放開。在同一個執行緒做的話，會卡在等鎖、逾時丟錯。
+  const other = new DatabaseSync(s.dbFile);
+  other.exec('BEGIN IMMEDIATE');
+  let done = false;
+  const rebuilt = db.call('rebuild', undefined).then(() => { done = true; });
+  try {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(done, false);
+  } finally {
+    other.exec('ROLLBACK');
+    other.close();
+    await rebuilt;
+    // 這裡就關：Windows 上檔案開著，測試台刪不掉資料夾。
+    await db.close();
+  }
 });
 
 /** 另一個人的證券帳戶。 */
