@@ -6,6 +6,7 @@
 // 以及會載入別的檔的 import.meta.glob(…)、import.meta.resolve(…)、require.resolve(…)、new Worker(…)、new URL(…, import.meta.url)。
 // package.json 的相依也看值（別名、link:、file: 這類寫法能用一個沒問題的名稱連到別的套件），workspace 的套件名稱都要 @istock/ 開頭。
 // 💡 Node 的內建模組（node: 開頭）：轉接器（只跑在伺服器）與每個模組的 tests/ 可以用，畫面與運算模組不行；一律要寫 node: 開頭。
+// packages/accounting 要能整個搬成獨立的專案（D-022 第 4 點）：不能引用、也不能相依任何 @istock/ 的套件；其他的規則和轉接器一樣。
 // 只用 Node 內建的模組，Node 20 以上直接跑，不用裝套件。
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -231,6 +232,10 @@ export function moduleDirs(root) {
   return out;
 }
 
+/** packages/ 裡不准用到 iStock 其他套件的（D-022 第 4 點）。packages/ 的其他套件之間可以互相引用，不在這裡查。 */
+export const STANDALONE_PACKAGES = ['packages/accounting'];
+const standaloneDirs = (root) => STANDALONE_PACKAGES.map((path) => ({ group: 'standalone', dir: join(root, path) })).filter(({ dir }) => existsSync(dir));
+
 const posixPath = (path) => path.split(sep).join('/');
 const REGISTRY_RANGE = /^(?:[0-9^~<>=*]|[xX](?=$|[.\s]))[0-9A-Za-z.*^~<>=|+ -]*$/;
 const TARBALL = /\.(?:tgz|tar|gz|zip)$/i;
@@ -247,7 +252,8 @@ function nameProblems(where, pkg) {
  * @istock/sdk 只准寫 workspace:*；外部套件只准寫登錄處的版本範圍：用白名單（數字、^ ~ < > = * x、|| 與空白、
  * 預發行的 -、+ 與英數字，或 latest），反斜線的相對路徑這類沒想到的寫法也擋得住。
  */
-function dependencyProblem(name, value) {
+function dependencyProblem(name, value, group) {
+  if (group === 'standalone' && name.startsWith('@istock/')) return `這個套件要能獨立，不能相依 ${name}`;
   if (name.startsWith('@istock/') && name !== '@istock/sdk') return `模組只能相依 @istock/sdk，不能相依 ${name}`;
   if (typeof value !== 'string') return `${name} 的版本要寫成文字`;
   if (name === '@istock/sdk') return value === 'workspace:*' ? undefined : `@istock/sdk 要寫成 workspace:*，現在是 ${value}`;
@@ -269,7 +275,7 @@ export function checkBoundary(root) {
       if (existsSync(pkgPath)) problems.push(...nameProblems(posixPath(relative(root, pkgPath)), JSON.parse(readFileSync(pkgPath, 'utf8'))));
     }
   }
-  for (const { group, dir } of moduleDirs(root)) {
+  for (const { group, dir } of [...moduleDirs(root), ...standaloneDirs(root)]) {
     const rel = (path) => posixPath(relative(root, path));
     const pkgPath = join(dir, 'package.json');
     if (!existsSync(pkgPath)) { problems.push(`${rel(dir)}: 模組資料夾要有自己的 package.json`); continue; }
@@ -278,7 +284,7 @@ export function checkBoundary(root) {
     const listed = new Set(DEPENDENCY_KEYS.flatMap((key) => Object.keys(pkg[key] ?? {})));
     for (const key of DEPENDENCY_KEYS) {
       for (const [name, value] of Object.entries(pkg[key] ?? {})) {
-        const problem = dependencyProblem(name, value);
+        const problem = dependencyProblem(name, value, group);
         if (problem) problems.push(`${rel(pkgPath)}: ${problem}`);
       }
     }
@@ -296,7 +302,9 @@ export function checkBoundary(root) {
         } else if (spec.startsWith('/') || /^[A-Za-z]:[\\/]/.test(spec) || spec.startsWith('file:')) {
           problems.push(`${where}: 不能用絕對路徑引用：${spec}`);
         } else if (spec.startsWith('node:')) {
-          if (group !== 'adapters' && !inTests) problems.push(`${where}: 畫面與運算模組不能用 Node 的內建模組：${spec}`);
+          if (group === 'modules' && !inTests) problems.push(`${where}: 畫面與運算模組不能用 Node 的內建模組：${spec}`);
+        } else if (group === 'standalone' && spec.startsWith('@istock/')) {
+          problems.push(`${where}: 這個套件要能獨立，不能引用 ${spec}`);
         } else if (spec === '@istock/sdk') {
           if (!listed.has('@istock/sdk')) problems.push(`${where}: @istock/sdk 要列在自己的 package.json`);
         } else if (spec.startsWith('@istock/')) {

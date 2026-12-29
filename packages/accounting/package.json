@@ -1,0 +1,11 @@
+{
+  "name": "@istock/accounting",
+  "version": "0.0.0",
+  "description": "帳務資料庫：原樣存券商的帳務、整理成最小的單位、匯出給別的軟體讀；不引用 iStock 的其他套件（D-022）",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./sample": "./src/sample.ts"
+  }
+}

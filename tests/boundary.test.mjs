@@ -1,11 +1,11 @@
 // 1-5 模組邊界（docs/tasks/skeleton.md 第 1 段、tools/boundary.mjs）。只用 Node 內建的模組：沒裝套件也能跑。
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkBoundary, checkPlatform, findImports, findPlatformUses } from '../tools/boundary.mjs';
+import { checkBoundary, checkPlatform, findImports, findPlatformUses, STANDALONE_PACKAGES } from '../tools/boundary.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const temps = [];
@@ -119,6 +119,43 @@ describe('擋下的引用：寫出檔名與那一行', () => {
   test('@istock/sdk 沒列在自己的 package.json', () => {
     const problems = checkBoundary(fakeRepo({ 'modules/a/package.json': JSON.stringify({}), 'modules/a/src/index.ts': "import '@istock/sdk';\n" }));
     assert.ok(problems.some((p) => /@istock\/sdk 要列在自己的 package\.json/.test(p)), problems.join('\n'));
+  });
+});
+
+describe('packages/accounting 要能獨立（docs/tasks/accounting.md AC-1-7）', () => {
+  const PKG = 'packages/accounting/package.json';
+  const plain = JSON.stringify({ name: '@istock/accounting' });
+  const problems = (files) => checkBoundary(fakeRepo({ 'packages/model/package.json': JSON.stringify({ name: '@istock/model' }), 'packages/model/src/index.ts': 'export {};\n', [PKG]: plain, ...files }));
+  for (const [name, text, expected] of [
+    ['套件名稱', "import type { Micros } from '@istock/model';\n", /packages\/accounting\/src\/index\.ts:1: 這個套件要能獨立，不能引用 @istock\/model/],
+    ['@istock/sdk 也不行', "import { x } from '@istock/sdk';\n", /:1: 這個套件要能獨立，不能引用 @istock\/sdk/],
+    ['相對路徑', "export * from '../../model/src/index.ts';\n", /:1: 引用跑出自己的資料夾/],
+    ['動態引用', "\nawait import('@istock/model');\n", /:2: 這個套件要能獨立/],
+    ['看不出對象的', "const name = '@istock/model';\nawait import(name);\n", /:2: 引用的對象要寫成字面的字串/],
+    ['沒列在 package.json 的外部套件', "import z from 'zod';\n", /:1: zod 沒列在 packages\/accounting\/package\.json/],
+  ]) {
+    test(`擋下：${name}（測試資料夾也一樣）`, () => {
+      for (const dir of ['src', 'tests']) {
+        const found = problems({ [`packages/accounting/${dir}/index.ts`]: text });
+        assert.ok(found.some((p) => expected.test(p.replace(`accounting/${dir}/`, 'accounting/src/'))), found.join('\n'));
+      }
+    });
+  }
+  test('擋下：package.json 相依任何 @istock/ 的套件（別名也算）', () => {
+    for (const [key, dependencies] of [['dependencies', { '@istock/sdk': 'workspace:*' }], ['devDependencies', { '@istock/model': 'workspace:*' }], ['dependencies', { other: 'workspace:@istock/model@*' }]]) {
+      const found = problems({ [PKG]: JSON.stringify({ name: '@istock/accounting', [key]: dependencies }) });
+      assert.ok(found.some((p) => p.startsWith(PKG)), JSON.stringify(dependencies));
+    }
+  });
+  test('通過：自己的檔、node: 的內建模組；packages/ 的其他套件照舊可以互相引用', () => {
+    assert.deepEqual(problems({
+      'packages/accounting/src/index.ts': "import { DatabaseSync } from 'node:sqlite';\nexport * from './raw.ts';\n", 'packages/accounting/src/raw.ts': 'export {};\n',
+      'packages/sdk/package.json': JSON.stringify({ name: '@istock/sdk', dependencies: { '@istock/model': 'workspace:*' } }), 'packages/sdk/src/index.ts': "export * from '@istock/model';\n",
+    }), []);
+  });
+  test('清單裡的資料夾真的在：搬走或改名時，規則不會默默失效', () => {
+    assert.deepEqual(STANDALONE_PACKAGES.filter((path) => !existsSync(join(REPO, path, 'package.json'))), []);
+    assert.ok(STANDALONE_PACKAGES.includes('packages/accounting'));
   });
 });
 

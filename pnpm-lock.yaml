@@ -342,6 +342,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  packages/accounting: {}
+
   packages/model:
     dependencies:
       zod:

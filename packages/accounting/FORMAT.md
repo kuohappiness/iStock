@@ -1,0 +1,161 @@
+# 帳務資料庫的格式（第 1 版）
+
+一個 SQLite 檔，任何語言都讀得到。這份說明給要讀它的軟體看：**讀檢視表（`v_` 開頭的）就好**，名稱與欄位固定，數字已經是一般的小數。底下的表以後可能會改。
+
+- 認這個檔：`meta` 表的 `format` 是 `istock-accounting`，`formatVersion` 是 `1`。版本比你認得的新就不要讀。
+- 只讀匯出的副本，不要直接打開伺服器正在寫的那個檔。
+- 裡面沒有真的帳號：帳戶是代稱。但內容等於存摺，自己保管好，不要放上網路。
+- 日子是 `YYYY-MM-DD`（交易所的日子），時間點是 epoch 微秒。真假寫成 `1`、`0`。沒有資料、券商沒給的是空的（`NULL`），不是 0。
+
+## 用 Python 讀
+
+只用內建的 `sqlite3`，算每個月的已實現損益：
+
+```python
+import sqlite3
+db = sqlite3.connect("file:accounting.sqlite?mode=ro", uri=True)
+for month, currency, pnl in db.execute("""
+    SELECT substr(close_day, 1, 7), currency, SUM(pnl)
+    FROM v_realized GROUP BY 1, 2 ORDER BY 1, 2"""):
+    print(month, currency, pnl)
+```
+
+不同幣別的金額不要直接相加。CSV 是同樣的檢視表，UTF-8（開頭有 BOM）；用試算表打開時 `symbol` 開頭的 0 可能會被去掉，看 `instrument` 那一欄。
+
+## 共同的欄位
+
+| 欄位 | 意思 |
+|---|---|
+| `account` | 帳戶的代稱 |
+| `instrument` | 商品代碼：`市場:代號`，和 K 棒資料模組一樣，兩邊可以直接對。查不到市場的寫 `UNKNOWN:代號` |
+| `venue`、`symbol`、`name` | 市場（`TWSE` 上市、`TPEX` 上櫃）、代號、名稱（沒有就是空的） |
+| `kind` | `cash` 現股、`margin` 融資、`short` 融券、`sbl_short` 借券賣出 |
+| `direction` | `long` 先買後賣、`short` 先賣後買 |
+| `quantity` | 股數，一律是正的 |
+| `currency` | 幣別；同一列的金額都是這個幣別。新台幣記到元 |
+| `order_no` | 券商的委託書號，**只當參考**：晚上會換、跨日會重複，不能拿來認同一筆 |
+| `fee`、`tax` | 建立那一邊的手續費與稅，照券商給的 |
+
+## 檢視表
+
+### `v_trade`：一次買或一次賣（交易流水）
+
+別的軟體最常要的形狀。同一天、同價、同一種的買進（融券是賣出）合成一列：券商沒有給能分開的編號。配股不是買賣，不在這裡。
+
+| 欄位 | 意思 |
+|---|---|
+| `trade_id` | 這一筆的編號，重算不會變 |
+| `trading_day` | 成交日 |
+| `side`、`role` | `buy` 或 `sell`；`open` 建立部位、`close` 平倉 |
+| `price` | 成交價 |
+| `fee`、`tax` | 只有 `open` 有；還沒賣光的買進，稅可能是空的。平倉的稅費看 `v_realized` 的 `close_cost` |
+| `day_trade_quantity` | 其中多少股是當沖（建立日等於平倉日）；明細沒補齊是空的 |
+| `complete` | `1` 齊了；`0` 是明細還沒補齊、或有一批不見了，股數可能不對 |
+
+### `v_realized`：一筆平倉
+
+現股與融資是賣出，融券是買回。
+
+| 欄位 | 意思 |
+|---|---|
+| `realized_id` | 這一筆的編號。券商更正了價格、股數或損益，就會換一個 |
+| `close_day` | 平倉日（成交日，不是交割日） |
+| `price` | 平倉的價格 |
+| `pnl` | 券商算的損益，已經扣掉手續費、稅與利息 |
+| `return_ratio` | 券商算的報酬率，是比例（`0.05` 是 5%） |
+| `close_cost` | 平倉時的手續費加稅，**是倒推出來的**：毛利 − 損益 − 明細寫的費用。算不出合理的數字就是空的，原因在 `v_check_item` |
+| `day_trade_quantity` | 其中多少股是當沖 |
+| `lots_complete` | 有沒有配到的每一批（`v_closed_lot`） |
+
+### `v_closed_lot`：一筆平倉配到的一批
+
+| 欄位 | 意思 |
+|---|---|
+| `realized_id`、`lot_no` | 屬於哪一筆平倉、第幾批（從 1 算） |
+| `open_day`、`close_day` | 建立日、平倉日 |
+| `open_price`、`close_price` | 建立的價格、平倉的價格 |
+| `cost` | 券商給的成本，算法官方沒寫；自己算用 `open_price × quantity` |
+| `interest`、`borrow_fee` | 利息、融券的借券費 |
+| `day_trade` | 這一批是不是當沖 |
+
+### `v_open_lot`：最近一次庫存裡，還沒平倉的一批
+
+| 欄位 | 意思 |
+|---|---|
+| `lot_id` | 這一批的編號 |
+| `as_of_day` | 是哪一天的庫存 |
+| `open_day`、`price` | 建立日、價格（配股是 0） |
+| `quantity`、`fee` | 剩下的股數與手續費 |
+
+### `v_position_day`：一天、一檔、一種部位的庫存
+
+| 欄位 | 意思 |
+|---|---|
+| `trading_day` | 哪一天收盤後的 |
+| `avg_price` | 券商算的均價，照價格的位數四捨五入 |
+| `last_price`、`unrealized` | 那次查詢時的價格與券商算的未實現損益 |
+| `late` | `1` 是隔天早上才補的 |
+| `lots_complete` | 這一檔的每一批查到了沒 |
+
+### `v_covered_day`：哪幾天查過
+
+那一天沒有庫存，和那一天沒查到，是兩回事，用這張分。
+
+| 欄位 | 意思 |
+|---|---|
+| `what` | `positions` 庫存、`realized` 已實現 |
+| `day` | 哪一天（已實現包含假日） |
+| `state` | `ok` 查到了；`lots_missing` 庫存查到了、有幾檔的明細沒有；`suspicious` 查到的可疑、沒有採用。沒有那一列是沒查 |
+| `late` | `1` 是隔天早上才補的 |
+
+### `v_check_item`：對不上、要確認的事
+
+| 欄位 | 意思 |
+|---|---|
+| `item_id` | 編號。差的數字變了就是另一件事、另一個編號 |
+| `what` | `quantity` 前一次的庫存加建立、減平倉，不等於這一次的；`realized`、`positions` 查到的沒有採用；`realized_lots`、`position_lots` 明細沒有或不對；`close_cost` 平倉的稅費倒推不出來 |
+| `day` | 哪一天 |
+| `expected`、`actual`、`unit` | 應該是多少、實際多少；`unit` 是 `share`（股）或 `amount`（幣別的最小單位，新台幣是元）。`realized`、`positions` 的是筆數，沒有 `unit` |
+| `reason` | 猜的原因，見下面 |
+| `ref_id` | 相關的 `realized_id`，或原始層的哪一次查詢 |
+| `handled`、`note` | 使用者標過處理了沒、寫的備註 |
+
+`reason`：`stock_dividend` 多出來的是 0 元的批（配股）；`more`、`less` 多了、少了；`realized_missing` 那幾天的已實現沒查到；`fewer` 筆數比之前少；`empty` 整個帳戶變空；`missing` 還沒查到明細；`other_item` 明細是別檔的；`quantity` 明細的股數加起來不對；`open_day` 建立日比平倉日晚；`negative`、`too_big`、`fee_missing`、`ex_dividend` 倒推出負的、大得不合理、明細沒寫費用、有除權息補償；`unreadable_…` 回應裡的那個欄位看不懂。
+
+## 底下的表
+
+給要改這個套件的人看。讀資料請用檢視表。
+
+**寫法**：價格是整數，要除以 10 的 `instrument.price_decimals` 次方；股數照 `quantity_decimals`；金額是幣別的最小單位，照 `currency.amount_decimals`（新台幣 0，也就是元）。
+
+### 原始層：券商回什麼就存什麼，只增不改（觸發器會擋）
+
+| 表 | 一列是什麼 | 欄位 |
+|---|---|---|
+| `fetch` | 查一次 | `id`；`source` 來源；`query` 哪一種查詢；`account`；`account_type`（`securities`、`futures`、`foreign`）；`trading_day` 算哪一天收盤後的；`purpose`（`daily`、`late`、`backfill`、`manual`）；`day_from`、`day_to`、`unit` 查的條件；`parent_fetch`、`parent_seq` 明細屬於哪一次清單的第幾筆；`fetched_at`；`client_version`；`status`（`ok`、`failed`、`rejected` 換不乾淨帳號所以沒存）；`error`；`row_count`；`content_hash` 每一筆的 JSON 用換行接起來的 SHA-256；`same_as` 內容和哪一次相同（那就不重複存每一筆） |
+| `raw_row` | 回應裡的一筆 | `fetch_id`；`seq` 第幾筆（從 0 算）；`json` 原樣，只有真的帳號、身分證字號、姓名換成代稱 |
+| `symbol_fact` | 查到一個代號是什麼 | `id`、`source`、`symbol`、`venue`（查不到是空的）、`name`、`currency`、`price_decimals`、`quantity_decimals`、`multiplier`、`observed_day`、`observed_at` |
+
+### 整理層：只從原始層算出來，可以整個刪掉重算
+
+| 表 | 一列是什麼 | 檢視表沒有的欄位 |
+|---|---|---|
+| `currency` | 一種幣別 | `amount_decimals` |
+| `account` | 一個帳戶 | `source`、`type`、`currency`（期貨與複委託還沒整理，是空的） |
+| `instrument` | 一檔商品 | `price_decimals`、`quantity_decimals`、`multiplier` |
+| `covered_day` | 一天、一種查詢 | `fetch_id` 用的是哪一次查詢 |
+| `position_day`、`open_lot`、`realized`、`closed_lot`、`trade`、`check_item` | 和同名的檢視表一樣 | — |
+| `trade_part` | 一次買賣是從哪幾筆算出來的 | `trade_id`、`part_no`；`what` 是 `realized`、`closed_lot` 或 `open_lot`，`ref_id`、`lot_no` 指到那一列（批已經不見的指不到）；`quantity` 加起來等於那次買賣的股數 |
+
+**怎麼認得是同一筆**：平倉用帳戶、平倉日、代號、種類、價格、股數、損益，全部一樣的再加序號；批用帳戶、代號、種類、建立日、價格加序號。都不用書號。
+
+### 使用者自己寫的：重算與重抓都不碰
+
+| 表 | 一列是什麼 | 欄位 |
+|---|---|---|
+| `check_state` | 一件要確認的事處理了沒 | `item_id`、`handled`、`note`、`updated_at` |
+
+## 相容
+
+- 檢視表只在最後面加欄位、加新的檢視表，不改意思、不刪。做不到時 `formatVersion` 加一。
+- 合併兩份：原始層照 `id` 加沒有的，再重算整理層。
