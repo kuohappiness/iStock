@@ -1,12 +1,9 @@
 // 在 istock 容器的終端機裡用的指令：./istock <指令>（管家每次啟動時把它寫在 /app，指到現在這一版）。
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { connectAdmin } from '../../../admin/client.ts';
-import { adminKeyFile } from '../../../admin/channel.ts';
-import { currentPlatform } from '../../index.ts';
 import { SERVE_STATUS_FILE } from '../../shared.ts';
+import { askServer } from './ask-server.ts';
 import { askManager, CONTROL_SOCKET } from './control.ts';
 import { parseObject, readUntrusted } from './files.ts';
 import { parseLayout, versionDir } from './layout.ts';
@@ -17,6 +14,7 @@ const USAGE = `用法：./istock <指令>
   start           開伺服器
   stop            停伺服器（主機重開也維持關著）
   standby         待命：另一台在用時先停著，主機重開也維持
+  summary         每天的摘要：記憶體、CPU、K 線多快、有沒有自己結束
   update          換成最新的版本；盤中會先問，加 --yes 不問
   pair            產生配對碼，用手機或電腦的瀏覽器打開印出來的網址輸入
   admin <指令>    伺服器的其他管理指令，不寫指令會列出全部`;
@@ -31,14 +29,6 @@ export function privateHostFrom(text: string | undefined): string | undefined {
   if (typeof web !== 'object' || web === null) return undefined;
   const hosts = Object.keys(web).filter((key) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)+:443$/.test(key));
   return hosts.length === 1 ? hosts[0]!.slice(0, -':443'.length) : undefined;
-}
-
-async function admin<T>(layout: Layout, work: (call: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>) => Promise<T>): Promise<T> {
-  let client;
-  try {
-    client = await connectAdmin(currentPlatform().adminEndpoint(layout.data), Buffer.from(readFileSync(adminKeyFile(layout.data), 'utf8').trim(), 'hex'));
-  } catch { throw new Error('伺服器還沒好：用 ./istock status 看，好了再試'); }
-  try { return await work((cmd, args) => client.call(cmd, args)); } finally { client.close(); }
 }
 
 async function status(): Promise<void> {
@@ -56,7 +46,7 @@ async function status(): Promise<void> {
 async function pair(layout: Layout): Promise<void> {
   const host = privateHostFrom(readUntrusted(join(layout.serveStatus, SERVE_STATUS_FILE), 256 * 1024));
   if (!host) throw new Error('Tailscale 還沒登入或轉送還沒設好：看 istock-tailscale 的記錄');
-  await admin(layout, async (call) => {
+  await askServer(layout.data, async (call) => {
     await call('set-host', { host });
     const { code } = await call('pair') as { code: string };
     console.log(`網址：https://${host}`);
@@ -94,6 +84,7 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'stop': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'stop'); console.log('停好了'); return 0;
+    case 'summary': for (const line of await askManager(CONTROL_SOCKET, 'summary') as string[]) console.log(line); return 0;
     case 'standby': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'standby'); console.log('停好了，待命中；要再開用 ./istock start'); return 0;
     case 'update': return update(args.length > 0);
     case 'pair': await pair(layout); return 0;

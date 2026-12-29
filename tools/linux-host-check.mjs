@@ -223,6 +223,12 @@ async function checkInstall() {
   await until('斷電之後自己回來', 120_000, serverIs('開著'));
   check('強制結束容器之後自己回來', true);
   check('重開照舊用裝好的那一版', command('status').text.includes(`版本：${commit.slice(0, 7)}`), command('status').text);
+  // 前面強制結束過伺服器一次、又重開過容器：次數不能跟著不見。跑到換日的話是兩行。
+  await until('看過一次用量', 120_000, () => /記憶體平均 [1-9]/.test(command('summary').text));
+  const summary = command('summary');
+  check('每天的摘要：量得到用量，重開容器之後次數還在', summary.code === 0 && /回答最久 [1-9]\d* 毫秒/.test(summary.text) && /自己結束 1 次、容器開過 [1-9]/.test(summary.text), summary.text);
+  check('摘要問得到伺服器 K 線多快', attempt('logs', 'istock').text.includes('"cmd":"bar-times"') && summary.text.includes('沒有人打開 K 線'), summary.text);
+  check('builder 的記錄有上限', inspect('istock-builder').HostConfig.LogConfig.Config['max-size'] === '5m', JSON.stringify(inspect('istock-builder').HostConfig.LogConfig));
   check('builder 只打包過一次', attempt('logs', 'istock-builder').text.split('開始打包').length === 2);
   check('builder 做完只留結果，重開過（沒有程序留下來）', sh('istock-builder', 'ls -A /build').text === `done.json\nresult.json\nweb-${commit}.json` && inspect('istock-builder').RestartCount === 1, sh('istock-builder', 'ls -A /build').text);
   const builderAt = Date.now();

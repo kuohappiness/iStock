@@ -21,6 +21,7 @@ import type { DoctorCheck } from './admin/doctor-report.ts';
 import { createKeepAwake } from './core/keep-awake.ts';
 import type { MarketDayStatus } from './core/market-day.ts';
 import type { KeepAwake } from './core/keep-awake.ts';
+import { createBarTimes } from './net/bar-times.ts';
 import { createDeviceRegistry } from './net/devices.ts';
 import type { DeviceRegistry } from './net/devices.ts';
 import { createFunnelGuard } from './net/funnel.ts';
@@ -283,6 +284,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   const pushTests = new Map<string, unknown>();
   /** 效能紀錄（5c 第 1 點）：每台裝置最新上傳的那一份，存成資料夾裡的 JSON 檔，給 istock-admin perf 印。 */
   const perfDir = join(options.dataDir, 'perf');
+  const barTimes = createBarTimes();
   let privateHost: string | undefined;
   try {
     for (const day of await storage.closedDays()) options.calendar.markClosed(day.venue as Venue, day.tradingDay);
@@ -414,6 +416,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       if (vaultFailure !== undefined) throw new AdminError(`保管處打不開（${vaultFailure}），看不到存了什麼`);
       return { names: vault!.names() };
     },
+    // 準備好一包 K 線要多久，各段幾筆：Linux 主機的管家每 10 分鐘來問，算進每天的摘要。
+    'bar-times': () => barTimes.counts(),
     // 裝置上傳的效能紀錄：每台最新的那一份的摘要（和裝置的效能紀錄頁用同一份程式算，5-13）。不帶股票代號（上傳時檢查過）。
     perf: async () => {
       const list = await readdir(perfDir).catch(() => [] as string[]);
@@ -616,6 +620,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         return true;
       },
     },
+    barTimes,
     perf: {
       async save(deviceId, body) {
         const report = parsePerfReport(body);
