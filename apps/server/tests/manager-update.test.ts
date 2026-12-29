@@ -10,7 +10,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { backupUserData, restoreUserData } from '../src/platform/linux/manager/backup.ts';
+import { backupUserData, restoreUserData, sameFormats } from '../src/platform/linux/manager/backup.ts';
 import { askWeb, clockProblem, TIME_URLS, waitForClock } from '../src/platform/linux/manager/clock.ts';
 import { marketOpen } from '../src/platform/linux/manager/hours.ts';
 import type { Launch } from '../src/platform/linux/manager/launch.ts';
@@ -122,6 +122,46 @@ test('帳務的資料庫與設定也備份、還原，都放在帳務自己的�
   fs.rmSync(folder, { recursive: true });
   assert.deepEqual(restoreUserData(dir, NEW), []);
   assert.equal(fs.existsSync(folder), false);
+});
+
+test('加密的帳務檔：沒有鑰匙也備份得了、換得回來；換下來的每一份都留著，不蓋掉更早的', linux, (t) => {
+  const dir = tempDir(t);
+  database(join(dir, 'userdata.sqlite'), 1, '換版前');
+  const folder = join(dir, 'accounting');
+  const file = join(folder, 'accounting.sqlite');
+  fs.mkdirSync(folder, { mode: 0o700 });
+  // 管家只看檔頭：開頭、加密格式的版本、裡面資料庫的格式版本，後面都是解不開的。
+  const sealed = (format: number, rest: string) => { const head = Buffer.alloc(44); head.write('iStock-acct-seal'); head.writeUInt32BE(1, 16); head.writeUInt32BE(format, 20); return Buffer.concat([head, Buffer.from(rest)]); };
+  const [before, newer, again] = [sealed(1, '換版前'), sealed(2, '升級過'), sealed(2, '又升級過')];
+  const same = (path: string, content: Buffer) => { assert.ok(fs.readFileSync(path).equals(content), path.slice(dir.length)); };
+  fs.writeFileSync(file, before);
+  fs.writeFileSync(`${file}.last-good`, '前一晚的');
+  backupUserData(dir, NEW);
+  same(join(folder, 'update-backups', NEW, 'accounting.sqlite'), before);
+  assert.ok(sameFormats(dir, NEW));
+
+  fs.writeFileSync(file, sealed(1, '新版寫的'));
+  assert.deepEqual(restoreUserData(dir, NEW), [], '格式沒變：留著現在的');
+  fs.writeFileSync(file, newer);
+  assert.ok(!sameFormats(dir, NEW));
+  assert.deepEqual(restoreUserData(dir, NEW), ['accounting.sqlite']);
+  same(file, before);
+  same(`${file}.replaced`, newer);
+  fs.writeFileSync(file, again);
+  restoreUserData(dir, NEW);
+  same(file, before);
+  same(`${file}.replaced`, newer);
+  same(`${file}.replaced.2`, again);
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['accounting.sqlite', 'accounting.sqlite.last-good', 'accounting.sqlite.replaced', 'accounting.sqlite.replaced.2', 'update-backups']);
+
+  // 沒加密的也一樣；收到一半斷電，剩下的紀錄跟著最後換下來的那一份，不另外起一個名稱。
+  fs.rmSync(file);
+  database(file, 9, '沒加密的');
+  fs.renameSync(file, `${file}.replaced.3`);
+  fs.writeFileSync(`${file}-wal`, '紀錄');
+  restoreUserData(dir, NEW);
+  same(file, before);
+  assert.deepEqual([fs.readFileSync(`${file}.replaced.3-wal`, 'utf8'), fs.existsSync(`${file}-wal`), fs.existsSync(`${file}.replaced.4`)], ['紀錄', false, false]);
 });
 
 test('換版期間收集到的帳務：格式沒變時退回照樣在；格式變了才換回備份，新版那一份留著，舊版當天再收一次', linux, async (t) => {

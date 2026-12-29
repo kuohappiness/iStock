@@ -3,9 +3,12 @@
 //   帳務的備份放在帳務自己的資料夾裡：使用者刪掉帳務時（accounting-delete 刪整個資料夾）備份跟著不見。
 // - 還原只在「新版把格式升級過」時做：格式沒變的話舊版看得懂，留著現在的，什麼都不掉。
 //   換下來的那一份不刪，改名留著（.replaced）。行情檔的格式變了就改名收起來，舊版會重新下載。
+//   帳務的那幾天可能只有換下來的那一份有：已經有一份就用下一個名稱（.replaced.2），不蓋掉。
+// - 加密的帳務檔照抄，格式從檔頭讀；管家沒有它的鑰匙。
 import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { sealedFormat } from '@istock/accounting';
 import { ACCOUNTING_FOLDER, DATABASE_FILE, SETTINGS_FILE } from '../../../accounting/files.ts';
 import { parseObject } from './files.ts';
 
@@ -23,6 +26,8 @@ const placesOf = (dataDir: string) => [dataDir, join(dataDir, ACCOUNTING_FOLDER)
 function formatOf(path: string): string | undefined {
   try {
     if (path.endsWith('.json')) { const v = parseObject(readFileSync(path, 'utf8'))?.v; return v === undefined ? undefined : JSON.stringify(v); }
+    const sealed = sealedFormat(path);
+    if (sealed !== undefined) return `sealed ${sealed}`;
     const db = new DatabaseSync(path, { readOnly: true });
     try { return JSON.stringify(db.prepare("SELECT key, value FROM meta WHERE key IN ('format', 'formatVersion') ORDER BY key").all()); } finally { db.close(); }
   } catch { return undefined; }
@@ -49,7 +54,7 @@ function backupFolder(dataDir: string, name: string, since: string | undefined):
   for (const file of USER_FILES) {
     const path = join(dataDir, file);
     if (!existsSync(path)) continue;
-    if (file.endsWith('.json')) copyFileSync(path, join(temporary, file));
+    if (file.endsWith('.json') || sealedFormat(path) !== undefined) copyFileSync(path, join(temporary, file));
     else {
       const db = new DatabaseSync(path);
       try { db.prepare('VACUUM INTO ?').run(join(temporary, file)); } finally { db.close(); }
@@ -82,8 +87,13 @@ export function sameFormats(dataDir: string, name: string): boolean {
 const PARTS = ['', '-wal', '-shm'];
 /** 收起來：連同還沒併進去的紀錄（-wal、-shm），改名留著。收到一半斷電的話主檔已經不在，把剩下的收完：留著會套到還原的檔上。 */
 function setAside(path: string): void {
-  if (existsSync(path)) for (const part of PARTS) rmSync(`${path}.replaced${part}`, { force: true });
-  for (const part of PARTS) if (existsSync(`${path}${part}`)) renameSync(`${path}${part}`, `${path}.replaced${part}`);
+  let target = `${path}.replaced`;
+  if (basename(path) === DATABASE_FILE) {
+    let last = target;
+    for (let n = 2; existsSync(target); n++) { last = target; target = `${path}.replaced.${n}`; }
+    if (!existsSync(path)) target = last;
+  } else if (existsSync(path)) for (const part of PARTS) rmSync(`${target}${part}`, { force: true });
+  for (const part of PARTS) if (existsSync(`${path}${part}`)) renameSync(`${path}${part}`, `${target}${part}`);
 }
 
 /** 照備份還原，回還原了哪幾個檔。中途斷電再做一次也是對的：已經還原好的，格式就一樣了。 */
