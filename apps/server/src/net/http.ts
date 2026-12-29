@@ -34,6 +34,7 @@ import type { Timers } from '../core/scheduler.ts';
 import type { DeviceSocket } from '../platform/index.ts';
 import type { Storage } from '../storage/storage.ts';
 import { isValidInstrument } from '../storage/userdata-db.ts';
+import type { BarTimes } from './bar-times.ts';
 import type { DeviceInfo, DeviceRegistry } from './devices.ts';
 import { cookieFor, deviceLabel } from './devices.ts';
 import type { FunnelGuard } from './funnel.ts';
@@ -117,6 +118,8 @@ export interface DeviceServerOptions {
   };
   /** 裝置上傳的效能紀錄（5c 第 1 點）：存起來給 istock-admin perf 印。回 false 是內容不對。 */
   perf?: { save(deviceId: string, body: unknown): Promise<boolean> };
+  /** 準備好一整包 K 線花了幾毫秒。 */
+  barTimes?: Pick<BarTimes, 'add'> | undefined;
   log?: Logger | undefined;
   sessionLimits?: Partial<SessionLimits>;
   timers?: Timers;
@@ -304,6 +307,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       plain(res, 400, extra);
       return;
     }
+    const startedAt = performance.now();
     const controller = new AbortController();
     const onGone = () => { if (!res.writableFinished) controller.abort(); };
     res.on('close', onGone);
@@ -318,6 +322,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         return;
       }
       if (res.destroyed) return;
+      options.barTimes?.add(performance.now() - startedAt);
       res.writeHead(200, { ...SECURITY_HEADERS, ...NO_STORE, ...extra, 'Content-Type': 'application/octet-stream', 'Content-Length': String(result.bytes.byteLength), 'X-Istock-Truncated': result.truncated ? '1' : '0' });
       await sendBody(res, req.method === 'HEAD' ? undefined : result.bytes);
     } catch (error) {

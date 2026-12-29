@@ -5,6 +5,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import module from 'node:module';
 import { join } from 'node:path';
+import { askBarTimes } from './ask-server.ts';
 import { waitForClock } from './clock.ts';
 import { CONTROL_SOCKET, listenControl } from './control.ts';
 import { createDiary, keepDiary } from './diary.ts';
@@ -129,7 +130,9 @@ async function main(): Promise<void> {
   });
 
   const diary = createDiary(join(layout.app, 'diary.ndjson'));
-  keepDiary({ diary, server: power.server, sampler: linuxMeasure.sampler(), answers: healthy, log, everyMs: 60_000 });
+  const keeper = keepDiary({ diary, server: power.server, sampler: linuxMeasure.sampler(), answers: healthy, barTimes: () => askBarTimes(layout.data), log, everyMs: 60_000 });
+  // 不管怎麼結束都先存：清不掉程序而重開容器的時候，正是要看得到次數的時候。
+  process.once('exit', () => { keeper.stop(); });
 
   await listenControl(CONTROL_SOCKET, {
     status: () => ({
@@ -139,7 +142,7 @@ async function main(): Promise<void> {
     start: async () => { await power.start(); return { ready: ready && !restoring }; },
     stop: async () => { await power.stop(); return {}; },
     standby: async () => { await power.standby(); return {}; },
-    summary: () => diary.summary(),
+    summary: async () => { await keeper.refresh(); return diary.summary(); },
     update: () => updater.update(false),
     'update-anytime': () => updater.update(true),
   });

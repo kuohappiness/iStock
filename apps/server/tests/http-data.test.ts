@@ -10,7 +10,9 @@ import { decodeBars, decodeSnapshots } from '@istock/model';
 import type { Bar } from '@istock/model';
 import type { BarRow } from '../src/storage/market-db.ts';
 import { acceptsGzip } from '../src/net/http.ts';
-import { at, request, startServer, until } from './server-harness.ts';
+import { BAR_TIME_EDGES } from '../src/net/bar-times.ts';
+import { askBarTimes } from '../src/platform/linux/manager/ask-server.ts';
+import { at, connectTestAdmin, request, startServer, until } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
 const ID = 'SIM:A001';
@@ -81,6 +83,22 @@ test('4-10 K 線歷史的二進位解回來和資料庫一樣；超過上限時�
   for (const q of ['', `instrument=${ID}&interval=5m`, 'instrument=bad%20id&interval=1m', `instrument=${ID}&from=10&to=1`, `instrument=${ID}&from=abc`]) {
     assert.equal((await request(s.port, { path: `/api/bars?${q}`, headers: { Cookie: cookie } })).status, 400, q);
   }
+});
+
+test('K 線多快：送得出來的每一包記一筆，參數不對的不記；Linux 主機的管家問得到', async (t) => {
+  const s = await startServer(t, { start: at('08:30:00') });
+  const { cookie } = await s.pair();
+  const admin = await connectTestAdmin(s);
+  t.after(() => admin.close());
+  const total = (counts: unknown) => (counts as number[]).reduce((sum, n) => sum + n, 0);
+  assert.equal(total(await admin.call('bar-times')), 0);
+  for (const q of [`instrument=${ID}&interval=1m`, `instrument=${ID}&interval=1d`, `instrument=${ID}&interval=5m`]) await request(s.port, { path: `/api/bars?${q}`, headers: { Cookie: cookie } });
+  assert.equal(total(await admin.call('bar-times')), 2);
+  if (process.platform !== 'linux') return;
+  const asked = await askBarTimes(s.dir);
+  assert.equal(asked?.length, BAR_TIME_EDGES.length + 1);
+  assert.equal(total(asked), 2);
+  assert.equal(await askBarTimes(join(s.dir, '沒有伺服器')), undefined);
 });
 
 test('4-10 快照（整個市場、單一檔）的二進位解回來和伺服器記憶體裡的一樣；沒有這一檔是 404', async (t) => {
