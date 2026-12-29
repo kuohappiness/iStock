@@ -241,7 +241,8 @@ export async function checkUs(
       for (const [name, counts] of Object.entries(by)) say(`只查上一個交易日，回來的照${name}算`, counts.text());
       say('1 分 K 的時段', labels.text());
       say('1 分 K 的時段和我們算的', agrees.text());
-      say('同一分鐘給兩根的有幾分鐘', times.length - new Set(times).size);
+      const known = times.filter((x) => x !== undefined);
+      say('同一分鐘給兩根的有幾分鐘', known.length - new Set(known).size);
       const usual = median(regular.map((b) => b.volume));
       const last = regular.at(-1);
       if (last) {
@@ -294,7 +295,9 @@ export async function checkUs(
   }
   // 盤後畫面的漲跌要和今天的收盤比：快照的 close 在盤後要停在收盤價，不能跟著盤外的成交動。
   const closing = after && days.regular(today).at(-1)!.end <= Math.floor(after.ts / 1000) ? bars.filter((b) => days.at(b.start)?.id === 'regular').at(-1) : undefined;
-  if (after && closing) {
+  // 歷史 K 還沒給到收盤那一分鐘時，最後一根不是收盤，不能比。
+  if (after && closing && days.at(closing.start + MICROS_PER_MINUTE)?.id === 'regular') say('收盤後，快照的 close 和今天正規盤最後一根的收盤', '收盤那一分鐘的 1 分 K 還沒有');
+  else if (after && closing) {
     const off = Math.abs(Math.round(after.close * 10_000) - closing.close);
     say('收盤後，快照的 close 和今天正規盤最後一根的收盤', off === 0 ? '剛好一樣' : off <= CENT ? '差一分錢以內' : '差更多');
     say('收盤後，快照的 close 和盤外的價剛好一樣', yes(after.ext_close ? after.close === after.ext_close : undefined));
