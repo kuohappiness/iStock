@@ -422,8 +422,10 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .at-icon { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
 .at-text { flex: 1; min-width: 0; }
 .at-title { display: flex; gap: var(--space-md); align-items: baseline; white-space: nowrap; overflow: hidden; }
-/* 名稱太長（美股的英文名）時省略名稱，條件一定看得到 */
+/* 名稱太長（美股的英文名）時省略名稱，代號與條件一定看得到 */
 .at-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-md); font-weight: var(--weight-strong); color: var(--text-strong); }
+.at-code { flex: none; font-size: var(--fs-base); color: var(--muted); }
+.at-code:empty { display: none; }
 .at-cond { flex: none; font-size: var(--fs-md); color: var(--text); }
 .at-sub { font-size: calc(var(--fs-sm) * 0.92); color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-hint { margin-left: var(--space-md); opacity: 0.7; }
