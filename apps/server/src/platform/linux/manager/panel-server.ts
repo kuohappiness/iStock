@@ -151,8 +151,11 @@ export function createPanelServer({ socketDir, serveStatusDir, keys, actions, lo
     // 讀內容的時候被撤銷了。
     if (!keys.find(key)) { answer(res, 401, no); return; }
     let result: unknown;
+    // 面板不等了（使用者要做別的）、斷線了。
+    const gone = new AbortController();
+    res.once('close', () => { if (!res.writableFinished) gone.abort(); });
     if (action.file) sending.set(res, panel.id);
-    try { result = await action.run(args, req, () => keys.find(key) !== undefined); } catch (error) {
+    try { result = await action.run(args, req, () => keys.find(key) !== undefined, gone.signal); } catch (error) {
       const code = error instanceof ActionError ? error.code : (error as { code?: unknown }).code;
       // 作業系統的錯誤只說代碼：文字裡有路徑。
       const text = typeof code === 'string' && !(error instanceof ActionError) ? `沒有做成（${code}）` : error instanceof Error ? error.message : '沒有做成';

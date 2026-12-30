@@ -9,6 +9,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rea
 import { dirname, join, resolve } from 'node:path';
 import { exportCsv, exportDatabase, isSealed, lastGoodOf, moveFile, openCopy, reseal, SealError, summarize } from '@istock/accounting';
 import type { Bytes, Summary } from '@istock/accounting';
+import { unconfirmed } from '../accounting/accounts.ts';
 import { DB_ERRORS, importedLines, summaryLines } from '../accounting/collect-report.ts';
 import { AccountingDbError, openAccountingDb } from '../accounting/db.ts';
 import { fileKey } from '../accounting/file-key.ts';
@@ -86,8 +87,8 @@ export function hostFiles(dataDir: string, platform: Platform, now = Date.now) {
             try { return await fn(db); } finally { await db.close(); }
           },
           reserve: (fn) => fn(),
-          // 要重新確認哪幾個帳戶，伺服器開的時候自己看得出來。
-          imported: async () => [],
+          // 要重新確認哪幾個帳戶：回真正還沒確認的，不看這次加了幾筆（上次做好了、回答沒送到，這次就是 0 筆）。
+          async imported(db) { const { accounts, first } = await db.call('progress', undefined); return unconfirmed(vault, accounts, first); },
         });
         const got = await transfer['accounting-import']({ path: file, sure, key: Buffer.from(key).toString('base64') }) as ImportStatus;
         return restored ? { ...got, restored } : got;

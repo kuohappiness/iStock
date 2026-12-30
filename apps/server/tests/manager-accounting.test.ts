@@ -131,6 +131,40 @@ test('收檔：太大的邊收邊擋、斷掉的不留；沒人來要的過一�
   await assert.rejects(createHostAccounting({ dataDir: h.data, keyDir: h.layout.keys, cli: slow, power: h.power, usable: () => true, limitMs: 200 }).send(KEY_TEXT), { code: 'interrupted' });
 });
 
+test('面板不等了就停：子程序真的結束、伺服器馬上開得起來、下一件照樣做；兩件一起來也是一件一件做', linux, async (t) => {
+  const h = await host(t);
+  const [seen, wait] = [join(h.app, 'seen'), join(h.app, 'wait')];
+  const cli = join(h.app, 'hang.ts');
+  fs.writeFileSync(cli, `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+const say = (text) => appendFileSync(${JSON.stringify(seen)}, text + ' ');
+say(process.pid);
+if (process.argv[2] === 'accounting-backup') writeFileSync(process.argv[3], 'x');
+if (existsSync(${JSON.stringify(wait)})) setInterval(() => {}, 1000);
+else setTimeout(() => { say('end'); console.log(JSON.stringify({ ok: true, result: { fetches: 1 } })); }, 100);`);
+  const books = createHostAccounting({ dataDir: h.data, keyDir: h.layout.keys, cli, power: h.power, usable: () => true });
+  const said = () => (fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split(' ') : []);
+  const alive = (pid: string) => { try { process.kill(Number(pid), 0); return true; } catch { return false; } };
+  for (const work of [async (gone: AbortSignal) => { await books.take(Readable.from(['x'])); return books.merge(KEY_TEXT, [], () => true, gone); }, (gone: AbortSignal) => books.send(KEY_TEXT, gone)]) {
+    fs.writeFileSync(wait, '');
+    fs.rmSync(seen, { force: true });
+    const gone = new AbortController();
+    const asked = work(gone.signal);
+    asked.catch(() => undefined);
+    assert.ok(await until(() => /^\d+ $/.test(fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : '')));
+    gone.abort();
+    await assert.rejects(asked, { code: 'interrupted' });
+    assert.ok(!alive(said()[0]!), '等它真的結束才算完');
+    assert.deepEqual(h.left(), []);
+    await assert.rejects(work(gone.signal), { code: 'interrupted' }, '早就不等的不做');
+    assert.equal(said().length, 1);
+    fs.rmSync(wait);
+  }
+  fs.rmSync(seen);
+  const [file] = await Promise.all([books.send(KEY_TEXT), books.done()]);
+  fs.closeSync(file.fd);
+  assert.deepEqual(said().map((word) => word === 'end'), [false, true, false, true]);
+});
+
 test('鑰匙只從標準輸入給：命令列、環境變數、錯誤訊息都沒有', linux, async (t) => {
   const h = await host(t);
   const seen = join(h.app, 'seen.json');

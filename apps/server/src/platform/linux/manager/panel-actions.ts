@@ -34,9 +34,9 @@ export interface PanelAction {
   args?: Record<string, (value: unknown) => boolean>;
   /** 只是看，或面板自己一直做的：做好了不記，沒做成才記。 */
   quiet?: true;
-  /** 內容是一個檔（application/octet-stream），交給 run 的 body 自己讀；沒有 args。allowed 問這個面板還能不能用：收檔要好一陣子。 */
+  /** 內容是一個檔（application/octet-stream），交給 run 的 body 自己讀；沒有 args。allowed 問這個面板還能不能用：收檔要好一陣子。gone 是面板不等了、斷線了。 */
   file?: true;
-  run(args: Record<string, unknown>, body: Readable, allowed: () => boolean): unknown;
+  run(args: Record<string, unknown>, body: Readable, allowed: () => boolean, gone?: AbortSignal): unknown;
 }
 export type PanelActions = Readonly<Record<string, PanelAction>>;
 
@@ -104,10 +104,10 @@ export function panelActions({ status, power, inUse, updater, marketOpen, device
     'use-this-data': { title: '用這一台的資料，放棄另一台比較新的改動', run: () => userData.keep() },
 
     // 帳務檔（host-accounting.ts）：都是用電腦的備份鑰匙加密的，鑰匙每次帶來、用完就丟。合併時伺服器要停著；先送檔再叫合併，要問是不是同一個帳戶時不用重送。
-    'accounting-backup': { title: '拿帳務的備份', args: { key: isKey }, run: ({ key }) => accounting.send(key as string) },
+    'accounting-backup': { title: '拿帳務的備份', args: { key: isKey }, run: ({ key }, _body, _allowed, gone) => accounting.send(key as string, gone) },
     'accounting-backup-done': { title: '帳務的備份電腦核對過了', run: () => accounting.done() },
     'accounting-put': { title: '收帳務的檔', file: true, run: (_, body) => accounting.take(body) },
-    'accounting-merge': { title: '把收到的帳務合併進來', args: { key: isKey, same: isAliases }, run: ({ key, same }, _, allowed) => accounting.merge(key as string, same as string[], allowed) },
+    'accounting-merge': { title: '把收到的帳務合併進來', args: { key: isKey, same: isAliases }, run: ({ key, same }, _, allowed, gone) => accounting.merge(key as string, same as string[], allowed, gone) },
 
     logs: { title: '列出 log', quiet: true, run: () => files.logs() },
     log: { title: '拿 log', args: { name: isText }, run: ({ name }) => files.log(name as string) },

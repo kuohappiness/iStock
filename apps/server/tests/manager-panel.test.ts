@@ -65,6 +65,7 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
   const still: boolean[] = [];
   /** 收完之後排隊等多久。 */
   const slow = { now: Promise.resolve() };
+  const gone: AbortSignal[] = [];
   const userData: PanelActionOptions['userData'] = {
     info: async () => null, send: async () => { throw new ActionError('no-data', '還沒有使用者的資料'); }, keep: async () => { did.push('keep'); return { generation: 9 }; },
     take: async (body, discard, allowed) => {
@@ -78,8 +79,8 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
     },
   };
   const accounting: PanelActionOptions['accounting'] = {
-    send: async (key) => { did.push(`books ${key.length}`); await slow.now; const path = join(app, 'books'); fs.writeFileSync(path, '帳'); const fd = fs.openSync(path, 'r'); return new SendFile(fd, 3); },
-    done: async () => { did.push('books done'); }, take: async (body) => { for await (const _ of body) { /* 收完 */ } did.push('books put'); }, merge: async (key, same) => { did.push(`books merge ${key.length} ${same.join()}`); return { fetches: 1 }; },
+    send: async (key, signal) => { did.push(`books ${key.length}`); gone.push(signal!); await slow.now; const path = join(app, 'books'); fs.writeFileSync(path, '帳'); const fd = fs.openSync(path, 'r'); return new SendFile(fd, 3); },
+    done: async () => { did.push('books done'); }, take: async (body) => { for await (const _ of body) { /* 收完 */ } did.push('books put'); }, merge: async (key, same, _allowed, signal) => { gone.push(signal!); did.push(`books merge ${key.length} ${same.join()}`); return { fetches: 1 }; },
   };
   const off = async () => { throw new ActionError('server-off', '伺服器沒有開著'); };
   const server = await listenPanel({
@@ -106,7 +107,7 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
     asked.end(raw ?? (args === undefined ? undefined : JSON.stringify(args)));
   });
   const pair = async () => { const { status, body } = await send('/pair', { code: keys.newCode() }); assert.equal(status, 200); return body.result as { id: string; key: string }; };
-  return { app, data, sockets, socketPath, file, log, did, clock, keys, power, inUse, heard, received, still, slow, server, send, pair, serving };
+  return { app, data, sockets, socketPath, file, log, did, clock, keys, power, inUse, heard, received, still, slow, gone, server, send, pair, serving };
 }
 
 test('沒有對的鑰匙就什麼都不說：路徑在不在、有沒有配對過、伺服器開著沒，答的都一字不差', linux, async (t) => {
@@ -533,6 +534,18 @@ test('帳務：鑰匙不進記錄；做檔的時候面板被撤銷就不送，�
   assert.deepEqual([status, raw.toString()], [401, '{"ok":false}']);
   assert.ok(await until(() => leftOpen(p.app).length === 0), '檔案有關掉');
   assert.ok(!p.log.join('\n').includes(BOOK_KEY));
+  // 面板不等了：告訴做檔的，做好的檔也關掉；好好送完的不算。
+  assert.deepEqual(p.gone.map((one) => one.aborted), [false, false, false]);
+  p.slow.now = new Promise((resolve) => { go = resolve; });
+  const left = request({ socketPath: p.socketPath, path: '/accounting-backup', method: 'POST', agent: false, headers: { Host: 'localhost', 'X-Forwarded-Host': `${HOST}:8443`, 'Content-Type': 'application/json', Authorization: `Bearer ${a.key}` } });
+  left.on('error', () => undefined);
+  left.end(JSON.stringify({ key: BOOK_KEY }));
+  assert.ok(await until(() => p.gone.length === 4));
+  left.destroy();
+  assert.ok(await until(() => p.gone[3]!.aborted));
+  go();
+  await new Promise((resolve) => { setTimeout(resolve, 50); });
+  assert.deepEqual(leftOpen(p.app), []);
 });
 
 test('慢慢送的：一般的內容過了時限就切斷，沒有鑰匙的也一樣；整個檔慢一點沒關係；回答很慢不算', linux, async (t) => {
