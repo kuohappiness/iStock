@@ -92,6 +92,23 @@ const prices = (p: Page) => p.evaluate(() => {
 });
 const jump = (time: string, day = D2) => server.admin('sim.clock', { action: 'jump', ts: at(time, day) });
 
+test('「還沒有這個週期的 K 線」寫在圖上，不壓到標題列與週期列', async () => {
+  for (const { page } of [desk, phone]) {
+    const gap = await page.locator('.kl').first().evaluate((kl) => {
+      const status = kl.querySelector<HTMLElement>('.kl-status')!;
+      const before = status.textContent;
+      status.textContent = '還沒有這個週期的 K 線';
+      const range = document.createRange(); range.selectNodeContents(status);
+      const text = range.getBoundingClientRect(), bar = kl.querySelector('.kl-bar')!.getBoundingClientRect(), chart = kl.querySelector('.kl-chart')!.getBoundingClientRect();
+      status.textContent = before;
+      return { height: chart.height, below: text.top - Math.max(bar.bottom, chart.top), inside: chart.bottom - text.bottom };
+    });
+    // 手機的 K 線在「技術」分頁，還沒打開時量不到
+    assert.ok(gap.height > 0 || page === phone.page);
+    if (gap.height) assert.ok(gap.below > 0 && gap.inside > 0, JSON.stringify(gap));
+  }
+});
+
 test('正規盤：只有一個價格，自選股不寫標籤；股名是英文名、旁邊是代號；買賣價只有一列', async () => {
   await labelIs('');
   for (const { page } of [desk, phone]) {
@@ -103,14 +120,13 @@ test('正規盤：只有一個價格，自選股不寫標籤；股名是英文�
   }
   assert.deepEqual([await desk.page.locator('.kl-name').first().textContent(), await desk.page.locator('.kl-code').first().textContent()], ['Sample Chip', 'NVDA']);
   assert.deepEqual([await phone.page.locator('.phone-stock .qt-name').textContent(), await phone.page.locator('.phone-stock .qt-symbol').textContent()], ['Sample Chip', 'NVDA']);
-  // 自選股：粗的是英文名，代號寫在下面；電腦版的名稱滑鼠停著看得到整個，台股的列沒有多一行
+  // 自選股：寫英文名；手機的代號在下面，電腦版只寫名稱、滑鼠停著看得到整個與代號，每列和台股一樣高
   const listed = (page: Page, name: string, code: string) => row(page).evaluate((tr, [n, c]) => [tr.querySelector(n!)?.textContent, tr.querySelector(c!)?.textContent?.replace('試撮', '')], [name, code]);
-  assert.deepEqual([await listed(phone.page, '.wl-name', '.wl-code'), await listed(desk.page, '.wl-name-text', '.wl-side')], [['Sample Chip', 'NVDA'], ['Sample Chip', 'NVDA']]);
-  assert.equal(await row(desk.page).locator('.wl-name-text').getAttribute('title'), 'Sample Chip');
+  assert.deepEqual([await listed(phone.page, '.wl-name', '.wl-code'), await listed(desk.page, '.wl-name-text', '.wl-code')], [['Sample Chip', 'NVDA'], ['Sample Chip', undefined]]);
+  assert.equal(await row(desk.page).locator('.wl-name-text').getAttribute('title'), 'Sample Chip NVDA');
   assert.ok(await row(phone.page).locator('.wl-names').evaluate((e) => e.getBoundingClientRect().right <= e.closest('td')!.getBoundingClientRect().right), '手機的名稱不超出那一格：太長時看得到「…」，不是切掉半個字');
-  const [name, code, us, tw] = await Promise.all([row(desk.page).locator('.wl-name-text'), row(desk.page).locator('.wl-side'), row(desk.page), row(desk.page, TW)].map(async (e) => (await e.boundingBox())!));
-  assert.ok(code!.y >= name!.y + name!.height - 2, '代號在名稱下面那一行');
-  assert.ok(us!.height > tw!.height && await row(desk.page, TW).locator('.wl-sub').count() === 0, '台股的列和以前一樣高');
+  const [us, tw] = await Promise.all([row(desk.page), row(desk.page, TW)].map(async (e) => (await e.boundingBox())!.height));
+  assert.equal(us, tw);
   await showTab(desk.page, '五檔');
   await desk.page.waitForFunction(() => /\d\.\d\d/.test(document.querySelector('[data-panel="book"]')?.textContent ?? ''));
   const shown = () => desk.page.locator('[data-panel="book"] .bk-row').evaluateAll((list) => list.filter((e) => e.getClientRects().length).length);

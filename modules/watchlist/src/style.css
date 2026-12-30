@@ -112,7 +112,7 @@
 .wl-candle { display: inline-block; }
 .wl-names { display: inline-block; width: 96px; overflow: hidden; }
 .wl-phone .wl-name { max-width: none; font-size: calc(var(--fs-md) + 3px); line-height: 1.33; font-weight: var(--weight-strong); color: var(--text-strong); letter-spacing: 0.5px; overflow: hidden; text-overflow: ellipsis; }
-.wl-phone .wl-two .wl-name { font-size: var(--fs-md); line-height: calc((var(--fs-md) + 3px) * 1.33); letter-spacing: 0; }
+.wl-phone .wl-en .wl-name { font-size: var(--fs-md); line-height: calc((var(--fs-md) + 3px) * 1.33); letter-spacing: 0; }
 .wl-code { font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: calc(var(--fs-sm) * 0.92); line-height: 1.36; color: var(--muted); display: flex; align-items: center; }
 .wl-bell { display: inline-flex; margin-left: 5px; color: var(--accent); }
 .wl-bell[hidden] { display: none; }
@@ -511,15 +511,10 @@
 .wl-grow-add svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .wl-grow-add span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wl-grow-done { min-height: 36px; color: var(--accent); font-weight: var(--weight-strong); border: none; background: none; }
-/* 美股的列（電腦版）：名稱寫英文，太長就省略；下面一行小字寫代號與「夜盤」「盤前」「盤後」「休市」，這幾列高一點。比較寬的一塊（iPad 直放）寫成一行。
-   手機和台股一樣，代號在股名下面，時段寫在成交價底下、和「快照」同一個位置 */
-.wl-desk-table .wl-two .wl-name-line { display: inline-grid; grid-template-columns: minmax(0, auto) auto auto auto 1fr; align-items: center; width: calc(100% - 13px); line-height: 1.3; }
-.wl-desk-table .wl-sub { grid-column: 1 / -1; display: flex; gap: 6px; overflow: hidden; color: var(--muted); font-size: calc(var(--fs-sm) * 0.92); }
-.wl-desk-table .wl-sub > :empty { display: none; }
-.wl:not(.wl-h):not(.wl-roomy) .wl-desk-table .wl-two td { height: 40px; }
-.wl-h .wl-desk-table .wl-two .wl-name-line { line-height: 1.15; }
-.wl-roomy .wl-desk-table .wl-two .wl-name-line { display: inline-flex; }
-.wl-roomy .wl-desk-table .wl-two .wl-sub { flex: none; margin-left: 6px; }
+/* 美股的列（電腦版）：只寫英文名，太長就省略；「夜盤」「盤前」「盤後」「休市」靠在成交價左邊（手機寫在成交價底下，和「快照」同一個位置） */
+.wl-desk-table .wl-name-line:has(> .wl-hours) { display: inline-flex; width: calc(100% - 13px); }
+.wl-desk-table .wl-hours { flex: none; margin-left: auto; padding-left: 4px; color: var(--muted); font-size: calc(var(--fs-sm) * 0.85); }
+.wl-desk-table .wl-hours:empty { display: none; }
 /* 有自己面板的自動群組（例如庫存）：清單、排序列與手機的橫捲提示收起來，那一塊放它的面板 */
 .wl-own { display: none; flex: 1; min-height: 0; position: relative; }
 .wl-h > .wl-own { grid-area: scroll; }

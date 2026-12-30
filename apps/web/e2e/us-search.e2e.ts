@@ -172,9 +172,9 @@ test('從代號搜尋加進自選股：先加進去，名稱與價格自己補�
   await page.keyboard.press('Shift+Enter');
   await note('.pl-note', '已把 SPY 加進「自選股」');
   await row(SPY_ID).waitFor();
-  // 名稱還沒到先寫代號，到了換成英文名、代號移到下面
+  // 名稱還沒到先寫代號，到了換成英文名、代號在滑鼠停著的說明裡
   assert.match(await row(SPY_ID).locator('.wl-name-text').textContent() ?? '', /^(SPY|Sample 500 ETF)$/);
-  await page.waitForFunction((id) => { const r = document.querySelector(`tr[data-instrument="${id}"]`); return r?.querySelector('.wl-name-text')?.textContent === 'Sample 500 ETF' && r.querySelector('.wl-side')?.textContent === 'SPY' && /^\d{3}\.\d\d/.test(r?.querySelector('.wl-c-last')?.textContent ?? ''); }, SPY_ID, { timeout: 15_000 });
+  await page.waitForFunction((id) => { const r = document.querySelector(`tr[data-instrument="${id}"]`); const n = r?.querySelector<HTMLElement>('.wl-name-text'); return n?.textContent === 'Sample 500 ETF' && n.title === 'Sample 500 ETF SPY' && /^\d{3}\.\d\d/.test(r?.querySelector('.wl-c-last')?.textContent ?? ''); }, SPY_ID, { timeout: 15_000 });
   await page.keyboard.press('Escape');
 });
 
