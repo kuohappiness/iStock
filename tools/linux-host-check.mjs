@@ -101,7 +101,8 @@ const web = createServer((request, response) => {
 });
 const port = await listen(web);
 const BOOT_WAIT = 4;
-const environment = { ISTOCK_BOOT_WAIT: String(BOOT_WAIT), ISTOCK_API: `http://${HOST}:${port}/api`, ISTOCK_TAR: `http://${HOST}:${port}/tar` };
+// 先用模擬行情檢查；最後才換成檔裡寫的那一種（checkSwitch）。
+const environment = { ISTOCK_SOURCE: 'sim', ISTOCK_BOOT_WAIT: String(BOOT_WAIT), ISTOCK_API: `http://${HOST}:${port}/api`, ISTOCK_TAR: `http://${HOST}:${port}/tar` };
 const volumes = [];
 let relay;
 if (process.env.HTTPS_PROXY) {
@@ -121,10 +122,13 @@ if (process.env.HTTPS_PROXY) {
 }
 const extra = [`${HOST}:host-gateway`];
 const override = join(folder, 'override.json');
-writeFileSync(override, JSON.stringify({ services: {
-  istock: { environment, volumes, extra_hosts: extra },
-  builder: { environment, volumes, extra_hosts: extra },
-}, networks: { tailscale: { internal: true } } }));
+const deploy = () => {
+  writeFileSync(override, JSON.stringify({ services: {
+    istock: { environment, volumes, extra_hosts: extra },
+    builder: { environment, volumes, extra_hosts: extra },
+  }, networks: { tailscale: { internal: true } } }));
+  compose('up', '-d');
+};
 const compose = (...args) => execFileSync('docker', ['compose', '-p', 'istock', '-f', OUTPUT, '-f', override, ...args], { stdio: ['ignore', 'inherit', 'inherit'] });
 const command = (...args) => attempt('exec', 'istock', '/app/istock', ...args);
 /** 更新時管家要從這支程式的小伺服器下載：不能用會卡住這裡的 spawnSync。 */
@@ -249,6 +253,34 @@ async function checkInstall() {
   const builderAt = Date.now();
   docker('stop', '-t', '10', 'istock-builder');
   check('builder 停得下來', inspect('istock-builder').State.ExitCode === 0 && Date.now() - builderAt < 8000, `${inspect('istock-builder').State.ExitCode}`);
+  await checkSwitch();
+}
+
+/** 試跑完重新上傳：換成檔裡寫的真行情。假資料清掉，還沒放金鑰也開得起來，等人放。 */
+async function checkSwitch() {
+  userdata(setting('試跑的'));
+  delete environment.ISTOCK_SOURCE;
+  deploy();
+  await until('換成真的行情', 180_000, serverIs('開著'));
+  const status = command('status').text;
+  check('換成真的行情：說得出來，試跑的資料不在了，試跑的摘要還看得到', status.includes('行情：真的') && JSON.parse(userdata())[0] === null && command('summary', '--trial').text.includes('開著約'), `${status}｜${userdata()}`);
+  const admin = command('admin', 'status');
+  check('還沒放金鑰：伺服器開著，沒有連券商', admin.code === 0 && !admin.text.includes('只開模擬行情') && command('keys').text.includes('不准用'), admin.text);
+  const daily = command('daily');
+  // 還沒有金鑰，用量問不到：其他的照樣印。
+  check('每天看的一次印完，有一項問不到也接著印', ['摘要', '到價提醒各段的時間', '行情中斷', '永豐今天的用量', '全市場 1 分 K', '帳務'].every((title) => daily.text.includes(`— ${title} —`)) && !daily.text.includes('不認得的指令'), daily.text);
+  // 反過來：真的資料夾誤傳了模擬行情的安裝檔。
+  userdata(setting('真的'));
+  environment.ISTOCK_SOURCE = 'sim';
+  deploy();
+  await until('說資料對不上', 60_000, () => command('status').text.includes('不能拿來跑模擬行情'));
+  const start = command('start');
+  await nap((BOOT_WAIT + 3) * 1000);
+  check('真的資料換成模擬行情：不開，按開始也不開，資料沒有動', start.code === 1 && start.text.includes('不能拿來跑模擬行情') && serverIs('關著')() && JSON.parse(userdata())[0] === '真的', `${start.text}｜${command('status').text}｜${userdata()}`);
+  delete environment.ISTOCK_SOURCE;
+  deploy();
+  await until('改回真的行情', 120_000, serverIs('開著'));
+  check('改回來就照原本的開，資料還在', JSON.parse(userdata())[0] === '真的', userdata());
 }
 
 /** 使用者的資料庫裡的東西：看換版、換回來之後在不在。write 是另外要寫的 SQL。 */
@@ -368,7 +400,7 @@ throw new Error('壞了');
 
 try {
   const started = Date.now();
-  compose('up', '-d');
+  deploy();
   await until('伺服器開起來', 20 * 60_000, () => {
     if (attempt('logs', 'istock').text.includes('還沒裝好')) throw new Error('沒有裝好');
     return serverIs('開著')();

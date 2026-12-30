@@ -170,9 +170,11 @@ test('同步到使用者的資料夾：先同步再上傳；兩邊檔名、雜�
   const assets: Record<string, { id: number; name: string; state: string; size: number }[]> = {};
   const bodies: Record<string, string> = {};
   let nextId = 1;
+  let manifestText = '';
   const fake: PublishFetch = async (url, init) => {
     const u = new URL(url);
     const reply = (status: number, body: unknown = {}) => ({ status, json: async () => body, text: async () => JSON.stringify(body) });
+    if (init.method === 'GET' && u.pathname.includes('/releases/assets/')) return { ...reply(200), text: async () => manifestText };
     if (u.pathname.endsWith('/commits')) return reply(200, []);
     const tag = /\/releases\/tags\/(.+)$/.exec(u.pathname)?.[1];
     if (tag) return assets[tag] ? reply(200, { id: Object.keys(assets).indexOf(tag) + 1, body: bodies[tag], assets: assets[tag] }) : reply(404);
@@ -191,6 +193,7 @@ test('同步到使用者的資料夾：先同步再上傳；兩邊檔名、雜�
       const id = Number(/releases\/(\d+)\/assets/.exec(u.pathname)?.[1]);
       const name = u.searchParams.get('name')!;
       uploads.push(name);
+      if (Buffer.isBuffer(init.body)) manifestText = init.body.toString();
       if (name.endsWith('.sqlite') && mirrorDir && !existsSync(join(mirrorDir, name))) notMirroredFirst.push(name);
       assets[Object.keys(assets)[id - 1]!]!.push({ id: nextId++, name, state: 'uploaded', size: Number(init.headers['Content-Length']) });
       return reply(201);
@@ -416,7 +419,7 @@ test('中文路徑的資料夾：同步、換掉舊檔、清暫存檔與沒刪�
 
 test('K 棒的程式不用 rmSync 刪檔（Node 24 在 Windows 上刪中文路徑會整個當掉，nodejs/node#56049）', () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  for (const file of ['kbars.ts', 'kbars-minute.ts', 'kbars-mirror.ts']) {
+  for (const file of ['kbars.ts', 'kbars-minute.ts', 'kbars-mirror.ts', 'kbars-restore.ts']) {
     const code = readFileSync(join(here, '..', 'src', 'sources', file), 'utf8').split('\n').filter((line) => !line.trimStart().startsWith('//') && !line.includes('/**'));
     assert.equal(code.some((line) => /\brmSync\s*\(/.test(line)), false, `${file} 用了 rmSync`);
   }

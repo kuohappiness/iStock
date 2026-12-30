@@ -74,7 +74,7 @@ const BLOCKED: Record<FunnelReason, string> = {
 };
 
 /** 另外加的管理指令裡，沒有保管處就做不了的。 */
-const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'accounting-confirm', 'accounting-backfill', 'accounting-import', 'accounting-delete', 'finlab-login-start', 'kbars-publish']);
+const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'accounting-confirm', 'accounting-backfill', 'accounting-import', 'accounting-delete', 'finlab-login-start', 'kbars-publish', 'kbars-restore']);
 
 /** 券商的金鑰現在能不能存進來（Linux 部署的 platform.keyGate；沒有這個的照存）。不能存時回原因。 */
 export function keyRefusal(state: KeyGateState | undefined, name: string): string | undefined {

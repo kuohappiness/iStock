@@ -125,12 +125,14 @@ test('上傳：空的 repo 先放 README；每個檔一個 release、上傳過�
   const assets: Record<string, { id: number; name: string; state: string; size: number }[]> = {};
   const bodies: Record<string, string> = {};
   let nextId = 1;
+  let manifestText = '';
   const fakeGitHub: PublishFetch = async (url, init) => {
     const u = new URL(url);
     calls.push(`${init.method} ${u.pathname}${u.search}`);
     assert.equal(init.headers.Authorization, 'Bearer 0000-token');
     assert.doesNotMatch(url, /0000-token/);
     const reply = (status: number, body: unknown = {}) => ({ status, json: async () => body, text: async () => JSON.stringify(body) });
+    if (init.method === 'GET' && u.pathname.includes('/releases/assets/')) return { ...reply(200), text: async () => manifestText };
     if (u.pathname.endsWith('/commits')) return reply(empty ? 409 : 200, []);
     if (u.pathname.endsWith('/contents/README.md')) { empty = false; return reply(201); }
     const tag = /\/releases\/tags\/(.+)$/.exec(u.pathname)?.[1];
@@ -145,6 +147,7 @@ test('上傳：空的 repo 先放 README；每個檔一個 release、上傳過�
     if (u.hostname === 'uploads.github.com') {
       const id = Number(/releases\/(\d+)\/assets/.exec(u.pathname)?.[1]);
       const tagOf = Object.keys(assets)[id - 1]!;
+      if (Buffer.isBuffer(init.body)) manifestText = init.body.toString();
       assets[tagOf]!.push({ id: nextId++, name: u.searchParams.get('name')!, state: 'uploaded', size: Number(init.headers['Content-Length']) });
       return reply(201);
     }
