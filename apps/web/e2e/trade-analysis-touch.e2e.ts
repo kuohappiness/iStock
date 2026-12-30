@@ -110,12 +110,15 @@ test('AC-T-18 iPad：直放往下排、沒有東西跑到畫面外；轉成橫�
   await until(() => page.locator('.ta-section').count(), (n) => n === 0, '換成橫放');
   assert.deepEqual(await page.getByRole('group', { name: '圖' }).locator('button').allInnerTexts(), ['回撤', '滾動波動率', '持股集中度']);
   assert.equal(await page.locator('.ta-view').count(), 1);
-  for (const tab of Object.keys(SECTIONS)) {
+  // 1920 是一般的電腦螢幕：內容有最寬的限制，圖不能照整個視窗畫
+  for (const [width, tab] of [1180, 1920].flatMap((w) => Object.keys(SECTIONS).map((t) => [w, t] as const))) {
+    await page.setViewportSize({ width, height: 820 });
+    await frames(page);
     await tap(page, tab);
     for (const name of await page.getByRole('group', { name: '圖' }).locator('button').allInnerTexts()) {
       await page.getByRole('group', { name: '圖' }).getByRole('button', { name, exact: true }).tap();
       await quiet(page);
-      assert.deepEqual(await outside(page), [], `橫放：${name}`);
+      assert.deepEqual(await outside(page), [], `橫放：${name}，${width} 寬`);
     }
   }
   await tap(page, '風險');
@@ -375,6 +378,15 @@ test('整體字級調到 130%：手機與 iPad 直放一樣裝得下，圖上的
     await page.locator('.ta-hero').waitFor();
     assert.equal(await page.locator('.ta').evaluate((e) => getComputedStyle(e).fontSize), '17px');
     await walk(page, async (name) => { assert.deepEqual(await outside(page), [], `${name}，${screen.viewport.width} 寬`); });
+    if (screen === IPAD) {
+      // 視窗剛好縮到九百出頭
+      await page.setViewportSize({ width: 910, height: 740 });
+      await frames(page);
+      await tap(page, '獲利');
+      await page.getByRole('group', { name: '圖' }).getByRole('button', { name: '交易明細', exact: true }).tap();
+      await quiet(page);
+      assert.deepEqual(await outside(page), [], '交易明細，910×740');
+    }
     if (screen !== PHONE) continue;
     await tap(page, '獲利');
     await down(page);

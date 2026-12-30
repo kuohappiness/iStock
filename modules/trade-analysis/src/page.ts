@@ -136,7 +136,8 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const env: Env = {
       now: now.value, fresh: now.fresh, before: earlier?.value, beforeMissing: earlier && !earlier.value ? { ...(earlier.error ? { error: earlier.error } : {}) } : undefined, period, periods, picked, words,
       name: (id) => now.value!.names[id as InstrumentId] ?? id.slice(id.indexOf(':') + 1), store, command: (c) => analysis.command(c), tips, tones: tones(),
-      width: roomOf(shape, root.clientWidth), shape, tall: (n) => (shape === 'phone' ? Math.round(n * 0.76) : n), render,
+      // 內容最寬 1760（style.css）：量內容，不量整個視窗
+      width: roomOf(shape, body.clientWidth), shape, tall: (n) => (shape === 'phone' ? Math.round(n * 0.76) : n), render,
       openTrade: (key) => {
         if (shape !== 'phone') { openTrade(env, key); return; }
         if (key !== undefined) listAt = root.scrollTop;

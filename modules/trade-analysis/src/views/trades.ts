@@ -85,9 +85,10 @@ export function tradePage(env: Env, r: TradeRow, back: Node): Node[] {
   ];
 }
 
-/** iPad 直放、字級調大時放不下八欄：先拿掉算得出來的「持有」，再拿掉打開看得到的「手續費與稅」。 */
+/** 視窗窄、字級調大時放不下八欄：先拿掉算得出來的「持有」，再拿掉打開看得到的「手續費與稅」。 */
 function tooMany(env: Env): ReadonlySet<TradeSort> {
-  const room = env.shape === 'tall' ? env.width / textScale() : Infinity;
+  // 寬的排法多一條報酬率的長條
+  const room = env.width / textScale() - (env.shape === 'wide' ? 60 : 0);
   return new Set(room < 570 ? ['days', 'costs'] : room < 680 ? ['days'] : []);
 }
 function line(env: Env, r: TradeRow, max: number, skip: ReadonlySet<TradeSort>): Node {
