@@ -446,7 +446,7 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
   .alert-toast-desk .at-close.at-close { height: 34px; }
 }
 /* 寬的螢幕往右挪一點：落在 K 線標題列的股價與週期列中間的空白，兩邊都不蓋到 */
-@media (min-width: 1400px) { .alert-desk { left: calc(50% + 140px); } }
+@media (min-width: 1400px) { .alert-desk { left: calc(50% + 158px); width: 436px; } }
 @media (any-pointer: coarse) { .alert-desk { top: calc(env(safe-area-inset-top) + var(--space-md)); } }
 .alert-desk[hidden], .alert-desk [hidden] { display: none; }
 .alert-toast-desk { --glow: color-mix(in srgb, var(--accent) 60%, transparent); display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-md) var(--space-md) var(--space-md) var(--space-2xl); border: 2px solid var(--accent); border-radius: 10px; background: var(--selected-bg); box-shadow: 0 6px 24px var(--backdrop); touch-action: pan-y; transition: transform 0.15s, opacity 0.15s; animation: ad-in 0.25s ease-out, ad-glow 0.9s ease-in-out 0.25s 3; }
