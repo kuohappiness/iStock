@@ -49,6 +49,16 @@ test('失敗的種類；訊息裡沒有金鑰、網址與回應的內容', async
   assert.doesNotMatch(`${error.message}${error.stack}${String(error.cause)}`, new RegExp(KEY));
 });
 
+test('失敗之前收了多少，帶在錯誤上：看不懂、太大、讀到一半斷掉', async () => {
+  assert.equal((await failure(answering(200, '<html>').client.prices(KEY, 'AAA', '2026-01-01', never))).bytes, 6);
+  assert.ok((await failure(answering(200, ' '.repeat(MAX_BYTES + 1)).client.prices(KEY, 'AAA', '2026-01-01', never))).bytes > MAX_BYTES);
+  let sent = false;
+  const half = createTiingoClient({ fetch: async () => new Response(new ReadableStream({ pull(c) { if (sent) c.error(new Error('斷了')); else { sent = true; c.enqueue(new Uint8Array(700)); } } })) });
+  const error = await failure(half.prices(KEY, 'AAA', '2026-01-01', never));
+  assert.deepEqual([error.kind, error.bytes], ['network', 700]);
+  assert.equal((await failure(answering(404, 'xx').client.prices(KEY, 'AAA', '2026-01-01', never))).bytes, 0);
+});
+
 test('放不進標頭的金鑰不送出去；逾時算連不上；關機時丟的是關機的原因', async () => {
   const { calls, client } = answering(200, '[]');
   assert.equal((await failure(client.prices('金鑰', 'AAA', '2026-01-01', never))).kind, 'badKey');

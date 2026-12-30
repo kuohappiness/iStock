@@ -25,9 +25,12 @@ const TEXT: Record<FailureKind, string> = {
 export class TiingoError extends Error {
   override name = 'TiingoError';
   readonly kind: FailureKind;
-  constructor(kind: FailureKind) {
+  /** 失敗之前收了多少位元組（一樣算進每月的流量）。 */
+  readonly bytes: number;
+  constructor(kind: FailureKind, bytes = 0) {
     super(TEXT[kind]);
     this.kind = kind;
+    this.bytes = bytes;
   }
 }
 
@@ -55,16 +58,15 @@ export interface TiingoClient {
   prices(key: string, symbol: string, startDate: string, signal: AbortSignal): Promise<PricesResult>;
 }
 
-async function readText(body: Response['body']): Promise<{ text: string; bytes: number }> {
+async function readText(body: Response['body'], got: { bytes: number }): Promise<string> {
   const chunks: Uint8Array[] = [];
-  let bytes = 0;
   // 提早離開迴圈就會關掉串流，後面的不再收
   for await (const chunk of body ?? []) {
-    bytes += chunk.byteLength;
-    if (bytes > MAX_BYTES) throw new TiingoError('format');
+    got.bytes += chunk.byteLength;
+    if (got.bytes > MAX_BYTES) throw new TiingoError('format', got.bytes);
     chunks.push(chunk);
   }
-  return { text: Buffer.concat(chunks).toString('utf8'), bytes };
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 export function createTiingoClient(options: TiingoClientOptions = {}): TiingoClient {
@@ -75,24 +77,25 @@ export function createTiingoClient(options: TiingoClientOptions = {}): TiingoCli
       if (!/^[\x21-\x7e]+$/.test(key)) throw new TiingoError('badKey');
       const url = `${HOST}/tiingo/daily/${encodeURIComponent(tickerOf(symbol))}/prices?startDate=${startDate}&format=json&resampleFreq=daily`;
       let status: number;
-      let answer: { text: string; bytes: number };
+      let text = '';
+      const got = { bytes: 0 };
       try {
         const res = await doFetch(url, {
           headers: { Authorization: `Token ${key}`, Accept: 'application/json', 'User-Agent': USER_AGENT },
           redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS)]),
         });
         status = res.status;
-        if (status !== 200) { await res.body?.cancel(); answer = { text: '', bytes: 0 }; } else answer = await readText(res.body);
+        if (status !== 200) await res.body?.cancel(); else text = await readText(res.body, got);
       } catch (error) {
         signal.throwIfAborted();
         // 原本的錯誤不往外傳（fetch 的錯誤可能帶著標頭的內容，例如金鑰裡有不能放進標頭的字）
-        throw error instanceof TiingoError ? error : new TiingoError('network');
+        throw error instanceof TiingoError ? error : new TiingoError('network', got.bytes);
       }
       if (status === 401 || status === 403) throw new TiingoError('badKey');
       if (status === 404) throw new TiingoError('notFound');
       if (status === 429) throw new TiingoError('limited');
       if (status !== 200) throw new TiingoError('network');
-      try { return { body: JSON.parse(answer.text) as unknown, bytes: answer.bytes }; } catch { throw new TiingoError('format'); }
+      try { return { body: JSON.parse(text) as unknown, bytes: got.bytes }; } catch { throw new TiingoError('format', got.bytes); }
     },
   };
 }

@@ -35,7 +35,7 @@ const FROM_START = '1900-01-01';
 const SECOND = 1_000_000;
 const HOUR = 3_600 * SECOND;
 const DAY = 24 * HOUR;
-/** 💡 來源還沒有最近那天的、連不上的、看不懂的，多久之後再試；沒有這個代號、金鑰不對的隔一天。 */
+/** 💡 來源還沒有最近那天的、連不上的、存不進去的，多久之後再試；沒有這個代號、看不懂、金鑰不對的隔一天（看不懂的每次都收一整份）。 */
 const RETRY = HOUR;
 /** 💡 最近那天一直沒有（停牌、下市），試幾次就等下一個交易日。 */
 const DAY_TRIES = 3;
@@ -174,11 +174,18 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     ledger.total++;
     await saveLedger();
     const full = entry.through === undefined;
-    const { body, bytes } = await client.prices(secret, parseInstrumentId(id).symbol, full ? FROM_START : addDays(entry.through!, -OVERLAP_DAYS), abort.signal);
-    const utc = new Date(at / 1000).toISOString().slice(0, 10);
-    ledger.bytes[utc] = (ledger.bytes[utc] ?? 0) + bytes;
-    await saveLedger();
-    const parsed = parsePrices(id, body);
+    const count = async (bytes: number) => {
+      const utc = new Date(at / 1000).toISOString().slice(0, 10);
+      ledger.bytes[utc] = (ledger.bytes[utc] ?? 0) + bytes;
+      await saveLedger();
+    };
+    const got = await client.prices(secret, parseInstrumentId(id).symbol, full ? FROM_START : addDays(entry.through!, -OVERLAP_DAYS), abort.signal).catch(async (error: unknown) => {
+      // 收到一半斷掉、看不懂的也算流量
+      if (error instanceof TiingoError && error.bytes) await count(error.bytes);
+      throw error;
+    });
+    await count(got.bytes);
+    const parsed = parsePrices(id, got.body);
     // 還沒更正完的那天不存；還原的核對要用整份的（Tiingo 的還原價含最後那幾天的事件）
     const bars = parsed.bars.filter((b) => b.tradingDay <= day);
     const actions = parsed.actions.filter((a) => a.tradingDay <= day);
@@ -203,8 +210,9 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     return bars.length > 0;
   };
 
-  const failedOn = (id: InstrumentId, kind: FailureKind, secret: string) => {
+  const failedOn = (id: InstrumentId, error: unknown, secret: string) => {
     const at = now();
+    const kind: FailureKind = error instanceof TiingoError ? error.kind : 'format';
     host.log.warn('tiingo.failed', { kind });
     if (kind === 'badKey') { refused = { key: secret, until: at + DAY }; return; }
     if (kind === 'limited') {
@@ -212,7 +220,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
       paused = { until: at + Math.min(HOUR * 2 ** times, DAY), why: 'limited', times };
       return;
     }
-    entries[id] = { ...entries[id], failed: kind, retryAt: at + (kind === 'notFound' ? DAY : RETRY) };
+    entries[id] = { ...entries[id], failed: kind, retryAt: at + (error instanceof TiingoError && kind !== 'network' ? DAY : RETRY) };
     if (kind === 'network' && ++failsInRow >= FAILS_PAUSE) paused = { until: at + RETRY, why: 'network', times: 0 };
   };
 
@@ -234,7 +242,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
           paused = undefined; failsInRow = 0;
         } catch (error) {
           if (abort.signal.aborted) break;
-          failedOn(id, error instanceof TiingoError ? error.kind : 'format', secret);
+          failedOn(id, error, secret);
         }
         await host.storage.setMarketMeta(TIINGO_META, JSON.stringify(entries));
         // 正在看的馬上叫裝置重拿；其他的整輪做完一次叫
