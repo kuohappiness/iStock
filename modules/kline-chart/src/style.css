@@ -95,7 +95,8 @@
 .kl-dots-menu { position: absolute; top: 100%; right: 0; z-index: 10; display: flex; flex-direction: column; padding: var(--space-xs); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); }
 .kl-dots-menu[hidden] { display: none; }
 .kl-dots-menu button { border: none; background: none; text-align: left; padding: var(--space-xs) var(--space-md); font-size: var(--fs-sm); white-space: nowrap; }
-.kl-note { padding: 0 var(--space-xl); display: flex; align-items: center; gap: var(--space-xl); }
+/* 和下面的圖同一個底色：看起來不是另一塊（使用者 2026-12-30） */
+.kl-note { background: var(--chart-bg); padding: 0 var(--space-xl); display: flex; align-items: center; gap: var(--space-2xl); }
 .kl-note > .widget { flex: 1; min-width: 0; }
 /* 左邊那一塊很長時（iPad 直放、窄的 K 線），備註還留得下幾個字：左邊的自己換行 */
 .kl-note > .widget:not([hidden]) { min-width: min(140px, 30%); }
@@ -119,8 +120,16 @@
 .kl:not(.kl-phone) .kl-tag { font-size: calc(var(--chart-font-size) * 0.92); }
 .kl-flags { font-size: var(--fs-sm); color: var(--warn); }
 .kl-flags:empty { display: none; }
-.kl-narrow > .kl-title { flex-basis: 100%; gap: 12px; }
+.kl-narrow > .kl-title { flex-basis: 100%; gap: 8px; }
+/* 圖示靠緊一點：位置留給股名 */
 .kl-narrow > .kl-title > .kl-actions { margin-right: -4px; }
+.kl-narrow > .kl-title > .kl-actions button { width: 24px; }
+/* 手指按得到的範圍往上下與股名那邊加大，看起來一樣大（左邊緊鄰左欄的把手） */
+@media (pointer: coarse) {
+  .kl-narrow > .kl-title > .kl-actions button { position: relative; z-index: 1; }
+  .kl-narrow > .kl-title > .kl-actions button::before { content: ''; position: absolute; inset: -8px 0; }
+  .kl-narrow > .kl-title > .kl-actions > :last-child button::before { right: -4px; }
+}
 .kl-narrow > .kl-flags { flex: 1 1 5em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 兩張 K 線比較（docs/tasks/desktop-layout.md 第 5 段）：股名有兩張時可以點（▾，打開換股清單），固定看一檔時後面標「固定」；

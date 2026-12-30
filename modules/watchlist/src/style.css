@@ -302,24 +302,23 @@
 .wl-sheet-summary:empty { display: none; }
 .wl-sheet-summary[data-dir="up"] { color: var(--up); }
 .wl-sheet-summary[data-dir="down"] { color: var(--down); }
-/* 個股頁標題下面的備註那一行（第 4 段）：淡色底；沒寫過的是淡淡的「＋ 備註」 */
-.wl-note-line { display: block; width: 100%; box-sizing: border-box; margin: var(--space-xs) 0; padding: var(--space-xs) var(--space-sm); border: none; border-radius: var(--radius-sm); background: var(--selected-bg); color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; }
+/* 個股頁標題下面的備註（第 4 段）：不加底色；沒寫過的不出現（使用者 2026-12-30） */
+.wl-note-line { display: block; width: 100%; box-sizing: border-box; margin: var(--space-xs) 0; padding: var(--space-xs) 0; border: none; background: none; color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; }
 .wl-note-line[hidden] { display: none; }
-.wl-note-line.empty { background: none; color: var(--muted); padding-left: 0; padding-right: 0; }
-/* 電腦：沒寫過的那一行留空（高度照留），滑鼠移過去（或用 Tab 停上去）才出現「＋ 備註」（草稿 P10） */
-.wl-note-line.empty:not(.wl-note-line-phone) .wl-note-line-text { opacity: 0; }
-.wl-note-line.empty:not(.wl-note-line-phone):is(:hover, :focus-visible) .wl-note-line-text { opacity: 1; }
-/* 手機個股頁（草稿 P09）：價格框右邊一個灰色細框（和價格框一樣粗細、一樣高 56 px），灰字靠左、最多兩行；沒寫過是虛線框「＋ 寫備註」；收起來時留空 */
+/* 手機個股頁（草稿 P09）：價格框右邊一個灰色細框（和價格框一樣粗細、一樣高 56 px），灰字靠左、最多兩行；沒寫過、收起來時不出現 */
 .wl-note-line.wl-note-line-phone { box-sizing: border-box; height: 56px; margin: 0; padding: var(--space-xs) var(--space-md); border: 1px solid var(--line); border-radius: calc(var(--radius-md) * 2); background: none; color: var(--muted); font-size: var(--fs-sm); line-height: 1.4; text-align: left; overflow: hidden; }
 .wl-note-line-phone .wl-note-line-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
-.wl-note-line.wl-note-line-phone.empty { display: flex; align-items: center; justify-content: center; padding: 0 var(--space-md); border-style: dashed; }
-.wl-note-line.wl-note-line-phone.off { visibility: hidden; }
-/* 備註開關（note-toggle.ts）：開著是重點色加淡色底、收起來是灰色；收起來而且有備註時右上角一個重點色的小圓點 */
+.wl-note-line.wl-note-line-phone[hidden] { display: none; }
+/* 備註按鈕（note-toggle.ts）：看得到備註時是重點色、其他是灰色，都不加底色；有備註但收起來時右上角一個重點色的小圓點 */
 .wl-nt { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; margin: 0 var(--space-2xs); padding: 0; border: none; border-radius: calc(var(--radius-md) * 2.5); background: none; color: var(--muted); -webkit-tap-highlight-color: transparent; }
 .wl-nt[hidden] { display: none; }
 .wl-nt svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.wl-nt.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
-@media (hover: hover) { .wl-nt:hover { background: none; color: var(--text); } .wl-nt.on:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); } }
+.wl-nt:disabled { opacity: 0.5; }
+.wl-nt.on { color: var(--accent); }
+@media (hover: hover) { .wl-nt:hover { background: none; color: var(--text); } .wl-nt.on:hover { color: var(--accent); } }
+.wl-nt-desk { width: 28px; height: 28px; margin: 0; }
+.wl-nt-desk svg { width: 18px; height: 18px; }
+.wl-nt-desk .wl-nt-dot { top: 3px; right: 3px; width: 6px; height: 6px; }
 .wl-nt:not(.has) .wl-nt-lines { display: none; }
 .wl-nt-dot { position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); display: none; }
 .wl-nt.has:not(.on) .wl-nt-dot { display: block; }

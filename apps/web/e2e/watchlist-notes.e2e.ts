@@ -140,7 +140,7 @@ test('WL-4-1 電腦用右鍵寫備註：手機那一列股名旁邊出現小記�
   await editor.waitFor({ state: 'hidden' });
 });
 
-test('WL-4-1 個股頁的價格框右邊寫著完整的一句（手機，草稿 P09）；沒寫過的是虛線框「＋ 寫備註」；點了打開編輯框，改了那一行跟著變；電腦的報價面板也有', async () => {
+test('WL-4-1 個股頁的價格框右邊寫著完整的一句（手機，草稿 P09）；沒寫過的不出現，按標題列的備註按鈕寫；點了打開編輯框，改了那一行跟著變；電腦的報價面板也有', async () => {
   const p = phone.page;
   const line = p.locator('.phone-stock [data-panel="quote"] .wl-note-line');
   await pwl().locator('tr[data-instrument="SIM:A002"] .wl-c-name').tap();
@@ -164,12 +164,30 @@ test('WL-4-1 個股頁的價格框右邊寫著完整的一句（手機，草稿 
   await dwl().locator('tr[data-instrument="SIM:A002"] td.wl-name').click();
   const deskLine = desk.page.locator('[data-panel="quote"] .wl-note-line');
   await until(() => deskLine.first().textContent(), (v) => v === '個股頁改的', '電腦報價面板的那一行');
-  // 換到沒寫過的一檔：虛線框「＋ 寫備註」
+  // 有備註時，標題列的按鈕是開關：收起來有小圓點，再點一下打開
+  const memo = p.locator('.phone-stock .wl-nt').first();
+  assert.equal(await memo.evaluate((e) => getComputedStyle(e).backgroundColor), 'rgba(0, 0, 0, 0)', '不加底色');
+  await memo.tap();
+  await line.waitFor({ state: 'hidden' });
+  assert.equal(await memo.locator('.wl-nt-dot').isVisible(), true);
+  await memo.tap();
+  await line.waitFor();
+  // 換到沒寫過的一檔：不出現，按鈕打開編輯框；備註收著時寫了新的也會打開來
+  await memo.tap();
+  await line.waitFor({ state: 'hidden' });
   await p.locator('.phone-back').tap();
   await pwl().locator('tr[data-instrument="SIM:A001"] .wl-c-name').tap();
   await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A001');
-  await until(() => line.textContent(), (v) => v === '＋ 寫備註', '沒寫過的那一檔');
-  assert.equal(await line.evaluate((b) => b.classList.contains('empty')), true);
+  await line.waitFor({ state: 'hidden' });
+  assert.deepEqual([await memo.getAttribute('aria-label'), await memo.getAttribute('aria-pressed')], ['寫備註', null]);
+  await memo.tap();
+  await editor.waitFor({ state: 'visible' });
+  await editor.locator('textarea').fill('按鈕寫的');
+  await editor.locator('.wl-note-save').tap();
+  await until(() => line.textContent(), (v) => v === '按鈕寫的', '寫好就出現在價格右邊');
+  await line.waitFor();
+  assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A001', note: '' }]))[0]!.ok);
+  await line.waitFor({ state: 'hidden' });
   // 放回原來那一句，後面的測試照舊
   assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A002', note: NOTE }]))[0]!.ok);
   await p.locator('.phone-back').tap();

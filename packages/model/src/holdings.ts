@@ -41,7 +41,7 @@ export interface Position {
 }
 
 /** day 的前一個交易日收盤後還有、day 開盤以後查到已經沒有了的（賣光、回補完）。只給個股那一行寫「目前 0 股」；不是庫存，不進清單與合計。 */
-export interface ClosedPosition extends Pick<Position, 'accountRef' | 'kind' | 'side' | 'dayBlocked' | 'prevDay'> {
+export interface ClosedPosition extends Pick<Position, 'accountRef' | 'kind' | 'side' | 'prevDay'> {
   instrument: InstrumentId;
   day: TradingDay;
   prevQuantity: number;

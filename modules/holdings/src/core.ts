@@ -175,14 +175,12 @@ export interface Holding {
   tags: Tag[];
   /** 多空都有：下面的股數都沒有。 */
   mixed: boolean;
-  /** 前一個交易日收盤後的股數，那天沒存到是 undefined；label 是「昨日」，資料的交易日不是今天的（週末、半夜）寫日期。 */
-  before: { label: string; short: string; quantity: number | undefined };
+  /** 前一個交易日收盤後的股數，那天沒存到是 undefined；label 是「昨」，資料的交易日不是今天的（週末、半夜）寫日期。 */
+  before: { label: string; quantity: number | undefined };
   /** 現在的股數與單位。 */
   now: number; unit: string;
-  /** 資料那個交易日增減多少；沒有變的、還沒含那一天的交易的沒有。那天有公司行動（股數可能被調整）或還沒看過的，quantity 是 undefined。 */
-  change: { label: string; quantity: number | undefined } | undefined;
-  /** 「現在」是什麼時候查的；note 是還沒含那一天的交易時寫的話，old 是每個帳戶都還沒含。tight 是手機的寫法。 */
-  asOf: { text: string; note: string; tight: string; old: boolean };
+  /** 「現在」是什麼時候查的；note 是只有幾個帳戶沒含那一天的交易、或有帳戶從沒查成過；phone 是手機寫的（不寫時間，每個帳戶都還沒含時要寫）；hint 是滑鼠停上去的全文。 */
+  asOf: { time: string; note: string; phone: string; hint: string };
   /** 損益；有一列算不出來就沒有，why 是原因。 */
   unrealized: number | undefined; ratio: number | undefined; why: string;
 }
@@ -201,11 +199,11 @@ export function holdingOf(view: AccountView | null, id: InstrumentId | undefined
   const today = parts(now).day;
   const current = day === null || day === today;
   const label = current ? '今天' : shortDay(day);
-  const beforeLabel = current ? '昨日' : shortDay(all[0]!.prevDay ?? market.previous(day));
+  const beforeLabel = current ? '昨' : shortDay(all[0]!.prevDay ?? market.previous(day));
   const before = all.some((p) => p.prevQuantity === null) ? undefined : all.reduce((n, p) => n + p.prevQuantity!, 0);
   const quantity = rows.reduce((n, r) => n + r.position.quantity, 0);
 
-  // 不只一個帳戶時看最舊的那一個：有一個還沒重查、從沒查成過，就不能說已經含今天的交易
+  // 不只一個帳戶時看最舊的那一個：有一個還沒重查、從沒查成過，就要寫出來
   const times = view.accounts.flatMap((a) => (a.at === null ? [] : [a.at]));
   const [oldest, newest] = [Math.min(...times), Math.max(...times)];
   const opened = day === null ? Infinity : market.regular(day)[0]!.start;
@@ -213,15 +211,10 @@ export function holdingOf(view: AccountView | null, id: InstrumentId | undefined
   const missing = never || oldest < opened;
   const old = newest < opened;
   const at = parts(oldest);
-  const when = at.day === today ? at.clock : whenText(oldest, now);
-  const asOf = {
-    text: `${when} 查`,
-    note: !missing ? '' : old ? `不含${label}的交易${never ? '，有帳戶還沒查成' : ''}` : never ? '有帳戶還沒查成' : `有帳戶還沒含${label}的交易`,
-    tight: !missing ? `${when} 查` : old ? `${label}還沒查` : never ? '有帳戶還沒查成' : `有帳戶${label}還沒查`, old,
-  };
+  const time = at.day === today ? at.clock : whenText(oldest, now);
+  const note = never || (missing && !old) ? '有帳戶未更新' : '';
+  const asOf = { time, note, phone: note || (old ? `未含${label}` : ''), hint: missing ? `不含${label}的交易，按庫存的「更新」重查` : '' };
 
-  const adjusted = all.some((p) => p.dayBlocked);
-  const moved = !mixed && !missing && before !== undefined && quantity !== before;
   const bad = rows.find((r) => r.value.blocked)?.value.blocked;
   const unsure = view.accounts.some((a) => a.emptyAt !== null && all.some((p) => p.accountRef === a.accountRef));
   const sum = (f: (r: HoldingRow) => number | undefined) => rows.reduce((n, r) => n + (f(r) ?? 0), 0);
@@ -230,9 +223,9 @@ export function holdingOf(view: AccountView | null, id: InstrumentId | undefined
   return {
     one, count: rows.length, mixed,
     tags: one ? tagsOf(one, view) : [...(short && !mixed ? [{ text: '空方', short: '空' }] : []), ...(rows.length > 1 && !mixed ? [{ text: `${rows.length} 筆` }] : [])],
-    before: { label: beforeLabel, short: current ? '昨' : beforeLabel, quantity: mixed ? undefined : before },
+    before: { label: beforeLabel, quantity: mixed ? undefined : before },
     now: quantity, unit: one && one.multiplier !== 1 ? '口' : '股',
-    change: moved ? { label, quantity: adjusted ? undefined : quantity - before } : undefined, asOf,
+    asOf,
     unrealized, ratio: unrealized !== undefined && cost > 0 ? unrealized / cost : undefined,
     why: unsure ? '查到空的，還沒確認' : bad ? BLOCKED[bad][0] : mixed ? '多空都有，股數不合計' : '',
   };

@@ -15,7 +15,7 @@ export function position(code: string, quantity: number, avg: number, last: numb
   };
 }
 /** 今天賣光的一列：昨天收盤後有多少。 */
-export const sold = (code: string, prevQuantity: number, over: Partial<ClosedPosition> = {}): ClosedPosition => ({ accountRef: 'fake-S1', instrument: `SIM:${code}`, kind: 'cash', side: 'long', day: DAY, prevQuantity, dayBlocked: false, ...over });
+export const sold = (code: string, prevQuantity: number, over: Partial<ClosedPosition> = {}): ClosedPosition => ({ accountRef: 'fake-S1', instrument: `SIM:${code}`, kind: 'cash', side: 'long', day: DAY, prevQuantity, ...over });
 export function holdings(positions: Position[], over: Partial<HoldingsState> = {}): HoldingsState {
   return {
     accounts: [{ accountRef: 'fake-S1', at: at('20:00', '2026-11-30'), emptyAt: null, unreadableAt: null }],

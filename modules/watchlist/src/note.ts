@@ -3,14 +3,17 @@
 // - 編輯框：手機從底部浮出、電腦在畫面中間；旁邊寫字數（19 / 100），超過時「完成」按不下去、寫出原因；清空再按完成就是刪掉備註。
 //   打中文時選字按的 Enter 不算完成（isComposing）；不是選字的 Enter 是完成（備註是一句話，不換行）。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { NOTE_LIMITS, normalizeNote, noteLength } from '@istock/sdk';
-import type { InstrumentId, WatchlistAccess } from '@istock/sdk';
+import { nameAndCode, NOTE_LIMITS, normalizeNote, noteLength, shownSymbol } from '@istock/sdk';
+import type { InstrumentId, WatchlistAccess, WidgetContext } from '@istock/sdk';
 
 /** 字數那一格：整理過（換行換成空白、頭尾空白拿掉）之後的字數。 */
 export function noteCount(text: string): { count: number; over: number; text: string } {
   const count = noteLength(normalizeNote(text));
   return { count, over: Math.max(0, count - NOTE_LIMITS.length), text: `${count} / ${NOTE_LIMITS.length}` };
 }
+
+/** 編輯框的標題：股名與代號。 */
+export const noteTitle = ({ data }: Pick<WidgetContext, 'data'>, id: InstrumentId): string => nameAndCode(data.quote(id)?.name, shownSymbol(id, data.info(id)));
 
 /** 沒存成的原因（伺服器的代碼或主程式給的字）寫成給人看的一句。 */
 export function noteReason(reason: string | undefined): string {

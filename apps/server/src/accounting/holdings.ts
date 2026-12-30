@@ -98,7 +98,7 @@ export function toClosed(account: AccountHoldings, facts: (id: InstrumentId) => 
     const f = instrument === undefined ? undefined : facts(instrument);
     if (instrument === undefined || f?.day === undefined || f.previous !== held || account.at === undefined || account.at < at(f.day, MARKET_OPEN) * 1000) return [];
     if (account.holdings.some((h) => h.symbol === i.symbol && h.kind === i.kind && h.direction === i.direction)) return [];
-    return [{ accountRef: account.account, instrument, kind: kindOf(i.kind), side: i.direction, day: f.day, prevQuantity: i.quantity, prevDay: held, dayBlocked: f.acted(f.day) || !f.seen(f.day) }];
+    return [{ accountRef: account.account, instrument, kind: kindOf(i.kind), side: i.direction, day: f.day, prevQuantity: i.quantity, prevDay: held }];
   }));
 }
 

@@ -25,6 +25,7 @@ before(async () => {
   });
   browser = await launchBrowser();
   ({ context, page, errors } = await pairedPage(browser, server, VIEW));
+  assert.equal(await page.locator('[data-panel="kline"] .wl-nt').isDisabled(), true, '還沒選股：備註按鈕不能按');
   await addToWatchlist(page, symbols(3));
   await pick('A001');
 });
@@ -143,6 +144,19 @@ test('加第二張：兩張都出現連結圖示（預設打開）、股名可�
   await shows(first(), 'SIM:A001', '1d');
   await shows(second(), 'SIM:A001', '1d');
   assert.equal(await attr(second(), 'data-adjusted'), 'true', '週期一起換（還原日）');
+  // 窄的標題列：五個字的股名到漲跌幅要在 406 px 內（1280 寬並排兩張時，扣掉左右留白剩這麼多）
+  for (const k of [first(), second()]) {
+    await k.locator('.kl-head.kl-narrow').waitFor();
+    const need = await k.locator('.kl-name').evaluate((e) => {
+      const was = e.textContent;
+      e.textContent = '模擬五個字';
+      const title = e.closest('.kl-title')!;
+      const out = title.querySelector('.kl-pct')!.getBoundingClientRect().right - title.getBoundingClientRect().left;
+      e.textContent = was;
+      return out;
+    });
+    assert.ok(need <= 406, `標題要 ${need} px`);
+  }
 });
 
 test('DL-5-3 第二張點股名換成 A002 就固定看它：在自選股點 A003，第一張換、第二張不換；重新整理後還是固定', async () => {

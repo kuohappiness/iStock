@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, CDPSession, Page } from 'playwright';
-import { addToWatchlist, afterLayout, chooseMode, deskPref, launchBrowser, pairedPage, showTab, startServer, symbols, toggleLines, triggerAlertOn, withoutPriceVolume } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, afterLayout, chooseMode, deskPref, launchBrowser, pairedPage, showTab, startServer, symbols, toggleLines, triggerAlertOn, withoutPriceVolume } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const { deviceScaleFactor: _scale, viewport: _view, defaultBrowserType: _type, ...IPAD_BASE } = devices['iPad Pro 11 landscape'];
@@ -136,7 +136,9 @@ test('手指甩一下把手、馬上點按鈕：那一下點得到（瀏覽器�
 });
 
 test('用手指選畫線工具：提示不寫 Esc、Alt，有「取消」「完成」兩顆按鈕（畫線第 6 段）', async () => {
-  await page.locator('.dr-pen').tap();
+  // 收著的鉛筆看起來小，手指點在框外 8 點也算
+  const pen = await box('.dr-pen');
+  await page.touchscreen.tap(pen.x + pen.width + 8, pen.y + pen.height / 2);
   await page.locator('.dr-tool[data-tool="trend"]').tap();
   await page.locator('.dr-hint', { hasText: '趨勢線' }).waitFor();
   assert.equal(await page.locator('.dr-hint kbd:visible').count(), 0);
@@ -574,6 +576,23 @@ test('滑鼠的電腦版不變：沒有側欄圖示與把手、直的視窗也�
     assert.match((await pc.page.locator('[data-panel="watchlist"] .wl-empty').textContent())!, /Ctrl\+K/);
     assert.deepEqual(pc.errors, []);
   } finally { await pc.context.close(); }
+});
+
+test('並排兩張 K 線的窄標題列：備註按鈕與 ☆ 看起來小，手指按得到的範圍往上下多一點', async () => {
+  const two = await pairedPage(browser, server, IPAD);
+  try {
+    const p = two.page;
+    await p.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').tap();
+    await addDesktopPanel(p, 'kline', 'A');
+    await p.locator('[data-panel="kline"] .kl-head.kl-narrow').nth(1).waitFor();
+    const hit = await p.locator('[data-panel="kline"] .kl-actions').evaluateAll((all) => all.map((e) => {
+      const [note, star] = [...e.querySelectorAll('button')].map((b) => ({ b, r: b.getBoundingClientRect() }));
+      const at = (x: number, y: number) => document.elementFromPoint(x, y)?.closest('button');
+      const reach = ({ b, r }: { b: Element; r: DOMRect }, side: number) => [at(side, r.top + 10), at(r.left + 12, r.top - 6), at(r.left + 12, r.bottom + 6)].map((x) => x === b);
+      return [...reach(note!, note!.r.left + 2), ...reach(star!, star!.r.right + 2), at(note!.r.right - 2, note!.r.top + 10) === note!.b];
+    }));
+    assert.deepEqual(hit, [Array(7).fill(true), Array(7).fill(true)]);
+  } finally { await two.context.close(); }
 });
 
 test('標題列窄的時候股名整個看得到，快照那段字移到下一行；還原日最早一根寫得出漲跌（技術債）', async () => {

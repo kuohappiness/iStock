@@ -113,14 +113,12 @@ test('AC-3-12 今天賣光的另外送（closed），不進庫存那幾列；今
   assert.equal('closed' in s.service.state()!, false, '沒有就不送這一欄');
   assert.equal(await closed({ accounts: [account({ days, at: at('2026-12-16', 8, 59) })] }), undefined);
   const before = s.service.state()!.positions;
-  const base = { accountRef: 'sinopac-S1', day: '2026-12-16', prevDay: '2026-12-15', dayBlocked: false };
+  const base = { accountRef: 'sinopac-S1', day: '2026-12-16', prevDay: '2026-12-15' };
   const gone = [{ ...base, instrument: 'TWSE:00002', kind: 'cash', side: 'long', prevQuantity: 3000 }, { ...base, instrument: 'TWSE:00001', kind: 'sblShort', side: 'short', prevQuantity: 500 }];
   assert.deepEqual(await closed({ accounts: [account({ days, at: at('2026-12-16', 9) })] }), gone);
   assert.deepEqual(s.service.state()!.positions, before, '庫存那幾列一列都不變');
-  assert.deepEqual(await closed({ actions: ['2026-12-16'] }), gone.map((x) => ({ ...x, dayBlocked: true })), '那天有公司行動');
-  assert.deepEqual(await closed({ actions: [], checks: {} }), gone.map((x) => ({ ...x, dayBlocked: true })), '還沒看過有沒有');
   // 現股賣掉、換成融資：現股那一列算賣光
-  const swapped = await closed({ checks: { '2026-12-16': 'compared' }, accounts: [account({ days: [{ day: '2026-12-15', items: [{ ...item, quantity: 1000 }] }], holdings: [{ ...holding, kind: 'margin' }], at: at('2026-12-16', 9) })] });
+  const swapped = await closed({ accounts: [account({ days: [{ day: '2026-12-15', items: [{ ...item, quantity: 1000 }] }], holdings: [{ ...holding, kind: 'margin' }], at: at('2026-12-16', 9) })] });
   assert.deepEqual(swapped, [{ ...base, instrument: 'TWSE:00001', kind: 'cash', side: 'long', prevQuantity: 1000 }]);
   // 帳務刪掉了：和庫存一起清掉，不等重算
   s.w.accounts = [];
