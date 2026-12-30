@@ -3,7 +3,7 @@ import '../../../apps/server/src/markets.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { InstrumentId, Quote, StaleListener } from '@istock/sdk';
-import { closeBeforeLast, createBeforeLast, formatPointed, mainName, nameAndCode, shownDecimals, sideName, titleName } from '../src/index.ts';
+import { closeBeforeLast, createBeforeLast, formatPointed, nameAndCode, shownDecimals, sideName, titleName } from '../src/index.ts';
 
 const SPY = 'US:SPY' as InstrumentId;
 const bar = (tradingDay: string, close: number) => ({ tradingDay, close });
@@ -67,14 +67,15 @@ test('畫面上一個位置的價格：美股 1 美元以上 2 位、以下 4 �
   assert.deepEqual([formatPointed(SPY, 600.1267, 4), formatPointed(SPY, 0.51234, 4), formatPointed(SPY, -0.4567, 4, 600), formatPointed(SPY, -600.1234, 4), formatPointed('SIM:A001', 48.355, 2)], ['600.13', '0.5123', '-0.46', '-600.12', '48.36']);
 });
 
-test('列、標題上的主要名稱：美股還沒有報價、還沒查到商品資料也寫代號；台股照舊等報價', () => {
-  assert.deepEqual([titleName(SPY, undefined, undefined), titleName(SPY, undefined, { symbol: 'SPY' }), titleName(SPY, { name: SPY }, undefined)], ['SPY', 'SPY', 'SPY']);
-  assert.deepEqual([titleName('SIM:A001', undefined, { symbol: 'A001' }), titleName('SIM:A001', { name: '模擬一號' }, undefined)], ['', '模擬一號']);
+test('列、標題上的主要名稱：美股寫英文名、不用等報價，還沒查到先寫代號；台股照舊等報價', () => {
+  assert.deepEqual([titleName(SPY, undefined, undefined), titleName(SPY, { name: SPY }, undefined), titleName(SPY, undefined, { symbol: 'SPY', name: 'SPY' })], ['SPY', 'SPY', 'SPY']);
+  assert.equal(titleName(SPY, undefined, { symbol: 'SPY', name: 'Sample 500 ETF' }), 'Sample 500 ETF');
+  assert.deepEqual([titleName('SIM:A001', undefined, { symbol: 'A001', name: '模擬一號' }), titleName('SIM:A001', { name: '模擬一號' }, undefined)], ['', '模擬一號']);
 });
 
-test('名稱：美股主要寫代號、旁邊寫英文短名，還沒查到的不寫兩次；台股照舊', () => {
+test('名稱旁邊、下面寫代號；美股的名稱還沒查到時上面就是代號，不寫兩次', () => {
   const us = { instrument: SPY, symbol: 'SPY', name: 'Sample 500 ETF' }, tw = { instrument: 'SIM:A001' as InstrumentId, symbol: 'A001', name: '模擬一號' };
-  assert.deepEqual([mainName(us), sideName(SPY, us), sideName(SPY, { ...us, name: 'SPY' }), sideName(SPY, undefined)], ['SPY', 'Sample 500 ETF', '', '']);
-  assert.deepEqual([mainName(tw), sideName(tw.instrument, tw), sideName(tw.instrument, undefined)], ['模擬一號', 'A001', 'A001']);
+  assert.deepEqual([sideName(SPY, us), sideName(SPY, { ...us, name: 'SPY' }), sideName(SPY, undefined)], ['SPY', '', '']);
+  assert.deepEqual([sideName(tw.instrument, tw), sideName(tw.instrument, undefined)], ['A001', 'A001']);
   assert.deepEqual([nameAndCode('SPY', 'SPY'), nameAndCode('模擬一號', 'A001'), nameAndCode(undefined, 'A001'), nameAndCode('', 'A001')], ['SPY', '模擬一號 A001', 'A001', 'A001']);
 });
