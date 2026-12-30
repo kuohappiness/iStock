@@ -260,6 +260,39 @@ const txTick = (time: string, price: number) => ({
   tick_type: 1, price_chg: '60', chg_type: 2, simtrade: false,
 });
 
+test('正式的啟動路徑接得到每天存除權息公告：開機的那一次先不抓，狀態讀得到，兩張表都還沒收過', async (t) => {
+  const s = await open(t, await source(t), tempDir(t));
+  const admin = await connectTestAdmin(s);
+  t.after(() => admin.close());
+  const status = await admin.call('dividend-status') as { total: number; feeds: { venue: string; days: number }[] };
+  assert.deepEqual([status.total, status.feeds.map((f) => [f.venue, f.days])], [0, [['TWSE', 0], ['TPEX', 0]]]);
+});
+
+test('關機：除權息公告卡在櫃買的網站、官方日 K 排在它後面，也不用等到公告逾時', async (t) => {
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const asked: string[] = [];
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    const url = String(input);
+    if (!/(twse|tpex)\.(com|org)\.tw/.test(url)) return real(input, init);
+    asked.push(url);
+    if (!url.includes('tpex.org.tw/openapi')) return new Response('', { status: 403 });
+    return new Promise((_, reject) => { init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)); });
+  }) as typeof fetch;
+  const s = await open(t, await source(t), tempDir(t));
+  const admin = await connectTestAdmin(s);
+  await settle(s, () => s.core.instrumentList().length > 0, '商品清單');
+  assert.deepEqual(await admin.call('dividend-sync'), { result: 'started' });
+  await waitUntil(() => asked.some((url) => url.includes('tpex.org.tw/openapi')), '公告送出去了');
+  assert.deepEqual(await admin.call('exchange-sync'), { result: 'started' });
+  await waitUntil(() => asked.some((url) => url.includes('www.twse.com.tw')), '官方日 K 開始抓了', 15_000);
+  admin.close();
+  const from = Date.now();
+  await s.stop('test');
+  assert.ok(Date.now() - from < 20_000, `關了 ${Date.now() - from} 毫秒`);
+  assert.ok(asked.some((url) => url.includes('www.tpex.org.tw/www')), '排在後面的那個請求真的在排');
+});
+
 test('颱風天標休市：不寫市場只標台股與台指期，美股照常；寫 US 只標美股', async (t) => {
   const from = await source(t, tw('14:58:30'));
   const { fake, us } = from;

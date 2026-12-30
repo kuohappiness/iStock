@@ -9,10 +9,12 @@ export const adapter: AdapterFactory = {
 };
 
 export { BlockedError, createSiteClient, MIN_GAP_MS, NetworkError, USER_AGENT } from './client.ts';
-export type { FetchLike, SiteClient, SiteClientOptions, SiteState } from './client.ts';
+export type { FetchLike, Site, SiteClient, SiteRequest, SiteClientOptions, SiteState } from './client.ts';
 export { EXCHANGE_SOURCE, fetchOfficialEvents, toCorporateActions, yearChunks } from './events.ts';
 export type { ConvertResult, FetchEventsResult, ReportOutcome } from './events.ts';
 export { FormatError, parseDate, parsePrice, parseReport, REPORTS, requestFor } from './parse.ts';
 export type { EventKind, OfficialRow, Report, Venue } from './parse.ts';
 export { backfillDaily, dailyBars, dailyRequest, EMPTY_STREAK_END, parseDaily } from './daily.ts';
 export type { DailyCounts, DailyProgress, DailyRow, DailySink } from './daily.ts';
+export { noticeDates, NOTICE_FEEDS, parseNotices } from './notices.ts';
+export type { Notice, NoticeFeed, ParsedNotices } from './notices.ts';
