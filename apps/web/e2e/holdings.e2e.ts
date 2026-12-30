@@ -138,9 +138,12 @@ test('沒有帳務的伺服器：沒有庫存群組、沒有眼睛圖示、設�
   await page.getByTestId('privacy-auto').waitFor();
   await page.locator('.brand').click();
   await deskGroup(page, '庫存').waitFor();
-  // 眼睛在頂端一行、齒輪的左邊；打開 App 時是遮著的
+  // 眼睛在頂端一行、齒輪的左邊；預設不遮，自動遮上關著
   assert.equal(await page.evaluate(() => document.querySelector('.settings-open')!.previousElementSibling!.querySelector('.privacy-eye') !== null), true);
-  assert.equal(await masked(page), 'true');
+  assert.equal(await masked(page), 'false');
+  await page.locator('.settings-open').click();
+  assert.equal(await page.getByTestId('privacy-auto').isChecked(), false);
+  await page.locator('.brand').click();
   assert.deepEqual(desk.errors, []);
 });
 
@@ -150,7 +153,6 @@ test('庫存面板：股名、股數、現價、均價、未實現；算不出�
   await deskGroup(page, '庫存').click();
   const panel = page.locator('[data-panel="holdings"]');
   await panel.locator('.hd-row').nth(5).waitFor();
-  await page.locator('.privacy-eye').click();
   const rows = () => panel.locator('.hd-body .hd-row').evaluateAll((list) => list.map((r) => ({
     name: r.querySelector('.hd-name')!.textContent, tag: r.querySelector('.hd-tags')!.textContent, quantity: r.querySelector('.hd-c-name .num')!.textContent,
     price: r.querySelector('.hd-c-price .hd-1')!.textContent!, average: r.querySelector('.hd-c-price .hd-2')!.textContent!, gain: r.querySelector('.hd-c-gain .hd-1')!.textContent!, note: r.querySelector('.hd-c-note')!.textContent,
@@ -265,7 +267,17 @@ test('「更新」：按了送到伺服器；查詢中、排著、沒查成、�
 test('AC-3-10 遮上之後價格跳動、換了新資料、換群組再回來都還遮著；進背景的當下就遮，回來也遮著', async () => {
   const { page } = desk;
   const panel = page.locator('[data-panel="holdings"]');
-  if (await masked(page) === 'true') await page.locator('.privacy-eye').click();
+  // 按眼睛遮上的，重新整理還是遮著
+  await page.locator('.privacy-eye').click();
+  await page.reload();
+  await page.locator('.privacy-eye').waitFor();
+  assert.equal(await masked(page), 'true');
+  await deskGroup(page, '庫存').click();
+  // 以下在設定頁打開自動遮上
+  await page.locator('.settings-open').click();
+  await page.getByTestId('privacy-auto').check();
+  await page.locator('.brand').click();
+  await page.locator('.privacy-eye').click();
   await panel.getByText('7,919').waitFor();
   // 進背景：同一個事件裡就遮上（不等下一個畫面，背景不會再畫）；回前景時每一個畫面都沒有露出來
   const atOnce = await page.evaluate(() => {
@@ -370,6 +382,8 @@ test('手機：左右滑過得去的「庫存」群組，眼睛在右上角、�
   assert.equal(await option.locator('.wl-sheet-summary').textContent(), '');
   await option.tap();
   const row = page.locator('[data-panel="holdings"] .hd-row[data-instrument="SIM:A001"]');
+  await row.getByText('7,919').waitFor();
+  await eye.tap();
   assert.equal(await row.locator('.hd-c-name .num').textContent(), MASK);
   await eye.tap();
   await row.getByText('7,919').waitFor();
@@ -471,8 +485,8 @@ test('AC-3-3 遮著時，每一個有帳務的面板與小元件都找不到股�
       await page.fill('#pair-code', ((await server.admin('pair')) as { code: string }).code);
       await page.click('button[type=submit]');
       await page.waitForSelector('[data-panel="watchlist"]', { timeout: 15_000 });
-      // 逐筆、頂端的加權預設不顯示：打開，讓每個模組的每一塊都建起來
-      await page.evaluate(() => { localStorage.setItem('istock.phone.trades', '1'); localStorage.setItem('istock.desktop.index', '1'); });
+      // 逐筆、頂端的加權預設不顯示：打開，讓每個模組的每一塊都建起來；金額預設不遮：先遮著
+      await page.evaluate(() => { localStorage.setItem('istock.phone.trades', '1'); localStorage.setItem('istock.desktop.index', '1'); localStorage.setItem('istock.privacy.masked', '1'); });
       await page.reload();
       await page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]', { timeout: 15_000 });
       if (kind === 'desk') {
@@ -524,12 +538,12 @@ test('AC-3-3 遮著時，每一個有帳務的面板與小元件都找不到股�
       assert.ok(amounts.length >= 5 + 3 + 3 + 3 + 2, `平常寫出來的金額（${amounts.length} 個）`);
       const raw = held().flatMap((p) => [String(p.quantity), String(p.avgPrice), (p.avgPrice / 1e6).toFixed(2), String(p.unrealizedPnl)]);
       for (const x of amounts) assert.ok(openText.includes(x), `平常找得到 ${x}`);
-      for (const x of new Set([...amounts.flatMap((a) => [a, a.replaceAll(',', ''), a.replace(/^[+-]/, ''), a.replace(/[+,-]/g, '')]), ...raw])) assert.ok(!hiddenText.includes(x), `${kind}：遮著時找得到 ${x}`);
+      for (const x of new Set([...amounts.flatMap((a) => [a, a.replaceAll(',', ''), a.replace(/^[+-]/, ''), a.replace(/[+,-]/g, '')]), ...raw])) assert.ok(where(hiddenText, x) < 0, `${kind}：遮著時找得到 ${x}：${near(hiddenText, x)}`);
       assert.match(openText, /模擬/, '掃描讀得到股名');
       assert.notEqual(await page.evaluate(() => (window as unknown as { __drawn: Set<string> }).__drawn.size), 0, `${kind}：讀得到畫在圖上的字`);
       await toggle();
       const againText = await scan();
-      for (const x of amounts.flatMap((a) => [a, a.replace(/[+,-]/g, '')])) assert.ok(!againText.includes(x), `${kind}：再遮上之後找得到 ${x}`);
+      for (const x of amounts.flatMap((a) => [a, a.replace(/[+,-]/g, '')])) assert.ok(where(againText, x) < 0, `${kind}：再遮上之後找得到 ${x}：${near(againText, x)}`);
       for (const x of inside) assert.ok(where(againText, x) < 0, `${kind}：再遮上之後找得到 ${x}`);
       // 遮著時看不出幾位數：股數與金額差一百萬倍，每一塊的位置、大小、樣式都一樣
       const shape = () => page.evaluate(() => [...document.querySelectorAll('[data-panel="holdings"], [data-panel="holdings"] *, .hd-one, .hd-one *')].map((e) => { const r = e.getBoundingClientRect(); return [e.getAttribute('class'), r.x, r.y, r.width, r.height, e.getAttribute('style')].join(' '); }));
@@ -604,7 +618,6 @@ test('沒有即時名額的寫「快照」與幾點；斷線之後每一列、�
       probe.remove();
       return ['.hd-row[data-instrument="SIM:A001"] .hd-c-gain .hd-1', '.hd-total:nth-child(1) .hd-big', '.hd-total:nth-child(2) .hd-big', '.kl-holding .hd-one-part:nth-child(3) .num'].map((s) => getComputedStyle(document.querySelector(s)!).color === stale);
     });
-    await page.locator('.privacy-eye').click();
     assert.deepEqual(await grey(), [false, false, false, false]);
     await small.stop();
     await until(grey, (v) => v.every(Boolean), '斷線後變灰', 20_000);
@@ -623,7 +636,6 @@ test('手機個股頁那一行：金額再長也不切掉（四位數股價、�
     await page.locator('.phone-list tr[data-instrument="SIM:A001"]').waitFor();
     await give(long(-1_234_567, 5000));
     await phoneGroup(page, '庫存');
-    await page.locator('.wl-grow .privacy-eye').tap();
     await page.locator('.hd-row[data-instrument="SIM:A001"]').tap();
     // 個股頁點了之後才顯示；還藏著的時候 innerText 照樣讀得到字，量到的寬是 0
     await page.locator('.phone-quote .hd-one').waitFor();
