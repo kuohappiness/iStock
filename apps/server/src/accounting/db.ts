@@ -6,9 +6,9 @@ import type { AccountProgress, Bytes, CurrentHoldings, FetchInput, Identity, Imp
 
 /** 加密的檔要給它的鑰匙（file-key.ts），沒有就是一般的檔。 */
 export interface DbInit { path: string; key?: Bytes | undefined }
-/** 退回上一版時換下來的（.replaced）、壞掉收起來而現在讀得到的（.damaged）裡，現在的資料庫沒有的：幾次查詢、哪幾天。why：讀不了的原因（tooNew 是要更新之後才讀得了）。 */
-export interface Aside { file: string; fetches: number; days: string[]; why?: string }
-/** 匯入之後和來源比：來源有幾次查詢現在還找不到；兩份的內容是不是完全一樣；現在這一份的個數與日子。 */
+/** 退回上一版時換下來的（.replaced）、壞掉收起來而現在讀得到的（.damaged）裡，現在的資料庫沒有的：幾次查詢、哪幾天，和使用者自己寫的幾筆。why：讀不了的原因（tooNew 是要更新之後才讀得了）。 */
+export interface Aside { file: string; fetches: number; days: string[]; marks: number; why?: string }
+/** 匯入之後和來源比：來源有幾筆（查詢、代號、使用者自己寫的）現在還找不到；兩份的內容是不是完全一樣；現在這一份的個數與日子。 */
 export interface Checked { missing: number; same: boolean; summary: Summary }
 /** 一次查詢：條件，和券商回應的原文（查失敗的沒有）。one：回應是一個物件，不是清單。 */
 export type StoredFetch = Omit<FetchInput, 'rows' | 'parent'> & { text?: string; one?: boolean };

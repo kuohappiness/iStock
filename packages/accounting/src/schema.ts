@@ -1,13 +1,14 @@
-// 帳務資料庫的格式（第 1 版）：建表、檢視表、開檔與升級。每一欄的意思與單位寫在 FORMAT.md，改這裡要一起改那裡（測試會比對欄位）。
+// 帳務資料庫的格式（第 2 版）：建表、檢視表、開檔與升級。每一欄的意思與單位寫在 FORMAT.md，改這裡要一起改那裡（測試會比對欄位）。
 // - 原始層（fetch、raw_row、symbol_fact）只增不改：觸發器擋掉更新與刪除。
 // - 整理層只從原始層算出來（derive.ts），隨時可以整個刪掉重算；改算法不用升格式。
-// - 使用者自己寫的（check_state）重抓不回來，重算不碰。
+// - 使用者自己寫的重抓不回來，重算不碰：check_state，和第 2 版的 USER_TABLES（只增不改：改一次、拿掉一次都是多一列）。
+// - 升級不能產生隨機的編號或帶時間的列：兩台各自升級同一份，內容要一模一樣。
 // - 不用 STRICT 與數學函式：別的軟體帶的 SQLite 可能比較舊，讀不了。
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
-import { isSealed, openSealed, SealError } from './sealed.ts';
+import { isSealed, openSealed, SealError, sealedFormat } from './sealed.ts';
 import type { Bytes, SaveStep, SealedFile, Unsealed } from './sealed.ts';
 
 export const FORMAT_NAME = 'istock-accounting';
@@ -209,6 +210,8 @@ CREATE TABLE check_item (
 /** 整理層的表，刪的順序（有引用的先刪）。 */
 export const DERIVED_TABLES = ['trade_part', 'trade', 'closed_lot', 'realized', 'open_lot', 'position_day', 'covered_day', 'check_item', 'instrument', 'account', 'currency'] as const;
 export const RAW_TABLES = ['fetch', 'raw_row', 'symbol_fact'] as const;
+/** 使用者自己寫的、只增不改的（user.ts）：每個對象看 written_at 最新的那一列，那一列的值是空的就是拿掉了。 */
+export const USER_TABLES = ['holding_mark', 'dividend_received', 'fee_plan'] as const;
 
 /** 10 的幾次方，寫成 CASE：不是每個軟體帶的 SQLite 都有 pow()。 */
 const power = (column: string) => `CASE ${column} ${Array.from({ length: MAX_DECIMALS + 1 }, (_, d) => `WHEN ${d} THEN 1${'0'.repeat(d)}.0`).join(' ')} END`;
@@ -237,11 +240,55 @@ CREATE VIEW v_check_item AS SELECT t.item_id, t.what, t.day, t.account, t.instru
   COALESCE(s.handled, 0) AS handled, s.note
   FROM check_item t LEFT JOIN instrument i ON i.instrument = t.instrument LEFT JOIN check_state s ON s.item_id = t.item_id;
 `;
-export const VIEW_NAMES = ['v_trade', 'v_realized', 'v_closed_lot', 'v_open_lot', 'v_position_day', 'v_covered_day', 'v_check_item'] as const;
+
+/** 每個對象現在算數的那一列：時間一樣的看編號大的，兩台算出來才會一樣。 */
+const current = (table: string, value: string, keys: readonly string[], columns: string) => `SELECT ${columns}, t.written_at AS updated_at FROM ${table} t WHERE t.${value} IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM ${table} n WHERE ${keys.map((k) => `n.${k} = t.${k}`).join(' AND ')} AND (n.written_at > t.written_at OR (n.written_at = t.written_at AND n.id > t.id)))`;
+const VERSION_2 = `
+CREATE TABLE holding_mark (
+  id TEXT PRIMARY KEY,
+  instrument TEXT NOT NULL,
+  mark TEXT,
+  written_at INTEGER NOT NULL
+);
+CREATE INDEX holding_mark_key ON holding_mark (instrument, written_at);
+CREATE TABLE dividend_received (
+  id TEXT PRIMARY KEY,
+  account TEXT NOT NULL,
+  instrument TEXT NOT NULL,
+  ex_day TEXT NOT NULL,
+  amount REAL,
+  written_at INTEGER NOT NULL
+);
+CREATE INDEX dividend_received_key ON dividend_received (account, instrument, ex_day, written_at);
+CREATE TABLE fee_plan (
+  id TEXT PRIMARY KEY,
+  account TEXT NOT NULL,
+  from_day TEXT NOT NULL,
+  discount REAL,
+  min_fee REAL,
+  basis TEXT,
+  written_at INTEGER NOT NULL
+);
+CREATE INDEX fee_plan_key ON fee_plan (account, from_day, written_at);
+${USER_TABLES.map((t) => `CREATE TRIGGER ${t}_no_update BEFORE UPDATE ON ${t} BEGIN SELECT RAISE(ABORT, '${t} only grows'); END;
+CREATE TRIGGER ${t}_no_delete BEFORE DELETE ON ${t} BEGIN SELECT RAISE(ABORT, '${t} only grows'); END;
+CREATE TRIGGER ${t}_no_replace BEFORE INSERT ON ${t} WHEN EXISTS (SELECT 1 FROM ${t} WHERE id = NEW.id) BEGIN SELECT RAISE(ABORT, '${t} only grows'); END;`).join('\n')}
+ALTER TABLE closed_lot ADD COLUMN ex_dividend INTEGER;
+DROP VIEW v_closed_lot;
+CREATE VIEW v_closed_lot AS SELECT t.realized_id, l.lot_no, l.trade_id, l.open_day, t.close_day, ${WHO}, ${shares('l.quantity')} AS quantity, ${price('l.price')} AS open_price,
+  ${price('t.price')} AS close_price, ${money('l.cost')} AS cost, ${money('l.fee')} AS fee, ${money('l.tax')} AS tax, ${money('l.interest')} AS interest,
+  ${money('l.borrow_fee')} AS borrow_fee, l.day_trade, t.currency, l.order_no, ${money('l.ex_dividend')} AS ex_dividend
+  FROM closed_lot l JOIN realized t ON t.realized_id = l.realized_id JOIN instrument i ON i.instrument = t.instrument JOIN currency c ON c.currency = t.currency;
+CREATE VIEW v_holding_mark AS ${current('holding_mark', 'mark', ['instrument'], 't.instrument, t.mark')};
+CREATE VIEW v_dividend_received AS ${current('dividend_received', 'amount', ['account', 'instrument', 'ex_day'], 't.account, t.instrument, t.ex_day, t.amount')};
+CREATE VIEW v_fee_plan AS ${current('fee_plan', 'discount', ['account', 'from_day'], 't.account, t.from_day, t.discount, t.min_fee, t.basis')};
+`;
+export const VIEW_NAMES = ['v_trade', 'v_realized', 'v_closed_lot', 'v_open_lot', 'v_position_day', 'v_covered_day', 'v_check_item', 'v_holding_mark', 'v_dividend_received', 'v_fee_plan'] as const;
 
 /** 第 n 個把第 n 版轉成第 n+1 版（在同一個交易裡跑）。 */
 export type Migration = (db: DatabaseSync) => void;
-export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(RAW + DERIVED + VIEWS)];
+export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(RAW + DERIVED + VIEWS), (db) => db.exec(VERSION_2)];
 export const FORMAT_VERSION = MIGRATIONS.length;
 
 /** 不是這個程式開得了的檔：tooNew 格式比程式新；foreign 不是帳務資料庫。 */
@@ -353,6 +400,8 @@ function backupPathFor(path: string, version: number, now: number): string {
   mkdirSync(dir, { recursive: true });
   return join(dir, `${basename(path, '.sqlite')}-format${version}-${new Date(now).toISOString().replace(/[-:]|\.\d+/g, '')}-${randomUUID().slice(0, 8)}.sqlite`);
 }
+/** 沒升成、原本的檔沒有變：剛抄的那一份是多的。伺服器每幾分鐘會再試一次，不刪會一直疊。 */
+function dropBackup(path: string | undefined): void { if (path) try { unlinkSync(path); } catch { /* 沒抄成，或下次再說 */ } }
 
 /**
  * 開（沒有就新建）帳務資料庫。格式比程式新、或不是帳務資料庫就丟出 AccountingFormatError，不動那個檔；
@@ -374,9 +423,8 @@ export async function openAccounting(path: string, options: OpenOptions): Promis
     if (version < migrations.length) {
       if (version > 0) {
         backupPath = backupPathFor(path, version, options.now());
-        await backup(db, backupPath);
       }
-      upgrade(db, migrations);
+      try { if (backupPath) await backup(db, backupPath); upgrade(db, migrations); } catch (error) { dropBackup(backupPath); throw error; }
     }
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA synchronous = FULL');
@@ -389,13 +437,14 @@ function openInMemory(path: string, key: Bytes, migrations: readonly Migration[]
   const db = openMemory(file.content?.image);
   // 打開之後就用資料庫的那一份，原本的內容不用一直佔著記憶體。
   file.content = undefined;
+  let version = 0;
+  let backupPath: string | undefined;
   try {
     const save = (lastGood?: boolean) => {
       if (db.isTransaction) throw new TypeError('交易還沒結束，不能存');
       file.save(imageOf(db), lastGood);
     };
-    const version = readFormatVersion(db, migrations.length);
-    let backupPath: string | undefined;
+    version = readFormatVersion(db, migrations.length);
     if (version < migrations.length) {
       if (version > 0) {
         // 照抄加密的檔：不會多出沒加密的一份。
@@ -407,5 +456,10 @@ function openInMemory(path: string, key: Bytes, migrations: readonly Migration[]
     // 新的、升級過的、改用前一晚的：馬上存一次，硬碟上一直有一份完整的。
     if (version < migrations.length || file.recovered) save();
     return { db, backupPath, save, recovered: file.recovered };
-  } catch (error) { db.close(); throw error; }
+  } catch (error) {
+    db.close();
+    // 存到一半才失敗的，硬碟上可能已經是新的：看檔頭，真的還是原本那一版才刪。
+    if (!file.recovered && sealedFormat(path) === version) dropBackup(backupPath);
+    throw error;
+  }
 }

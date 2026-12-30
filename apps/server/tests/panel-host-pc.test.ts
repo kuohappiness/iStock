@@ -283,7 +283,7 @@ test('帳務的指令：鑰匙只從標準輸入給；沒印、印到一半的�
   assert.ok(asked.every(({ args, input }) => input === `${result.key}\n` && !args.join(' ').includes(result.key) && args.join(' ').includes('--same sinopac-S1,sinopac-F1')));
   const { signal } = new AbortController();
   await local.sealBooks('x', result.key, signal);
-  await local.checkBooks('x', result.key, signal);
+  await local.checkBooks('x', result.key, undefined, signal);
   await local.mergeBooks('x', result.key, [], signal);
   assert.ok(asked.slice(-3).every((one) => one.signal === signal));
   assert.match(local.adminLine('accounting-confirm'), /^& '.+' '.+admin-cli\.ts' accounting-confirm --data-dir 'X:.+istock'$/);
@@ -310,7 +310,7 @@ test('停下來的：等那個程式真的結束才回答（它開著的檔才�
   const local = createLocal({ service: 'istock', folder: '.', env: { ProgramData: 'X:' }, run: async () => { ran++; return { code: 1, stdout: '' }; } });
   const late = new AbortController();
   late.abort({ ok: false, code: 'stopped', error: '太久了' });
-  assert.deepEqual([await local.sealBooks('x', 'k', late.signal), await local.checkBooks('x', 'k', AbortSignal.abort()), ran], [{ ok: false, code: 'stopped', error: '太久了' }, { ok: false, code: 'stopped', error: '做到一半先停下來了' }, 0]);
+  assert.deepEqual([await local.sealBooks('x', 'k', late.signal), await local.checkBooks('x', 'k', undefined, AbortSignal.abort()), ran], [{ ok: false, code: 'stopped', error: '太久了' }, { ok: false, code: 'stopped', error: '做到一半先停下來了' }, 0]);
 });
 
 test('Windows：備份的鑰匙存在這個帳號、檔裡看不到；istock-admin 用的是同一把', windows, async (t) => {

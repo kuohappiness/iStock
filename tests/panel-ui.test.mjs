@@ -588,11 +588,11 @@ test('換過來、換回的帳務：先說會不會跟著；沒合成的說原�
   const said = async (result, more = {}, act = 'hand-back') => { const one = fakeUi(withBooks(more, PC), { [act]: { ok: true, result } }); await one.press(act, { to: 'host' }); return one.view().tabs.host.blocks.map((block) => [block.title, block.text, block.button?.act]); };
   assert.match((await said({ generation: 4, books: { done: true } }))[0][1], /帳務也合過去了，核對過一筆不少/);
   assert.match((await said({ generation: 4, books: { done: true, restored: 'damaged' } }))[0][1], /帳務檔壞了，先改用前一晚的/);
-  const todo = { to: 'host', code: 'missing', error: '核對時有 2 次查詢沒有找到' };
+  const todo = { to: 'host', code: 'missing', error: '核對時有 2 筆資料沒有找到' };
   const [done, left] = await said({ generation: 4, books: { done: false, code: 'missing' } }, { todo });
   assert.doesNotMatch(done[1], /帳務/);
   assert.deepEqual([left[0], left[2]], ['帳務還沒合進主機', 'ask-books']);
-  assert.match(left[1], /核對時有 2 次查詢沒有找到。\n看盤不受影響，兩邊的帳務都在/);
+  assert.match(left[1], /核對時有 2 筆資料沒有找到。\n看盤不受影響，兩邊的帳務都在/);
   // 自己再按一次的。
   assert.match((await said({ done: true, restored: 'missing' }, {}, 'books-merge'))[0].join(), /帳務合進主機了.*不見了/);
   assert.deepEqual((await said({ done: false }, { todo }, 'books-merge')).map(([title]) => title), ['帳務還沒合進主機']);

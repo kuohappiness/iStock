@@ -7,7 +7,7 @@
 // 印出來的只有個數、代稱、日子與原因，不印路徑、代號、金額與鑰匙（復原碼除外）。
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { exportCsv, exportDatabase, isSealed, lastGoodOf, moveFile, openCopy, reseal, SealError, summarize } from '@istock/accounting';
+import { AccountingFormatError, exportCsv, exportDatabase, isSealed, lacking, lastGoodOf, moveFile, openCopy, openUpgraded, reseal, SealError, summarize } from '@istock/accounting';
 import type { Bytes, Summary } from '@istock/accounting';
 import { unconfirmed } from '../accounting/accounts.ts';
 import { DB_ERRORS, importedLines, summaryLines } from '../accounting/collect-report.ts';
@@ -31,6 +31,8 @@ const quiet = { info() {}, warn() {} };
 function explain(error: unknown): AdminError {
   if (error instanceof AdminError) return error;
   if (error instanceof SealError) return new AdminError(FILE_ERRORS[error.code] ?? error.message, error.code);
+  // 面板看 tooNew 這個代碼說要先更新哪一台。
+  if (error instanceof AccountingFormatError) return new AdminError(error.code === 'tooNew' ? FILE_ERRORS.tooNew! : '這不是 iStock 的帳務備份', error.code);
   if (error instanceof StorageError && error.code === 'LOCKED') return new AdminError('伺服器開著：先停下來', 'running');
   const { code, name } = error as { code?: unknown; name?: unknown };
   return new AdminError(`沒有做成（${String(code ?? name)}）`, 'failed');
@@ -45,10 +47,16 @@ function explainOwn(error: unknown): unknown {
 /** 做到一半的叫這個名稱，做好才換成正式的：視窗被關掉也不會留下像備份的半份。 */
 const partOf = (to: string) => `${to}.part`;
 
-/** 打開一份備份、整份驗證過，算出個數與日子。 */
-export function checkBackup(file: string, key: Bytes): Summary {
+/** 打開一份備份、整份驗證過，算出個數與日子。before：上一份備份；回它有、這一份沒有的幾筆（lost），上一份打不開（換過鑰匙、壞了）就不回。 */
+export function checkBackup(file: string, key: Bytes, before?: string): Summary & { lost?: number } {
   const copy = openCopy(file, { key, maxBytes: SEALED_MAX });
-  try { return summarize(copy); } finally { copy.close(); }
+  try {
+    const summary = summarize(copy);
+    if (before === undefined) return summary;
+    let old;
+    try { old = openUpgraded(before, { key, maxBytes: SEALED_MAX }); } catch { return summary; }
+    try { const less = lacking(copy, old); return { ...summary, lost: less.fetches.length + less.symbols + less.marks }; } finally { old.close(); }
+  } finally { copy.close(); }
 }
 
 /** 主機這一邊：直接讀寫伺服器的資料夾。 */
@@ -171,7 +179,7 @@ export function newest(from: string): string {
   return found.path;
 }
 
-export interface FileFlags { json?: boolean | undefined; csv?: boolean | undefined; from?: string | undefined; restore?: boolean | undefined; same?: string | undefined; 'key-stdin'?: boolean | undefined }
+export interface FileFlags { json?: boolean | undefined; csv?: boolean | undefined; from?: string | undefined; restore?: boolean | undefined; same?: string | undefined; after?: string | undefined; 'key-stdin'?: boolean | undefined }
 export interface FileDeps {
   dataDir: string;
   /** 主機的部署；電腦上是 undefined。 */
@@ -231,7 +239,7 @@ export async function accountingFiles(command: string, rest: readonly string[], 
       }
       case 'accounting-check': {
         const k = await key();
-        const summary = checkBackup(newest(file!), k);
+        const summary = checkBackup(newest(file!), k, flags.after === undefined ? undefined : resolve(flags.after));
         return { result: summary, lines: ['打得開，內容完整', ...summaryLines(summary)] };
       }
       case 'accounting-export': {

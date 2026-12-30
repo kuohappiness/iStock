@@ -95,7 +95,7 @@ test('AC-2-8 匯入到全新的一台：先確認代稱才收集，之後接著�
   Object.assign(s.options, { supported: false });
   await s.restart();
   const got = await importFrom(s, file);
-  assert.deepEqual(got, { fetches: fetches(old), rows: Number(old.query('SELECT COUNT(*) FROM raw_row')[0]), confirm: ['sinopac-S1'] });
+  assert.deepEqual(got, { fetches: fetches(old), rows: Number(old.query('SELECT COUNT(*) FROM raw_row')[0]), symbols: Number(old.query('SELECT COUNT(*) FROM symbol_fact')[0]), marks: 0, confirm: ['sinopac-S1'] });
   assert.deepEqual(readdirSync(join(s.dataDir, 'accounting')).filter((n) => !n.startsWith('accounting.sqlite')), [], '空的資料庫不用備份，沒有留下暫存');
   await s.restart({ supported: true });
   await s.on();
@@ -116,7 +116,7 @@ test('AC-2-8 匯入到全新的一台：先確認代稱才收集，之後接著�
   await s.idle();
   assert.deepEqual(s.query("SELECT DISTINCT trading_day FROM fetch WHERE query = 'positions' ORDER BY 1"), ['2026-12-28', '2026-12-29']);
   const anchor = s.vault.get(ANCHOR);
-  assert.deepEqual(await importFrom(s, file), { fetches: 0, rows: 0, confirm: [] });
+  assert.deepEqual(await importFrom(s, file), { fetches: 0, rows: 0, symbols: 0, marks: 0, confirm: [] });
   assert.equal(s.vault.get(ANCHOR), anchor);
 });
 
@@ -138,7 +138,7 @@ test('AC-2-8 自己也收集過的一台匯入別台的：不知道是不是同�
   // 再匯入同一份：沒有東西要加，匯入前的那一份不能被換掉。
   await importFrom(s, file);
   assert.deepEqual(backups().map(inside), [before]);
-  assert.match(importedLines({ fetches: 0, rows: 0, confirm: ['sinopac-S1'] }).join('\n'), /沒有加東西\n在確認以前不會收集/);
+  assert.match(importedLines({ fetches: 0, rows: 0, symbols: 0, marks: 0, confirm: ['sinopac-S1'] }).join('\n'), /沒有加東西\n在確認以前不會收集/);
   await s.restart();
   assert.deepEqual((await s.status()).confirm, ['sinopac-S1'], '重開之後照樣要確認');
   // 匯進來的比較晚、最早的那一次沒有變：一樣要確認。

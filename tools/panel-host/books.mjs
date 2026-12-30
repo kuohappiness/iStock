@@ -2,21 +2,26 @@
 // - 經過的檔都用這台電腦的備份鑰匙加密。鑰匙要用時才從這個帳號的保管處讀出來帶過去，不存在別處、不進檔名、命令列、記錄與錯誤訊息。
 // - 使用者說收好了復原碼才開始備份：電腦壞了要靠它打開。
 // - 一份備份要真的打開核對過才算（local.checkBooks），主機也記下來了，才刪舊的；主機、電腦各留 3 份。
-//   查詢次數比上一份少（主機改用過舊的檔，或刪掉重來）：之前的先全部改名 held-… 收起來、不刪，才放新的；使用者說了才接著輪替。
+//   上一份有的這一份沒有（主機改用過舊的檔，或刪掉重來；上一份打不開就只比查詢次數與使用者自己寫的筆數）：之前的先全部改名 held-… 收起來、不刪，才放新的；使用者說了才接著輪替。
 //   每少一次是一批，檔名記著是哪一批。
 // - 兩邊合併不看誰新：帳務只會增加。來源的每一次查詢在目的地都找得到（checked.missing 是 0）才算搬成。
 // - 每一步都收 signal：使用者要做別的、或太久了就停下來，不擋看盤。沒做完的等於沒做，之後再做一次結果一樣。
-// 檔名：[held-<哪一批>-]<host|pc>-n<查詢次數>-<時間>.sealed。不跟著主機分開放：換一台主機時要把它們放進去。
+// 檔名：[held-<哪一批>-]<host|pc>-n<查詢次數>[-m<自己寫的幾筆>]-<時間>.sealed；沒有自己寫的就不寫 -m，和以前一樣。
+// 沒有 -m 這一段的舊面板認不得有它的檔：不會刪、也不會用，更新回來再處理。不跟著主機分開放：換一台主機時要把它們放進去。
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { SEALED_MAX } from '../../apps/server/src/accounting/files.ts';
 import { CUT } from './ui-text.mjs';
 
 export const KEEP = 3;
-const NAME = /^(?:held-(\d{13})-)?(host|pc)-n(\d{1,9})-(\d{13})\.sealed$/;
+const NAME = /^(?:held-(\d{13})-)?(host|pc)-n(\d{1,9})(?:-m(\d{1,9}))?-(\d{13})\.sealed$/;
+const nameOf = ({ from, fetches, marks, at }) => `${from}-n${fetches}${marks ? `-m${marks}` : ''}-${at}.sealed`;
 
 const no = (code, error, more) => ({ ok: false, code, error, ...more });
 const yes = (result = null) => ({ ok: true, result });
+const WHERE = { host: '主機', pc: '這台電腦' };
+/** 那個檔是比較新的版本做的：收的那一台太舊，不是檔壞了。 */
+const older = (answer, side) => (!answer.ok && answer.code === 'tooNew' ? { ...answer, error: `這份帳務是比較新的版本做的，沒有動。先更新${WHERE[side]}` } : answer);
 
 /** 備份的檔。 */
 export function createBookFiles(folder, now = Date.now) {
@@ -26,7 +31,7 @@ export function createBookFiles(folder, now = Date.now) {
   let parts = 0;
   const all = () => names().flatMap((name) => {
     const found = NAME.exec(name);
-    return found ? [{ held: found[1] !== undefined, batch: found[1], from: found[2], fetches: Number(found[3]), at: Number(found[4]), file: join(folder, name) }] : [];
+    return found ? [{ held: found[1] !== undefined, batch: found[1], from: found[2], fetches: Number(found[3]), marks: Number(found[4] ?? 0), at: Number(found[5]), file: join(folder, name) }] : [];
     // 時間在未來的是時鐘曾經跑掉時存的：排最後，不當成最新的。
   }).sort((a, b) => Number(a.at > now()) - Number(b.at > now()) || b.at - a.at);
   const list = (from, held = false) => all().filter((one) => one.from === from && one.held === held);
@@ -36,13 +41,13 @@ export function createBookFiles(folder, now = Date.now) {
     part() { mkdirSync(folder, { recursive: true }); return join(folder, `part-${++parts}.sealed`); },
     drop,
     /** 核對過的才放進來。prune 不是 true（主機沒記下來）時不刪舊的。回 { file, fewer }。 */
-    keep(part, from, fetches, prune) {
+    keep(part, from, { fetches, marks = 0, lost = 0 }, prune) {
       const before = list(from);
-      const fewer = before.length > 0 && fetches < before[0].fetches;
+      const fewer = before.length > 0 && (lost > 0 || fetches < before[0].fetches || marks < before[0].marks);
       // 先收好舊的才放新的：收到一半失敗或被關掉，下次最新的還是舊的，看得出變少、接著收。
       let at = now();
-      if (fewer) for (const old of before) renameSync(old.file, join(folder, `held-${at}-${from}-n${old.fetches}-${old.at}.sealed`));
-      const named = () => join(folder, `${from}-n${fetches}-${at}.sealed`);
+      if (fewer) for (const old of before) renameSync(old.file, join(folder, `held-${at}-${nameOf(old)}`));
+      const named = () => join(folder, nameOf({ from, fetches, marks, at }));
       while (existsSync(named())) at++;
       const file = named();
       renameSync(part, file);
@@ -52,7 +57,7 @@ export function createBookFiles(folder, now = Date.now) {
     /** 要把收起來的合併回去得放哪幾份：變少過幾次就有幾批，每一批最後的那一份有那一批的全部。 */
     heldTops(from) { const held = list(from, true); return held.filter((one, i) => held.findIndex(({ batch }) => batch === one.batch) === i).map(({ file }) => file).reverse(); },
     /** 收起來的放回去，照平常輪替。 */
-    release(from) { for (const old of list(from, true)) renameSync(old.file, join(folder, `${from}-n${old.fetches}-${old.at}.sealed`)); },
+    release(from) { for (const old of list(from, true)) renameSync(old.file, join(folder, nameOf(old))); },
     /** 全部刪掉；回還剩幾份。 */
     clear() { for (const { file } of all()) try { rmSync(file, { force: true }); } catch { /* 下面會算 */ } return all().length; },
   };
@@ -77,10 +82,10 @@ export function createBooks({ store, host, local, files, wait = (ms) => new Prom
 
   /** 核對過才放進備份。told（主機記下來）沒做成：這一份照樣留著、不刪舊的，回它的原因與留在哪裡（kept）。 */
   const accept = async (part, from, secret, signal, told = async () => yes()) => {
-    const checked = await local.checkBooks(part, secret, signal);
+    const checked = older(await local.checkBooks(part, secret, files.list(from)[0]?.file, signal), 'pc');
     if (!checked.ok) { files.drop(part); return checked; }
     const answer = await told();
-    const kept = files.keep(part, from, checked.result.fetches, answer.ok);
+    const kept = files.keep(part, from, checked.result, answer.ok);
     return answer.ok ? yes(kept) : { ...answer, kept: kept.file };
   };
 
@@ -127,13 +132,14 @@ export function createBooks({ store, host, local, files, wait = (ms) => new Prom
    * 合併的結果：還沒合成的記成待辦，回 { ok: true, result: { to, done, fetches, restored } }。
    * whole：那一邊本來沒有，要一模一樣。from：放的是以前的備份（'held'、'backup'），不是另一邊現在的那一份；再試一次要放同樣的。
    */
-  const settle = (to, answer, { whole, from } = {}) => {
+  const settle = (to, given, { whole, from } = {}) => {
+    const answer = older(given, to);
     settles++;
     const { confirm, todo } = store.data.books;
     const { result } = answer;
     const failed = !answer.ok ? { code: answer.code, error: answer.error }
       : result && 'ask' in result ? { code: 'ask', error: '看不出兩邊是不是同一個帳戶', ask: result.ask.map(({ account, same, differ }) => ({ account, same, differ })) }
-      : result?.checked?.missing !== 0 ? { code: 'missing', error: `核對時有 ${result?.checked?.missing ?? '幾'} 次查詢沒有找到，不算搬成` }
+      : result?.checked?.missing !== 0 ? { code: 'missing', error: `核對時有 ${result?.checked?.missing ?? '幾'} 筆資料沒有找到，不算搬成` }
       : whole && result.checked.same !== true ? { code: 'missing', error: '搬過去的和原本的不完全一樣，不算搬成' } : undefined;
     // 改用過前一晚的只說一次：這次沒合成的話記著，合成時一起說。
     const restored = (answer.ok && result?.restored) || (todo?.to === to && todo.restored) || undefined;
