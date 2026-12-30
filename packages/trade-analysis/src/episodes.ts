@@ -99,6 +99,8 @@ export interface WinStats {
   expectancy: Figure;
   expectancyRate: Figure;
   largestLoss: Figure;
+  /** 報酬率賠最多的那一段，賠了多少（正的）。 */
+  largestLossRate: Figure;
 }
 export function winStats(list: readonly { pnl: number; rate: number }[], options: Options): WinStats {
   const wins = list.filter((e) => e.pnl > 0).map((e) => e.pnl);
@@ -115,15 +117,16 @@ export function winStats(list: readonly { pnl: number; rate: number }[], options
     profitFactor: when(losses.length > 0, 'noLoss', () => add(wins) / add(losses)),
     expectancy: enough ? figure(mean(list.map((e) => e.pnl))) : missing('few'),
     expectancyRate: enough ? figure(mean(list.map((e) => e.rate))) : missing('few'),
-    largestLoss: losses.length ? figure(Math.max(...losses)) : missing('noLoss'),
+    largestLoss: losses.length ? figure(losses.reduce((n, v) => Math.max(n, v), 0)) : missing('noLoss'),
+    largestLossRate: losses.length ? figure(list.reduce((n, e) => (e.pnl < 0 ? Math.max(n, -e.rate) : n), 0)) : missing('noLoss'),
   };
 }
 
-export interface StopLoss { count: number; stopped: number; before: { pnl: number; stats: WinStats }; after: { pnl: number; stats: WinStats } }
+export interface StopLoss { count: number; stopped: number; /** 提早賣掉的那幾段裡，少賠的、反而更差的、後來其實是賺的（也在更差裡面）各幾段。 */ better: number; worse: number; recovered: number; before: { pnl: number; stats: WinStats }; after: { pnl: number; stats: WinStats } }
 /** 停損試算：收盤時賠超過投入的 limit（0.1 是 10%）就用那天的收盤價賣；賣出的費用照這一段實際付的比例估。 */
 export function stopLoss(units: readonly Unit[], m: Market, limit: number, options: Options): StopLoss {
   if (!(limit > 0)) throw new RangeError('停損的比例要大於 0');
-  let stopped = 0;
+  let [stopped, better, worse, recovered] = [0, 0, 0, 0];
   const before: { pnl: number; rate: number }[] = [];
   const after: { pnl: number; rate: number }[] = [];
   for (const unit of units) {
@@ -141,34 +144,46 @@ export function stopLoss(units: readonly Unit[], m: Market, limit: number, optio
       peak = Math.max(peak, d.invested[i]!);
       if (peak > 0 && level <= -limit * peak) { const pnl = cents(level - d.value[i]! * costRate); hit = { pnl, rate: pnl / peak }; }
     }
-    if (hit) stopped++;
+    if (hit) { stopped++; if (hit.pnl > e.pnl) better++; else if (hit.pnl < e.pnl) worse++; if (e.pnl > 0) recovered++; }
     after.push(hit ?? e);
   }
   const add = (list: readonly { pnl: number }[]): number => list.reduce((n, e) => n + e.pnl, 0);
-  return { count: before.length, stopped, before: { pnl: add(before), stats: winStats(before, options) }, after: { pnl: add(after), stats: winStats(after, options) } };
+  return { count: before.length, stopped, better, worse, recovered, before: { pnl: add(before), stats: winStats(before, options) }, after: { pnl: add(after), stats: winStats(after, options) } };
 }
 
 /** 從頭抱著的含息漲跌，一天一天乘起來（等於股利馬上再投入，和報酬指數一樣）；算不出來的那天起是 NaN（只在裡面用）。 */
-export function totalReturn(instrument: string, m: Market): Float64Array {
+export function totalReturn(instrument: string, m: Market, from = 0, to = m.last): Float64Array {
   const { price, events } = m.of(instrument);
   const at = new Map(events.map((e) => [e.at, e]));
-  const out = new Float64Array(price.length).fill(Number.NaN);
+  const out = new Float64Array(to - from + 1).fill(Number.NaN);
   let level = 1;
-  for (let i = 0; i < price.length; i++) {
-    const before = i > 0 ? price[i - 1]! : Number.NaN;
+  for (let i = from; i <= to; i++) {
+    const before = i > from ? price[i - 1]! : Number.NaN;
     if (!Number.isNaN(before)) {
       const e = at.get(i);
       if (!e) level *= price[i]! / before;
       else if (e.cash === null || e.stock === null || e.ratio === null || e.refund === null || e.rightsIssue) level = Number.NaN;
       else level *= (price[i]! * (e.ratio + e.stock) + e.cash + e.refund) / before;
     }
-    out[i] = Number.isNaN(price[i]!) ? Number.NaN : level;
+    out[i - from] = Number.isNaN(price[i]!) ? Number.NaN : level;
   }
   return out;
 }
 
 export const HORIZONS = [5, 10, 20, 60] as const;
-export interface AfterSale { days: number; count: number; average: Figure; /** 比大盤多多少。 */ excess: Figure }
+/** 從賣光那天的收盤起，第 0 天是 0；算不出來的那天起沒有。沒有大盤的時候 market 是空的。 */
+export interface AfterPath { own: number[]; market: number[] }
+export function afterPath(unit: Unit, m: Market): AfterPath | null {
+  if (!unit.closed || unit.kind === 'dust' || unit.direction !== 'long') return null;
+  const to = Math.min(m.last, unit.end + HORIZONS.at(-1)!);
+  const line = (levels: Float64Array): number[] => {
+    const out: number[] = [];
+    for (const v of levels) { const change = v / levels[0]! - 1; if (!Number.isFinite(change)) break; out.push(change); }
+    return out;
+  };
+  return { own: line(totalReturn(unit.instrument, m, unit.end, to)), market: line(m.index.slice(unit.end, to + 1)) };
+}
+export interface AfterSale { days: number; count: number; average: Figure; /** 比大盤多多少。 */ excess: Figure; /** 之後比賣的時候高的佔幾成。 */ higher: Figure }
 /** 整段賣光之後，那一檔含息又漲跌多少；還沒滿的不算。 */
 export function afterSales(units: readonly Unit[], m: Market): AfterSale[] {
   const levels = new Map<string, Float64Array>();
@@ -185,6 +200,6 @@ export function afterSales(units: readonly Unit[], m: Market): AfterSale[] {
       const market = m.index[u.end + days]! / m.index[u.end]! - 1;
       if (Number.isFinite(market)) extra.push(change - market);
     }
-    return { days, count: own.length, average: own.length ? figure(mean(own)) : missing('none'), excess: extra.length ? figure(mean(extra)) : missing(own.length ? 'noIndex' : 'none') };
+    return { days, count: own.length, average: own.length ? figure(mean(own)) : missing('none'), excess: extra.length ? figure(mean(extra)) : missing(own.length ? 'noIndex' : 'none'), higher: own.length ? figure(own.filter((v) => v > 1e-9).length / own.length) : missing('none') };
   });
 }

@@ -4,11 +4,11 @@
 // - 沒有答案的數字用 Figure 說為什麼；NaN、無限大不能送（JSON 會變成 null）。金額四捨五入到分，比率到小數第 6 位。
 // - instrument 一律有值：找不到市場的寫 UNKNOWN:代號（和帳務的檢視表一樣），不是 null。
 // - 主程式只從 context.account.analysis 交給說明書寫了 account.read 的模組。
-import type { Analysis, Checks, FeePlan, Mark, Reason, Received, Report, Selection, StopLoss, Trip } from '@istock/trade-analysis';
+import type { AfterPath, Analysis, Checks, FeePlan, Mark, Reason, Received, Report, Selection, StopLoss, Trip } from '@istock/trade-analysis';
 import type { InstrumentId, Micros, TradingDay } from './types.ts';
 
 export type {
-  AfterSale, Basis, Checks, Coarse, Costs, DividendRow, Episode, FeePlan, Figure, LongRow, Mark, Month, Plan, Reason, Received, Report, Selection, StopLoss, Totals, Trip, Why, WinStats,
+  AfterPath, AfterSale, Basis, Checks, Coarse, Costs, DividendRow, Episode, FeePlan, Figure, LongRow, Mark, Month, Plan, Reason, Received, Report, Selection, StopLoss, Totals, Trip, Why, WinStats,
 } from '@istock/trade-analysis';
 
 /** 伺服器算好的那一份現在的樣子。連上時送一次、變了再送。 */
@@ -35,7 +35,7 @@ export interface AnalysisRange { from?: TradingDay; to?: TradingDay }
 
 /** 一次給一頁要的全部數字，換分頁不再查。 */
 export interface AnalysisReport {
-  /** 每一段的中途加減碼在 episode 那個查詢，這裡只有合計。 */
+  /** 每一段的中途加減碼在 episode 那個查詢，這裡只有次數與合計。 */
   report: Omit<Report, 'episodes'> & { episodes: Omit<Report['episodes'], 'list'> & { list: EpisodeRow[] } };
   /**
    * 期間裡抱著過、episodes.list 沒有的那幾段，照 selection：長期持有的、還抱著的、排不出每天部位的、零頭。
@@ -74,7 +74,7 @@ export interface AnalysisSpan {
   /** 不是 null：排不出每天的部位，rate 是 null。 */
   reason: Reason | null;
 }
-export type EpisodeRow = Omit<Report['episodes']['list'][number], 'trips'>;
+export type EpisodeRow = Omit<Report['episodes']['list'][number], 'trips'> & { /** 中途加減碼有幾次。 */ trips: number };
 
 /** 一段的明細：交易明細展開、加減碼用。trades、changes 的股數與價格照當時的，不換成現在的。 */
 export interface EpisodeDetail {
@@ -97,12 +97,14 @@ export interface AnalysisQueries {
    * 一次最多 ANALYSIS_MAX_PATHS 段（多的回 badQuery），多的分好幾次問、上一次回來再問；四捨五入到小數第 4 位。找不到的段不在裡面。
    */
   paths: { ask: { ids: number[] }; value: Record<number, number[]> };
+  /** 整段賣光之後 60 個交易日以內每天的含息漲跌，和同一段日子的大盤；鍵、一次最多幾段、四捨五入都和 paths 一樣。先賣後買的沒有，不在裡面。 */
+  afterPaths: { ask: { ids: number[] }; value: Record<number, AfterPath> };
   /** 都換成最後一天的股數，和 analyze().priceChart 一樣。 */
   priceChart: { ask: { instrument: InstrumentId }; value: AnalysisPriceChart | null };
   /** limit：0.1 是賠 10% 就賣；大於 0、不超過 1。拉桿一直動時等上一個回來再問，中間的不問，不然會收到 busy。 */
   stopLoss: { ask: AnalysisRange & { limit: number }; value: StopLoss };
 }
-/** paths 一次最多問幾段。伺服器一條連線排不下太大的一則（會把連線撐斷，報價跟著斷）。 */
+/** paths、afterPaths 一次最多問幾段。伺服器一條連線排不下太大的一則（會把連線撐斷，報價跟著斷）。 */
 export const ANALYSIS_MAX_PATHS = 1000;
 /** 一份報表最多列幾段。 */
 export const ANALYSIS_MAX_EPISODES = 8000;
