@@ -1,7 +1,7 @@
 // 整理層的規則：採不採用（AC-1-5）、明細沒補齊（AC-1-10）、書號換了（AC-1-11）、倒推（AC-1-12）、轉市場（AC-1-2）、看不懂的與對不上的。
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { rebuild, recordSymbol, setCheckState } from '../src/index.ts';
+import { readProgress, rebuild, recordSymbol, setCheckState } from '../src/index.ts';
 import type { Json } from '../src/index.ts';
 import { all, at, closedLot, dumpDerived, open, openLot, position, positionsRound, realizedRound, record, sale } from './support/kit.ts';
 
@@ -224,11 +224,101 @@ describe('AC-1-12 倒推平倉的稅費', () => {
     assert.deepEqual(await costOf(-1701, { shortselling_fee: null }, { cond: 'ShortSelling' }), ['x', 'close_cost - fee_missing']);
     assert.deepEqual(await costOf(-1701, {}, { cond: 'ShortSelling' }), ['130']);
   });
-  test('多得不合理的（先賣後買的現股當沖這類）、有除權息補償的：留空', async () => {
+  test('多得不合理的（先賣後買的現股當沖這類）：留空', async () => {
     // 上限是 51,500 的 1% 加 100 元 = 615
     assert.deepEqual(await costOf(1429 - 615), ['615']);
     assert.deepEqual(await costOf(1429 - 616), ['x', 'close_cost 616 too_big']);
-    assert.deepEqual(await costOf(1201, { ex_dividend_amt: 5 }), ['x', 'close_cost 228 ex_dividend']);
+  });
+  test('現股的損益含除權息：加回來再倒推，不合理的照樣留空；融資、融券不知道怎麼算，不猜', async () => {
+    assert.deepEqual(await costOf(1201 + 2000, { ex_dividend_amt: 2000 }), ['228']);
+    assert.deepEqual(await costOf(1201, { ex_dividend_amt: 5 }), ['233']);
+    assert.deepEqual(await costOf(1201, { ex_dividend_amt: 2000 }), ['x', 'close_cost 2228 too_big'], '損益其實沒有含的，看得出來');
+    assert.deepEqual(await costOf(1201 + 2000, { ex_dividend_amt: 1700 }), ['x', 'close_cost -72 negative']);
+    assert.deepEqual(await costOf(1201, { ex_dividend_amt: 5, cond: 'MarginTrading' }, { cond: 'MarginTrading' }), ['x', 'close_cost 228 ex_dividend']);
+    assert.deepEqual(await costOf(-1701, { ex_dividend_amt: 5, cond: 'ShortSelling' }, { cond: 'ShortSelling' }), ['x', 'close_cost 130 ex_dividend']);
+    // 兩批都有的，兩批都加；損益照券商給的寫，不減掉除權息。
+    const db = await open();
+    realizedRound(db, [WED, WED], [sale({ pnl: 4201 })], [[closedLot({ quantity: 500, ex_dividend_amt: 1000 }), closedLot({ quantity: 500, fee: 0, ex_dividend_amt: 2000, date: TUE })]]);
+    rebuild(db);
+    assert.deepEqual(table(db, 'SELECT close_cost, pnl FROM v_realized'), ['228 4201']);
+  });
+  test('沒有除權息的：旁邊有沒有含除權息的平倉，稅費都一元不差', async () => {
+    const plain: [Record<string, Json>, Record<string, Json>, string][] = [
+      [{ pnl: 1201 }, {}, '228'], [{ pnl: 1300, cond: 'MarginTrading' }, { cond: 'MarginTrading', interest: 20 }, '109'],
+      [{ pnl: -1701, cond: 'ShortSelling' }, { cond: 'ShortSelling', shortselling_fee: 40 }, '90'], [{ pnl: 1350, date: WED }, { date: WED }, '79'],
+    ];
+    for (const extra of [[], [sale({ id: 4, code: '9102', pnl: 3201 })]]) {
+      const db = await open();
+      realizedRound(db, [WED, WED], [...plain.map(([row], id) => sale({ id, ...row })), ...extra], [...plain.map(([, lot]) => [closedLot(lot)]), ...extra.map(() => [closedLot({ code: '9102', ex_dividend_amt: 2000 })])]);
+      rebuild(db);
+      for (const [row, , cost] of plain) assert.deepEqual(table(db, `SELECT close_cost FROM v_realized WHERE symbol = '9101' AND pnl = ${Number(row.pnl)}`), [cost], JSON.stringify(row));
+    }
+  });
+});
+
+describe('AC-2-3 清單寫融券、明細寫融資', () => {
+  // 51.5 買回、53 賣出：毛利 1500；明細的手續費 71、借券費 40；平倉的手續費 79。
+  const short = (over: Record<string, Json> = {}) => sale({ cond: 'ShortSelling', pnl: 1310, ...over });
+  const lot = (over: Record<string, Json> = {}) => closedLot({ cond: 'MarginTrading', price: 53, shortselling_fee: 40, ...over });
+  const reads = async (row: Json, lots: Json[], { times = 2, more = [] as Json[], last = lots } = {}) => {
+    const db = await open();
+    for (let n = 1; n <= times; n++) realizedRound(db, [WED, WED], [row, ...more], [n === times ? last : lots], at(WED, `21:0${n}`));
+    const clues = rebuild(db)['acct-1']!.clues.filter((c) => c.what === 'realized_lots').map((c) => c.clue);
+    return { db, clues, closed: table(db, "SELECT kind, direction, COALESCE(close_cost, 'x'), lots_complete FROM v_realized WHERE kind = 'short'"), missing: readProgress(db, rebuild(db))[0]!.missingLots };
+  };
+  test('連兩次都一樣、當成融券倒推也合理：照清單的種類採用，之後不再查', async () => {
+    const got = await reads(short(), [lot({ quantity: 400, fee: 30 }), lot({ quantity: 600, fee: 41, shortselling_fee: 0 })]);
+    assert.deepEqual([got.closed, got.clues, got.missing], [['short short 79 1'], [], []]);
+    assert.deepEqual(table(got.db, 'SELECT kind, direction, quantity FROM v_closed_lot ORDER BY lot_no'), ['short short 400', 'short short 600']);
+    assert.deepEqual(table(got.db, "SELECT side, role, kind, quantity FROM v_trade WHERE role = 'open'"), ['sell open short 1000']);
+    assert.deepEqual(table(got.db, CHECKS), []);
+    // 清單另外有一筆股數不同的融資：不會是它的明細，照樣採用。
+    const beside = await reads(short(), [lot()], { more: [sale({ id: 1, cond: 'MarginTrading', quantity: 500 })] });
+    assert.deepEqual(beside.closed, ['short short 79 1']);
+  });
+  test('只查過一次的先不採用：可能是掛錯', async () => {
+    const got = await reads(short(), [lot()], { times: 1 });
+    assert.deepEqual([got.closed, got.missing], [['short short x 0'], ['2026-03']]);
+    assert.deepEqual(got.clues, ['as_short_margin', 'all_lots', 'quantity_same', 'fits_as_listed', 'asked_once']);
+  });
+  test('兩次不一樣、代號或股數不同、價格湊不出平常的稅費、剛好是清單的另一筆融資、買進日比較晚、少了費用、有除權息：都不採用', async () => {
+    const bad: [string, Parameters<typeof reads>, string?][] = [
+      ['兩次不一樣', [short(), [lot()], { last: [lot({ fee: 72 })] }], 'fits_as_listed'],
+      ['代號不同', [short(), [lot({ code: '9102' })]]],
+      ['股數不同', [short(), [lot({ quantity: 900 })]]],
+      ['股數不同，金額剛好湊得出來', [short(), [lot({ quantity: 900, price: 58.889 })]]],
+      ['其中一批是現股', [short(), [lot({ quantity: 400 }), lot({ quantity: 600, cond: 'Cash' })]]],
+      ['價格低一點，倒推是負的', [short(), [lot({ price: 52.9 })]], 'listed_negative'],
+      ['價格高一點，超過平常的稅費', [short(), [lot({ price: 53.1 })]], 'listed_too_big'],
+      ['剛好是清單的另一筆', [short(), [lot()], { more: [sale({ id: 1, cond: 'MarginTrading' })] }]],
+      ['照融資先買後賣也說得通，分不出方向', [short({ pnl: -198 }), [lot({ price: 51.4, shortselling_fee: 0 })]], 'fits_both_ways'],
+      ['買進日比較晚', [short(), [lot({ date: THU })]]],
+      ['沒寫借券費', [short(), [lot({ shortselling_fee: null })]], 'listed_fee_missing'],
+      ['有除權息', [short(), [lot({ ex_dividend_amt: 5 })]], 'listed_ex_dividend'],
+    ];
+    for (const [name, args, clue] of bad) {
+      const got = await reads(...args);
+      assert.deepEqual(got.closed, ['short short x 0'], name);
+      assert.deepEqual(got.clues.filter((c) => /^(fits_as|fits_both|listed_)/.test(c)), clue ? [clue] : [], name);
+      assert.ok(got.clues.some((c) => c.startsWith('asked_')), name);
+    }
+  });
+  test('兩次一樣的是別的內容：只看過一次的融資明細不採用', async () => {
+    const db = await open();
+    const short900 = [lot({ quantity: 900 })];
+    realizedRound(db, [TUE, WED], [short()], [short900], at(WED, '21:00'));
+    realizedRound(db, [WED, WED], [short()], [[lot()]], at(WED, '21:01'));
+    for (const time of ['21:02', '21:03']) realizedRound(db, [TUE, WED], [short()], [[lot({ cond: 'ShortSelling', quantity: 900 })]], at(WED, time));
+    assert.deepEqual(table(db, 'SELECT lots_complete FROM v_realized'), ['0']);
+  });
+  test('別的種類對不上的不套用：清單寫現股、明細寫融資，清單寫融資、明細寫融券', async () => {
+    for (const [listed, detail] of [['Cash', 'MarginTrading'], ['MarginTrading', 'ShortSelling'], ['MarginTrading', 'Cash'], ['ShortSelling', 'Cash']] as const) {
+      const db = await open();
+      const [row, one] = [sale({ cond: listed, pnl: listed === 'ShortSelling' ? 1310 : 1201 }), closedLot({ cond: detail, ...(listed === 'ShortSelling' ? { price: 53, shortselling_fee: 40 } : {}) })];
+      for (const n of [1, 2]) realizedRound(db, [WED, WED], [row], [[one]], at(WED, `21:0${n}`));
+      rebuild(db);
+      assert.deepEqual(table(db, 'SELECT lots_complete FROM v_realized'), ['0'], `${listed} ${detail}`);
+    }
   });
 });
 

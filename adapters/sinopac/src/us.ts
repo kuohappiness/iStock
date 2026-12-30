@@ -209,8 +209,9 @@ export function toUsSnapshot(s: WireUsSnapshot, id: InstrumentId, days: MarketDa
 export function toUsInstrument(info: WireUsInfo, id: InstrumentId, ts: Micros, warnings: Warning[]): Instrument {
   const kind = info.instrument_type === 'ETF' ? 'etf' : 'stock';
   const { lotSize, tickRule } = kindRules(US_VENUE, kind)!;
-  // 畫面的主要名稱是代號，下面寫英文短名（D-020 第 6 點）。
-  const name = contractText(info.short_name, '名稱', warnings) ?? contractText(info.name, '名稱', warnings) ?? info.code;
+  // 畫面的主要名稱（D-020 第 6 點）：英文短名放得下比較多；短名沒有、或寫的就是代號，用全名。
+  const short = contractText(info.short_name, '名稱', warnings);
+  const name = (short === info.code ? undefined : short) ?? contractText(info.name, '名稱', warnings) ?? info.code;
   return { type: 'instrument', v: 0, source: SOURCE, ts, instrument: id, symbol: info.code, venue: US_VENUE, name, kind, currency: 'USD', priceDecimals: 4, lotSize, tickRule };
 }
 

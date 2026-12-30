@@ -143,16 +143,13 @@ export const shownName = (info: { instrument: InstrumentId; symbol: string; name
 /** 搜尋結果旁標的市場名稱（說明書的 title，例如「美股」）：只有清單留在伺服器的市場才標，和主要市場的混在一起才分得出來；其他是空的。 */
 export const marketTag = (instrument: InstrumentId): string => serverListed(instrument.slice(0, instrument.indexOf(':')))?.rules.title ?? '';
 
-/** 畫面上的主要名稱（D-020 第 6 點）：清單留在伺服器的市場（美股，來源沒有中文名）是代號，其他是商品清單的名稱。 */
-export const mainName = (info: { instrument: InstrumentId; symbol: string; name: string }): string => (marketTag(info.instrument) ? info.symbol : info.name);
+/** 列、標題上的主要名稱（D-020 第 6 點）：商品的名稱。清單留在伺服器的市場（美股）不用等報價，名稱還沒查到先寫代號，剛加進來也認得出是哪一檔；其他的等報價帶名稱來，沒有就空著。 */
+export const titleName = (instrument: InstrumentId, q: { name: string } | undefined, info: { symbol: string; name: string } | undefined): string =>
+  (marketTag(instrument) ? info?.name || shownSymbol(instrument, info) : q?.name ?? '');
 
-/** 列、標題上的主要名稱：主要名稱是代號的市場不用等報價，剛加進來、來源還沒回時也認得出是哪一檔；其他的等報價帶名稱來，沒有就空著。 */
-export const titleName = (instrument: InstrumentId, q: { name: string } | undefined, info: { symbol: string } | undefined): string =>
-  (marketTag(instrument) ? shownSymbol(instrument, info) : q?.name ?? '');
-
-/** 主要名稱旁邊、下面寫的那一個：主要名稱是代號的寫名稱（英文短名，還沒查到是空的），其他寫代號。 */
+/** 主要名稱旁邊、下面寫的代號；上面還拿代號頂著名稱的（美股還沒查到）是空的，不寫兩次。 */
 export const sideName = (instrument: InstrumentId, info: { symbol: string; name: string } | undefined): string =>
-  (marketTag(instrument) ? shownName(info && { ...info, instrument }) : shownSymbol(instrument, info));
+  (marketTag(instrument) && !shownName(info && { ...info, instrument }) ? '' : shownSymbol(instrument, info));
 
 /** 一句話裡寫是哪一檔：「名稱 代號」；名稱就是代號的只寫一次。 */
 export const nameAndCode = (name: string | undefined, code: string): string => (name && name !== code ? `${name} ${code}` : code);

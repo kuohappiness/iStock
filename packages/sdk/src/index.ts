@@ -198,7 +198,7 @@ export interface OutsideHours {
 /** 一檔現在的報價：快照與即時成交合起來的（資料中心算的）。價格是實際價格 × 10^priceDecimals 的整數。 */
 export interface Quote {
   instrument: InstrumentId;
-  /** 畫面上的主要名稱：商品清單的名稱；清單留在伺服器的市場（美股）是代號（display.ts 的 mainName）。 */
+  /** 畫面上的主要名稱：商品清單的名稱（美股還沒查到的先是代號）。 */
   name: string;
   priceDecimals: number;
   referencePrice: number | undefined;

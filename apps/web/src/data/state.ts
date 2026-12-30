@@ -3,7 +3,7 @@
 // - 一檔的報價：快照與即時成交合起來；每一檔記著手上資料的資料時間，比它舊的快照不用（5-8）。
 // - 資料是不是活的：看該活著的那條資料流，不看多久沒成交。
 import { ownDayMarket } from './days.ts';
-import { kindRules, limitPrices, localParts, mainName, marketDays, marketOf, parseInstrumentId, tickRule } from '@istock/sdk';
+import { kindRules, limitPrices, localParts, marketDays, marketOf, parseInstrumentId, tickRule } from '@istock/sdk';
 import type { Book, ConnectionState, HoldingQuote, Instrument, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
 
 // ---- 行情時鐘 ----
@@ -242,7 +242,7 @@ export function toQuote(q: QuoteState, info: { symbol?: string; name: string; pr
   const limit = limits && limitOf(q.last, q.referencePrice, info);
   const isRealtime = realtime ?? (subscribed ? true : undefined);
   return {
-    instrument: q.instrument, name: info ? mainName({ symbol: info.name, ...info, instrument: q.instrument }) : q.instrument, priceDecimals: info?.priceDecimals ?? 2,
+    instrument: q.instrument, name: info ? info.name : q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
     ...(q.turnover === undefined ? {} : { turnover: q.turnover }),
     ...(info?.kind === 'index' ? { index: true as const } : info?.kind === 'future' ? { future: true as const } : {}),

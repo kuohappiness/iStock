@@ -216,13 +216,20 @@ test('餘額帶著錯誤訊息的不算查到；停了三個月、第一段就�
 });
 
 test('每次查詢隔半秒以上', async (t) => {
-  const s = await collectKit(t);
+  // 替身不真的等，只記要等多久：這次送到的時間，減掉上次送出的時間，加上中間說要等的，就是真的會隔多久。
+  // 上次什麼時候送出看不到，用它前一件事的時間（只會早一點）。機器慢、一次查詢自己就超過半秒的，不用再等。
+  const line: { at: number; asked?: boolean; sleep?: number }[] = [];
+  const s = await collectKit(t, { sleep: async (ms) => { line.push({ at: performance.now(), sleep: ms }); } });
   s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.fake.override = (path) => { line.push({ at: performance.now(), asked: path.startsWith('/api/v1/portfolio/') }); return undefined; };
   await s.on();
   await s.tick();
-  // 最後一次是登出之後等連線退回去。第一次查詢不用等。
-  assert.equal(s.sleeps.length, s.asked().length - 1 + 1);
-  assert.ok(s.sleeps.slice(0, -1).every((ms) => ms > 0 && ms <= 550));
+  const asked = line.flatMap((x, i) => (x.asked ? [i] : []));
+  const gaps = asked.slice(1).map((i, n) => line[i]!.at - line[asked[n]! - 1]!.at + line.slice(asked[n]!, i).reduce((ms, x) => ms + (x.sleep ?? 0), 0));
+  assert.equal(asked.length, s.asked().length);
+  assert.ok(gaps.length > 20 && gaps.every((ms) => ms > 499), `最短隔了 ${Math.min(...gaps)} 毫秒`);
+  // 也不會等太久；最後一次是登出之後等連線退回去。
+  assert.ok(line.slice(0, -1).every(({ sleep = 0 }) => sleep <= 550));
 });
 
 test('狀態不說「沒有缺」：晚上才開的期貨帳戶、整晚查不到的複委託、一直沒輪到的帳戶', async (t) => {

@@ -8,7 +8,7 @@
 // - 這一檔有等待中的到價提醒：代號旁邊一個重點色的小鈴鐺。
 // - 這一檔有備註（docs/tasks/watchlist-editing.md 第 4 段）：股名旁邊一個小記號（note.ts），全文在個股頁的標題下面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { formatChange, formatPct, formatPrice, formatQuoteVolume, quoteChange } from '@istock/sdk';
+import { formatChange, formatPct, formatPrice, formatQuoteVolume, marketTag, quoteChange } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 import { snapText } from './live.ts';
 import { isReference, lastText } from './price-cell.ts';
@@ -122,6 +122,8 @@ export function phoneHead(onSort: (key: SortKey) => void): PhoneHead {
 export function phoneRow(id: InstrumentId, symbol: string, intraday: (id: InstrumentId) => Promise<Bar[]>): PhoneRow {
   const tr = document.createElement('tr');
   tr.dataset.instrument = id;
+  // 美股的英文名比中文股名長：字小一點，多放幾個字母
+  tr.classList.toggle('wl-two', marketTag(id) !== '');
   const nameCell = document.createElement('td');
   nameCell.className = 'wl-c-name';
   const mini = createRowMini(id, intraday);
@@ -170,9 +172,9 @@ const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text
 
 /**
  * 把報價寫進一列（字、漲跌色、漲跌停時成交價那一格的底色、試撮）；圖交給 mini（最多一秒畫一次）。
- * symbol 是股名下面寫的那一個；side：它是英文短名、不是代號（主要名稱是代號的美股），太長時省略。name 是粗的那個股名。
+ * symbol 是股名下面寫的代號，name 是粗的那個股名。
  */
-export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean, symbol: string, side = false, name = q?.name ?? ''): void {
+export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean, symbol: string, name = q?.name ?? ''): void {
   const decimals = q?.priceDecimals ?? 2;
   const c = quoteChange(q);
   // 指數與期貨：股名下方寫漲跌點數（▲▼ 加點數，照漲跌上色），不寫代號（使用者 2026-12-17）；還沒有成交照樣寫代號
@@ -181,7 +183,6 @@ export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: bo
   if (row.code.data !== codeText) row.code.data = codeText;
   const codeBox = row.code.parentElement;
   if (codeBox) {
-    codeBox.classList.toggle('wl-side', side);
     codeBox.classList.toggle('wl-points', points !== undefined);
     codeBox.classList.toggle('up', points !== undefined && c?.direction === 'up');
     codeBox.classList.toggle('down', points !== undefined && c?.direction === 'down');

@@ -14,8 +14,8 @@ const total = (parts: readonly (Decimal | undefined)[]): Decimal => parts.reduce
 const share = (amount: Decimal, perTenThousand: number, plus = 0): Decimal => add({ n: amount.n * BigInt(perTenThousand), s: amount.s + 4 }, { n: BigInt(plus), s: 0 });
 const sizeOf = (a: Decimal): Decimal => (isNegative(a) ? negate(a) : a);
 
-/** 倒推的平倉稅費不合理的那一筆。usual 是平常的稅費從成交金額的萬分之幾到萬分之幾。 */
-export function costClues(c: RealizedRow, lots: readonly LotRow[], value: Decimal | undefined, usual: UsualCost): string[] {
+/** 倒推的平倉稅費不合理的那一筆。usual 是平常的稅費從成交金額的萬分之幾到萬分之幾；dividendInPnl 是倒推時已經加過除權息。 */
+export function costClues(c: RealizedRow, lots: readonly LotRow[], value: Decimal | undefined, usual: UsualCost, dividendInPnl: boolean): string[] {
   const out = [`kind_${c.kind}`];
   const sameDay = lots.filter((lot) => lot.openDay === c.closeDay).length;
   if (sameDay) out.push(sameDay === lots.length ? 'day_trade' : 'part_day_trade');
@@ -38,7 +38,7 @@ export function costClues(c: RealizedRow, lots: readonly LotRow[], value: Decima
   const cost = gap && greater(sizeOf(gap), sizeOf(known)) ? gap : undefined;
   const ways: [string, Decimal | undefined][] = [
     ['fits_as_is', value],
-    ['fits_dividend_added', isZero(dividend) ? undefined : add(value, dividend)],
+    ['fits_dividend_added', dividendInPnl || isZero(dividend) ? undefined : add(value, dividend)],
     ['fits_dividend_removed', isZero(dividend) ? undefined : subtract(value, dividend)],
     ['fits_without_interest', isZero(interest) ? undefined : add(value, interest)],
     // 融券的利息可能是收入：明細當成費用扣掉的話，差兩倍。
@@ -52,8 +52,8 @@ export function costClues(c: RealizedRow, lots: readonly LotRow[], value: Decima
   return [...out, ...(found.length ? found : ['fits_none'])];
 }
 
-/** 明細和上一層不是同一種東西的那一筆。list 是同一次清單的每一筆；asked 是一共查過幾次明細。 */
-export function strangerClues(parent: Item, lots: readonly LotRow[], list: readonly Item[], asked: number): string[] {
+/** 明細和上一層不是同一種東西的那一筆。list 是同一次清單的每一筆；asked 是一共查過幾次明細；listed 是當成清單寫的那一種算，說不說得通。 */
+export function strangerClues(parent: Item, lots: readonly LotRow[], list: readonly Item[], asked: number, listed: string | undefined): string[] {
   const same = (a: Item, b: Item) => a.symbol === b.symbol && a.kind === b.kind && a.direction === b.direction;
   const kept = lots.filter((lot) => lot.quantity > 0);
   const others = kept.filter((lot) => !same(lot, parent));
@@ -66,6 +66,7 @@ export function strangerClues(parent: Item, lots: readonly LotRow[], list: reado
     quantity === parent.quantity ? 'quantity_same' : 'quantity_differs',
     // 掛錯的樣子：整份明細剛好是同一次清單裡的另一筆。
     ...(whole && list.some((row) => row.quantity === quantity && same(row, first!)) ? ['fits_other_row'] : []),
+    ...(listed ? [listed] : []),
     asked > 1 ? 'asked_again' : 'asked_once',
   ];
 }

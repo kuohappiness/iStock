@@ -6,6 +6,8 @@
 // - 一次查一檔、最多 chunkDays 天。先每一檔往後：上次查到有資料的那天之後到最近收完的那天（第一次是最近 chunkDays 天）；
 //   再輪流往前（一檔一段），一路查到來源最早（查到一整段空的，再查一次已知有資料的那天確認來源好好的）。
 //   往後的某一段回空就停在那裡（不跳過去：來源補上了下一輪從那裡再查），還沒有往後的資料就不往前。
+// - 往後的是「當天的」，往前的是「補舊的」：和別的收集一起跑時（history-jobs.ts），往後做完先停（stopped 是 turn），等各市場當天的都做完
+//   才輪到往前（holdOlder）。往前的只用到預算的九成（OLDER_SHARE，和全市場 1 分 K 同一條線），剩下的留給斷線時補缺口。
 // - 💡 一個晚上最多用 NIGHT_BYTES 估計的流量，其餘留給全市場 1 分 K；排程的預算不夠也停。
 // - 某一檔查失敗（斷線、來源回錯）這一輪先跳過它，其他檔照做；失敗與被排程擋下的請求不算進今晚的上限。
 // - 1 分 K 只寫最近一年的（刪舊的是全市場 1 分 K 那一輪，minute-kbars 3.9），更早的只寫日 K：寫什麼由 spec.store 決定。
@@ -16,10 +18,14 @@ import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
 import { minuteKeepFrom } from './kbars-minute.ts';
-import { MINUTE_START, MINUTE_STOP } from './minute.ts';
+import { BUDGET_SHARE, MINUTE_START, MINUTE_STOP } from './minute.ts';
 
 /** 💡 一個晚上最多用的估計流量（位元組）。 */
 export const NIGHT_BYTES = 100_000_000;
+/** 補舊的最多用到每日預算的幾成（和全市場 1 分 K 一樣；其餘留給斷線時補缺口）。 */
+const OLDER_SHARE = BUDGET_SHARE;
+/** 💡 個股往後的（最近收完的那天）最多用到幾成：九成被用掉的晚上也還補得到。 */
+const RECENT_SHARE = 0.95;
 
 export interface HistoryProgress {
   /** 往後查到有資料的最後一天。 */
@@ -28,9 +34,11 @@ export interface HistoryProgress {
   cursor?: TradingDay;
   /** 來源最早有資料的那一天（查到這裡就不再往前）。 */
   earliest?: TradingDay;
-  /** 最近一次往後查是哪一個晚上、連續幾個晚上都回空（spec.mayPause 的才記）。 */
+  /** 下面三個只有個股（spec.stocks）才記。最近一次往後查到結果的是哪一個晚上、連續幾次都回空。 */
   tried?: TradingDay;
   empties?: number;
+  /** 隔太久才接上，中間還沒補的：往前補到 through 就接回這裡原來的進度。 */
+  gap?: { through: TradingDay; cursor: TradingDay; earliest?: TradingDay };
 }
 
 /** 查一段：回查到的 1 分 K，或停下的原因。 */
@@ -66,11 +74,11 @@ export interface MinuteHistorySpec {
   extraDays?: number;
   /**
    * 個股：可能停牌、下市、來源沒有，檔數也可能多到一個晚上做不完。
-   * - 往後查到一整段空的，跳到最近那一段再看一次，有就把中間的留給往前補；沒寫是停在那裡，下一個晚上再查。
-   * - 流量不夠一個晚上做完時輪流：往後從最久沒查的開始，往前從補得最少的開始。
-   * - 一直回空的排在最後，隔幾個晚上才再查：流量不夠時別檔先補。
+   * - 往後一個晚上一檔只查一次，最多 recentDays 天（新加的先查最近收完的那天）；隔得更久的，中間的留給往前補。
+   * - 往後的在還有別的在等時，全部加起來最多用預算的 recentShare，超過的下一個晚上再補。
+   * - 輪流：往後從最久沒查的開始，往前從補得最少的開始。一直回空的排在最後，隔幾個晚上才再查，不擋住別檔。
    */
-  mayPause?: boolean;
+  stocks?: { recentDays: number; recentShare: number };
   /** 這一段寫進資料庫；keepFrom 以前的不留 1 分 K。start 是查的第一天。 */
   store(bars: Bar[], context: { instrument: InstrumentId; start: TradingDay; keepFrom: TradingDay }): Promise<StoredMinutes>;
   /**
@@ -100,6 +108,8 @@ export interface MinuteHistoryOptions {
   clearTimer?: (timer: unknown) => void;
   /** K 棒資料模組正在匯出、全市場 1 分 K 正在收：這時候不開始（流量的量測與預算不互相干擾）。 */
   otherBusy?: () => boolean;
+  /** 還有別的（各市場當天的）該先做：往後的做完就停，往前補舊的等它們。 */
+  holdOlder?: () => boolean;
 }
 
 interface RoundReport {
@@ -163,8 +173,12 @@ export async function withStored(storage: Pick<CommandHost['storage'], 'readBars
   return read.bars.filter((b) => days.has(b.tradingDay)).map((b) => ({ ...b, source }));
 }
 
+/** 個股停在這麼多天以前、來源也不留那天了，才可能是到了最早（stoppedLong）。 */
+const LONG_PAUSE = 29;
 /** 💡 一直回空的那一檔，最多隔幾個晚上再查一次（第一次回空隔一個晚上，之後一次多隔一個）。 */
 const EMPTY_WAIT = 7;
+/** 💡 一個晚上看了幾次都還沒有商品（清單查不到），就不再擋住後面的；自己照樣再試。 */
+const IDLE_TRIES = 3;
 
 /** 屬於哪一個晚上：14:30 起算，過了午夜還是同一個。 */
 export const nightOf = (micros: number) => localParts(micros - MINUTE_START * 60_000_000, 'TWSE').day;
@@ -176,18 +190,25 @@ const estimateOf = (start: TradingDay, end: TradingDay, dayBytes: number) => day
 
 /**
  * 一輪停下的原因裡，這幾種下一個 10 分鐘再試；其他的（做完、這個晚上的流量用完、排程的預算用完、來源回空）等下一個晚上。
- * noDay、spec.none：核心還沒有交易日或商品清單裡還沒有這種商品（剛開機）。
+ * turn：往後的做完了，往前的等別的先做。noDay、spec.none：核心還沒有交易日或商品清單裡還沒有這種商品（剛開機）。
  */
-const RETRY_SOON = new Set(['stopping', 'time', 'sourceFailed', 'noDay']);
+const RETRY_SOON = new Set(['stopping', 'time', 'sourceFailed', 'noDay', 'turn']);
+
+/** 這幾種停下的原因，重開之後也不用再來一輪（來源回空之類的，重開可能就好了，再試一次）。 */
+export const KEEP_DONE: ReadonlySet<string> = new Set(['finished', 'budget', 'night']);
 
 export interface MinuteHistory {
   commands: Record<string, AdminCommand>;
   busy(): boolean;
   /**
-   * 今晚還有事要做、該先輪到它：全市場 1 分 K 看到就讓一次（這裡一輪有上限、幾分鐘就完；全市場的那一輪會用到預算的九成）。
-   * 這個晚上做完了、或已經停在 10 分鐘後再試的原因一次（例如來源斷線），就不再搶先。
+   * 今晚往後的（當天的）還沒做、該先輪到它：排在後面的看到就等。
+   * 做完了、或已經停在 10 分鐘後再試的原因一次（例如來源斷線），就不再搶先。
    */
   wantsTurn(): boolean;
+  /** 同上，連往前的也還沒做完。 */
+  olderTurn(): boolean;
+  /** 開始過幾輪（history-jobs.ts 照這個排誰先）。 */
+  begun(): number;
 }
 
 export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, options: MinuteHistoryOptions): MinuteHistory {
@@ -197,8 +218,8 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
   let current: Promise<void> | undefined;
   let timer: unknown;
   let last: RoundReport | undefined;
-  /** 這個晚上估計用掉的流量（換晚上歸零）。 */
-  let spent = { night: '', bytes: 0 };
+  /** 這個晚上估計用掉的流量（換晚上歸零）；recent 是往後的。 */
+  let spent = { night: '', bytes: 0, recent: 0 };
   host.onStop(async () => {
     stopping = true;
     if (timer !== undefined) (options.clearTimer ?? ((t) => clearInterval(t as ReturnType<typeof setInterval>)))(timer);
@@ -215,12 +236,29 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
       return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, HistoryProgress> : {};
     } catch { return {}; }
   };
+  /** 今晚做到哪裡、用了多少：存起來，伺服器晚上重開（更新）也接著，不重新來一輪。 */
+  const nightMeta = `${spec.stateMeta}.night`;
+  let restored: Promise<void> | undefined;
+  const restore = () => restored ??= (async () => {
+    try {
+      const saved = JSON.parse((await host.storage.getMarketMeta(nightMeta)) ?? '{}') as { night?: unknown; bytes?: unknown; recent?: unknown; done?: unknown; recentDone?: unknown };
+      const night = nightOf(now());
+      if (saved.night !== night) return;
+      const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+      spent = { night, bytes: count(saved.bytes), recent: count(saved.recent) };
+      if (saved.done === true) doneFor = night;
+      if (saved.recentDone === true) recentFor = night;
+    } catch { /* 讀不到、寫壞的：當成今晚還沒做 */ }
+  })();
+  const saveNight = () => host.storage.setMarketMeta(nightMeta, JSON.stringify({
+    ...spent, ...(doneFor === spent.night && KEEP_DONE.has(last?.stopped ?? '') ? { done: true } : {}), ...(recentFor === spent.night ? { recentDone: true } : {}),
+  }));
   const saveState = (state: Record<string, HistoryProgress>) => host.storage.setMarketMeta(spec.stateMeta, JSON.stringify(state));
 
   const round = async (): Promise<void> => {
     const report: RoundReport = { startedAt: now(), requested: 0, empty: 0, failed: 0, daily: 0, minute: 0 };
     const night = nightOf(now());
-    if (spent.night !== night) spent = { night, bytes: 0 };
+    if (spent.night !== night) spent = { night, bytes: 0, recent: 0 };
     const day = host.core.tradingDay;
     const list = spec.instruments();
     const none = last?.stopped === spec.none;
@@ -233,11 +271,19 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
       const keepFrom = minuteKeepFrom(day);
       const state = await loadState();
 
+      const holding = options.holdOlder?.() ?? false;
+      /** 正在往前補。 */
+      let older = false;
       const stopWhy = (estimate: number): string | undefined => {
         if (stopping) return 'stopping';
         if (!inWindow()) return 'time';
         if (spent.bytes + estimate > NIGHT_BYTES) return 'night';
-        if (scheduler && !scheduler.spareBytes(estimate)) return 'budget';
+        const total = host.core.scheduler;
+        // 補舊的停在九成。主要市場當天的不另外擋（排程自己有上限）。
+        if (!scheduler) return older && !total.bytesLeft(estimate, OLDER_SHARE) ? 'budget' : undefined;
+        // 個股最近的：有一小份可以用到九成以上（補舊的用光了也還有）；超過那一小份的，沒有別的在等時才和補舊的一樣算。
+        const own = !older && !!spec.stocks && spent.recent + estimate <= (total.status().budgetBytes ?? 0) * spec.stocks.recentShare;
+        if (own ? !scheduler.spareBytes(estimate, RECENT_SHARE) : (holding && !older) || !scheduler.spareBytes(estimate, OLDER_SHARE)) return 'budget';
         return undefined;
       };
 
@@ -246,6 +292,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
         const why = stopWhy(estimate);
         if (why) return { stop: why };
         report.requested++;
+        if (!older) spent.recent += estimate; // 失敗的也算：一直失敗的不會每 10 分鐘再花一次
         const outcome = await (scheduler ?? host.core.scheduler).request<Bar[]>({
           kind: 'history.bar', key: `${spec.stateMeta}|${instrument}|${start}|${end}`, estimateBytes: estimate, expectData,
           isEmpty: (v) => v.length === 0,
@@ -282,69 +329,104 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
         extraFailed = true;
         return undefined;
       };
-      const save = async (instrument: InstrumentId, progress: HistoryProgress) => { state[instrument] = progress; await saveState(state); };
+      const save = async (instrument: InstrumentId, progress: HistoryProgress) => { state[instrument] = progress; await saveState(state); await saveNight(); };
       /** 這一輪查失敗（斷線、逾時、來源回錯）的那幾檔：這一輪不再查它，其他檔照做；最後記成 sourceFailed，10 分鐘後再試。 */
       const failed = new Set<InstrumentId>();
 
-      // 往後：每一檔先做（使用者最常看的是最近的），上次有資料的那天之後到最近收完的那天，一次最多 30 天。
-      const turn = spec.mayPause ? [...list].sort((a, b) => Number(!!state[a]?.empties) - Number(!!state[b]?.empties) || compare(state[a]?.tried ?? '', state[b]?.tried ?? '')) : list;
-      for (const instrument of turn) {
+      /** 個股往後：一檔一個請求。 */
+      const stockForward = async ({ recentDays }: { recentDays: number }): Promise<string | undefined> => {
+        const waiting = (id: InstrumentId) => !!state[id]?.empties;
+        const turn = [...list].sort((a, b) => Number(waiting(a)) - Number(waiting(b)) || compare(state[a]?.tried ?? '', state[b]?.tried ?? ''));
+        for (const instrument of turn) {
+          const progress = state[instrument] ?? {};
+          if (progress.empties && progress.tried && daysBetween(progress.tried, night) < Math.min(progress.empties, EMPTY_WAIT)) continue;
+          const next = progress.through ? addDays(progress.through, 1) : (progress.cursor ?? newest);
+          if (next > newest) continue;
+          const limit = addDays(newest, 1 - recentDays);
+          const from = next < limit ? limit : next;
+          const r = await pull(instrument, from, newest, false);
+          if ('stop' in r) {
+            if (r.stop !== 'sourceFailed') return r.stop;
+            failed.add(instrument);
+            // 查失敗的下次排後面；回空過的不算查過，10 分鐘後的重試還要輪得到它。
+            if (!progress.empties) { progress.tried = night; await save(instrument, progress); }
+            continue;
+          }
+          progress.tried = night;
+          if (r.days.length) {
+            delete progress.empties;
+            // 中間隔著沒查的：從這裡往前補，補到原來有的那天再接回去（已經有一段還沒補完的，接回更早的那一段）。
+            if (progress.through && from > next) {
+              const { through, cursor, earliest } = progress as Required<HistoryProgress>;
+              progress.gap ??= { through, cursor, ...(earliest ? { earliest } : {}) };
+              delete progress.earliest;
+              progress.cursor = from;
+            }
+            progress.cursor ??= from;
+            if (!progress.through) progress.cursor = from;
+            progress.through = r.days.at(-1)!;
+          } else {
+            progress.empties = (progress.empties ?? 0) + 1;
+            progress.cursor ??= from;
+          }
+          await save(instrument, progress);
+        }
+        return undefined;
+      };
+      // 往後：每一檔先做（使用者最常看的是最近的），上次有資料的那天之後到最近收完的那天，一次最多 chunkDays 天。
+      if (spec.stocks) {
+        const stop = await stockForward(spec.stocks);
+        // 只用一小份的那一份用完了：剩下的等別的都做完再補，或下一個晚上。
+        if (stop && !(holding && stop === 'budget')) { report.stopped = stop; return; }
+      // 今晚往後的做完過（停下來等別的先做，或伺服器重開）：不再查一次。
+      } else if (recentFor !== night) for (const instrument of list) {
         const progress = state[instrument] ?? {};
-        if (progress.empties && daysBetween(progress.tried!, night) < Math.min(progress.empties, EMPTY_WAIT)) continue;
         // 還沒有往後的資料：從第一次定的起點查（不是每晚的最近 30 天，中間才不會漏）。
         let from = progress.through ? addDays(progress.through, 1) : (progress.cursor ?? addDays(newest, 1 - spec.chunkDays));
         progress.cursor ??= from;
         await save(instrument, progress);
-        const { through } = progress;
-        const latest = addDays(newest, 1 - spec.chunkDays);
-        /** 跳過中間、直接看最近那一段（一直回空的一開始就這樣，一個晚上只花一個請求）。 */
-        let jumped = !!progress.empties && latest > from;
-        if (jumped) from = latest;
-        let stop: string | undefined;
         while (from <= newest) {
           const to = addDays(from, spec.chunkDays - 1) < newest ? addDays(from, spec.chunkDays - 1) : newest;
           const r = await pull(instrument, from, to, false);
-          if ('stop' in r) { stop = r.stop; break; }
-          // 回空（來源還沒更新到那裡，或剛好都休市）：停在這裡，下一個晚上從這一段再查，不跳過去留下洞。
-          if (!r.days.length) {
-            if (!spec.mayPause || to >= newest) break;
-            // 整段都沒有成交（停牌）：看最近那一段有沒有，有就從那裡接。
-            jumped ||= latest > addDays(to, 1);
-            from = latest > to ? latest : addDays(to, 1);
-            continue;
+          if ('stop' in r) {
+            if (r.stop !== 'sourceFailed') { report.stopped = r.stop; return; }
+            failed.add(instrument);
+            break;
           }
+          // 回空（來源還沒更新到那裡，或剛好都休市）：停在這裡，下一個晚上從這一段再查，不跳過去留下洞。
+          if (!r.days.length) break;
           // 還沒往前查過：從第一天真的有資料的那天往前（連著它再查一次）。
           if (spec.overlap && !progress.through) progress.cursor = r.days[0]!;
-          // 跳過的那幾個月來源可能還有：當成只補到這裡，往前的會接著補。
-          if (jumped) { progress.cursor = from; delete progress.earliest; }
           progress.through = r.days.at(-1)!;
           await save(instrument, progress);
           // 夜盤可能還記在這一段最後的假日上（overlap）：從有資料的那天之後接，不是從查到的那天之後。
           if (to >= newest) break;
           from = addDays(spec.overlap ? progress.through : to, 1);
         }
-        if (stop && stop !== 'sourceFailed') { report.stopped = stop; return; }
-        if (stop) failed.add(instrument);
-        if (spec.mayPause) {
-          // 回空過的這次沒查成：10 分鐘後的重試還要輪得到它。
-          if (!stop || !progress.empties) progress.tried = night;
-          if (progress.through !== through || from > newest) delete progress.empties;
-          else if (!stop) progress.empties = (progress.empties ?? 0) + 1;
-          await save(instrument, progress);
-        }
       }
       const why = await extra();
       if (why) { report.stopped = why; return; }
+      if (holding) { report.stopped = failed.size || extraFailed ? 'sourceFailed' : 'turn'; return; }
+      older = true;
 
       // 往前：還沒到最早的那幾檔輪流，一檔一段；還沒有往後的資料（不知道來源好不好）的先不做。
       for (;;) {
         const active = list.filter((id) => state[id]?.through && !state[id]?.earliest && !failed.has(id));
         if (!active.length) break;
-        if (spec.mayPause) active.sort((a, b) => compare(state[b]!.cursor!, state[a]!.cursor!));
+        if (spec.stocks) active.sort((a, b) => compare(state[b]!.cursor!, state[a]!.cursor!));
         for (const instrument of active) {
           const progress = state[instrument]!;
           const end = spec.overlap ? progress.cursor! : addDays(progress.cursor!, -1);
-          const start = addDays(end, 1 - spec.chunkDays);
+          const { gap } = progress;
+          const start = gap && addDays(end, 1 - spec.chunkDays) <= gap.through ? addDays(gap.through, 1) : addDays(end, 1 - spec.chunkDays);
+          if (gap && start > end) {
+            // 補到原來有的那天了：接回原來的進度。
+            progress.cursor = gap.cursor;
+            if (gap.earliest) progress.earliest = gap.earliest;
+            delete progress.gap;
+            await save(instrument, progress);
+            continue;
+          }
           const r = await pull(instrument, start, end, false);
           if ('stop' in r) {
             if (r.stop !== 'sourceFailed') { report.stopped = r.stop; return; }
@@ -364,12 +446,16 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
                 report.stopped = control.stop === 'empty' ? 'sourceEmpty' : control.stop;
                 return;
               }
-              // 停牌很久、來源已經不留它有資料的那天：往後好幾個晚上都回空，而且這一輪別檔查得到（來源是好的），才算到了最早。
-              const stoppedLong = (progress.empties ?? 0) >= 2 && progress.through! < addDays(newest, -spec.chunkDays);
+              // 停牌很久（好幾個晚上往後都回空）、來源已經不留它有資料的那天：這一輪別檔查得到，來源就是好的，算到了最早。
+              const stoppedLong = (progress.empties ?? 0) >= 2 && progress.through! < addDays(newest, -LONG_PAUSE);
               if (!control.days.length && !(stoppedLong && anyData)) { report.stopped = 'sourceEmpty'; return; }
             }
-            progress.earliest = progress.cursor!;
-            host.log.info(`${spec.name}.earliest`, { earliest: progress.earliest });
+            // 中間那段可能停牌好幾個月：來源好好的就接著往前，到原來有的那天為止。
+            if (gap) progress.cursor = start;
+            else {
+              progress.earliest = progress.cursor!;
+              host.log.info(`${spec.name}.earliest`, { earliest: progress.earliest });
+            }
           }
           await save(instrument, progress);
           const stop = await extra();
@@ -389,6 +475,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
     if (running) return 'busy';
     if (stopping) return 'stopping';
     running = true;
+    begun++;
     current = round().catch((error: unknown) => {
       if (last) last.stopped = `error:${error instanceof Error ? error.name : 'unknown'}`;
       host.log.warn(`${spec.name}.failed`, { kind: error instanceof Error ? error.name : 'unknown' });
@@ -402,32 +489,48 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
   let autoOff = false;
   /** 讓過一次的晚上：這一輪停在 10 分鐘後再試的原因時，下一次不再搶先（不一直擋住全市場 1 分 K）。 */
   let yieldedFor: string | undefined;
+  /** 今晚有幾輪還沒有商品可以查。 */
+  let idle = { night: '', count: 0 };
+  let begun = 0;
+  /** 往後的做完、往前的在等別的先做的晚上。 */
+  let recentFor: string | undefined;
   const tick = async () => {
+    await restore();
     if (running || stopping || !inWindow() || options.otherBusy?.()) return;
     autoOff = (await host.storage.getSetting(spec.autoSetting).catch(() => undefined)) === 'off';
     if (autoOff) return;
     const night = nightOf(now());
     // 讀設定的那一下，別的可能剛開始：再看一次。
-    if (doneFor === night || running || stopping || options.otherBusy?.() || start() !== 'started') return;
-    void current?.then(() => {
+    if (doneFor === night || (recentFor === night && options.holdOlder?.()) || running || stopping || options.otherBusy?.() || start() !== 'started') return;
+    current = current?.then(async () => {
+      if (last?.stopped === 'turn') recentFor = night;
       if (last?.stopped && last.stopped !== spec.none && !RETRY_SOON.has(last.stopped)) doneFor = night;
       // 來源斷線之類的：讓給全市場的（剛開機還沒有交易日或商品的不算，下一次照樣先輪到這裡）。
       else if (last?.stopped === 'sourceFailed' || (spec.mayStayUnlisted && last?.stopped === spec.none)) yieldedFor = night;
+      else if (last?.stopped === spec.none) {
+        idle = { night, count: idle.night === night ? idle.count + 1 : 1 };
+        if (idle.count >= IDLE_TRIES) yieldedFor = night;
+      }
+      await saveNight().catch(() => undefined);
     });
   };
   // 先讀一次設定：關著的話，第一次檢查之前也不叫全市場的讓。
+  void restore();
   void host.storage.getSetting(spec.autoSetting).then((v) => { autoOff = v === 'off'; }, () => undefined);
   if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(tick, options.checkEveryMs ?? 10 * 60_000);
 
+  const olderTurn = () => {
+    if (stopping || autoOff || !inWindow()) return false;
+    const night = nightOf(now());
+    return doneFor !== night && yieldedFor !== night;
+  };
   return {
     busy: () => running,
-    wantsTurn: () => {
-      if (stopping || autoOff || !inWindow()) return false;
-      const night = nightOf(now());
-      return doneFor !== night && yieldedFor !== night;
-    },
+    begun: () => begun,
+    wantsTurn: () => olderTurn() && recentFor !== nightOf(now()),
+    olderTurn,
     commands: {
-      [spec.name]: async () => ({
+      [spec.name]: async () => (await restore(), {
         running, auto: (await host.storage.getSetting(spec.autoSetting)) !== 'off', last: last ?? null, progress: await loadState(), night: { bytes: spent.bytes, limit: NIGHT_BYTES }, ...(await spec.status?.()),
       }),
       [`${spec.name}-auto`]: async (args) => {
@@ -439,9 +542,12 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
       [`${spec.name}-reset`]: async () => {
         if (running) throw new AdminError('正在跑一輪：等它停了再重設');
         await host.storage.setMarketMeta(spec.stateMeta, undefined);
+        await restore();
         await spec.reset?.();
         doneFor = undefined;
         yieldedFor = undefined;
+        recentFor = undefined;
+        await saveNight(); // 今晚用掉的留著
         return { result: 'ok' };
       },
     },

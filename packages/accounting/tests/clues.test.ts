@@ -19,11 +19,12 @@ test('平倉稅費不合理：是哪一種、差多少、換哪一種算法就�
   // 平常的稅費是 10.3～252 元。
   assert.deepEqual(await names({ pnl: 1230 }), [], '合理的不列');
   assert.deepEqual(await names({ pnl: 1432 }), ['kind_cash', 'size_tiny', 'fits_without_fees'].map((c) => `close_cost negative ${c} 1`), '倒推是 -3，不扣 71 是 68');
-  // 損益把 2000 元的除權息算進去了：倒推是 -1801，加回來是 199。
-  assert.deepEqual(await names({ pnl: 3230 }, [{ ex_dividend_amt: 2000 }]), ['kind_cash', 'dividend', 'size_some', 'fits_dividend_added'].map((c) => `close_cost negative ${c} 1`));
-  assert.deepEqual(await names({ pnl: 1230 }, [{ ex_dividend_amt: 2000 }]), ['kind_cash', 'dividend', 'size_fee', 'fits_as_is'].map((c) => `close_cost ex_dividend ${c} 1`));
-  assert.deepEqual(await names({ pnl: -770 }, [{ ex_dividend_amt: -2000 }]), ['kind_cash', 'dividend_negative', 'size_some', 'fits_dividend_added'].map((c) => `close_cost ex_dividend ${c} 1`));
-  assert.deepEqual(await names({ pnl: -770 }, [{ ex_dividend_amt: 2000 }]), ['kind_cash', 'dividend', 'size_some', 'fits_dividend_removed'].map((c) => `close_cost ex_dividend ${c} 1`));
+  // 現股的損益含除權息：倒推時已經加回來，合理的不列；其實沒有含的，減掉就合理。
+  assert.deepEqual(await names({ pnl: 3230 }, [{ ex_dividend_amt: 2000 }]), []);
+  assert.deepEqual(await names({ pnl: -770 }, [{ ex_dividend_amt: -2000 }]), []);
+  assert.deepEqual(await names({ pnl: 1230 }, [{ ex_dividend_amt: 2000 }]), ['kind_cash', 'dividend', 'size_some', 'fits_dividend_removed'].map((c) => `close_cost too_big ${c} 1`));
+  assert.deepEqual(await names({ pnl: 1230 }, [{ ex_dividend_amt: -2000 }]), ['kind_cash', 'dividend_negative', 'size_some', 'fits_dividend_removed'].map((c) => `close_cost negative ${c} 1`));
+  assert.equal((await names({ pnl: 5230 }, [{ ex_dividend_amt: 2000 }])).at(-1), 'close_cost negative fits_none 1', '已經加過的不再加一次');
   // 明細的成本比價格乘股數少 20,000（例如減資退了錢）。
   assert.deepEqual(await names({ pnl: 21_230 }, [{ cost: 30_000 }]), ['kind_cash', 'size_big', 'fits_lot_cost'].map((c) => `close_cost negative ${c} 1`));
   assert.deepEqual(await names({ pnl: 21_400 }, [{ cost: 29_929 }]), ['kind_cash', 'size_big', 'fits_lot_cost', 'fits_lot_cost_without_fees'].map((c) => `close_cost negative ${c} 1`));
@@ -34,6 +35,8 @@ test('平倉稅費不合理：是哪一種、差多少、換哪一種算法就�
   // 融資的當天買賣不是現股當沖：稅沒有減半，也沒有先賣後買。
   const margin = (over: Record<string, Json> = {}) => [{ cond: 'MarginTrading', date: DAY, ...over }];
   assert.deepEqual((await names({ pnl: 1229, cond: 'MarginTrading' }, margin({ ex_dividend_amt: 2000 }))).at(-1), 'close_cost ex_dividend fits_as_is 1');
+  // 融資的除權息不知道怎麼算，沒有加：加上才合理的看得出來。
+  assert.deepEqual((await names({ pnl: 3230, cond: 'MarginTrading' }, margin({ ex_dividend_amt: 2000 }))).at(-1), 'close_cost negative fits_dividend_added 1');
   assert.deepEqual((await names({ pnl: -1700, cond: 'MarginTrading' }, margin())).at(-1), 'close_cost too_big fits_none 1');
   // 融資的利息、融券、一部分當沖、0 元的批。
   assert.deepEqual(await names({ pnl: 1230, cond: 'MarginTrading' }, [{ cond: 'MarginTrading', interest: 300 }]), ['kind_margin', 'interest', 'size_fee', 'fits_without_interest'].map((c) => `close_cost negative ${c} 1`));
@@ -72,6 +75,19 @@ test('明細是別種東西：差在代號還是種類、股數一不一樣、�
   realizedRound(db, [DAY, DAY], [sale()], [[closedLot()]], at(DAY, '21:30'));
   p = readProgress(db, rebuild(db))[0]!;
   assert.deepEqual([p.missingLots, p.checks.filter((c) => c.what === 'realized_lots'), p.clues.filter((c) => c.what === 'realized_lots')], [[], [], []]);
+});
+
+test('明細看不懂價格：是沒寫還是負的、有沒有寫成本；再查也一樣，不排進要再查的', async () => {
+  const trouble = async (...lots: Record<string, Json>[]) => {
+    const r = await cluesOf({}, lots);
+    assert.deepEqual(r.again, []);
+    return r.clues.filter((c) => c.what === 'realized_lots').map((c) => `${c.reason} ${c.clue} ${c.count}`);
+  };
+  const expected = (...clues: string[]) => clues.map((c) => `unreadable_price ${c} 1`);
+  assert.deepEqual(await trouble({ price: null }), expected('kind_cash', 'price_empty', 'cost_given', 'all_lots'));
+  assert.deepEqual(await trouble({ price: -1.5, cost: -1500, cond: 'MarginTrading' }), expected('kind_margin', 'price_negative', 'cost_not_positive', 'all_lots'));
+  assert.deepEqual(await trouble({ quantity: 400 }, { quantity: 600, price: null, cost: null }), expected('kind_cash', 'price_empty', 'cost_empty', 'some_lots'));
+  assert.deepEqual(await trouble({ price: 0 }), [], '0 元的批是配股，看得懂');
 });
 
 test('找不到市場的：代號像哪一種、最近賣掉離現在多久；形狀裡沒有代號、日期、金額', async () => {
