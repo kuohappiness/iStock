@@ -305,3 +305,14 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 ### 17-5 先用模擬行情試跑
 
 把 `compose.yml` 裡的 `ISTOCK_SOURCE` 改成 `sim`、`ISTOCK_NAME` 改成別的名稱（例如 `istock-trial`）再上傳，會用假的行情跑，不用金鑰。試完上傳原本的 `compose.yml`：試跑的假資料（行情、自選股、配對過的裝置）會自己清掉，才開伺服器；自選股、備註、提醒、畫線裡只要有一個不是模擬的代號，就不清也不開，`./istock status` 會寫原因和怎麼辦。試跑時每天的摘要另外留著：`./istock summary --trial`。
+
+## 18. 美股多年的日 K：接上 Tiingo
+
+**為什麼**：永豐的美股歷史只有幾個月。多年的日 K、配息與分割（還原 K 線用）從 Tiingo 拿，用你自己的免費帳號。不做也可以：即時、走勢與最近幾個月的日 K 照樣看得到，圖的左下角會寫「還沒設定 Tiingo 的金鑰」。Tiingo 的資料只准自己用，iStock 不匯出。
+
+1. 到 [tiingo.com](https://www.tiingo.com/) 按「Sign up」申請免費帳號，照它寄的信確認。
+2. 登入後打開[金鑰的頁面](https://www.tiingo.com/account/api/token)，複製那一串「Token」。只貼進第 3 步的視窗，不要貼到聊天或檔案裡。
+3. 在 repo 的資料夾、用平常跑 `istock-admin` 的那種視窗跑 `node apps/server/src/admin-cli.ts set-secret tiingo.api-key --data-dir <資料夾>`，貼上金鑰（畫面不顯示）、按 Enter。Linux 主機是 `./istock admin set-secret tiingo.api-key`。**做完會看到**：「存好了」。不用重開伺服器，15 秒內自己開始補。
+4. 過幾分鐘跑 `node apps/server/src/admin-cli.ts tiingo-status --data-dir <資料夾>`。**做完會看到**：「金鑰：有」，「還在等的」慢慢變成 0 檔（一小時最多 45 檔）；美股的日 K 圖往左拉看得到好幾年。
+    - 寫「Tiingo 說不對」：重新做第 3 步。
+    - 換了金鑰、或在 Tiingo 的網頁重設過：一樣重新做第 3 步。
