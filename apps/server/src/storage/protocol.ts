@@ -39,6 +39,9 @@ export type WriterRequest = { id: number } & (
   | { type: 'history.actions'; actions: CorporateAction[] }
   | { type: 'notices.save'; venue: string; notices: NoticeRow[]; days: string[]; now: Micros }
   | { type: 'notices.summary' }
+  | { type: 'notices.digest' }
+  | { type: 'notices.export'; path: string }
+  | { type: 'notices.import'; path: string }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }
   | { type: 'journal-mode'; which: Which }
   | { type: 'watchlist.get' }

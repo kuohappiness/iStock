@@ -150,7 +150,7 @@ K 棒資料模組（docs/tasks/twse-tpex-adapter.md 3.10；只收官方有或對
                        換機器時：從私人 repo 把檔全部拿回來、寫進資料庫，從那裡接著出；停在一半就再跑一次。拿完之前不匯出、不上傳
   kbars-standby [on|off]
                        這台電腦是不是主機的備援：是的話 K 棒由主機匯出與上傳，這一台不做（控制面板換到主機時自己會記）
-  kbars-status         匯出、匯入、上傳、同步跑到哪裡，manifest（每個檔的版本、雜湊、大小、筆數）
+  kbars-status         匯出、匯入、上傳、同步跑到哪裡，manifest（每個檔的版本、雜湊、大小、筆數），除權息公告都傳上去了沒有
   kbars-minute-export [YYYY-MM]
                        在背景重出要重出的 1 分 K 月份（給月份就連那個月一起），再同步、上傳（收集完平常會自己出）
   kbars-mirror <資料夾|off>

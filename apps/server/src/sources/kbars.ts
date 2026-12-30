@@ -6,6 +6,7 @@
 // 管理指令：kbars-export [full]、kbars-import <檔> [sha256]、kbars-status。自動：交易所的資料補完之後出一個更新檔。
 // 1 分 K（docs/tasks/minute-kbars.md 3.7、3.8）：一個月一個檔（kbars-minute.ts），收集寫過的月份重出；上傳之前先同步到使用者指定的資料夾
 // （kbars-mirror.ts）。管理指令：kbars-minute-export [month]、kbars-mirror <資料夾|off>。
+// 除權息公告（kbars-dividends.ts）：跟著同步、上傳與拿回來。
 // 換機器（docs/tasks/linux-host.md 3.5、第 5 段）：kbars-restore 從私人 repo 把檔拿回來接著做；kbars-standby 是主機的備援，不匯出、不同步、不上傳；
 // repo 上的清單不是這一台放的就不上傳，不會用短的蓋掉別台傳上去的。
 import { createHash } from 'node:crypto';
@@ -17,12 +18,15 @@ import { addDays, isTradingDayText, localParts, localToMicros } from '@istock/sd
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
-import { createPublisher, isRepoName, PublishError } from './kbars-publish.ts';
+import { createPublisher, isRepoName, MissingFileError, PublishError } from './kbars-publish.ts';
 import type { PublishFetch } from './kbars-publish.ts';
 import { exportMinuteMonth, fileMinuteBars, importMinuteFile, isMonth, MINUTE_FORMAT, MINUTE_FORMAT_VERSION, MinuteExportError, minuteFileName, minuteKeepFrom } from './kbars-minute.ts';
 import type { MinuteFile } from './kbars-minute.ts';
-import { checkMirrorDir, listedFiles, MirrorError, mirrorFiles, removeFile, sha256File } from './kbars-mirror.ts';
-import { fetchFile } from './kbars-restore.ts';
+import { checkMirrorDir, keepUnlisted, listedFiles, MirrorError, mirrorFiles, removeFile, sha256File } from './kbars-mirror.ts';
+import { fetchFile, fetchLatest } from './kbars-restore.ts';
+import { DIVIDENDS_FILE, DIVIDENDS_MAX, DividendsError, dividendsState, exportDividends, intact, isNewer, NEWER, rightSection } from './kbars-dividends.ts';
+import type { DividendsSection } from './kbars-dividends.ts';
+import { NOTICE_FILE_FORMAT } from '../storage/notices-db.ts';
 import { clearMinuteDirty, markMinuteDirty, minuteDirty } from './minute-dirty.ts';
 import { STANDBY_SETTING } from '../storage/standby.ts';
 
@@ -76,6 +80,8 @@ export interface KbarsManifest {
   updates: KbarsFile[];
   /** 1 分 K：一個月一個檔，照月份排（docs/tasks/minute-kbars.md 3.7）。只讀日 K 的程式不看這一段。 */
   minute?: { formatVersion: number; files: MinuteFile[] };
+  /** 除權息公告（kbars-dividends.ts）：一個檔。 */
+  dividends?: DividendsSection;
 }
 
 /** 3.9：日 K 只收官方的；事件收官方的，其他來源的要前一根官方日 K 的收盤等於前收、參考價低於前收。 */
@@ -175,7 +181,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     }
     try {
       const m = JSON.parse(text) as KbarsManifest;
-      if (m.format === KBARS_FORMAT && Array.isArray(m.updates) && (m.minute === undefined || Array.isArray(m.minute.files))) return m;
+      if (m.format === KBARS_FORMAT && Array.isArray(m.updates) && (m.minute === undefined || Array.isArray(m.minute.files)) && (m.dividends === undefined || Array.isArray(m.dividends.files))) return m;
     } catch { /* 下面丟錯 */ }
     throw new KbarsError('kbars/manifest.json 壞了：先從同步的資料夾或私人 repo 拿回一份放回去（不會自己覆蓋）');
   };
@@ -191,6 +197,9 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     writeFileSync(`${manifestFile}.tmp`, JSON.stringify(m, null, 2));
     renameSync(`${manifestFile}.tmp`, manifestFile);
   };
+  /** 上傳與同步的時候用的：檔名不變、內容會變的（1 分 K、除權息公告），認「檔名#sha256」。 */
+  const changing = (m: KbarsManifest) => [...(m.minute?.files ?? []), ...(m.dividends?.files ?? [])];
+  const keyOf = (f: { name: string; sha256: string }) => `${f.name}#${f.sha256}`;
   const latest = (m: KbarsManifest) => m.updates.at(-1) ?? m.full;
   const instruments = () => host.core.instrumentList().filter((i) => VENUES.has(i.venue));
 
@@ -206,7 +215,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
   };
   const allowed = async () => { const why = await refusal(); if (why) throw new AdminError(why); };
 
-  const isOurError = (error: unknown) => error instanceof KbarsError || error instanceof PublishError || error instanceof MinuteExportError || error instanceof MirrorError;
+  const isOurError = (error: unknown) => error instanceof KbarsError || error instanceof PublishError || error instanceof MinuteExportError || error instanceof MirrorError || error instanceof DividendsError;
   const background = (what: string, fn: () => Promise<unknown>): string => {
     if (running) return 'busy';
     if (stopping) return 'stopping';
@@ -293,7 +302,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       instruments: used, bars, actions, generatedAt: new Date(now() / 1000).toISOString(),
     };
     const next: KbarsManifest = full
-      ? { format: KBARS_FORMAT, formatVersion: KBARS_FORMAT_VERSION, full: file, updates: [], ...(manifest.minute ? { minute: manifest.minute } : {}) }
+      ? { format: KBARS_FORMAT, formatVersion: KBARS_FORMAT_VERSION, full: file, updates: [], ...(manifest.minute ? { minute: manifest.minute } : {}), ...(manifest.dividends ? { dividends: manifest.dividends } : {}) }
       : { ...manifest, updates: [...manifest.updates, file] };
     saveManifest(next);
     host.log.info('kbars.exported', { kind: file.kind, bars, actions, instruments: used, bytes: file.bytes });
@@ -305,7 +314,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
    * 寫之前先看整個檔：日期是真的日子、價格是整數而且開高低收對得上、小數位數與市場和這邊的商品清單一樣、每一列都屬於檔裡的某一檔；
    * 有一處不對整個檔不收。這邊的清單沒有的商品略過，檔數與筆數回報出來。回報的 bars、actions 是真的寫進去的筆數。
    */
-  const importPack = async (path: string, expected?: string): Promise<{ bars: number; actions: number; through: string; skippedInstruments: number; skippedBars: number; skippedActions: number }> => {
+  const importPack = async (path: string, expected?: string): Promise<{ bars: number; actions: number; through: string; skippedInstruments: number; skippedBars: number; skippedActions: number; notices?: number }> => {
     if (expected && (await sha256File(path)) !== expected.toLowerCase()) throw new KbarsError('雜湊不對：檔案壞了或不是這個版本');
     const db = new DatabaseSync(path, { readOnly: true });
     try {
@@ -319,6 +328,12 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
         const r = await importMinuteFile(db, { storage: host.storage, known, stopping: () => stopping, progress: (d, total) => { job!.done = d; job!.total = total; } });
         host.log.info('kbars.minute-imported', r);
         return { ...r, actions: 0, through: meta.through ?? '', skippedActions: 0 };
+      }
+      if (meta.format === NOTICE_FILE_FORMAT) {
+        const r = await host.storage.importNotices(path);
+        if (!r.ok) throw new KbarsError(r.reason === 'newer' ? '檔的格式比這版伺服器新：先更新伺服器' : '檔裡有格式不對的除權息公告：整個檔不收');
+        host.log.info('kbars.dividends-imported', { notices: r.notices, added: r.added });
+        return { bars: 0, actions: 0, through: r.through, skippedInstruments: 0, skippedBars: 0, skippedActions: 0, notices: r.added };
       }
       if (meta.format !== KBARS_FORMAT) throw new KbarsError('不是 K 棒資料模組的檔');
       if (Number(meta.formatVersion) > KBARS_FORMAT_VERSION) throw new KbarsError('檔的格式比這版伺服器新：先更新伺服器');
@@ -499,7 +514,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
    * 同步到使用者的資料夾（有設的話）。失敗只記下來、不擋上傳，下一次再補。
    * 記下這次確認過的檔（同一個資料夾）：下一次省得重算雜湊，也只有這些之後不在 manifest 裡了才會被刪。
    */
-  const syncMirror = async (): Promise<{ copied: number; removed: number } | { skipped: string } | { failed: string }> => {
+  const syncMirror = async (saved?: { failed?: string; mirror?: string }): Promise<{ copied: number; removed: number } | { skipped: string } | { failed: string }> => {
     const dest = await host.storage.getSetting(MIRROR_SETTING);
     if (!dest) return { skipped: 'noMirror' };
     const state = await loadMirrorState();
@@ -508,11 +523,13 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const real = checked.ok ? checked.dir : dest;
     const known = state.dir === real ? state.files : {};
     try {
-      const m = loadManifest();
-      const files = [...(m.full ? [m.full] : []), ...m.updates, ...(m.minute?.files ?? [])];
-      // manifest 沒有 1 分 K 那一段時，資料夾裡的 1 分 K 檔一個都不刪。
-      const keep = m.minute?.files.length ? undefined : (name: string) => name.startsWith('kbars-1m-');
-      const r = await mirrorFiles({ src: dir, dest, files, manifestJson: JSON.stringify(m, null, 2), known, stopping: () => stopping, ...(keep ? { keep } : {}) });
+      // 除權息公告沒出成（可能沒合到資料夾裡那一份）：這次不碰那個檔。
+      const { dividends, ...rest } = loadManifest();
+      const m: KbarsManifest = dividends && !saved?.failed && !saved?.mirror ? { ...rest, dividends } : rest;
+      const files = [...(m.full ? [m.full] : []), ...m.updates, ...changing(m)];
+      // manifest 沒有 1 分 K（或除權息公告）那一段時，資料夾裡的那些檔一個都不刪。
+      const keep = keepUnlisted({ minute: !!m.minute?.files.length, dividends: !!m.dividends?.files.length });
+      const r = await mirrorFiles({ src: dir, dest, files, manifestJson: JSON.stringify(m, null, 2), known, stopping: () => stopping, keep });
       if (r.failed.length) {
         // 這次沒刪舊檔：舊的照樣記著，之後成功時才刪得到。
         const why = `${r.failed.length} 個檔沒有同步成功，manifest 與舊檔先不動：${r.failed[0]}`;
@@ -520,7 +537,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
         host.log.warn('kbars.mirror-failed', { kind: 'partial', failed: r.failed.length, copied: r.copied });
         return { failed: why };
       }
-      await host.storage.setSetting(MIRROR_STATE, JSON.stringify({ dir: real, files: r.known, last: { at: now(), copied: r.copied, removed: r.removed } }));
+      await host.storage.setSetting(MIRROR_STATE, JSON.stringify({ dir: real, files: r.known, last: { at: now(), copied: r.copied, removed: r.removed, ...(saved?.mirror ? { error: saved.mirror } : {}) } }));
       host.log.info('kbars.mirrored', { copied: r.copied, removed: r.removed });
       return { copied: r.copied, removed: r.removed };
     } catch (error) {
@@ -532,7 +549,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
   };
 
   /** 還沒上傳的檔與最新的 manifest 放上私人 repo；沒設 repo 或金鑰就不做。 */
-  const publishPending = async (): Promise<{ uploaded: number; skipped?: string }> => {
+  const publishPending = async (): Promise<{ uploaded: number; skipped?: string; failed?: string }> => {
     const repo = await host.storage.getSetting(REPO_SETTING);
     const token = host.vault().get(TOKEN_NAME);
     if (!repo) return { uploaded: 0, skipped: 'noRepo' };
@@ -546,36 +563,86 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const json = JSON.stringify(m, null, 2);
     const sha = sha256Of(json);
     const there = await pub.manifest();
+    // 還沒傳的除權息公告和清單對不上（壞了、不見了，又沒辦法重出）：這次不傳它，清單上留 repo 原本的那一段。
+    const broken: string[] = [];
+    for (const f of m.dividends?.files ?? []) if (!done.has(keyOf(f)) && !(await intact(dir, f).catch(() => false))) broken.push(f.name);
     if (there !== undefined && ![sha, await host.storage.getSetting(PUBLISHED_MANIFEST), await host.storage.getSetting(PUBLISHING_MANIFEST)].includes(sha256Of(there)))
       throw new KbarsError('repo 上的 K 棒不是這一台上次放的（是別台放的，或中間換過 repo），不蓋掉：先跑 istock-admin kbars-restore 拿回來接著做，或換一個 repo');
-    // 日 K 的檔出了就不變，記檔名；1 分 K 的檔名不變、內容會變（當月每天重出），記「檔名#sha256」。
+    // 日 K 的檔出了就不變，記檔名；1 分 K 與除權息公告的檔名不變、內容會變，記「檔名#sha256」。
     const items = [
       ...daily.map((f) => ({ key: f.name, f, note: `${f.kind === 'full' ? '完整檔' : '更新檔'}｜到 ${f.through}｜${f.bars} 根日 K、${f.actions} 筆事件｜sha256 ${f.sha256}` })),
-      ...minute.map((f) => ({ key: `${f.name}#${f.sha256}`, f, note: `1 分 K｜${f.month}｜到 ${f.through}｜${f.bars} 根、${f.instruments} 檔｜sha256 ${f.sha256}` })),
+      ...minute.map((f) => ({ key: keyOf(f), f, note: `1 分 K｜${f.month}｜到 ${f.through}｜${f.bars} 根、${f.instruments} 檔｜sha256 ${f.sha256}` })),
     ];
     let uploaded = 0;
-    for (const { key, f, note } of items) {
-      if (done.has(key)) continue;
+    const send = async ({ key, f, note, again }: { key: string; f: { name: string; sha256: string }; note: string; again?: boolean }) => {
+      if (done.has(key)) return;
       if (stopping) throw new KbarsError('伺服器要關了');
       if (!existsSync(join(dir, f.name))) throw new KbarsError(`找不到要上傳的檔 ${f.name}`);
-      if ((await pub.publishFile(join(dir, f.name), f.name, note, f.sha256)) === 'uploaded') uploaded++;
+      if ((await pub.publishFile(join(dir, f.name), f.name, note, f.sha256, again)) === 'uploaded') uploaded++;
       for (const old of [...done]) if (old.startsWith(`${f.name}#`)) done.delete(old);
       done.add(key);
       await host.storage.setSetting(PUBLISHED_SETTING, JSON.stringify([...done]));
+    };
+    for (const item of items) await send(item);
+    // 除權息公告最後才傳，緊接著清單：傳到一半停掉時，清單和它對不上的時間最短。傳不上去也不擋 K 棒的清單。
+    for (const f of (m.dividends?.files ?? []).filter((x) => !broken.includes(x.name))) {
+      try {
+        await send({ key: keyOf(f), f, note: `除權息公告｜到 ${f.through}｜${f.notices} 則、收過 ${f.days} 天｜sha256 ${f.sha256}`, again: true });
+      } catch (error) {
+        if (stopping) throw error;
+        host.log.warn('kbars.dividends-upload-failed', { kind: error instanceof Error ? error.name : 'unknown' });
+        broken.push(f.name);
+      }
     }
-    if (uploaded || (await host.storage.getSetting(PUBLISHED_MANIFEST)) !== sha) {
-      await host.storage.setSetting(PUBLISHING_MANIFEST, sha);
-      await pub.publishManifest(json);
-      await host.storage.setSetting(PUBLISHED_MANIFEST, sha);
+    let [text, textSha] = [json, sha];
+    if (broken.length) {
+      const { dividends: _, ...rest } = m;
+      const kept = there === undefined ? undefined : (JSON.parse(there) as KbarsManifest).dividends;
+      text = JSON.stringify({ ...rest, ...(kept ? { dividends: kept } : {}) }, null, 2);
+      textSha = sha256Of(text);
+    }
+    if (uploaded || (await host.storage.getSetting(PUBLISHED_MANIFEST)) !== textSha) {
+      await host.storage.setSetting(PUBLISHING_MANIFEST, textSha);
+      await pub.publishManifest(text);
+      await host.storage.setSetting(PUBLISHED_MANIFEST, textSha);
     }
     host.log.info('kbars.published', { uploaded });
-    return { uploaded };
+    return { uploaded, ...(broken.length ? { failed: '除權息公告沒有傳上去（檔不見了、壞了或傳到一半斷線），之後會再試；K 棒傳好了' } : {}) };
   };
-  /** 先同步到使用者的資料夾，再上傳（docs/tasks/minute-kbars.md 3.8）。 */
+  /** 除權息公告沒出成：💡 這個時刻之前不再自己試（每 10 分鐘試一次沒有用）。 */
+  let dividendsRetry = 0;
+  const repoHasDividends = async () => (await host.storage.getSetting(REPO_SETTING)) !== undefined && (JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]).some((key) => key.startsWith(`${DIVIDENDS_FILE}#`));
+  /** 同步的資料夾（能用的話）。 */
+  const mirrorPlace = async () => {
+    const dest = await host.storage.getSetting(MIRROR_SETTING);
+    const checked = dest === undefined ? undefined : checkMirrorDir(dest);
+    return checked?.ok ? checked.dir : undefined;
+  };
+  /** 有完整檔之後才出。出錯只影響自己：回報出來，K 棒照樣同步與上傳。 */
+  const saveDividends = async (): Promise<{ notices?: number; restored?: number; mirror?: string; failed?: string } | undefined> => {
+    try {
+      const manifest = loadManifest();
+      if (!manifest.full) return undefined;
+      const r = await exportDividends({ storage: host.storage, dir, section: manifest.dividends, fetchable: await repoHasDividends(), mirror: await mirrorPlace(), stamp: now() });
+      dividendsRetry = 0;
+      if (!r) return undefined;
+      if (r.section) saveManifest({ ...manifest, dividends: r.section });
+      const notices = r.section?.files[0]?.notices;
+      host.log.info('kbars.dividends-exported', { ...(notices === undefined ? {} : { notices }), restored: r.restored });
+      return { ...(notices === undefined ? {} : { notices }), restored: r.restored, ...(r.mirror ? { mirror: r.mirror } : {}) };
+    } catch (error) {
+      dividendsRetry = now() + 3_600_000_000;
+      host.log.warn('kbars.dividends-failed', { kind: error instanceof Error ? error.name : 'unknown' });
+      const code = (error as { code?: unknown }).code;
+      return { failed: isOurError(error) ? (error as Error).message : isFull(error) ? '空間滿了：清出空間再跑一次' : typeof code === 'string' ? `存不進去（${code}）` : error instanceof Error ? error.name : 'unknown' };
+    }
+  };
+  /** 除權息公告先出，再同步到使用者的資料夾，再上傳（docs/tasks/minute-kbars.md 3.8）。 */
   const mirrorAndPublish = async () => {
-    const mirror = await syncMirror();
+    const dividends = await saveDividends();
+    const mirror = await syncMirror(dividends);
     const published = await publishPending().catch((error: unknown) => ({ uploaded: 0, failed: isOurError(error) ? (error as Error).message : error instanceof Error ? error.name : 'unknown' }));
-    return { mirror, published };
+    return { ...(dividends ? { dividends } : {}), mirror, published };
   };
   const exportAndPublish = async (full: boolean) => {
     const file = await exportPack(full);
@@ -585,6 +652,40 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       await host.storage.setSetting(PUBLISHED_SETTING, kept.length ? JSON.stringify(kept) : undefined);
     }
     return { file, ...(await mirrorAndPublish()) };
+  };
+
+  type Taken = { path?: string; sha256?: string; notices?: number; failed?: string };
+  /**
+   * repo 上的除權息公告合進資料庫。不照清單的雜湊核對：內容每天變，可能剛好傳到一半，檔自己驗得過就收；清單沒有這一段（舊版的程式出的）也找找看。
+   * 沒有、壞了只回報，K 棒照拿；斷線就丟錯，再跑一次。
+   */
+  const takeDividends = async (pub: ReturnType<typeof createPublisher>, box: string, listed: boolean): Promise<Taken | undefined> => {
+    let got: Awaited<ReturnType<typeof fetchLatest>>;
+    job!.file = DIVIDENDS_FILE;
+    try { got = await fetchLatest({ name: DIVIDENDS_FILE, max: DIVIDENDS_MAX, folder: box, open: pub.open, stopping: () => stopping }); } catch (error) {
+      if (!(error instanceof MissingFileError)) throw error;
+      return listed ? { failed: 'repo 上找不到除權息公告的檔：沒有拿到，K 棒照拿' } : undefined;
+    }
+    const r = await host.storage.importNotices(got.path);
+    if (r.ok) return { ...got, notices: r.added };
+    if (r.reason === 'newer') throw new KbarsError(NEWER);
+    // 留著：萬一只是這一次讀不到，之後還能用 kbars-import 收進來。
+    const kept = `kbars-dividends-damaged-${now()}.sqlite`;
+    renameSync(got.path, join(dir, kept));
+    return { failed: `repo 上的除權息公告讀不懂：沒有拿到，留在 kbars/${kept}；K 棒照拿` };
+  };
+  /** 換上拿回來的那一份；這一台有多的就換成合在一起的，不留空窗。回要存的清單。 */
+  const placeDividends = async (m: KbarsManifest, taken: Taken | undefined): Promise<KbarsManifest> => {
+    const path = join(dir, DIVIDENDS_FILE);
+    // 這一台自己出過的先合進資料庫（讀不懂的就是要換掉它）。
+    if (existsSync(path)) await host.storage.importNotices(path);
+    // 沒拿到的，清單上那一段不算數。
+    const section = taken?.path ? m.dividends : undefined;
+    const old = section?.files[0];
+    if (taken?.path && taken.sha256 === old?.sha256) renameSync(taken.path, path);
+    const r = await exportDividends({ storage: host.storage, dir, section, fetchable: false, stamp: now() });
+    const { dividends: _, ...rest } = m;
+    return r?.section ? { ...rest, dividends: r.section } : old && existsSync(path) ? m : rest;
   };
 
   /**
@@ -598,11 +699,11 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const listed = listedFiles(text);
     if (!listed?.files.length) throw new KbarsError('repo 上的清單看不懂，沒有拿');
     const m = JSON.parse(text) as KbarsManifest;
-    if (m.formatVersion > KBARS_FORMAT_VERSION || (m.minute?.formatVersion ?? 0) > MINUTE_FORMAT_VERSION) throw new KbarsError('清單的格式比這版伺服器新：先更新伺服器');
+    if (m.formatVersion > KBARS_FORMAT_VERSION || (m.minute?.formatVersion ?? 0) > MINUTE_FORMAT_VERSION || isNewer(m.dividends)) throw new KbarsError('清單的格式比這版伺服器新：先更新伺服器');
     // 之後從清單寫的日子接著出：寫到未來的話，會永遠以為沒有新的。
     const today = localParts(now(), 'TWSE').day;
     const days = [...(m.full ? [m.full] : []), ...m.updates].flatMap((f) => [f.through, ...Object.values(f.throughByVenue ?? {})]);
-    if (!days.every((day) => typeof day === 'string' && isTradingDayText(day) && day <= today) || !(m.minute?.files ?? []).every((f) => isMonth(f.month) && f.name === minuteFileName(f.month)))
+    if (!days.every((day) => typeof day === 'string' && isTradingDayText(day) && day <= today) || !(m.minute?.files ?? []).every((f) => isMonth(f.month) && f.name === minuteFileName(f.month)) || !rightSection(m.dividends))
       throw new KbarsError('repo 上的清單裡有不對的日期，沒有拿');
     // 還沒登入行情時商品清單是空的，檔裡的會全部被略過。
     const venues = new Set(instruments().map((i) => i.venue as string));
@@ -614,9 +715,10 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const box = join(dir, 'restore');
     const months = new Map((m.minute?.files ?? []).map((f) => [f.name, f.month]));
     const places: string[] = [];
-    const total = { files: listed.files.length, imported: 0, bars: 0, actions: 0, skippedInstruments: 0 };
-    for (const [n, file] of listed.files.entries()) {
-      job!.file = `${n + 1}/${listed.files.length} ${file.name}`;
+    const kbarFiles = listed.files.filter((f) => f.name !== DIVIDENDS_FILE);
+    const total: { files: number; imported: number; bars: number; actions: number; skippedInstruments: number; notices?: number; dividends?: string } = { files: listed.files.length, imported: 0, bars: 0, actions: 0, skippedInstruments: 0 };
+    for (const [n, file] of kbarFiles.entries()) {
+      job!.file = `${n + 1}/${kbarFiles.length} ${file.name}`;
       const path = await fetchFile({ file, folder: box, already: dir, open: pub.open, stopping: () => stopping });
       places.push(path);
       if (state.imported.includes(file.sha256)) continue;
@@ -632,22 +734,27 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       state.imported.push(file.sha256);
       await save();
     }
+    // K 棒都寫進去了才拿公告：公告一直抓不到時，K 棒不用等它。
+    const dividends = await takeDividends(pub, box, m.dividends !== undefined);
+    if (dividends?.failed) total.dividends = dividends.failed;
+    if (dividends?.notices !== undefined) total.notices = dividends.notices;
     // 這一台出過、repo 上沒有或內容不一樣的月份（例如這裡多幾天、還沒傳上去）：接上之後重出。
     let own: MinuteFile[] = [];
     try { own = loadManifest().minute?.files ?? []; } catch { /* 不見了或壞了：就是要換掉它 */ }
     const same = new Set((m.minute?.files ?? []).map((f) => `${f.month}#${f.contentSha256}`));
     const extra = own.filter((f) => !same.has(`${f.month}#${f.contentSha256}`)).map((f) => f.month);
     if (extra.length) await markMinuteDirty(host.storage, extra);
-    const names = new Set(listed.files.map((f) => f.name));
-    for (const [n, file] of listed.files.entries()) if (places[n] !== join(dir, file.name)) renameSync(places[n]!, join(dir, file.name));
-    saveManifest(m);
-    for (const entry of readdirSync(dir)) if (/^kbars-.+\.sqlite$/.test(entry) && !names.has(entry)) removeFile(join(dir, entry));
+    const names = new Set([DIVIDENDS_FILE, ...kbarFiles.map((f) => f.name)]);
+    for (const [n, file] of kbarFiles.entries()) if (places[n] !== join(dir, file.name)) renameSync(places[n]!, join(dir, file.name));
+    saveManifest(await placeDividends(m, dividends));
+    for (const entry of readdirSync(dir)) if (/^kbars-(?!dividends-damaged-).+\.sqlite$/.test(entry) && !names.has(entry)) removeFile(join(dir, entry));
     try { for (const entry of readdirSync(box)) removeFile(join(box, entry)); rmdirSync(box); } catch { /* 沒有這個資料夾 */ }
     await host.storage.setSetting(REPO_SETTING, repo);
-    await host.storage.setSetting(PUBLISHED_SETTING, JSON.stringify([...(m.full ? [m.full] : []), ...m.updates].map((f) => f.name).concat((m.minute?.files ?? []).map((f) => `${f.name}#${f.sha256}`))));
+    await host.storage.setSetting(PUBLISHED_SETTING, JSON.stringify([...(m.full ? [m.full] : []), ...m.updates].map((f) => f.name).concat(changing(m).filter((f) => f.name !== DIVIDENDS_FILE || !dividends?.failed).map(keyOf))));
     await host.storage.setSetting(PUBLISHED_MANIFEST, sha256Of(text));
     await host.storage.setSetting(RESTORED_SETTING, JSON.stringify({ at: now(), files: total.files }));
     await host.storage.setSetting(RESTORE_SETTING, undefined);
+    dividendsRetry = 0;
     host.log.info('kbars.restored', { files: total.files, bars: total.bars, actions: total.actions, skippedInstruments: total.skippedInstruments });
     return total;
   };
@@ -663,7 +770,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const done = new Set<string>(JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]);
     if (!m.full && !m.updates.length && !m.minute?.files.length) return false;
     const sha = sha256Of(JSON.stringify(m, null, 2));
-    return [...(m.full ? [m.full] : []), ...m.updates].some((f) => !done.has(f.name)) || (m.minute?.files ?? []).some((f) => !done.has(`${f.name}#${f.sha256}`))
+    return [...(m.full ? [m.full] : []), ...m.updates].some((f) => !done.has(f.name)) || changing(m).some((f) => !done.has(keyOf(f)))
       || (await host.storage.getSetting(PUBLISHED_MANIFEST)) !== sha;
   };
   /** 收盤後到隔天早上（14:30～07:30，台北）：重試搬大檔、佔上傳頻寬，不在盤中做。 */
@@ -682,7 +789,16 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const dailyDue = status.lastResult === 'ok' && !!status.lastSuccessAt && status.lastSuccessAt > checked;
     // 1 分 K：收集寫過的月份，收集沒在跑、交易所也沒在補的時候出。
     const minuteNow = !options.minuteBusy?.() && (await minuteDue().catch(() => [])).length > 0 && !(await options.exchangeBusy?.());
-    if (!dailyDue && !minuteNow) {
+    // 除權息公告：早上收的，等收盤後再出（整份重寫、上傳）；資料庫比檔少的馬上補回來。
+    const dividends = now() < dividendsRetry ? undefined : await dividendsState(host.storage, loadManifest().dividends).catch(() => undefined);
+    const dividendsNow = dividends !== undefined && afterHours();
+    if (!dailyDue && !minuteNow && !dividendsNow && dividends === 'behind') {
+      // 盤中只補資料庫，不同步、不上傳。
+      if (running || stopping) return;
+      background('dividends', async () => ({ dividends: await saveDividends() }));
+      return;
+    }
+    if (!dailyDue && !minuteNow && !dividendsNow) {
       // 上次同步或上傳沒成功：💡 每小時再試一次（不等下一次出檔）。
       if (!afterHours() || now() - lastRetry < retryGap) return;
       if (!(await retryDue().catch(() => false))) { retryGap = 3_600_000_000; return; }
@@ -710,6 +826,19 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
   if (options.autoStart !== false) {
     timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => tick().catch(() => undefined), options.checkEveryMs ?? 10 * 60_000);
   }
+
+  /** 有幾則、收到哪一天；exported、uploaded：現在有的都在檔裡、都放上私人 repo 了。 */
+  const dividendsStatus = async () => {
+    const { notices, days, through } = await host.storage.noticeDigest();
+    try {
+      const section = loadManifest().dividends;
+      const exported = !(await dividendsState(host.storage, section));
+      const done = JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[];
+      // 檔傳了、清單還沒換上的不算：拿的那一台看清單。
+      const listed = !section || (await host.storage.getSetting(PUBLISHED_MANIFEST)) === sha256Of(JSON.stringify(loadManifest(), null, 2));
+      return { notices, days, through, exported, uploaded: exported && listed && (section?.files ?? []).every((f) => done.includes(keyOf(f))) };
+    } catch { return { notices, days, through, exported: false, uploaded: false }; }
+  };
 
   const commands: Record<string, AdminCommand> = {
     'kbars-export': async (args) => {
@@ -777,7 +906,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       if (!checked.ok) throw new AdminError(checked.reason);
       await host.storage.setSetting(MIRROR_SETTING, args.dir);
       // 設好就同步一次（有檔的話）。
-      const started = manifestForCommand().full ? background('mirror', syncMirror) : 'nothingExported';
+      const started = manifestForCommand().full ? background('mirror', async () => syncMirror(await saveDividends())) : 'nothingExported';
       return { result: 'ok', sync: started };
     },
     'kbars-status': async () => {
@@ -793,6 +922,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
         minuteDirty: await minuteDirty(host.storage),
         manifest: (() => { try { const m = loadManifest(); return existsSync(manifestFile) ? m : null; } catch (error) { return { error: (error as Error).message }; } })(),
         minutePending: await loadPending(),
+        dividends: await dividendsStatus(),
       };
     },
   };

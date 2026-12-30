@@ -133,6 +133,15 @@
 - 伺服器：`istock-admin kbars-export [full]`、`kbars-import <檔> [sha256]`、`kbars-status`；完整檔出過之後，交易所的資料每補完一次就自己試著出更新檔（沒有新的日 K 就不出）；交易所的資料正在補的時候不匯出。第一個完整檔要等第一次補齊做完再出。匯入的記成來源 `kbars`，和交易所一樣優先。
 - 檔放在資料夾的 `kbars/` 底下，只有服務讀得到。
 - 1 分 K 也放進同一個資料模組：一個月一個檔，`manifest.json` 多一段 `minute`；格式與收什麼見 [1 分 K 的規格 3.7](minute-kbars.md#37-k-棒資料模組的-1-分-k)，同步到使用者的資料夾見 3.8。
+- 除權息公告的原文也放進同一個資料模組：一個檔 `kbars-dividends.sqlite`，`manifest.json` 多一段選填的 `dividends`：`{ "formatVersion": 1, "files": [ { name, sha256, bytes, notices, days, through, contentSha256 } ] }`。整份的 `formatVersion` 不變，只讀 K 棒的程式不用理它。
+    - 為什麼放這裡：公告的來源只給前一天的，換機器、`market.sqlite` 刪掉或重建之後，只有這一份拿得回來。是整個市場公開的公告，和帳務分開。
+    - 只會變多：出檔之前先把上一次的檔、同步的資料夾裡和它不一樣的那一份合回資料庫，再整份寫新的。資料庫比檔少的時候馬上補回來（盤中只補資料庫，不同步、不上傳）。平常收盤後出，手動 `kbars-publish` 也會先出。壞掉的檔（本機的、資料夾裡的、從 repo 抓回來的）改名 `kbars-dividends-damaged-…` 留著，不直接蓋掉、也不自己刪。
+    - 只影響自己：資料夾裡那一份讀不到或比較新，就不碰它，照樣出檔與上傳；公告傳不上去，K 棒的清單照換、留 repo 原本的那一段，之後再試；`kbars-restore` 先把 K 棒寫進去才抓公告。
+    - 上一次出的合不回來、repo 上又有：這個檔先不出，等 `kbars-restore` 拿回來；K 棒照出。
+    - 檔自己驗得過（每一列的主鍵是內容的雜湊，整份另有 `contentSha256`）。所以 `kbars-restore` 不照清單的雜湊核對這個檔：傳到一半、清單還是舊的也拿得回來；清單沒有這一段也會找找看。這一台自己收過的合在一起，不會蓋掉。壞了、不見了只寫在結果裡，K 棒照拿。
+    - `kbars-status` 的 `dividends` 寫有幾則、收到哪一天；`uploaded` 是現在有的都放上去、清單也換好了沒有。
+    - 退回還不認得這個檔的舊版時，舊版會把同步的資料夾裡的這個檔當成多的刪掉；`kbars/` 裡的與 repo 上的不會。
+    - 沒有設私人 repo 的，只留在 `market.sqlite` 與 `kbars/`；完整檔出過之後才會有這個檔。主機的備援不出、不傳：它自己收的留在它那裡，`dividend-status` 看得到哪幾天有。
 - 放上私人 GitHub repo（✅ 使用者 2026-12-07 選）：`istock-admin set-secret github.kbars-token` 存金鑰（fine-grained，只給那個 repo 的 Contents 讀寫），`kbars-publish <帳號/repo>` 第一次設定並上傳；之後每次匯出完自己上傳。每個檔一個 release（tag 是檔名去掉 `.sqlite`），tag `manifest` 的 release 放最新的 `manifest.json`。repo 是空的時先放一個 README。其他專案用一把只能讀那個 repo 的金鑰，先抓 `manifest.json` 再照順序抓檔、核對 `sha256`。
 - **一次只有一台上傳**（[伺服器搬到 Linux 主機](linux-host.md) 第 5 段加的）：
     - 上傳之前先看 repo 上的 `manifest.json` 是不是這一台上次放的，不是就一個檔都不傳，說要先拿回來。
