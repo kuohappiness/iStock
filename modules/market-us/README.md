@@ -2,7 +2,7 @@
 
 只有資料、沒有程式：美國的股票與 ETF 的交易規則，在 [manifest.json](manifest.json) 的 `provides.markets`。格式見[核心格式 4.1](../../docs/plans/core-formats.md#41-市場模組-markets)；規則的出處見[參考資料](../../docs/references/us-exchanges/README.md)；為什麼這樣做見 [D-020](../../docs/decisions/D-020.md)與[美股的規格](../../docs/tasks/us-stocks.md)。
 
-伺服器還沒打開這個市場（規格第 2 段）。
+接永豐的伺服器從規格第 3 段起一起跑這個市場（`apps/server/src/run.ts` 的 `OTHER_VENUES`）；要關掉就拿掉那裡的 `US`，見[結果檔](../../docs/tasks/results/us-stocks.md#3c-打開)。
 
 ## 商品代碼
 
