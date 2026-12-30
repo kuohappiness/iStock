@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { after } from 'node:test';
 import { openAccounting, recordFetch } from '../../src/index.ts';
 import type { FetchInput, Identity, Json } from '../../src/index.ts';
-import { DERIVED_TABLES, RAW_TABLES } from '../../src/schema.ts';
+import { DERIVED_TABLES, MIGRATIONS, RAW_TABLES } from '../../src/schema.ts';
 
 const cleanups: (() => void)[] = [];
 after(() => { for (const fn of cleanups.reverse()) fn(); });
@@ -22,10 +22,23 @@ export async function open(path = join(tempDir(), 'accounting.sqlite')): Promise
   cleanups.push(() => { if (db.isOpen) db.close(); });
   return db;
 }
+/** 只認得第 1 版的程式：打開時給它這個。 */
+export const VERSION_1 = MIGRATIONS.slice(0, 1);
+/** 第 1 版的檔，內容和 from（現在的格式）一樣；使用者寫的那三張表第 1 版還沒有。 */
+export async function makeVersion1(path: string, from: DatabaseSync, key?: Uint8Array): Promise<void> {
+  const { db, save } = await openAccounting(path, { now: NOW, migrations: VERSION_1, key });
+  for (const table of [...RAW_TABLES, ...[...DERIVED_TABLES].reverse(), 'check_state']) {
+    const columns = all(db, `SELECT name FROM pragma_table_info('${table}')`).map((c) => c.name);
+    const put = db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`);
+    for (const row of all(from, `SELECT ${columns.join(', ')} FROM ${table} ORDER BY rowid`)) put.run(...Object.values(row));
+  }
+  save();
+  db.close();
+}
 export type Row = Record<string, string | number | null>;
 export const all = (db: DatabaseSync, sql: string, ...values: (string | number)[]): Row[] => (db.prepare(sql).all(...values) as Row[]).map((r) => ({ ...r }));
 /** 一張表的全部內容，連型別都算（1 和 1.0 不一樣）；照存的順序。 */
-const dumpTables = (db: DatabaseSync, tables: readonly string[]): string => tables.map((t) => {
+export const dumpTables = (db: DatabaseSync, tables: readonly string[]): string => tables.map((t) => {
   const columns = all(db, `SELECT name FROM pragma_table_info('${t}')`).map((c) => c.name);
   return `${t}\n${all(db, `SELECT ${columns.map((c) => `${c}, typeof(${c}) AS t_${c}`).join(', ')} FROM ${t} ORDER BY rowid`).map((r) => JSON.stringify(r)).join('\n')}`;
 }).join('\n');

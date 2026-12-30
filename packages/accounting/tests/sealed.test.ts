@@ -109,6 +109,15 @@ describe('開檔與存檔', () => {
     const before = readFileSync(path);
     await assert.rejects(openSealed(path, { migrations: [...MIGRATIONS, () => { throw new Error('壞掉'); }] }), /壞掉/);
     assert.ok(readFileSync(path).equals(before));
+    // 存不進去的：每次都把剛抄的刪掉，不會一直疊；換好名才出錯的，硬碟上已經是新的，那一份要留著。
+    const more = [...MIGRATIONS, () => {}];
+    const stopAt = (step: SaveStep) => openSealed(path, { migrations: more, onStep: (s) => { if (s === step) throw new Error('存不進去'); } });
+    for (const step of ['writing', 'written', 'kept'] as const) await assert.rejects(stopAt(step), /存不進去/);
+    assert.deepEqual([readdirSync(join(dirname(path), 'backups')), sealedFormat(path)], [[], MIGRATIONS.length]);
+    const other = newPath();
+    copyFileSync(path, other);
+    await assert.rejects(openSealed(other, { migrations: more, onStep: (s) => { if (s === 'renamed') throw new Error('存不進去'); } }), /存不進去/);
+    assert.deepEqual([readdirSync(join(dirname(other), 'backups')).length, sealedFormat(other)], [1, MIGRATIONS.length + 1]);
     const up = await openSealed(path, { migrations: [...MIGRATIONS, (d) => d.exec('CREATE TABLE extra (a)')] });
     up.db.close();
     assert.equal(sealedFormat(path), MIGRATIONS.length + 1);
@@ -404,7 +413,7 @@ describe('在兩台之間傳', () => {
     await assert.rejects(importDatabase(a, sealed, { key: KEY, now: NOW }), (e: unknown) => e instanceof ImportError && e.code === 'unrelated');
     await importDatabase(a, sealed, { key: KEY, now: NOW, sure: ['acct-1'] });
     assert.deepEqual(all(a, 'SELECT trading_day FROM v_position_day'), [{ trading_day: '2026-03-02' }, { trading_day: '2026-03-03' }]);
-    assert.deepEqual(await importDatabase(a, plain, { now: NOW }), { fetches: 0, rows: 0, symbols: 0 });
+    assert.deepEqual(await importDatabase(a, plain, { now: NOW }), { fetches: 0, rows: 0, symbols: 0, marks: 0 });
     positionsRound(b, '2026-03-04', [position()], [[openLot()]]);
     await importDatabase(b, (exportDatabase(a, `${plain}.a`), `${plain}.a`), { now: NOW, sure: ['acct-1'] });
     exportDatabase(b, `${plain}.b`);

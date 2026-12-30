@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { AccountingFormatError, exportCsv, exportDatabase, importDatabase, ImportError, openAccounting, openReadOnly, rebuild, recordSymbol, setCheckState, VIEW_NAMES } from '../src/index.ts';
-import { DERIVED_TABLES, MIGRATIONS, RAW_TABLES } from '../src/schema.ts';
+import { AccountingFormatError, exportCsv, exportDatabase, FORMAT_VERSION, importDatabase, ImportError, openAccounting, openReadOnly, rebuild, recordSymbol, setCheckState, VIEW_NAMES, writeFeePlans, writeMark, writeReceived } from '../src/index.ts';
+import { DERIVED_TABLES, MIGRATIONS, RAW_TABLES, USER_TABLES } from '../src/schema.ts';
 import { hashRows } from '../src/raw.ts';
 import { loadSample, makeSample, playSample } from '../src/sample.ts';
 import type { SampleTrade } from '../src/sample.ts';
@@ -35,6 +35,9 @@ describe('AC-1-6 匯出給別的軟體讀', async () => {
   loadSample(db, sample);
   rebuild(db);
   setCheckState(db, 'x', { handled: true, note: '備註', at: 1 });
+  writeMark(db, 'TWSE:000011', 'long', { at: 1 });
+  writeReceived(db, { account: 'sample-1', instrument: 'TWSE:000011', exDay: '2026-01-15' }, 1234.5, { at: 1 });
+  writeFeePlans(db, 'sample-1', [{ from: '2026-01-01', discount: 0.6, minFee: 20, basis: 'auto' }], { at: 1 });
   const dir = tempDir();
   const path = join(dir, 'accounting.sqlite');
   exportDatabase(db, path);
@@ -136,10 +139,10 @@ describe('AC-1-9 一邊寫一邊讀、合併', () => {
     const db = await open();
     const options = work();
     const first = await importDatabase(db, path, options);
-    assert.deepEqual(first, { fetches: Number(all(source, 'SELECT COUNT(*) AS n FROM fetch')[0]!.n), rows: Number(all(source, 'SELECT COUNT(*) AS n FROM raw_row')[0]!.n), symbols: 2 });
+    assert.deepEqual(first, { fetches: Number(all(source, 'SELECT COUNT(*) AS n FROM fetch')[0]!.n), rows: Number(all(source, 'SELECT COUNT(*) AS n FROM raw_row')[0]!.n), symbols: 2, marks: 0 });
     assert.ok(first.rows > 30);
     assert.equal(dumpDerived(db), dumpDerived(source));
-    assert.deepEqual(await importDatabase(db, path, options), { fetches: 0, rows: 0, symbols: 0 });
+    assert.deepEqual(await importDatabase(db, path, options), { fetches: 0, rows: 0, symbols: 0, marks: 0 });
     assert.equal(dumpRaw(db), dumpRaw(source));
     assert.ok(readFileSync(path).equals(bytes));
     assert.deepEqual(readdirSync(options.workDir), []);
@@ -256,7 +259,7 @@ describe('AC-1-8 格式的新舊', () => {
   test('比程式新的拒絕打開、一個位元都不動；匯入也拒絕', async () => {
     const path = await stored();
     const db = new DatabaseSync(path);
-    db.exec("UPDATE meta SET value = '2' WHERE key = 'formatVersion'; PRAGMA journal_mode = DELETE");
+    db.exec(`UPDATE meta SET value = '${FORMAT_VERSION + 1}' WHERE key = 'formatVersion'; PRAGMA journal_mode = DELETE`);
     db.close();
     const bytes = readFileSync(path);
     await refuses(path, 'tooNew');
@@ -279,13 +282,14 @@ describe('AC-1-8 格式的新舊', () => {
   test('升級之前先備份；升到一半失敗，回到原本的檔，之後照樣打得開', async () => {
     const path = await stored();
     await assert.rejects(openAccounting(path, { now: NOW, migrations: [...MIGRATIONS, (db) => { db.exec('CREATE TABLE extra (a)'); db.exec("INSERT INTO meta VALUES ('half', '1')"); throw new Error('壞掉'); }] }), /壞掉/);
+    assert.deepEqual(readdirSync(join(path, '..', 'backups')), [], '沒升成，剛抄的那一份不留');
     const { db } = await openAccounting(path, { now: NOW });
-    assert.deepEqual(all(db, 'SELECT key, value FROM meta ORDER BY key'), [{ key: 'format', value: 'istock-accounting' }, { key: 'formatVersion', value: '1' }]);
+    assert.deepEqual(all(db, 'SELECT key, value FROM meta ORDER BY key'), [{ key: 'format', value: 'istock-accounting' }, { key: 'formatVersion', value: String(FORMAT_VERSION) }]);
     assert.deepEqual(all(db, "SELECT name FROM sqlite_master WHERE name = 'extra'"), []);
     assert.equal(all(db, 'SELECT json FROM raw_row')[0]!.json, '{"a":1}');
     db.close();
     const upgraded = await openAccounting(path, { now: () => NOW() + 1000, migrations: [...MIGRATIONS, (d) => d.exec('CREATE TABLE extra (a)')] });
-    assert.equal(all(upgraded.db, "SELECT value FROM meta WHERE key = 'formatVersion'")[0]!.value, '2');
+    assert.equal(all(upgraded.db, "SELECT value FROM meta WHERE key = 'formatVersion'")[0]!.value, String(FORMAT_VERSION + 1));
     upgraded.db.close();
     assert.ok(existsSync(upgraded.backupPath!));
     const backup = openReadOnly(upgraded.backupPath!);
@@ -318,7 +322,7 @@ describe('AC-1-8 格式的新舊', () => {
 test('FORMAT.md 寫了每一張表、每一個檢視表與它們的每一個欄位', async () => {
   const db = await open();
   const names = all(db, "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'").map((r) => String(r.name));
-  assert.equal(names.length, RAW_TABLES.length + DERIVED_TABLES.length + VIEW_NAMES.length + 2);
+  assert.equal(names.length, RAW_TABLES.length + DERIVED_TABLES.length + USER_TABLES.length + VIEW_NAMES.length + 2);
   const section = (from: string) => { const start = FORMAT.indexOf(from); return start < 0 ? '' : FORMAT.slice(start, FORMAT.indexOf('\n### ', start + 1) < 0 ? undefined : FORMAT.indexOf('\n### ', start + 1)); };
   const common = section('## 共同的欄位');
   const missing: string[] = [];

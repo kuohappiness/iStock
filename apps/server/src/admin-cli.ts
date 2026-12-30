@@ -212,8 +212,8 @@ async function main(): Promise<number> {
   let parsed;
   try {
     parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, replaced: { type: 'boolean' }, newest: { type: 'string' }, discard: { type: 'boolean' },
-      // 加密的帳務備份（admin/accounting-files.ts）；vault-key-dir、key-stdin、same 是主機的管家與控制面板用的。
-      from: { type: 'string' }, restore: { type: 'boolean' }, 'vault-key-dir': { type: 'string' }, 'key-stdin': { type: 'boolean' }, same: { type: 'string' } } });
+      // 加密的帳務備份（admin/accounting-files.ts）；vault-key-dir、key-stdin、same、after（accounting-check 和這一份比，少了幾筆）是主機的管家與控制面板用的。
+      from: { type: 'string' }, restore: { type: 'boolean' }, 'vault-key-dir': { type: 'string' }, 'key-stdin': { type: 'boolean' }, same: { type: 'string' }, after: { type: 'string' } } });
   } catch {
     console.error(USAGE);
     return 2;

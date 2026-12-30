@@ -81,6 +81,8 @@ function accountLines(a: AccountStatus): string[] {
   return out;
 }
 
+/** 幾次什麼、幾筆什麼：是 0 的不說。 */
+const amounts = (counts: Record<string, number>): string => Object.entries(counts).filter(([, n]) => n).map(([what, n]) => `${n} ${what}`).join('、');
 export function statusLines(s: CollectStatus): string[] {
   const out = [`每天自動收集帳務：${s.on ? '開著' : '關著'}`];
   if (s.broken) out.push('設定檔讀不懂，當成關著：重新跑一次 accounting-auto on');
@@ -88,11 +90,11 @@ export function statusLines(s: CollectStatus): string[] {
   if (!s.hasKey) out.push(REASONS.noKey!);
   if (s.confirm.length || s.other) out.push(`先不收集：${s.other ? '登入後看到的帳戶都不認得' : `資料庫是搬來的或換過，${s.confirm.join('、')} 還沒確認是哪個帳戶`}。跑 accounting-confirm`);
   if (s.dbError) out.push(Object.hasOwn(DB_ERRORS, s.dbError) ? DB_ERRORS[s.dbError]! : `帳務資料庫打不開（${/^\w{1,40}$/.test(s.dbError) ? s.dbError : '其他錯誤'}）`);
-  if (s.restored) out.push(`${taipei(s.restored.at)} 發現帳務檔${s.restored.why === 'missing' ? '不見了' : '壞了（壞的那一份還留著）'}，改用前一晚的接著收集；少掉的會照平常的方式再查，餘額、交割款與每天的庫存過了時間就補不回來`);
+  if (s.restored) out.push(`${taipei(s.restored.at)} 發現帳務檔${s.restored.why === 'missing' ? '不見了' : '壞了（壞的那一份還留著）'}，改用前一晚的接著收集；少掉的會照平常的方式再查，餘額、交割款與每天的庫存過了時間就補不回來，最近自己寫的也可能少了`);
   for (const a of s.asides) {
     const from = a.file.includes('.damaged') ? '之前當成壞掉收起來的' : '退回上一版時換下來的';
     out.push(a.why ? `${from}帳務檔 ${a.file} 現在讀不了（${a.why === 'tooNew' ? '比較新的版本寫的，更新之後再看' : /^\w{1,40}$/.test(a.why) ? a.why : '其他錯誤'}）：不要刪`
-      : `${from}帳務檔 ${a.file} 有 ${a.fetches} 次查詢是現在沒有的（${a.days.slice(-10).join('、')}${a.days.length > 10 ? `，共 ${a.days.length} 天` : ''}）：不要刪，跑 accounting-import --replaced 合併回來`);
+      : `${from}帳務檔 ${a.file} 有 ${amounts({ '次查詢': a.fetches, '筆你自己寫的': a.marks })}是現在沒有的${a.days.length ? `（${a.days.slice(-10).join('、')}${a.days.length > 10 ? `，共 ${a.days.length} 天` : ''}）` : ''}：不要刪，跑 accounting-import --replaced 合併回來`);
   }
   if (s.running) out.push(`正在跑：${s.running.progress}（${s.running.seconds} 秒）`);
   if (s.waiting) out.push(`先等一下：${{ connections: '券商那邊的連線快滿了，不把看盤的擠掉', market: '看盤那邊還沒連上，等它先接好', probe: 'accounting-probe 正在跑', marketLimited: '券商說看盤那邊查太快，兩邊都先停' }[s.waiting]}`);
@@ -153,14 +155,14 @@ export const sameQuestion = (a: Extract<ImportStatus, { ask: unknown }>['ask'][n
 const WHAT_NAMES: Readonly<Record<string, string>> = { balance: '餘額', settlements: '交割款', margin: '保證金', positions: '庫存', realized: '已實現' };
 /** 核對用的那一張：兩台印的一樣，內容就一樣。 */
 export const summaryLines = (s: Summary): string[] => [
-  `查詢 ${s.fetches} 次、原始紀錄 ${s.rows} 筆、代號 ${s.symbols} 筆、自己標過的 ${s.marks} 筆`,
+  `查詢 ${s.fetches} 次、原始紀錄 ${s.rows} 筆、代號 ${s.symbols} 筆、自己寫的 ${s.marks} 筆`,
   ...s.days.map((d) => `  ${d.account} ${WHAT_NAMES[d.what] ?? d.what}：${d.days} 天（${d.first} 到 ${d.last}）`),
-  `內容的核對碼：${s.digest.slice(0, 16)}`,
+  `內容的核對碼：${s.digest.slice(0, 16)}（格式第 ${s.format} 版；兩台印的版本不一樣就不能比，先更新比較舊的那一台）`,
 ];
 export const importedLines = (s: Exclude<ImportStatus, { ask: unknown }>): string[] => [
   ...(s.restored ? [`這台的帳務檔${s.restored === 'missing' ? '不見了' : '壞了（壞的那一份還留著）'}，先改用前一晚的才匯入：少掉的那一晚，餘額、交割款與庫存可能補不回來`] : []),
-  s.fetches === 0 ? '檔裡的現在都已經有了，沒有加東西' : `匯入好了：加了 ${s.fetches} 次查詢、${s.rows} 筆原始紀錄，整理層重算過了`,
-  ...(s.checked ? [s.checked.missing ? `核對：檔裡還有 ${s.checked.missing} 次查詢沒有進來，來源那一份先不要刪` : `核對：檔裡的每一次查詢這裡都找得到${s.checked.same ? '，兩份內容完全一樣' : '（這裡還有別的）'}`, ...summaryLines(s.checked.summary)] : []),
+  s.fetches || s.symbols || s.marks ? `匯入好了：加了 ${amounts({ '次查詢': s.fetches, '筆原始紀錄': s.rows, '個代號': s.symbols, '筆你自己寫的': s.marks })}，整理層重算過了` : '檔裡的現在都已經有了，沒有加東西',
+  ...(s.checked ? [s.checked.missing ? `核對：檔裡還有 ${s.checked.missing} 筆沒有進來，來源那一份先不要刪` : `核對：檔裡的每一筆這裡都找得到${s.checked.same ? '，兩份內容完全一樣' : '（這裡還有別的）'}`, ...summaryLines(s.checked.summary)] : []),
   ...(s.confirm.length ? [`在確認以前不會收集：跑 accounting-confirm，確認 ${s.confirm.join('、')} 是哪個帳戶`] : []),
   ...(s.fetches ? ['同一時間只能有一台在收集：舊的那台先跑 accounting-auto off'] : []),
 ];

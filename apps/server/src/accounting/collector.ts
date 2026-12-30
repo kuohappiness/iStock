@@ -836,7 +836,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       supported: options.supported, on: saved.on, hasKey: hasKey(), broken, running: job && { progress: job.progress, seconds: Math.round((performance.now() - job.startedAt) / 1000) },
       waiting: waiting && now < waiting.until ? waiting.reason : undefined, limited: saved.limited === dayOf(now), droppedOut: droppedOutAt(now),
       confirm: toConfirm(), other: saved.other === true, hold: saved.hold === true, prices: saved.prices, backfillError: backfillError(), changes: saved.changes, last: saved.last, next: nextRun(now), dbError,
-      file: existsSync(dbFile) ? { bytes: statSync(dbFile).size, sealed: isSealed(dbFile) } : undefined, backedUp: backedUp(), host: options.platform.accountingHost !== undefined, restored: saved.restored, asides: asides.filter((a) => a.fetches > 0 || a.why),
+      file: existsSync(dbFile) ? { bytes: statSync(dbFile).size, sealed: isSealed(dbFile) } : undefined, backedUp: backedUp(), host: options.platform.accountingHost !== undefined, restored: saved.restored, asides: asides.filter((a) => a.fetches > 0 || a.marks > 0 || a.why),
       accounts: (progress ?? []).map((p) => accountStatus(p, now)),
       notYet: progress ? mapped().filter((k) => !progressOf(k.alias)).map(({ alias, type }) => ({ alias, type })) : [],
     };

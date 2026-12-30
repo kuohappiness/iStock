@@ -307,7 +307,7 @@ test('備份的檔：時鐘跑掉存的不當最新；上次做到一半的（�
   for (const name of ['part-1.sealed', 'part-1.sealed.part', 'mine.txt', 'host-n5-2000000000000.sealed']) fs.writeFileSync(join(dir, name), 'x');
   const files = createBookFiles(dir, () => 1_700_000_000_000);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['host-n5-2000000000000.sealed', 'mine.txt']);
-  const add = (n: number, prune = true) => { const part = files.part(); fs.writeFileSync(part, 'x'); return files.keep(part, 'host', n, prune); };
+  const add = (n: number, prune = true) => { const part = files.part(); fs.writeFileSync(part, 'x'); return files.keep(part, 'host', { fetches: n }, prune); };
   const one = add(6);
   assert.notEqual(add(6).file, one.file);
   assert.deepEqual(files.list('host').map((file: { at: number }) => file.at), [1_700_000_000_000, 2_000_000_000_000, 1_700_000_000_001]);

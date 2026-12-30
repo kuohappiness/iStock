@@ -95,7 +95,7 @@ const LIST = [
   ['37-換回主機帳務一起合併', 'host', { ...ON_PC, ...books() }, {}, ['ask-hand-back']],
   ['38-換回主機合併帳務中', 'host', { ...ON_PC, ...books(), doing: 'hand-back', step: 'books' }],
   ['39-換好了帳務也過去了', 'host', books({ confirm: { host: true, pc: false } }), { 'hand-back': { ok: true, result: { generation: 4, books: { done: true } } } }, ['hand-back']],
-  ['40-帳務還沒合進主機', 'host', books({ todo: { to: 'host', code: 'missing', error: '核對時有 2 次查詢沒有找到，不算搬成' } })],
+  ['40-帳務還沒合進主機', 'host', books({ todo: { to: 'host', code: 'missing', error: '核對時有 2 筆資料沒有找到，不算搬成' } })],
   ['41-還沒收好復原碼所以沒合', 'host', books({ code: false, todo: NO_CODE })],
   ['42-要問是不是同一個帳戶', 'host', books({ todo: ASK })],
   ['43-是同一個帳戶嗎', 'host', books({ todo: ASK }), {}, ['open', { page: 'books-ask' }]],

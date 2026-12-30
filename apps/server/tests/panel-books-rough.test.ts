@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './harness.ts';
 import { group, linux, running } from './manager-harness.ts';
-import { collected } from './support/books-kit.ts';
+import { openAccounting, openReadOnly, writeMark } from '@istock/accounting';
+import { change, collected, KEY, makeNewer } from './support/books-kit.ts';
 import { D28, D29, first, onHost, onPc, putOnHost } from './support/books-office.ts';
 import { collectKit } from './support/collect-kit.ts';
 import { DAY, hostOn, load, office } from './support/panel-office.ts';
@@ -22,6 +23,8 @@ const HOUR = 3_600_000;
 /** 主機收到了、一直不回答（連線開著）。 */
 const hang = (o: Office, ...names: string[]) => { o.net.fake = (name) => names.includes(name); };
 const reply = (o: Office, name: string, status: number, body: object) => { o.net.fake = (asked, res) => { if (asked !== name) return false; res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); return true; }; };
+/** 這一份備份裡標了哪幾檔。 */
+const marked = (file: string) => { const db = openReadOnly(file, undefined, KEY); try { return db.prepare('SELECT instrument, mark FROM v_holding_mark').all().map((row) => Object.values(row).join(' ')); } finally { db.close(); } };
 /** 帳務已經搬進主機、備份過一份、主機開著、電腦關著。 */
 async function moved(t: TestContext, days: string[], more: { booksMs?: number } = {}) {
   const got = await first(t, days, more);
@@ -94,7 +97,7 @@ test('舊的收到一半失敗：新的不放進來，下次照樣看得出變�
   const dir = tempDir(t);
   let now = 1_700_000_000_000;
   const files = createBookFiles(dir, () => now);
-  const add = (n: number) => { now += 1000; const part = files.part(); fs.writeFileSync(part, String(n)); return files.keep(part, 'host', n, true); };
+  const add = (n: number) => { now += 1000; const part = files.part(); fs.writeFileSync(part, String(n)); return files.keep(part, 'host', { fetches: n }, true); };
   for (const n of [50, 51, 52]) add(n);
   const blocked = join(dir, 'held-1700000004000-host-n51-1700000002000.sealed');
   fs.mkdirSync(join(blocked, 'x'), { recursive: true });
@@ -537,4 +540,106 @@ test('問這台電腦的帳務問很久：沒有收集帳務的人換過來、�
   other.clock.now += 2 * HOUR;
   await other.helper.tick();
   assert.equal(other.state().books.confirm.pc, true);
+});
+
+test('使用者寫的變少也算變少：查詢一樣多，舊的照樣收起來；檔名只有寫過東西才多一段，放回去、收起來都帶著', (t) => {
+  const dir = tempDir(t);
+  let now = 1_700_000_000_000;
+  const files = createBookFiles(dir, () => now);
+  const add = (fetches: number, marks?: number) => { now += 1000; const part = files.part(); fs.writeFileSync(part, 'x'); return files.keep(part, 'host', { fetches, marks }, true); };
+  const names = () => fs.readdirSync(dir).sort().map((name) => name.replace(/-1700000\d+/g, ''));
+  assert.deepEqual([add(50).fewer, add(50, 0).fewer, names()], [false, false, ['host-n50.sealed', 'host-n50.sealed']], '沒寫過東西的和以前一模一樣');
+  assert.equal(add(51, 3).fewer, false, '以前沒有這一段的當成 0');
+  assert.equal(add(51, 2).fewer, true);
+  assert.deepEqual(names(), ['held-host-n50.sealed', 'held-host-n50.sealed', 'held-host-n51-m3.sealed', 'host-n51-m2.sealed']);
+  assert.deepEqual(files.heldTops('host').map((file: string) => /-m3-/.test(file)), [true]);
+  files.release('host');
+  assert.deepEqual(names(), ['host-n50.sealed', 'host-n50.sealed', 'host-n51-m2.sealed', 'host-n51-m3.sealed']);
+  // 沒有這一段的舊面板：認不得，不刪也不當掉（刪掉全部備份時也留著，所以說明寫了要先更新回來）。
+  const old = /^(?:held-(\d{13})-)?(host|pc)-n(\d{1,9})-(\d{13})\.sealed$/;
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => old.test(name)).length, 2);
+  assert.deepEqual([files.clear(), fs.readdirSync(dir)], [0, []]);
+});
+
+test('只多了一個標記：搬進主機、每天的備份都帶著；主機上那一份不見了標記，舊的備份收起來，合併回去就回來', linux, async (t) => {
+  const { o, books } = await moved(t, [D28]);
+  await books.idle();
+  await change(books, (db) => writeMark(db, 'TWSE:000011', 'long', { at: 1_800_000_000_000_000 }));
+  o.store.note({ books: { ...o.store.data.books, fresh: true } });
+  assert.ok((await o.run('books-merge', { to: 'host' })).result.done);
+  o.clock.now += DAY + 1000;
+  await o.helper.tick();
+  const [name] = o.sealed().filter((one) => one.startsWith('host-') && one.includes('-m1-'));
+  assert.ok(name, o.sealed().join());
+  // 主機改用過舊的檔：查詢一樣多，標記沒了。
+  await startOver(t, o, D28);
+  fs.renameSync(o.sealedFile(name), o.sealedFile(name.replace(/-n\d+-/, '-n1-')));
+  o.clock.now += DAY + 1000;
+  await o.helper.tick();
+  assert.ok(o.sealed().some((one) => one.startsWith('held-') && one.includes('-m1-')), o.sealed().join());
+  await o.run('books-merge', { to: 'host', from: 'held' });
+  assert.ok((await o.run('books-merge', { to: 'host', from: 'held', same: ['sinopac-S1'] })).result.done, o.state().books.todo?.error);
+  await o.helper.tick();
+  assert.ok((await o.run('back-up-books')).ok);
+  const last = o.sealed().filter((one) => one.startsWith('host-')).sort((a, b) => Number(b.match(/(\d+)\.sealed$/)![1]) - Number(a.match(/(\d+)\.sealed$/)![1]))[0]!;
+  assert.deepEqual([o.state().books.held.host, marked(o.sealedFile(last))], [0, ['TWSE:000011 long']]);
+});
+
+test('少一筆又多一筆、總數一樣：和上一份逐筆比，看得出變少；上一份打不開就只比筆數', linux, async (t) => {
+  const { o } = await moved(t, [D28]);
+  const [name] = o.sealed().filter((one) => one.startsWith('host-'));
+  const base = join(tempDir(t), 'base');
+  fs.copyFileSync(o.sealedFile(name!), base);
+  /** 主機這次給的那一份：和一開始一樣，多標了這幾檔。 */
+  const give = async (...symbols: string[]) => {
+    const file = join(tempDir(t), 'give');
+    fs.copyFileSync(base, file);
+    const { db, save } = await openAccounting(file, { now: Date.now, key: KEY });
+    for (const [i, symbol] of symbols.entries()) writeMark(db, `TWSE:${symbol}`, 'long', { at: 1_800_000_000_000_000 + i, newId: () => symbol });
+    save();
+    db.close();
+    o.net.fake = (asked, res) => { if (asked !== 'accounting-backup') return false; res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': fs.statSync(file).size }); res.end(fs.readFileSync(file)); return true; };
+    o.clock.now += 1000;
+    const got = await o.run('back-up-books');
+    assert.ok(got.ok, got.error);
+    return got.result.fewer;
+  };
+  assert.equal(await give('000011', '000012'), false);
+  assert.equal(await give('000011', '000013'), true, '000012 不見了');
+  assert.ok(o.sealed().some((one) => one.startsWith('held-') && marked(o.sealedFile(one)).includes('TWSE:000012 long')));
+  assert.equal(await give('000011', '000013', '000014'), false);
+  const last = o.sealed().find((one) => one.startsWith('host-') && one.includes('-m3-'))!;
+  fs.writeFileSync(o.sealedFile(last), 'x');
+  assert.equal(await give('000011', '000013', '000014'), false);
+});
+
+test('主機的帳務比這台電腦新：每天的備份不算成功、舊的一份都不刪，畫面說先更新這台電腦', linux, async (t) => {
+  const { o } = await moved(t, [D28]);
+  const before = o.sealed();
+  const newer = join(tempDir(t), 'newer');
+  fs.copyFileSync(o.sealedFile(before.find((name) => name.startsWith('host-'))!), newer);
+  await makeNewer(newer);
+  o.net.fake = (asked, res) => { if (asked !== 'accounting-backup') return false; res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': fs.statSync(newer).size }); res.end(fs.readFileSync(newer)); return true; };
+  const got = await o.run('back-up-books');
+  assert.deepEqual([got.ok, got.code, got.error], [false, 'tooNew', '這份帳務是比較新的版本做的，沒有動。先更新這台電腦']);
+  assert.deepEqual(o.sealed(), before);
+});
+
+test('收起來的備份比主機新：合併回去時說先更新主機，卡片和檔都留著，主機一筆都沒動', linux, async (t) => {
+  const { o } = await moved(t, [D28]);
+  await startOver(t, o, D29);
+  const [kept] = o.sealed().filter((name) => name.startsWith('host-'));
+  await makeNewer(o.sealedFile(kept!));
+  for (const extra of o.sealed().filter((name) => !name.endsWith('.sealed'))) fs.rmSync(o.sealedFile(extra), { recursive: true });
+  fs.renameSync(o.sealedFile(kept!), o.sealedFile(kept!.replace(/-n\d+-/, '-n999-')));
+  o.clock.now += DAY + 1000;
+  await o.helper.tick();
+  assert.equal(o.state().books.held.host, 1);
+  const ui = screen(o);
+  await ui.card('處理');
+  await ui.next('合併回去');
+  await ui.next('開始合併');
+  assert.deepEqual([o.state().books.todo.code, o.state().books.todo.error, o.state().books.held.host], ['tooNew', '這份帳務是比較新的版本做的，沒有動。先更新主機', 1]);
+  assert.match(JSON.stringify(ui.host()), /先更新主機/);
+  assert.deepEqual([await onHost(t, o), o.power.want], [[D29], 'on']);
 });
