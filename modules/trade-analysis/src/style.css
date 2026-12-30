@@ -101,6 +101,7 @@
 .ta-trades tr.ta-trade { cursor: pointer; }
 .ta-trades .ta-trade td:first-child .ta-link, .ta-long td:first-child .ta-link { color: var(--text); }
 .ta-trades .ta-open td:first-child .ta-link, .ta-long td:first-child .ta-link[aria-pressed="true"] { color: var(--accent); }
+.ta-trades .ta-trade > td { white-space: nowrap; }
 .ta-trades > thead th:is(:nth-child(2), :nth-child(3)), .ta-trade > td:is(:nth-child(2), :nth-child(3)) { text-align: left; }
 @media (hover: hover) { .ta-trades tr.ta-trade:hover td { background: var(--control-bg); } }
 .ta-trades .ta-detail > td { padding: 0 0 16px 18px; border-top: none; }
@@ -174,3 +175,110 @@
 .ta-field > span { color: var(--muted); }
 .ta-field small { display: block; margin-top: 2px; }
 .ta-field > div > .ta-choices { display: flex; }
+
+/* 直的畫面（第 6 段，草稿 P16）：圖一張接一張往下排，分頁那一排留在上面。寬度和 shape.ts 的 roomOf 一樣 */
+.ta[data-shape="tall"] > .ta-body, .ta[data-shape="phone"] > .ta-body { min-width: 0; }
+.ta[data-shape="tall"] .ta-hero { gap: 26px; }
+.ta[data-shape="tall"] .ta-total > strong { font-size: calc(var(--fs-base) * 3.2); }
+/* 八欄的交易明細：窄的 iPad 放不下報酬率的長條，數字有正負號與顏色 */
+.ta[data-shape="tall"] .ta-rate > .ta-mini { display: none; }
+.ta:not([data-shape="wide"]) .ta-nav { position: sticky; top: 0; z-index: 3; background: var(--panel); }
+.ta-section { margin-bottom: 34px; }
+.ta-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 20px; margin-bottom: 6px; }
+.ta-head h2 { margin: 0; }
+.ta-section p.ta-how { display: block; margin: 0 0 10px; }
+
+.ta[data-shape="phone"] { -webkit-tap-highlight-color: transparent; }
+.ta[data-shape="phone"] > .ta-body { padding: 0 16px 28px; }
+.ta-top { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 8px; height: 44px; margin: 0 -16px; padding: 0 calc(8px + var(--page-corner, 8px)) 0 16px; background: var(--panel); }
+.ta-top > .ta-choices { flex-wrap: nowrap; gap: 0; margin-left: -8px; }
+.ta-top > .ta-choices > .ta-link { min-height: 44px; padding: 0 8px; white-space: nowrap; }
+.ta-top > .ta-period { margin-left: auto; min-width: 0; }
+.ta-top > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ta-top-name { font-size: var(--fs-md); white-space: nowrap; }
+.ta-back-mark { flex: none; width: 36px; height: 44px; margin-left: -12px; font-size: 26px; line-height: 40px; text-align: center; }
+.ta-small { display: none; align-items: baseline; gap: 10px; order: -1; white-space: nowrap; }
+.ta-small strong { font-size: var(--fs-lg); }
+.ta-small span:not(.ta-masked):not(.up):not(.down) { color: var(--muted); }
+.ta-stuck .ta-small { display: flex; }
+.ta-stuck .ta-top > .ta-choices { display: none; }
+.ta-stuck .ta-top > .ta-period { margin-left: 0; }
+.ta[data-shape="phone"] .ta-nav { top: 44px; margin: 6px -16px 14px; padding: 0 8px; }
+.ta[data-shape="phone"] .ta-tab { flex: 1; min-height: 44px; padding: 0; text-align: center; }
+.ta[data-shape="phone"] .ta-hero { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; }
+.ta[data-shape="phone"] .ta-total { grid-column: 1 / -1; }
+.ta[data-shape="phone"] .ta-total > strong { font-size: calc(var(--fs-base) * 3); line-height: 1.2; }
+.ta[data-shape="phone"] .ta-parts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; margin-top: 4px; }
+.ta[data-shape="phone"] .ta-parts > i { display: none; }
+.ta[data-shape="phone"] .ta-parts > span { display: flex; flex-wrap: wrap; }
+.ta[data-shape="phone"] .ta-parts > span > span { order: 2; width: 100%; color: var(--text); }
+.ta[data-shape="phone"] .ta-parts > span > .ta-masked { color: var(--muted); }
+.ta[data-shape="phone"] .ta-metric { padding-top: 0; }
+.ta[data-shape="phone"] .ta-metric > b { font-size: calc(var(--fs-base) * 1.4); }
+.ta[data-shape="phone"] .ta-line { flex-wrap: wrap; justify-content: flex-start; gap: 2px 14px; margin-top: 8px; }
+.ta[data-shape="phone"] .ta-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; margin-bottom: 24px; }
+.ta[data-shape="phone"] .ta-facts > div { padding: 0; border: none; }
+.ta[data-shape="phone"] .ta-hero > .ta-facts { grid-column: 1 / -1; margin: 6px 0 14px; }
+.ta-gap { margin: 14px -16px 16px; border-top: 1px solid var(--line-soft); }
+.ta[data-shape="phone"] .ta-facts b { font-size: calc(var(--fs-base) * 1.25); overflow-wrap: anywhere; }
+.ta[data-shape="phone"] .ta-facts > div > span { display: block; }
+.ta[data-shape="phone"] :is(.ta-hero, .ta-facts) b.ta-none { font-size: var(--fs-base); line-height: 1.7; }
+.ta[data-shape="phone"] .ta-two { display: block; }
+.ta[data-shape="phone"] .ta-two > div + div { margin-top: 18px; }
+.ta[data-shape="phone"] .ta-choices { gap: 0 18px; }
+.ta[data-shape="phone"] .ta-top > .ta-choices { gap: 0; }
+.ta[data-shape="phone"] .ta-bar-row { grid-template-columns: minmax(64px, 96px) minmax(0, 1fr) auto; gap: 10px; }
+.ta[data-shape="phone"] .ta-bar-row > :last-child { min-width: 66px; }
+.ta[data-shape="phone"] .ta-one-side .ta-bar-row > :last-child { min-width: 36px; }
+.ta[data-shape="phone"] .ta-pick { width: 100%; max-width: none; margin: 0; }
+.ta[data-shape="phone"] .ta-table small { margin-left: 4px; }
+.ta[data-shape="phone"] .ta-tight :is(th, td) { padding-left: 6px; }
+.ta[data-shape="phone"] .ta-tight :is(th, td):first-child { padding-left: 0; }
+.ta-turned th { white-space: normal; }
+.ta-turned td:first-child { color: var(--muted); }
+/* 手指：左右滑看圖上的數字，上下滑照樣捲動 */
+.ta-chart { touch-action: pan-y; }
+/* 拉桿自己畫：系統的圓鈕每一種手機不一樣大，對不準橫軸；大小和 views/wins.ts 的 thumb 一樣 */
+.ta:not([data-shape="wide"]) .ta-slider { bottom: 12px; height: 44px; appearance: none; background: none; padding: 0; border: none; touch-action: pan-y; }
+.ta:not([data-shape="wide"]) .ta-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--line); }
+.ta:not([data-shape="wide"]) .ta-slider::-webkit-slider-thumb { appearance: none; width: 26px; height: 26px; margin-top: -11px; border: 3px solid var(--panel); border-radius: 50%; background: var(--accent); }
+
+.ta-months-tall { grid-template-columns: 36px repeat(var(--years), minmax(0, 1fr)); }
+.ta-months-tall > .ta-month { height: 38px; }
+.ta-months-tall > .ta-year-total { text-align: center; font-size: var(--fs-base); padding-top: 4px; }
+.ta-turn { display: flex; justify-content: space-between; margin-top: 4px; }
+.ta-turn > .ta-link { min-height: 44px; }
+
+.ta-order { display: flex; justify-content: flex-end; align-items: center; gap: 12px; color: var(--muted); font-size: var(--fs-sm); }
+.ta-order > .ta-period { color: var(--muted); font-size: var(--fs-sm); }
+.ta-deal { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; box-sizing: border-box; width: 100%; padding: 8px 0; border: none; border-top: 1px solid var(--line-soft); border-radius: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.ta-deal > :nth-child(even) { text-align: right; }
+.ta-deal-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ta-deal-name small { margin-left: 6px; }
+.ta-deal-rate { font-size: var(--fs-sm); }
+.ta-deal:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+@media (hover: hover) { .ta-deal:hover { background: none; } }
+
+.ta-cards { margin-top: 8px; }
+.ta-card { padding: 9px 0; border-top: 1px solid var(--line-soft); }
+.ta-card-top { display: flex; justify-content: space-between; gap: 12px; }
+.ta-card-more { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 14px; margin-top: 2px; font-size: var(--fs-sm); }
+.ta-card-more > span { display: flex; justify-content: space-between; gap: 8px; }
+.ta-card-more > span:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.ta-card-more > span > small { white-space: nowrap; }
+.ta-cards.ta-long .ta-card-top > :first-child { color: var(--text); }
+.ta-cards.ta-long .ta-card-top > :first-child[aria-pressed="true"] { color: var(--accent); }
+
+.ta-dim { position: fixed; inset: 0; z-index: 29; background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.ta-dim[hidden] { display: none; }
+.ta-tip.ta-tip-bottom { left: 0; right: 0; bottom: 0; width: auto; max-width: none; padding: 20px 22px calc(28px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 16px 16px 0 0; }
+.ta-tip-bottom > strong { font-size: var(--fs-md); }
+
+.ta[data-shape="phone"] .ta-account li { grid-template-columns: minmax(0, 1fr) auto; }
+.ta[data-shape="phone"] .ta-account li > :nth-child(3) { grid-column: 1 / -1; order: 3; }
+.ta[data-shape="phone"] .ta-field { grid-template-columns: 110px minmax(0, 1fr); }
+.ta[data-shape="phone"] .ta-account li > :nth-child(3) small { margin-left: 0; }
+.ta[data-shape="phone"] .ta-marks li { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 4px 0; }
+.ta[data-shape="phone"] .ta-marks li > small { grid-row: 2; }
+.ta[data-shape="phone"] .ta-marks li > small:empty { display: none; }
+.ta[data-shape="phone"] :is(.ta-back, .ta-edit) > .ta-link { min-height: 36px; }

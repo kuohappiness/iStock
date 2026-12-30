@@ -1,6 +1,7 @@
 // 每一張圖拿到的東西：現在的報表、比較的前一年、怎麼寫數字、去哪裡問別的。
 import type { AnalysisAccess, AnalysisQueryReject, AnalysisReport, InstrumentId, Rgba, Selection } from '@istock/sdk';
 import type { Period, Words } from './core.ts';
+import type { Shape } from './shape.ts';
 import type { Store } from './store.ts';
 import type { TermName } from './terms.ts';
 import type { Tips } from './tip.ts';
@@ -19,6 +20,8 @@ export interface Picked {
   monthly: 'money' | 'rate';
   /** 每月損益點了哪一格（YYYY-MM）。 */
   month: string | undefined;
+  /** 手機的每月損益一次放四年：往前翻了幾次。 */
+  yearsBack: number;
   allContributions: boolean;
   trades: { filter: 'all' | 'win' | 'loss' | 'open'; sort: string; ascending: boolean; count: number; open: string | undefined };
   /** 加減碼看哪一段（帳戶、代號、進場日；不看 id，重算過 id 會換）。 */
@@ -55,7 +58,12 @@ export interface Env {
   tones: { up: Rgba; down: Rgba; back: Rgba; inks: readonly [Rgba, Rgba] };
   /** 圖可以畫多寬（px）。 */
   width: number;
+  shape: Shape;
+  /** 圖畫多高：手機矮一點，一個螢幕才看得完一張。 */
+  tall(height: number): number;
   render(): void;
+  /** 交易明細打開哪一段；手機是換成整頁。 */
+  openTrade(key: string | undefined): void;
 }
 /** 五格指標的一格。 */
 export interface Fact { term: TermName; value: Node; note?: string | undefined }

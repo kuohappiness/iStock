@@ -55,7 +55,7 @@ export function meanLine(lines: readonly (readonly number[])[], least = 5): numb
     out.push(add(here) / here.length);
   }
 }
-export const HOLDS = [[0, 5, '5 天以內'], [6, 10, '6～10 天'], [11, 20, '11～20 天'], [21, 40, '21～40 天'], [41, 60, '41～60 天'], [61, Infinity, '超過 60 天']] as const;
+export const HOLDS = [[0, 5, '5 天以內', '～5 天'], [6, 10, '6～10 天', '6～10'], [11, 20, '11～20 天', '11～20'], [21, 40, '21～40 天', '21～40'], [41, 60, '41～60 天', '41～60'], [61, Infinity, '超過 60 天', '61 以上']] as const;
 export interface Hold { title: string; count: number; wins: number; losses: number; winRate: number | null; pnl: number }
 /** 照抱幾天（日曆天）分組：不到 10 段的不寫勝率。 */
 export const holds = (list: Rows): Hold[] => HOLDS.map(([from, to, title]) => {

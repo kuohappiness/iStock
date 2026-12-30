@@ -1,12 +1,15 @@
-// 交易分析的整頁（docs/tasks/trade-analysis.md 3.6）：上面固定的那一塊（期間、總損益、三個重點）、分頁、五格指標、一次一張圖。
+// 交易分析的整頁（docs/tasks/trade-analysis.md 3.6）：上面固定的那一塊（期間、總損益、三個重點）、分頁、五格指標、一次一張圖；直的畫面（第 6 段，shape.ts）圖往下排。
 // 全部重畫：帳務一天才算幾次，只有換分頁、換期間、遮住金額、換主題、改視窗大小時才畫；報價不經過這裡。
 // 帳務只在記憶體：不存任何東西，不寫 log。遮上時馬上重寫（PrivacyAccess.onChange）。
 import { parseColor } from '@istock/sdk';
 import type { AnalysisReport, AnalysisState, InstrumentId, Page, PageContext, Rgba, Selection } from '@istock/sdk';
-import { askOf, before, dividendWord, notices, pct, periodsOf, periodText, plain, REASONS, shortDay, shown, toneOf, wordsOf } from './core.ts';
+import { askOf, before, dividendWord, notices, pct, periodsOf, periodText, plain, REASONS, shortDay, shown, toneOf, tradeRows, wordsOf } from './core.ts';
 import type { Period } from './core.ts';
 import { choices, focusKey, gain, h, keepFocus, link, table, term, value } from './dom.ts';
 import type { Env, Fact, Picked, Tab } from './env.ts';
+import { createSections, place } from './sections.ts';
+import { roomOf, shapeOf } from './shape.ts';
+import type { Shape } from './shape.ts';
 import { createStore } from './store.ts';
 import { TERMS } from './terms.ts';
 import type { TermName } from './terms.ts';
@@ -17,13 +20,16 @@ import { habits } from './views/habits.ts';
 import { drawLong, longMetrics } from './views/long.ts';
 import { profit } from './views/profit.ts';
 import { risk } from './views/risk.ts';
-import { DEFAULT_TRADES } from './views/trades.ts';
+import { DEFAULT_TRADES, openTrade, tradePage } from './views/trades.ts';
 import { settle } from './views/save.ts';
 import { waiting } from './views/wait.ts';
 import { DEFAULT_STOP, wins } from './views/wins.ts';
 
 const TABS: readonly Tab[] = [profit, risk, wins, habits, costs];
 const SCOPES: readonly { id: Selection; title: string; term: TermName }[] = [{ id: 'all', title: '全部', term: '全部' }, { id: 'trade', title: '交易', term: '交易' }, { id: 'long', title: '長期持有', term: '長期持有' }];
+
+/** 手機最上面一行多高，和 style.css 的 .ta-top 一樣。 */
+const TOP = 44;
 
 export function createPage(context: PageContext<HTMLElement>): Page {
   const { element, account } = context;
@@ -35,18 +41,26 @@ export function createPage(context: PageContext<HTMLElement>): Page {
   }
   const { analysis, privacy } = account;
   const words = wordsOf(privacy);
-  const picked: Picked = { selection: 'all', period: undefined, tab: TABS[0]!.id, view: {}, how: true, notes: false, monthly: 'money', month: undefined, allContributions: false, trades: DEFAULT_TRADES, episode: undefined, stop: DEFAULT_STOP, allRows: false, fees: undefined, long: undefined, saving: undefined, receiving: undefined };
+  const picked: Picked = { selection: 'all', period: undefined, tab: TABS[0]!.id, view: {}, how: true, notes: false, monthly: 'money', month: undefined, yearsBack: 0, allContributions: false, trades: DEFAULT_TRADES, episode: undefined, stop: DEFAULT_STOP, allRows: false, fees: undefined, long: undefined, saving: undefined, receiving: undefined };
   /** 現在畫著的那一份，說明卡的「你的數字」用。 */
   let current: AnalysisReport | undefined;
   let frame = 0;
   let disposed = false;
+  let shape: Shape = 'wide';
+  /** 使用者做了什麼、遮住金額、換主題、改大小時加一：直的畫面全部重畫。伺服器回了一份答案的不加。 */
+  let epoch = 0;
+  let painted = -1;
+  /** 手機打開一段的明細之前捲到哪裡，回來時放回去。 */
+  let listAt = 0;
 
   const body = h('div', { class: 'ta-body' });
   root.append(body);
-  const tips = createTips(root, (name) => (current ? TERMS[name].yours?.(current) : undefined));
+  const tips = createTips(root, (name) => (current ? TERMS[name].yours?.(current) : undefined), () => shape === 'phone');
   /** 同一輪的好幾個通知只畫一次。遮住金額不走這裡：要馬上重寫。 */
-  const later = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
+  const later = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; paint(); }); };
+  const all = () => { epoch++; later(); };
   const store = createStore(analysis, later);
+  const sections = createSections(root, later);
   const redraw = keepFocus(root);
 
   const tones = (): Env['tones'] => {
@@ -55,15 +69,45 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     return { up: of('--up'), down: of('--down'), back: of('--panel'), inks: [of('--text-strong'), of('--bg')] };
   };
 
-  function render(): void {
+  function render(): void { epoch++; paint(); }
+  function paint(): void {
     if (disposed) return;
-    tips.hide();
-    try { redraw(() => { body.replaceChildren(...draw()); }); } catch (error) {
+    // 遮住金額、換了別的：說明與提示馬上收起來；只是伺服器回了一份，正在看的留著
+    if (epoch !== painted) tips.hide();
+    painted = epoch;
+    shape = shapeOf(context.layout, body.clientWidth, root.clientHeight);
+    root.dataset.shape = shape;
+    try {
+      redraw(() => {
+        const at = root.scrollTop;
+        const nodes = draw();
+        place(body, nodes);
+        if (root.scrollTop !== at) root.scrollTop = at;
+        sections.placed(nodes);
+      });
+      tips.check();
+      stick();
+    } catch (error) {
+      tips.hide();
+      sections.forget();
       // 畫到一半出錯：舊的內容不能留著，正好在遮住金額時會留下沒遮的
       body.replaceChildren(message('畫不出來', '這一頁出了問題，重新整理再試一次。'));
       // 只寫錯誤的種類：訊息裡可能帶到代號，不能讓它自己跑進主控台
       console.error('交易分析畫不出來', error instanceof Error ? error.name : '');
     }
+  }
+
+  /** 手機：總損益捲上去之後，最上面那一行換成縮小的總損益。 */
+  function stick(): void {
+    const total = shape === 'phone' ? body.querySelector('.ta-total > strong') : null;
+    root.classList.toggle('ta-stuck', !!total && !!body.querySelector('.ta-small') && total.getBoundingClientRect().bottom < root.getBoundingClientRect().top + TOP);
+  }
+  /** 換分頁、換範圍：已經捲到下面的，回到那一頁的開頭（分頁那一排剛好在最上面）。 */
+  function toStart(): void {
+    const first = body.querySelector<HTMLElement>('.ta-facts');
+    const nav = body.querySelector<HTMLElement>('.ta-nav');
+    if (shape !== 'wide' && first && nav) root.scrollTop = Math.min(root.scrollTop, Math.max(0, first.offsetTop - nav.offsetHeight - 16 - (shape === 'phone' ? TOP : 0)));
+    stick();
   }
 
   function draw(): Node[] {
@@ -83,7 +127,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const { selection } = picked;
     const now = store.get('report', askOf(period, selection));
     if (picked.fees) { current = now.value; return fees(now.value); }
-    const top = line(state, periods, period);
+    const top = shape === 'phone' ? topRow(periods, period) : line(state, periods, period);
     if (!now.value) { current = undefined; return [top, waiting({ store }, now.error)]; }
     current = now.value;
     const year = before(period, periods);
@@ -91,7 +135,14 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const env: Env = {
       now: now.value, fresh: now.fresh, before: earlier?.value, beforeMissing: earlier && !earlier.value ? { ...(earlier.error ? { error: earlier.error } : {}) } : undefined, period, periods, picked, words,
       name: (id) => now.value!.names[id as InstrumentId] ?? id.slice(id.indexOf(':') + 1), store, command: (c) => analysis.command(c), tips, tones: tones(),
-      width: Math.max(844, Math.floor(body.clientWidth - 56)), render,
+      width: roomOf(shape, body.clientWidth), shape, tall: (n) => (shape === 'phone' ? Math.round(n * 0.76) : n), render,
+      openTrade: (key) => {
+        if (shape !== 'phone') { openTrade(env, key); return; }
+        if (key !== undefined) listAt = root.scrollTop;
+        openTrade(env, key);
+        root.scrollTop = key === undefined ? listAt : 0;
+        stick();
+      },
     };
     // 放在最上面，全部畫完才知道有沒有哪一份是舊的
     const old = h('div', {});
@@ -104,6 +155,11 @@ export function createPage(context: PageContext<HTMLElement>): Page {
       if (picked.saving?.failed && !list.some((n) => n instanceof Element && n.querySelector('.ta-saving'))) say(`剛才改的沒有存成功：${picked.saving.text}`);
       return list;
     };
+    if (shape === 'phone' && picked.trades.open !== undefined) {
+      const row = tradeRows(env.now).find((r) => r.key === picked.trades.open);
+      if (row) return done([old, ...tradePage(env, row, link('trade-back', '‹', () => env.openTrade(undefined), { class: 'ta-link ta-back-mark', 'aria-label': '回到交易明細' }))]);
+    }
+    if (shape !== 'wide') return done(stacked(env, state, top, old));
     const notes = noticeRow(env, state);
     if (selection === 'long') {
       const whole = store.get('report', { selection: 'long' });
@@ -119,16 +175,53 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     ]));
   }
 
+  /** 直的畫面：一塊一塊往下排，沒變的那幾塊原封不動。 */
+  function stacked(env: Env, state: AnalysisState, first: Node, old: Node): Node[] {
+    const phone = shape === 'phone';
+    const stamp = [epoch, env.now, env.before, env.fresh, env.beforeMissing?.error, env.beforeMissing === undefined];
+    const same = (id: string, make: () => HTMLElement, ...more: unknown[]) => sections.block(store, id, [...stamp, ...more], make);
+    const top = same('top', () => { if (phone) (first as HTMLElement).append(small(env)); return first as HTMLElement; }, state);
+    const notes = noticeRow(env, state);
+    const under = phone && same('under', () => dataLine(state), state);
+    if (picked.selection === 'long') {
+      const whole = store.get('report', { selection: 'long' });
+      const name = (id: string) => whole.value?.names[id as InstrumentId] ?? env.name(id);
+      return only([top, old, same('hero', () => hero(env, longMetrics(env, whole.value)), whole.value), under, notes, phone ? h('div', { class: 'ta-gap' }) : nav(env),
+        ...(whole.value ? drawLong({ ...env, name }, whole.value, facts, (parts) => h('p', { class: 'ta-how' }, h('span', {}, ...parts))) : [waiting(env, whole.error)])]);
+    }
+    const tab = TABS.find((t) => t.id === picked.tab) ?? TABS[0]!;
+    // 在一塊裡選了別的，只重畫那一塊
+    const own = (id: string): Env => { const e: Env = { ...env, render: () => { sections.redraw(id); paint(); }, openTrade: (key) => { if (phone) env.openTrade(key); else openTrade(e, key); } }; return e; };
+    return only([top, old, same('hero', () => hero(env, metrics(env))), under, notes, same('nav', () => nav(env)), same(`facts-${tab.id}`, () => facts(tab.facts(env))), ...sections.views(env, tab.views, stamp, own)]);
+  }
+
   // ---- 上面固定的那一塊 ----
 
-  function line(state: AnalysisState, periods: readonly Period[], period: Period): Node {
+  const periodSelect = (periods: readonly Period[], period: Period): HTMLSelectElement => {
     const select = h('select', { class: 'ta-period', 'aria-label': '期間', 'data-key': 'period' }, ...periods.map((p) => h('option', { value: p, selected: p === period }, periodText(p))));
     select.addEventListener('change', () => { picked.period = select.value; picked.month = undefined; render(); });
+    return select;
+  };
+  const pickScope = (id: Selection) => { picked.selection = id; picked.trades = { ...picked.trades, open: undefined }; settle(picked); picked.receiving = undefined; sections.forget(); render(); toStart(); };
+  const scopes = () => choices('範圍', SCOPES, picked.selection, pickScope);
+  /** 手機最上面一行，一直留著：範圍與期間；總損益捲上去之後，範圍換成縮小的總損益（stick）。右邊留給外殼的眼睛。 */
+  const topRow = (periods: readonly Period[], period: Period): HTMLElement => h('div', { class: 'ta-top' }, scopes(), periodSelect(periods, period));
+  const small = ({ now }: Env): Node => {
+    const { pnl } = now.report.totals;
+    return h('div', { class: 'ta-small', 'aria-hidden': 'true' }, h('strong', {}, gain(pnl, words.gain(pnl), words.masked())), h('span', {}, SCOPES.find((x) => x.id === picked.selection)!.title));
+  };
+
+  function line(state: AnalysisState, periods: readonly Period[], period: Period): Node {
+    return h('div', { class: 'ta-line' }, periodSelect(periods, period), ...dataWords(state));
+  }
+  /** 手機的這一行在總損益下面。 */
+  const dataLine = (state: AnalysisState): HTMLElement => h('div', { class: 'ta-line' }, ...dataWords(state));
+  function dataWords(state: AnalysisState): (Node | false)[] {
     const { through, dividendsThrough: paid } = state;
     const late = through !== null && (paid === null || paid < through);
-    return h('div', { class: 'ta-line' }, select, h('span', {}, `資料到 ${shortDay(through!)} 收盤`),
+    return [h('span', {}, `資料到 ${shortDay(through!)} 收盤`),
       h('span', { class: late ? 'ta-warn' : undefined }, paid === null ? '還沒有股利的資料' : late ? `股利只更新到 ${shortDay(paid)}` : `股利更新到 ${shortDay(paid)}`),
-      state.computing && h('span', { role: 'status' }, '正在重算…'), link('fees', '手續費折扣', () => { picked.fees = {}; settle(picked); picked.receiving = undefined; render(); focusKey(root, 'fees-back'); }));
+      state.computing && h('span', { role: 'status' }, '正在重算…'), link('fees', '手續費折扣', () => { picked.fees = {}; settle(picked); picked.receiving = undefined; render(); if (shape !== 'wide') root.scrollTop = 0; focusKey(root, 'fees-back'); })];
   }
   const metrics = ({ now }: Env): Fact[] => {
     const r = now.report;
@@ -145,7 +238,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
       { term: '夏普值', value: value(sharpe), note: sharpe.note },
     ];
   };
-  function hero({ now, period }: Env, three: Fact[]): Node {
+  function hero({ now, period }: Env, three: Fact[]): HTMLElement {
     const t = now.report.totals;
     const masked = words.masked();
     const part = (name: TermName, n: number, extra?: Node) => h('span', {}, term(name), ' ', h('span', { class: masked ? 'ta-masked' : undefined }, words.gain(n)), extra);
@@ -168,13 +261,13 @@ export function createPage(context: PageContext<HTMLElement>): Page {
         : h('span', { class: n.warn ? 'ta-warn' : undefined, 'data-notice': n.id }, n.text)))),
       picked.notes && items.length ? table(['哪一檔', '原因', '損益'], items.map((x) => [env.name(x.instrument), REASONS[x.reason], x.pnl === null ? h('span', { class: 'ta-none' }, '還不知道') : gain(x.pnl, words.gain(x.pnl), words.masked())]), 'ta-coarse') : undefined);
   }
-  function nav(env: Env): Node {
-    const pick = (id: Selection) => { picked.selection = id; picked.trades = { ...picked.trades, open: undefined }; settle(picked); picked.receiving = undefined; env.render(); };
+  function nav(env: Env): HTMLElement {
+    const go = (id: string) => { if (shape !== 'wide' && picked.tab !== id) sections.forget(); picked.tab = id; env.render(); toStart(); };
     return h('nav', { class: 'ta-nav', 'aria-label': '交易分析' },
-      ...(picked.selection === 'long' ? [] : TABS.map((t) => link(`tab-${t.id}`, t.title, () => { picked.tab = t.id; env.render(); }, { class: 'ta-tab', 'aria-current': picked.tab === t.id ? 'page' : undefined }))),
-      choices('範圍', SCOPES, picked.selection, pick));
+      ...(picked.selection === 'long' ? [] : TABS.map((t) => link(`tab-${t.id}`, t.title, () => go(t.id), { class: 'ta-tab', 'aria-current': picked.tab === t.id ? 'page' : undefined }))),
+      ...(shape === 'phone' ? [] : [scopes()]));
   }
-  const facts = (list: Fact[]): Node => h('div', { class: 'ta-facts' }, ...list.map((f) => h('div', {}, term(f.term), f.value, h('small', {}, f.note ?? ''))));
+  const facts = (list: Fact[]): HTMLElement => h('div', { class: 'ta-facts' }, ...list.map((f) => h('div', {}, term(f.term), f.value, h('small', {}, f.note ?? ''))));
   /** 圖上面那一行「怎麼看」：可以收起來，收了整頁都收。 */
   function how(env: Env, parts: (Node | string)[]): Node {
     const mark = link('how', '?', () => { picked.how = !picked.how; env.render(); }, { class: 'ta-q', 'aria-expanded': String(picked.how), 'aria-label': picked.how ? '收起怎麼看' : '怎麼看這張圖' });
@@ -184,11 +277,14 @@ export function createPage(context: PageContext<HTMLElement>): Page {
   // ---- 什麼時候重畫 ----
 
   const offPrivacy = privacy.onChange(render);
-  const theme = new MutationObserver(later);
+  const theme = new MutationObserver(all);
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
   let width = 0;
-  const size = new ResizeObserver(() => { if (Math.abs(body.clientWidth - width) > 1) { width = body.clientWidth; later(); } });
+  // 高度也看：iPad 轉方向時寬度可能一樣（分割畫面）
+  const size = new ResizeObserver(() => { if (Math.abs(body.clientWidth - width) > 1 || shapeOf(context.layout, body.clientWidth, root.clientHeight) !== shape) { width = body.clientWidth; all(); } });
+  size.observe(root);
   size.observe(body);
+  root.addEventListener('scroll', stick, { passive: true });
   const page: Page = {
     dispose() {
       disposed = true;
@@ -196,6 +292,8 @@ export function createPage(context: PageContext<HTMLElement>): Page {
       offPrivacy();
       theme.disconnect();
       size.disconnect();
+      root.removeEventListener('scroll', stick);
+      sections.dispose();
       store.dispose();
       tips.dispose();
       root.remove();

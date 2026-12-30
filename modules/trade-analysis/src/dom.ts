@@ -25,7 +25,7 @@ export function link(key: string, text: string, click: () => void, attrs: Attrs 
 }
 /** 一排選一個的文字按鈕。 */
 export const choices = <T extends string>(label: string, items: readonly { id: T; title: string; term?: TermName; disabled?: boolean }[], picked: T, pick: (id: T) => void): HTMLElement =>
-  h('div', { class: 'ta-choices', role: 'group', 'aria-label': label }, ...items.map((x) => link(`${label}-${x.id}`, x.title, () => pick(x.id), { 'aria-pressed': String(x.id === picked), 'data-term': x.term, disabled: x.disabled })));
+  h('div', { class: 'ta-choices', role: 'group', 'aria-label': label }, ...items.map((x) => link(`${label}-${x.id}`, x.title, () => { if (x.id !== picked) pick(x.id); }, { 'aria-pressed': String(x.id === picked), 'data-term': x.term, disabled: x.disabled })));
 
 /** 有正負的數字：賺是漲的顏色、賠是跌的；遮住時不上色。 */
 export const gain = (n: number, text: string, masked = false): HTMLElement => h('span', { class: masked ? 'ta-masked' : shownTone(n, text) }, text);

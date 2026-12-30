@@ -3,6 +3,7 @@ import type { AnalysisReport, Figure } from '@istock/sdk';
 import { pct, plain, share, shown, toneOf } from '../core.ts';
 import { amount, COLOR, gain, h, s, swatch, table, term, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
+import { sheet } from '../shape.ts';
 import { breakdown } from '../figures.ts';
 import { columns, note, plot, row } from '../plot.ts';
 import { lastYear } from './profit.ts';
@@ -39,13 +40,14 @@ const parts: View = {
     const ends = bars.flatMap((x) => [x.from, x.to]);
     const [low, high] = [Math.min(0, ...ends), Math.max(0, ...ends)];
     const room = (high - low || 1) * 0.1;
-    const p = plot({ width: env.width, height: 300, x: [0, 4], y: [low < 0 ? low - room : 0, high + room], axis: null, left: 0, right: 0, bottom: 28, summary: masked ? '損益拆解' : `損益拆解：獲利合計 ${words.gain(b.wins)}，虧損合計 ${words.gain(b.losses)}，手續費與稅 ${words.gain(b.costs)}，總損益 ${words.gain(b.total)}` });
+    const p = plot({ width: env.width, height: env.tall(300), x: [0, 4], y: [low < 0 ? low - room : 0, high + room], axis: null, left: 0, right: 0, bottom: 28, summary: masked ? '損益拆解' : `損益拆解：獲利合計 ${words.gain(b.wins)}，虧損合計 ${words.gain(b.losses)}，手續費與稅 ${words.gain(b.costs)}，總損益 ${words.gain(b.total)}` });
+    const half = Math.min(40, Math.floor(env.width / 4 * 0.34));
     bars.forEach((x, i) => {
       const [c, y1, y2] = [p.x(i + 0.5), p.y(x.from), p.y(x.to)];
       const size = x.to - x.from;
-      if (i < 3) p.svg.append(s('line', { class: 'ta-axis', x1: c + 40, x2: p.x(i + 1.5) - 40, y1: y2, y2 }));
-      p.svg.append(s('rect', { x: c - 40, y: Math.min(y1, y2), width: 80, height: Math.max(2, Math.abs(y1 - y2)), rx: 4, style: `fill:${x.color}` }),
-        note(c, Math.min(y1, y2) - 8, words.gain(size), 'middle', 'ta-strong'), note(c, 294, x.name, 'middle'));
+      if (i < 3) p.svg.append(s('line', { class: 'ta-axis', x1: c + half, x2: p.x(i + 1.5) - half, y1: y2, y2 }));
+      p.svg.append(s('rect', { x: c - half, y: Math.min(y1, y2), width: half * 2, height: Math.max(2, Math.abs(y1 - y2)), rx: 4, style: `fill:${x.color}` }),
+        note(c, Math.min(y1, y2) - 8, words.gain(size), 'middle', 'ta-strong'), note(c, p.bottom + 22, x.name, 'middle'));
     });
     const { costs: k, totals: t } = r;
     const cash = (n: number) => gain(n, words.gain(n), masked);
@@ -75,7 +77,7 @@ const monthly: View = {
     const names = monthNames(months);
     const other = months.some((m) => m.costs - m.fee - m.tax >= 0.5);
     const chart = columns({
-      width: env.width, height: 270, axis: masked ? null : words.money, tips: env.tips, summary: masked ? '每月費用' : `每月費用：合計 ${words.money(k.total)} 元`,
+      width: env.width, height: env.tall(270), axis: masked ? null : words.money, tips: env.tips, summary: masked ? '每月費用' : `每月費用：合計 ${words.money(k.total)} 元`,
       list: months.map((m, i) => {
         const rest = Math.max(0, m.costs - m.fee - m.tax);
         return {
@@ -118,12 +120,12 @@ const turnover: View = {
     // 一個月通常不到 1 倍：多寫一位，不然每一根都是 0.2
     const digits = months.some((m) => (m.turnover.value ?? 0) >= 10) ? 0 : 2;
     const chart = columns({
-      width: env.width, height: 240, axis: (n) => plain(n, digits), tips: env.tips, summary: `每月的週轉率，最高 ${plain(months.reduce((n, m) => Math.max(n, m.turnover.value ?? 0), 0), 1)} 倍`,
+      width: env.width, height: env.tall(240), axis: (n) => plain(n, digits), tips: env.tips, summary: `每月的週轉率，最高 ${plain(months.reduce((n, m) => Math.max(n, m.turnover.value ?? 0), 0), 1)} 倍`,
       list: months.map((m, i) => { const v = shown(m.turnover, (n) => `${n.toFixed(2)} 倍`); return { name: names[i]!, text: m.turnover.value === null ? '—' : plain(m.turnover.value, digits), parts: [{ value: m.turnover.value ?? 0, color: COLOR.own }], rows: [title(m.month), row('週轉率', v.text)] }; }),
     });
     const top = contributions.filter((c) => c.sold > 0).sort((a, b) => b.sold - a.sold).slice(0, 5);
     const count = (id: string) => episodes.list.filter((e) => e.instrument === id).length + now.spans.filter((x) => x.instrument === id && x.close !== null && !x.dust).length;
-    return [h('div', {}, chart), top.length ? table([`賣出金額最多的 ${top.length} 檔`, '賣光的段數', '賣出金額', term('手續費與稅'), '損益'], top.map((c) => [
+    return [h('div', {}, chart), top.length ? sheet(env.shape, [`賣出金額最多的 ${top.length} 檔`, '賣光的段數', '賣出金額', term('手續費與稅'), '損益'], top.map((c) => [
       env.name(c.instrument), `${count(c.instrument)} 段`, amount(words.money(c.sold), masked), amount(words.money(c.costs), masked), h('span', { class: masked ? 'ta-masked' : toneOf(c.pnl) }, words.gain(c.pnl)),
     ])) : h('p', { class: 'ta-empty' }, '這段期間沒有賣出過。')];
   },

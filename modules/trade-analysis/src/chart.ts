@@ -2,6 +2,7 @@
 // 滑鼠移上去出現那一天的數字；圖上最重要的幾個字直接寫在線的右邊，不用移上去也看得到。
 import { bands, longDay, spread, ticks, timeTicks } from './core.ts';
 import { COLOR, h, s, swatch } from './dom.ts';
+import { textWidth } from './shape.ts';
 import type { Tips } from './tip.ts';
 
 export interface Series {
@@ -43,6 +44,14 @@ export interface LineOptions {
 
 const RIGHT = 124;
 const LEFT = 56;
+/** 比這窄的（手機）兩邊照字的長度留。 */
+export const COMPACT = 500;
+
+/** 滑鼠移開、手指開始捲動時收起來；手指放開的留著看，點別的地方才收（tip.ts）。 */
+export function onLeave(svg: SVGSVGElement, leave: () => void): void {
+  svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') leave(); });
+  svg.addEventListener('pointercancel', leave);
+}
 
 export function lineChart(o: LineOptions): SVGSVGElement {
   const n = o.days.length;
@@ -56,8 +65,11 @@ export function lineChart(o: LineOptions): SVGSVGElement {
   if (o.high === undefined && !(o.zero && high === 0)) high += pad;
   const bottom = o.height - (o.dots ? 52 : 26);
   const top = 10;
-  const right = o.width - (o.series.some((x) => x.label) ? RIGHT : 8);
-  const left = o.axis === null ? 8 : LEFT;
+  const levels = ticks(low, high, Math.max(3, Math.round((bottom - top) / 60)));
+  const small = o.width < COMPACT;
+  const endings = o.series.flatMap((line) => { const v = line.label ? line.values.findLast((n) => n !== null) : undefined; return v === undefined || v === null ? [] : [textWidth(`${line.name} ${o.text(v)}`)]; });
+  const right = o.width - (o.series.some((x) => x.label) ? small ? Math.ceil(Math.max(0, ...endings)) + 12 : RIGHT : 8);
+  const left = o.axis === null ? 8 : small ? Math.ceil(Math.max(...levels.map((v) => textWidth((o.axis ?? o.text)(v))))) + 8 : LEFT;
   const x = (i: number): number => left + (n > 1 ? i / (n - 1) : 0.5) * (right - left);
   const y = (v: number): number => top + (high - v) / (high - low) * (bottom - top);
 
@@ -68,7 +80,7 @@ export function lineChart(o: LineOptions): SVGSVGElement {
   };
   const svg = s('svg', { class: 'ta-chart', width: o.width, height: o.height, role: 'img', 'aria-label': o.summary });
   if (o.shade) svg.append(s('rect', { class: 'ta-shade', x: x(o.shade.from), y: top, width: Math.max(1, x(o.shade.to) - x(o.shade.from)), height: bottom - top }));
-  for (const v of ticks(low, high, Math.max(3, Math.round((bottom - top) / 60)))) {
+  for (const v of levels) {
     svg.append(s('line', { class: v === 0 ? 'ta-axis' : 'ta-grid', x1: left, x2: right, y1: y(v), y2: y(v) }));
     if (o.axis !== null) svg.append(s('text', { x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, (o.axis ?? o.text)(v)));
   }
@@ -110,14 +122,15 @@ export function lineChart(o: LineOptions): SVGSVGElement {
     const e = ends[i]!;
     svg.append(
       s('circle', { class: 'ta-dot', cx: x(e.last), cy: y(e.v), r: 5, style: `fill:${e.line.color};stroke:${COLOR.back}` }),
-      s('text', { class: 'ta-strong', x: x(e.last) + 12, y: at }, `${e.line.name} ${o.text(e.v)}`));
+      s('text', { class: 'ta-strong', x: x(e.last) + (small ? 8 : 12), y: at }, `${e.line.name} ${o.text(e.v)}`));
   });
 
   // 十字線與提示
   const cross = s('g', { class: 'ta-cross', visibility: 'hidden' }, s('line', { y1: top, y2: bottom }), ...o.series.map((line) => s('circle', { class: 'ta-dot', r: 4, style: `fill:${line.color};stroke:${COLOR.back}` })));
   svg.append(cross);
-  const leave = () => { cross.setAttribute('visibility', 'hidden'); o.tips.chart(null); };
-  svg.addEventListener('pointermove', (e) => {
+  const hide = () => { cross.setAttribute('visibility', 'hidden'); };
+  const leave = () => { hide(); o.tips.chart(null); };
+  const over = (e: PointerEvent) => {
     const box = svg.getBoundingClientRect();
     const i = Math.round((e.clientX - box.left - left) / (right - left) * (n - 1));
     if (n < 2 || i < 0 || i >= n) { leave(); return; }
@@ -134,8 +147,11 @@ export function lineChart(o: LineOptions): SVGSVGElement {
       h('strong', {}, longDay(o.days[i]!)),
       ...o.series.map((line) => h('div', { class: 'ta-point-row' }, swatch(line.color), line.name, h('b', {}, line.values[i] === null ? '—' : o.text(line.values[i]!)))),
       ...near.map((d) => h('div', { class: 'ta-point-row' }, swatch(COLOR.dividend, 'dot'), d.text)),
-    ] });
-  });
-  svg.addEventListener('pointerleave', leave);
+    ], from: svg, gone: hide });
+  };
+  // 手指按下去就出現，左右滑著看；上下滑照樣捲動（style.css 的 touch-action）
+  svg.addEventListener('pointerdown', over);
+  svg.addEventListener('pointermove', over);
+  onLeave(svg, leave);
   return svg;
 }

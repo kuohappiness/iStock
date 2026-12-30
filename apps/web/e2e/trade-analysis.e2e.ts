@@ -7,7 +7,7 @@ import type { Browser } from 'playwright';
 import { addToWatchlist, launchBrowser, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 import { CORE, FakeAnalysis, nameOf, QUIET } from './analysis-kit.ts';
-import { button, enter, eye, go, leave, MASK, openTab, ready, signed, total } from './analysis-page.ts';
+import { amountsIn, button, enter, eye, go, leave, MASK, openTab, ready, signed, total } from './analysis-page.ts';
 import type { Tab } from './analysis-page.ts';
 import { holdings, HOLDINGS_SERVER, position } from './holdings-kit.ts';
 import { everything, near, stored, until, where } from './scan.ts';
@@ -203,22 +203,6 @@ test('AC-T-14 圖上滑過去寫那一天的數字；沒算進去的、股利沒
   fake.send();
   await until(() => page.locator('div.ta-line').innerText(), (t) => t.includes('股利更新到') && !t.includes('正在重算'), '恢復');
 });
-
-/** 這一頁拿到的每一個大數字與每股的價格，寫在畫面上會是哪幾種字。 */
-function amountsIn(replies: readonly string[]): string[] {
-  const out = new Set<string>();
-  const walk = (v: unknown, key = ''): void => {
-    if (Array.isArray(v)) { for (const x of v) walk(x, key); return; }
-    if (v && typeof v === 'object') { for (const [k, x] of Object.entries(v)) walk(x, k); return; }
-    if (typeof v !== 'number' || key === 'id') return;
-    const n = Math.abs(Math.round(v));
-    // 2,100 以下的不看：會和年份、圖的座標撞在一起
-    if (n >= 2100) { out.add(String(n)); out.add(n.toLocaleString('en-US')); }
-    if ((key === 'averageCost' || key === 'price') && v > 0) out.add(v.toFixed(2));
-  };
-  for (const r of replies) walk(JSON.parse(r));
-  return [...out];
-}
 
 test('AC-T-13 遮住金額：每一張圖的字、座標軸、提示、說明、無障礙標籤都找不到金額、股數、成交價與均價', async () => {
   const { page, fake, replies } = main;
