@@ -67,7 +67,7 @@ test('DL-4-1 標題列：☆（自選股的小元件）在股名左邊、代號�
   assert.ok(await head.locator('.kl-dots').isVisible(), '右邊有「⋯」');
   // 備註：沒寫過時不佔一行，標題列有一顆灰色的按鈕
   assert.equal(await k.locator('.kl-note').isVisible(), false, '沒寫過：不佔位置');
-  const memo = head.locator('.kl-actions .wl-nt');
+  const memo = head.locator('.kl-pct + .kl-note-action .wl-nt'); // 緊跟在漲跌幅後面
   assert.deepEqual([await memo.isVisible(), await memo.getAttribute('aria-label'), await memo.getAttribute('class')], [true, '寫備註', 'wl-nt wl-nt-desk']);
   // 成交量在 K 線下面自己的一格，左上角寫「成交量」
   assert.match(await k.locator('.kl-vol-label').textContent() ?? '', /^成交量 [\d,]+$/);
@@ -102,7 +102,7 @@ test('標題列換股：☆ 跟著那一檔（不在自選股的空心、在的�
 
 test('DL-4-1 第 7 點：按標題列的備註按鈕寫備註，標題下面才多一行全文、不加底色；自選股清單股名旁出現小記號', async () => {
   const k = kline();
-  const memo = k.locator('.kl-actions .wl-nt');
+  const memo = k.locator('.kl-note-action .wl-nt');
   await memo.click();
   assert.match((await page.locator('dialog.wl-note-editor[open] .wl-picker-title').textContent())!, /A002 的備註$/);
   await page.locator('.wl-note-input:visible').fill('回到月線再看');
@@ -110,6 +110,7 @@ test('DL-4-1 第 7 點：按標題列的備註按鈕寫備註，標題下面才�
   await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-note .wl-note-line')?.textContent === '回到月線再看');
   assert.equal(await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A002"] .wl-note-mark:not([hidden])').count(), 1, '清單上的小記號');
   const line = k.locator('.kl-note .wl-note-line');
+  assert.equal(await k.locator('.kl-title > .kl-pct + .kl-note-action .wl-nt').count(), 1, '有沒有備註，按鈕都在漲跌幅後面');
   assert.equal(await line.evaluate((e) => getComputedStyle(e).backgroundColor), 'rgba(0, 0, 0, 0)', '不加底色');
   assert.deepEqual([await memo.getAttribute('aria-label'), await memo.evaluate((e) => e.classList.contains('on'))], ['修改備註', true]);
   // 點那一句或按鈕都是修改

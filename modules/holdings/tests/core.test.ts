@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { holdingTotal, holdingValue, localToMicros } from '@istock/sdk';
 import type { AccountView, ClosedPosition, HoldingAccount, HoldingsRefresh, InstrumentId, Micros, Position, Quote, RefreshReason } from '@istock/sdk';
-import { holdingOf, instrumentsOf, ordered, stockOf, summarize, tagsOf, weights, whenText } from '../src/core.ts';
+import { holdingOf, lineRefresh, instrumentsOf, ordered, stockOf, summarize, tagsOf, weights, whenText } from '../src/core.ts';
 import type { Holding } from '../src/core.ts';
 import { groups } from '../src/index.ts';
 
@@ -177,13 +177,24 @@ test('AC-3-11 昨日與現在：加碼、減碼、今天才買、沒有變；昨
 });
 
 test('AC-3-11 幾點查的：今天開盤以後查的寫幾點；更早查的看得出不含今天的交易', () => {
-  const of = (queried: Micros) => { const { time, note, phone, hint } = shares([position('9101', 1000, 50, 51)], { accounts: [account({ at: queried })] }).asOf; return [time, note, phone, hint]; };
-  const hint = '不含今天的交易，按庫存的「更新」重查';
-  assert.deepEqual(of(at(10, 20)), ['10:20', '', '', '']);
-  assert.deepEqual(of(at(9, 0)), ['09:00', '', '', '']);
-  assert.deepEqual(of(at(8, 59)), ['08:59', '', '未含今天', hint]);
-  assert.deepEqual(of(at(20, 0, '2026-03-04')), ['昨天 20:00', '', '未含今天', hint]);
-  assert.deepEqual(of(at(20, 0, '2026-03-02')), ['3/2 20:00', '', '未含今天', hint]);
+  const of = (queried: Micros, now = NOW) => { const { time, note, due, hint } = shares([position('9101', 1000, 50, 51)], { accounts: [account({ at: queried })] }, now).asOf; return [time, note, due, hint]; };
+  const hint = '不含今天的交易';
+  assert.deepEqual(of(at(10, 20)), ['10:20', '', false, '']);
+  assert.deepEqual(of(at(9, 0)), ['09:00', '', false, '']);
+  assert.deepEqual(of(at(8, 59)), ['08:59', '', true, hint]);
+  assert.deepEqual(of(at(20, 0, '2026-03-04')), ['昨天 20:00', '', true, hint]);
+  assert.deepEqual(of(at(20, 0, '2026-03-02')), ['3/2 20:00', '', true, hint]);
+  // 開盤前今天還沒有交易：昨天收盤後查過的就夠了；昨天盤中、更早查的還是要重查
+  assert.deepEqual(of(at(20, 0, '2026-03-04'), at(8, 59)), ['昨天 20:00', '', false, '']);
+  assert.deepEqual(of(at(13, 29, '2026-03-04'), at(8, 59)), ['昨天 13:29', '', true, '3/4 收盤後還沒重查']);
+  assert.deepEqual(of(at(20, 0, '2026-03-02'), at(8, 59)), ['3/2 20:00', '', true, '3/4 收盤後還沒重查']);
+  // 臨時休市：前一個交易日照伺服器送的，不自己算
+  const off = (queried: Micros) => { const { due, hint } = shares([position('9101', 1000, 50, 51, { prevDay: '2026-03-03' })], { accounts: [account({ at: queried })] }, at(8, 30)).asOf; return [due, hint]; };
+  assert.deepEqual([off(at(20, 0, '2026-03-03')), off(at(13, 0, '2026-03-03'))], [[false, ''], [true, '3/3 收盤後還沒重查']]);
+  // 開盤前兩個帳戶一新一舊
+  const mix = shares([position('9101', 1000, 50, 51)], { accounts: [account({ at: at(20, 0, '2026-03-04') }), account({ accountRef: 'fake-S2', at: at(20, 0, '2026-03-03') })] }, at(8, 30)).asOf;
+  assert.deepEqual([mix.due, mix.note], [true, '有帳戶未更新']);
+  assert.deepEqual(of(at(20, 0, '2026-03-04'), at(9, 0)), ['昨天 20:00', '', true, hint]);
 });
 
 test('AC-3-11 行情的交易日不是今天（過了午夜、週末）：不寫「昨」，寫日期', () => {
@@ -191,17 +202,17 @@ test('AC-3-11 行情的交易日不是今天（過了午夜、週末）：不寫
   const sunday = at(11, 0, '2026-03-08');
   const friday = (queried: Micros) => shares([position('9101', 3000, 50, 51, { day: '2026-03-06', prevQuantity: 1000 })], { accounts: [account({ at: queried })] }, sunday);
   const h = friday(at(20, 0, '2026-03-06'));
-  assert.deepEqual([...both(h), h.asOf.time, h.asOf.phone], ['3/5', 1000, 3000, '3/6 20:00', '']);
+  assert.deepEqual([...both(h), h.asOf.time, h.asOf.due], ['3/5', 1000, 3000, '3/6 20:00', false]);
   // 臨時休市只有伺服器知道：前一個交易日照它送的寫
   assert.equal(shares([position('9101', 3000, 50, 51, { day: '2026-03-06', prevDay: '2026-03-04' })], {}, sunday).before.label, '3/4');
   const old = friday(at(20, 0, '2026-03-05'));
-  assert.deepEqual([old.asOf.phone, old.asOf.hint], ['未含3/6', '不含3/6的交易，按庫存的「更新」重查']);
+  assert.deepEqual([old.asOf.due, old.asOf.label, old.asOf.hint], [true, '3/6', '不含3/6的交易']);
   // 星期一開盤：昨日是上一個交易日
   const next = shares([position('9101', 3000, 50, 51, { day: monday })], { accounts: [account({ at: at(9, 30, monday) })] }, at(10, 0, monday));
-  assert.deepEqual([next.before.label, next.asOf.time, next.asOf.phone], ['昨', '09:30', '']);
+  assert.deepEqual([next.before.label, next.asOf.time, next.asOf.due], ['昨', '09:30', false]);
   // 還沒換日過：不知道是哪一天的，當成還沒含今天的交易
   const none = shares([position('9101', 1000, 50, 51, { day: null, prevQuantity: null })]);
-  assert.deepEqual([none.before.label, none.before.quantity, none.asOf.phone], ['昨', undefined, '未含今天']);
+  assert.deepEqual([none.before.label, none.before.quantity, none.asOf.due], ['昨', undefined, true]);
 });
 
 test('AC-3-11 今天全部賣光：現在 0 股，沒有均價與損益；庫存清單、合計、比重都和沒有它一樣', () => {
@@ -233,14 +244,34 @@ test('AC-3-11 同一檔好幾列：股數各自加總（賣光的那一列也算
   }
 });
 
+test('AC-3-11 個股頁那一行的「更新」：該重查才有；查詢中、排著、沒查成、現在不能查各寫什麼', () => {
+  const old = { positions: [position('9101', 1000, 50, 51)], accounts: [account({ at: at(20, 0, '2026-03-04') })] };
+  const of = (refresh: Partial<AccountView['refresh']>, online = true, accounts = old.accounts) => {
+    const v = view(old.positions, { accounts, refresh: { state: 'idle', last: null, blocked: null, ...refresh } });
+    const { text, warn, title, action } = lineRefresh(v, holdingOf(v, 'SIM:9101', NOW)!.asOf, online);
+    return [text, warn, title, action?.label, action?.does];
+  };
+  assert.deepEqual(of({}), ['', false, '', '更新', 'refresh']);
+  assert.deepEqual(of({}, true, [account({ at: at(10, 20) })]), ['', false, '', undefined, undefined], '已經含今天的');
+  assert.deepEqual(of({ state: 'running' }), ['', false, '', '查詢中', null]);
+  assert.deepEqual(of({ state: 'queued' }), ['', false, '正在收集，可能要等幾分鐘', '排隊中', null]);
+  assert.deepEqual(of({ last: { at: at(10, 25), ok: false, reason: 'timeout' } }), ['券商沒有回應', true, '', '再試一次', 'refresh']);
+  assert.deepEqual(of({ last: { at: at(10, 25), ok: false, reason: 'cancelled' } }), ['', false, '', '再試一次', 'refresh']);
+  // 剛查過一分鐘內：按鈕變淡；其他不能查的：不放按不動的按鈕，寫「未含今天」，原因在滑鼠停上去的字
+  assert.deepEqual(of({ last: { at: at(10, 30), ok: false, reason: 'timeout' }, blocked: { reason: 'recent' } }), ['券商沒有回應', true, '', '再試一次', null]);
+  assert.deepEqual(of({ blocked: { reason: 'market' } }), ['未含今天', false, '行情連上以後才能更新', undefined, undefined]);
+  assert.deepEqual(of({ blocked: { reason: 'market' } }, true, [account({ at: at(10, 20) }), account({ accountRef: 'fake-S2', at: null })]).slice(0, 1), [''], '已經寫了「有帳戶未更新」');
+  assert.deepEqual(of({}, false), ['未含今天', false, '連上伺服器以後才能更新', undefined, undefined]);
+});
+
 test('AC-3-11 不只一個帳戶：有一個還沒重查、從沒查成過，就寫出來；查到空的還沒確認也寫', () => {
   const two = (first: Partial<HoldingAccount>, second: Partial<HoldingAccount>) => shares([position('9101', 3000, 50, 51, { prevQuantity: 1000 })], { accounts: [account(first), account({ accountRef: 'fake-S2', ...second })] });
-  const of = (...accounts: Parameters<typeof two>) => { const { time, note, phone, hint } = two(...accounts).asOf; return [time, note, phone, hint !== '']; };
-  assert.deepEqual(of({ at: at(10, 20) }, {}), ['昨天 20:00', '有帳戶未更新', '有帳戶未更新', true]);
-  assert.deepEqual(of({ at: at(10, 20) }, { at: at(10, 25) }), ['10:20', '', '', false]);
-  assert.deepEqual(of({}, {}), ['昨天 20:00', '', '未含今天', true]);
-  assert.deepEqual(of({ at: at(10, 20) }, { at: null }), ['10:20', '有帳戶未更新', '有帳戶未更新', true]);
-  assert.deepEqual(of({}, { at: null }), ['昨天 20:00', '有帳戶未更新', '有帳戶未更新', true]);
+  const of = (...accounts: Parameters<typeof two>) => { const { time, note, due, hint } = two(...accounts).asOf; return [time, note, due, hint !== '']; };
+  assert.deepEqual(of({ at: at(10, 20) }, {}), ['昨天 20:00', '有帳戶未更新', true, true]);
+  assert.deepEqual(of({ at: at(10, 20) }, { at: at(10, 25) }), ['10:20', '', false, false]);
+  assert.deepEqual(of({}, {}), ['昨天 20:00', '', true, true]);
+  assert.deepEqual(of({ at: at(10, 20) }, { at: null }), ['10:20', '有帳戶未更新', true, true]);
+  assert.deepEqual(of({}, { at: null }), ['昨天 20:00', '有帳戶未更新', true, true]);
   assert.equal(two({ at: at(10, 20), emptyAt: at(10, 28) }, {}).why, '查到空的，還沒確認');
   assert.equal(two({ at: at(10, 20) }, { emptyAt: at(10, 28) }).why, '', '別的帳戶的');
   // 可能已經賣光了，比算不出損益的原因重要

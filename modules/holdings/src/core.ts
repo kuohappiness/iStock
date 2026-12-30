@@ -101,13 +101,22 @@ const stocks = (rows: readonly HoldingRow[]) => new Set(rows.map((r) => stockOf(
 /** 這一列沒算進合計。 */
 export const excluded = (row: HoldingRow, view: AccountView): boolean => row.value.blocked !== null || row.position.currency !== view.total?.currency;
 
+/** 上一次「更新」沒查成的原因；之後又查到了就不算。 */
+function failedOf(view: AccountView): RefreshReason | undefined {
+  const { last } = view.refresh;
+  const times = view.accounts.flatMap((a) => (a.at === null ? [] : [a.at]));
+  return last && !last.ok && !(times.length > 0 && Math.min(...times) > last.at) ? last.reason ?? 'failed' : undefined;
+}
+/** 沒在查的時候，「更新」那顆按鈕。 */
+const askAgain = (view: AccountView, online: boolean): Action => ({ label: failedOf(view) ? '再試一次' : '更新', does: view.refresh.blocked || !online ? null : 'refresh' });
+
 export function summarize(view: AccountView, now: Micros, online: boolean): Summary {
   const times = view.accounts.flatMap((a) => (a.at === null ? [] : [a.at]));
   // 不只一個帳戶時寫最舊的那一個：不讓人以為全部都是新的
   const oldest = times.length ? Math.min(...times) : undefined;
   const since = oldest === undefined ? undefined : whenText(oldest, now);
-  const { state, last, blocked } = view.refresh;
-  const failed = last && !last.ok && !(oldest !== undefined && oldest > last.at) ? last.reason ?? 'failed' : undefined;
+  const { state, blocked } = view.refresh;
+  const failed = failedOf(view);
 
   const line = state === 'running' ? { text: since ? `正在向券商重查，先看${since} 的` : '正在向券商查', warn: false }
     : state === 'queued' ? { text: `正在收集，可能要等幾分鐘${since ? `，先看${since} 的` : ''}`, warn: false }
@@ -116,7 +125,7 @@ export function summarize(view: AccountView, now: Micros, online: boolean): Summ
   const after = state === 'idle' && !failed && since ? ' 的庫存' : '';
   const action: Action = state === 'running' ? { label: '查詢中', does: null }
     : state === 'queued' ? { label: '取消', does: 'cancel' }
-      : { label: failed ? '再試一次' : '更新', does: blocked || !online ? null : 'refresh' };
+      : askAgain(view, online);
 
   const notes: Summary['notes'] = [];
   const out = stocks(view.rows.filter((r) => excluded(r, view)));
@@ -179,11 +188,27 @@ export interface Holding {
   before: { label: string; quantity: number | undefined };
   /** 現在的股數與單位。 */
   now: number; unit: string;
-  /** 「現在」是什麼時候查的；note 是只有幾個帳戶沒含那一天的交易、或有帳戶從沒查成過；phone 是手機寫的（不寫時間，每個帳戶都還沒含時要寫）；hint 是滑鼠停上去的全文。 */
-  asOf: { time: string; note: string; phone: string; hint: string };
+  /**
+   * 「現在」是什麼時候查的。note 是只有幾個帳戶沒含那一天的交易、或有帳戶從沒查成過；hint 是滑鼠停上去的全文。
+   * due 是該重查了：開盤以後還沒查過，或開盤前、前一個交易日收盤後也沒查過；label 是少了哪一天的。
+   */
+  asOf: { time: string; note: string; hint: string; due: boolean; label: string };
   /** 損益；有一列算不出來就沒有，why 是原因。 */
   unrealized: number | undefined; ratio: number | undefined; why: string;
 }
+/** 個股頁那一行的「更新」：該重查時才有。action 沒有是現在不能查（text 或 title 寫出來）；剛查過一分鐘內的按鈕還在、只是變淡。 */
+export interface LineRefresh { text: string; warn: boolean; title: string; action: Action | undefined }
+export function lineRefresh(view: AccountView, asOf: Holding['asOf'], online: boolean): LineRefresh {
+  const none = { text: '', warn: false, title: '', action: undefined };
+  const { state, blocked } = view.refresh;
+  if (!asOf.due) return none;
+  if (state === 'running') return { ...none, action: { label: '查詢中', does: null } };
+  if (state === 'queued') return { ...none, title: '正在收集，可能要等幾分鐘', action: { label: '排隊中', does: null } };
+  if (!online || (blocked && blocked.reason !== 'recent')) return { ...none, text: asOf.note ? '' : `未含${asOf.label}`, title: online && blocked ? blockedText(blocked) : '連上伺服器以後才能更新' };
+  const failed = failedOf(view);
+  return failed && failed !== 'cancelled' ? { text: FAILED[failed], warn: true, title: '', action: askAgain(view, online) } : { ...none, action: askAgain(view, online) };
+}
+
 const shortDay = (day: string) => day.split('-').slice(1).map(Number).join('/');
 export function holdingOf(view: AccountView | null, id: InstrumentId | undefined, now: Micros): Holding | undefined {
   const rows = view?.rows.filter((r) => r.position.instrument === id) ?? [];
@@ -198,22 +223,25 @@ export function holdingOf(view: AccountView | null, id: InstrumentId | undefined
   const market = marketDays(parseInstrumentId(id).venue);
   const today = parts(now).day;
   const current = day === null || day === today;
-  const label = current ? '今天' : shortDay(day);
-  const beforeLabel = current ? '昨' : shortDay(all[0]!.prevDay ?? market.previous(day));
+  const prevDay = day === null ? undefined : all[0]!.prevDay ?? market.previous(day);
+  const beforeLabel = current || !prevDay ? '昨' : shortDay(prevDay);
   const before = all.some((p) => p.prevQuantity === null) ? undefined : all.reduce((n, p) => n + p.prevQuantity!, 0);
   const quantity = rows.reduce((n, r) => n + r.position.quantity, 0);
 
   // 不只一個帳戶時看最舊的那一個：有一個還沒重查、從沒查成過，就要寫出來
   const times = view.accounts.flatMap((a) => (a.at === null ? [] : [a.at]));
   const [oldest, newest] = [Math.min(...times), Math.max(...times)];
-  const opened = day === null ? Infinity : market.regular(day)[0]!.start;
+  // 開盤以後要今天查的；開盤前今天還沒有交易，前一個交易日收盤後查過的就夠了
+  const opened = day === null ? -Infinity : market.regular(day)[0]!.start;
+  const early = now < opened;
+  const since = day === null ? Infinity : early ? market.regular(prevDay!).at(-1)!.end : opened;
+  const label = early ? shortDay(prevDay!) : current ? '今天' : shortDay(day!);
   const never = view.accounts.some((a) => a.at === null);
-  const missing = never || oldest < opened;
-  const old = newest < opened;
+  const due = never || oldest < since;
   const at = parts(oldest);
   const time = at.day === today ? at.clock : whenText(oldest, now);
-  const note = never || (missing && !old) ? '有帳戶未更新' : '';
-  const asOf = { time, note, phone: note || (old ? `未含${label}` : ''), hint: missing ? `不含${label}的交易，按庫存的「更新」重查` : '' };
+  const note = never || (due && newest >= since) ? '有帳戶未更新' : '';
+  const asOf = { time, note, due, label, hint: !due ? '' : early ? `${label} 收盤後還沒重查` : `不含${label}的交易` };
 
   const bad = rows.find((r) => r.value.blocked)?.value.blocked;
   const unsure = view.accounts.some((a) => a.emptyAt !== null && all.some((p) => p.accountRef === a.accountRef));

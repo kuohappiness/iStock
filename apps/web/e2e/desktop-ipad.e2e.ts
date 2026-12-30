@@ -585,13 +585,12 @@ test('並排兩張 K 線的窄標題列：備註按鈕與 ☆ 看起來小，手
     await p.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').tap();
     await addDesktopPanel(p, 'kline', 'A');
     await p.locator('[data-panel="kline"] .kl-head.kl-narrow').nth(1).waitFor();
-    const hit = await p.locator('[data-panel="kline"] .kl-actions').evaluateAll((all) => all.map((e) => {
-      const [note, star] = [...e.querySelectorAll('button')].map((b) => ({ b, r: b.getBoundingClientRect() }));
-      const at = (x: number, y: number) => document.elementFromPoint(x, y)?.closest('button');
-      const reach = ({ b, r }: { b: Element; r: DOMRect }, side: number) => [at(side, r.top + 10), at(r.left + 12, r.top - 6), at(r.left + 12, r.bottom + 6)].map((x) => x === b);
-      return [...reach(note!, note!.r.left + 2), ...reach(star!, star!.r.right + 2), at(note!.r.right - 2, note!.r.top + 10) === note!.b];
+    const hit = await p.locator('[data-panel="kline"] .kl-title button:is(.wl-star, .wl-nt)').evaluateAll((all) => all.map((b) => {
+      const r = b.getBoundingClientRect();
+      const reach = (x: number, y: number) => document.elementFromPoint(x, y)?.closest('button') === b;
+      return [reach(r.left + 2, r.top + 10), reach(r.left + 12, r.top - 6), reach(r.left + 12, r.bottom + 6)].join();
     }));
-    assert.deepEqual(hit, [Array(7).fill(true), Array(7).fill(true)]);
+    assert.deepEqual(hit, Array(4).fill('true,true,true'));
   } finally { await two.context.close(); }
 });
 

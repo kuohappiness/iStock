@@ -192,7 +192,7 @@ test('點一列換 K 線；K 線標題下面多一行持有多少，沒有持股
   const panel = page.locator('[data-panel="holdings"]');
   await page.locator('[data-panel="holdings"] .hd-row[data-instrument="SIM:A002"]').click();
   await until(symbol, (v) => !!v?.includes('A002'), 'K 線換成 A002');
-  await until(() => line.innerText(), (v) => /^昨:—\s*現:6,841股\s*融資\s*\(昨天 20:00\)\s*均價:11\.23\s*未實現:[+-][\d,]+\s*[+-][\d.]+%$/.test(v.replace(/\n/g, ' ')), '昨日與目前那一行');
+  await until(() => line.innerText(), (v) => /^昨:—\s*現:6,841股\s*融資\s*\(昨天 20:00\)\s*更新\s*均價:11\.23\s*未實現:[+-][\d,]+\s*[+-][\d.]+%$/.test(v.replace(/\n/g, ' ')), '昨日與目前那一行');
   assert.match((await line.locator('.hd-one-part[title]').getAttribute('title'))!, /^不含今天的交易/, '滑鼠停上去說明');
   // 和下面的圖同一個底色，不是另一塊
   const [row, chart] = await page.evaluate(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.background = 'var(--chart-bg)'; const c = getComputedStyle(probe).backgroundColor; probe.remove(); return [getComputedStyle(document.querySelector('[data-panel="kline"] .kl-note')!).backgroundColor, c]; });
@@ -212,7 +212,7 @@ test('點一列換 K 線；K 線標題下面多一行持有多少，沒有持股
   await until(async () => {
     const [text, gains] = await page.evaluate(() => [(document.querySelector('[data-panel="kline"] .kl-holding') as HTMLElement).innerText.replace(/\s+/g, ' '), [...document.querySelectorAll('.hd-row[data-instrument="SIM:A002"] .hd-c-gain .hd-1')].map((e) => Number(e.textContent!.replaceAll(',', '')))] as const);
     const sum = gains.reduce((n, x) => n + x, 0);
-    return { text, sum, ok: gains.length === 2 && text.startsWith(`昨:— 現:8,841股 2 筆 (昨天 20:00) 未實現:${sum > 0 ? '+' : ''}${sum.toLocaleString('en-US')} `) };
+    return { text, sum, ok: gains.length === 2 && text.startsWith(`昨:— 現:8,841股 2 筆 (昨天 20:00) 更新 未實現:${sum > 0 ? '+' : ''}${sum.toLocaleString('en-US')} `) };
   }, (v) => v.ok, '寫股數加總、2 筆與加起來的損益');
   await panel.locator('.hd-table').press('ArrowDown');
   await until(symbol, (v) => !!v?.includes('A001'), '再往下是第一檔');
@@ -230,6 +230,31 @@ test('點一列換 K 線；K 線標題下面多一行持有多少，沒有持股
   assert.deepEqual(desk.errors, []);
 });
 
+test('AC-3-11 K 線那一行的「更新」：按了送到伺服器；查詢中、沒查成、不能查各有樣子；查到今天的就不見', async () => {
+  const { page } = desk;
+  const line = page.locator('[data-panel="kline"] .kl-holding');
+  const button = line.locator('.hd-refresh');
+  const asked = () => server.admin('test.holdings-asked') as Promise<string[]>;
+  await page.locator('[data-panel="holdings"] .hd-row[data-instrument="SIM:A001"]').click();
+  await line.getByText('7,919').first().waitFor();
+  const before = (await asked()).length;
+  await button.click();
+  await until(asked, (v) => v.slice(before).join() === 'refresh', '伺服器收到「更新」');
+  const base = holdings(held());
+  const shown = async (refresh: HoldingsState['refresh'], text: string) => { await give({ ...base, refresh }); await until(() => line.locator('.hd-one-again').innerText(), (v) => v.replace(/\s+/g, ' ').trim() === text, text); };
+  await shown({ state: 'running', last: null, blocked: null }, '查詢中');
+  assert.equal(await button.isEnabled(), false);
+  await shown({ state: 'idle', last: { at: at('10:01'), ok: false, reason: 'timeout' }, blocked: null }, '券商沒有回應 再試一次');
+  await shown({ state: 'idle', last: null, blocked: { reason: 'market' } }, '未含今天');
+  assert.equal(await button.isVisible(), false);
+  assert.equal(await line.locator('.hd-one-part[title]').getAttribute('title'), '不含今天的交易；行情連上以後才能更新');
+  await give(traded());
+  await until(() => line.locator('.hd-one-again').isVisible(), (v) => !v, '已經是今天的');
+  await give(base);
+  await button.waitFor();
+  assert.deepEqual(desk.errors, []);
+});
+
 /** 兩檔都是今天 10:32 查的：A001 今天加碼，A002 今天賣光。 */
 const traded = () => holdings([position('A001', 9241, 501.37, 580, { prevQuantity: 7919 })], { accounts: [{ accountRef: 'fake-S1', at: at('10:32'), emptyAt: null, unreadableAt: null }], closed: [sold('A002', 6841)] });
 
@@ -244,7 +269,7 @@ test('AC-3-11 今天查到的：寫幾點查的；今天賣光的留著「現:0�
   await until(line, (v) => v === '昨:6,841股 現:0股 (10:32)', '賣光');
   // 另一個帳戶從沒查成過：股數可能少算，寫出來
   await give({ ...traded(), accounts: [...traded().accounts, { accountRef: 'fake-S2', at: null, emptyAt: null, unreadableAt: null }] });
-  await until(line, (v) => v === '昨:6,841股 現:0股 (10:32，有帳戶未更新)', '有帳戶未更新');
+  await until(line, (v) => v === '昨:6,841股 現:0股 (10:32，有帳戶未更新) 更新', '有帳戶未更新');
   await give(traded());
   await page.locator('.privacy-eye').click();
   await until(line, (v) => v === `昨:${MASK}股 現:${MASK}股 (10:32)`, '遮著');
@@ -270,8 +295,9 @@ test('「更新」：按了送到伺服器；查詢中、排著、沒查成、�
   const panel = page.locator('[data-panel="holdings"]');
   const button = panel.locator('.hd-refresh');
   const asked = () => server.admin('test.holdings-asked') as Promise<string[]>;
+  const before = (await asked()).length;
   await button.click();
-  await until(asked, (v) => v.join() === 'refresh', '伺服器收到「更新」');
+  await until(asked, (v) => v.slice(before).join() === 'refresh', '伺服器收到「更新」');
   const base = holdings(held());
   const shown = async (refresh: HoldingsState['refresh'], text: string) => {
     await give({ ...base, refresh });
@@ -282,7 +308,7 @@ test('「更新」：按了送到伺服器；查詢中、排著、沒查成、�
   assert.deepEqual(await shown({ state: 'running', last: null, blocked: null }, '正在向券商重查，先看昨天 20:00 的'), ['查詢中', false]);
   assert.deepEqual(await shown({ state: 'queued', last: null, blocked: null }, '正在收集'), ['取消', true]);
   await button.click();
-  await until(asked, (v) => v.join() === 'refresh,cancel', '伺服器收到取消');
+  await until(asked, (v) => v.slice(before).join() === 'refresh,cancel', '伺服器收到取消');
   assert.deepEqual(await shown({ state: 'idle', last: { at: at('10:01'), ok: false, reason: 'timeout' }, blocked: null }, '券商沒有回應，還是昨天 20:00 的庫存'), ['再試一次', true]);
   assert.deepEqual(await shown({ state: 'idle', last: null, blocked: { reason: 'market' } }, '行情連上以後才能更新'), ['更新', false]);
   // 不只一個帳戶：上面寫最舊的，下面各寫各的
@@ -428,7 +454,11 @@ test('手機：左右滑過得去的「庫存」群組，眼睛在右上角、�
   await row.getByText('7,919').waitFor();
   await row.tap();
   const line = page.locator('.phone-quote .qt-holding');
-  await until(() => line.innerText(), (v) => /^昨:7,919股\s+現:7,919股\s+未含今天\s+[+-][\d,]+\s+[+-][\d.]+%$/.test(v.trim()), '個股頁那一行');
+  await until(() => line.innerText(), (v) => /^昨:7,919股\s+現:7,919股\s+更新\s+[+-][\d,]+\s+[+-][\d.]+%$/.test(v.trim()), '個股頁那一行');
+  const asked = () => server.admin('test.holdings-asked') as Promise<string[]>;
+  const before = (await asked()).length;
+  await line.locator('.hd-refresh').tap();
+  await until(asked, (v) => v.slice(before).join() === 'refresh', '按那一行的「更新」');
   await give(traded());
   await until(() => line.innerText(), (v) => /^昨:7,919股\s+現:9,241股\s+[+-][\d,]+\s+[+-][\d.]+%$/.test(v.trim()), '今天查過的');
   // 今天查過、沒有變動的兩個都寫；賣光的只有股數
@@ -674,7 +704,7 @@ test('沒有即時名額的寫「快照」與幾點；斷線之後每一列、�
       probe.style.color = 'var(--stale)';
       const stale = getComputedStyle(probe).color;
       probe.remove();
-      return ['.hd-row[data-instrument="SIM:A001"] .hd-c-gain .hd-1', '.hd-total:nth-child(1) .hd-big', '.hd-total:nth-child(2) .hd-big', '.kl-holding .hd-one-part:nth-child(4) .num'].map((s) => getComputedStyle(document.querySelector(s)!).color === stale);
+      return ['.hd-row[data-instrument="SIM:A001"] .hd-c-gain .hd-1', '.hd-total:nth-child(1) .hd-big', '.hd-total:nth-child(2) .hd-big', '.kl-holding .hd-one-part:nth-child(5) .num'].map((s) => getComputedStyle(document.querySelector(s)!).color === stale);
     });
     assert.deepEqual(await grey(), [false, false, false, false]);
     await small.stop();
@@ -685,9 +715,9 @@ test('沒有即時名額的寫「快照」與幾點；斷線之後每一列、�
 });
 
 test('手機個股頁那一行：金額再長也不切掉（四位數股價、融資、兩個帳戶、七到九位數損益）；手機橫放時清單看得到、點得到', async () => {
-  const long = (gain: number, quantity: number) => holdings([
+  const long = (gain: number, quantity: number, asked = at('10:32'), last: HoldingsState['refresh']['last'] = null) => holdings([
     { ...position('A001', quantity, 501.37, 580, { kind: 'margin', prevQuantity: quantity - 1000 }), unrealizedPnl: gain }, position('A002', 1000, 10, 12, { accountRef: 'fake-S2' }), position('A003', 1000, 10, 12),
-  ], { accounts: ['fake-S1', 'fake-S2'].map((accountRef) => ({ accountRef, at: at('10:32'), emptyAt: null, unreadableAt: null })) });
+  ], { accounts: ['fake-S1', 'fake-S2'].map((accountRef) => ({ accountRef, at: asked, emptyAt: null, unreadableAt: null })), refresh: { state: 'idle', last, blocked: null } });
   const iphone = await pairedPage(browser, server, { ...devices['iPhone 13'] });
   try {
     const { page } = iphone;
@@ -700,16 +730,21 @@ test('手機個股頁那一行：金額再長也不切掉（四位數股價、�
     // 模擬的股價是三位數：把價格框撐到四位數那麼寬
     await page.locator('.phone-quote .qt-left').evaluate((e) => { (e as HTMLElement).style.minWidth = '176px'; });
     for (const [gain, quantity] of [[-1_234_567, 5000], [98_765_432, 123_456], [987_654_321, 1_234_567]] as const) {
-      await give(long(gain, quantity));
+     // 昨天查的多一顆「更新」、沒查成時更長：一樣不切掉、不蓋住
+     const night = at('20:00', '2026-11-30');
+     for (const [asked, count, last] of [[at('10:32'), 3, null], [night, 4, null], [night, 4, { at: at('10:01'), ok: false, reason: 'connections' }]] as const) {
+      await give(long(gain, quantity, asked, last));
       await until(() => page.locator('.phone-quote .qt-holding').innerText(), (v) => v.includes(quantity.toLocaleString('en-US')), '換成新的股數');
       for (const width of [360, 375, 390]) {
         await page.setViewportSize({ width, height: 664 });
         const parts = await page.locator('.phone-quote .hd-one-row > *').evaluateAll((list) => list.filter((e) => (e as HTMLElement).offsetWidth > 0).map((e) => { const r = e.getBoundingClientRect(); return { text: e.textContent!, left: r.left, right: r.right, bottom: r.bottom }; }));
-        assert.equal(parts.length, 3, '昨日、現在、損益與百分比');
-        for (const p of parts) assert.ok(p.left >= 0 && p.right <= width, `${width} 寬時「${p.text}」超出畫面：${p.left}～${p.right}`);
+        assert.equal(parts.length, count, '昨日、現在、（更新）、損益與百分比');
+        const side = await page.locator('.phone-quote .qt-pct').first().evaluate((x) => x.getBoundingClientRect().right); // 不蓋到左邊的漲跌幅
+        for (const p of parts) assert.ok(p.left >= side && p.right <= width, `${width} 寬時「${p.text}」超出畫面：${p.left}～${p.right}`);
         const below = await page.locator('.pp-upper').first().evaluate((e) => e.getBoundingClientRect().top);
         assert.ok(parts.every((p) => p.bottom <= below + 1), '第二行沒有被下面蓋住');
       }
+     }
     }
     assert.deepEqual(iphone.errors, []);
   } finally { await iphone.context.close(); }

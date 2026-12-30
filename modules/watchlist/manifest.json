@@ -16,7 +16,7 @@
       { "id": "watchlist", "title": "自選股", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
     ],
     "widgets": [
-      { "id": "note-toggle", "title": "備註開關", "slot": "instrumentActions" },
+      { "id": "note-toggle", "title": "備註開關", "slot": "instrumentNoteAction" },
       { "id": "star", "title": "加入自選股", "slot": "instrumentActions" },
       { "id": "note", "title": "備註", "slot": "instrumentNote" }
     ]

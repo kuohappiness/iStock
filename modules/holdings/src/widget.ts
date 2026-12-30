@@ -2,8 +2,9 @@
 // 沒有持股時把自己那一塊 hidden，不佔高度。金額一律由 SDK 的 amountText 寫。
 import { amountText, ratioText } from '@istock/sdk';
 import type { InstrumentId, Widget, WidgetContext } from '@istock/sdk';
-import { holdingOf, toneOf } from './core.ts';
+import { holdingOf, lineRefresh, toneOf } from './core.ts';
 import { el, put, putAmount, putGain, putTags, tone } from './dom.ts';
+import { refreshButton } from './refresh.ts';
 
 export function createHoldingWidget(context: WidgetContext<HTMLElement>): Widget {
   const { element, account, data } = context;
@@ -25,8 +26,12 @@ export function createHoldingWidget(context: WidgetContext<HTMLElement>): Widget
   const before = amount('', top);
   const now = amount('現:', top);
   const tags = el('span', 'hd-tags', now.box);
-  // 電腦：幾點查的寫在「現」後面的括號裡；手機不寫時間（使用者 2026-12-30），還沒含今天的才寫
+  // 電腦：幾點查的寫在「現」後面的括號裡；手機不寫時間（使用者 2026-12-30）
   const asOf = phone ? part('hd-one-at') : el('span', 'hd-one-at', now.box);
+  // 還沒含今天的交易：一顆「更新」（使用者 2026-12-30），不能查的時候寫字；電腦在括號後面、手機在損益前面
+  const again = part('hd-one-again');
+  const reason = el('span', '', again);
+  const button = refreshButton(again, account);
   const average = amount('均價:');
   const gain = amount(phone ? '' : '未實現:');
   // 百分比跟著損益，換行時不會只剩它自己一行
@@ -38,12 +43,13 @@ export function createHoldingWidget(context: WidgetContext<HTMLElement>): Widget
   let disposed = false;
   const render = () => {
     if (disposed) return;
-    const h = holdingOf(account.view(), instrument, data.now());
+    const view = account.view();
+    const h = holdingOf(view, instrument, data.now());
     if (element.hidden !== !h) element.hidden = !h;
     const q = instrument === undefined ? undefined : data.quote(instrument);
     root.classList.toggle('stale', q !== undefined && !q.live);
     const masked = account.privacy.masked();
-    if (!h) { for (const e of [before.value, now.value, asOf, average.value, gain.value, ratio, why]) put(e, ''); return; }
+    if (!h || !view) { for (const e of [before.value, now.value, asOf, average.value, gain.value, ratio, why]) put(e, ''); return; }
 
     before.box.hidden = h.mixed;
     put(before.name, `${h.before.label}:`);
@@ -53,9 +59,17 @@ export function createHoldingWidget(context: WidgetContext<HTMLElement>): Widget
     if (several) putAmount(now.value, String(h.count), false); else putAmount(now.value, amounts.quantity(h.now), masked);
     put(now.after, several ? '筆' : h.unit);
     putTags(tags, h.tags);
-    // 手機不寫時間，「現」還沒含今天的交易時要看得出來
-    put(asOf, phone ? h.asOf.phone : ` (${[h.asOf.time, h.asOf.note].filter(Boolean).join('，')})`);
-    if (now.box.title !== h.asOf.hint) now.box.title = h.asOf.hint;
+    put(asOf, phone ? h.asOf.note : ` (${[h.asOf.time, h.asOf.note].filter(Boolean).join('，')})`);
+    const refresh = lineRefresh(view, h.asOf, data.connection().device === 'open');
+    const hint = [h.asOf.hint, refresh.title].filter(Boolean).join('；');
+    if (now.box.title !== hint) now.box.title = hint;
+    again.hidden = !refresh.action && !refresh.text;
+    // 手機放不下整句原因（在庫存那一頁看得到）
+    put(reason, phone && refresh.warn ? '沒查成' : refresh.text);
+    reason.classList.toggle('hd-warn', refresh.warn);
+    if (again.title !== refresh.title) again.title = refresh.title;
+    button.element.hidden = !refresh.action;
+    if (refresh.action) button.set(refresh.action);
 
     average.box.hidden = phone || !h.one;
     putAmount(average.value, h.one ? amounts.price(h.one.avgPrice, h.one.priceDecimals) : '', masked);
