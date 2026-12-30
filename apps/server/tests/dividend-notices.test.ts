@@ -75,10 +75,13 @@ test('多久抓一次：成功後 3 小時、失敗後 1 小時；盤中只有�
   s.site.tpex = [row('2026-03-02', '0001')];
   assert.equal(await s.tick(at(13, 44)), 0);
   assert.equal(await s.tick(at(14, 0)), 2);
-  s.site.tpex = 'down';
+  s.site.tpex = 'html';
   assert.equal(await s.tick(at(17, 0)), 2);
   assert.equal(await s.tick(at(17, 59)), 0);
+  s.site.tpex = 'down';
   assert.equal(await s.tick(at(18, 0)), 1, '只有失敗的那一張');
+  assert.equal(await s.tick(at(18, 9)), 0);
+  assert.equal(await s.tick(at(18, 10)), 1, '連不上的 10 分鐘後就再試');
   s.site.twse = [row('2026-03-03', '0000')];
   assert.equal(await s.tick(at(8, 0, '2026-03-04')), 2);
   assert.equal(await s.tick(at(12, 0, '2026-03-04')), 1, '上市的昨天收到了，盤中不再抓；上櫃的還沒');
@@ -88,10 +91,20 @@ test('空的表不算成功：1 小時後再試，之後收得到', async (t) =>
   const s = await setup(t);
   s.site.tpex = [row('2026-03-02', '0001')];
   assert.equal(await s.tick(at(9, 0)), 2);
-  assert.deepEqual((await s.status()).feeds.map((f) => f.result), ['empty', 'ok']);
+  assert.deepEqual((await s.status()).feeds.map((f) => [f.result, f.lastOkAt]), [['empty', undefined], ['ok', at(9, 0)]]);
   s.site.twse = [row('2026-03-02', '0000')];
   assert.equal(await s.tick(at(10, 0)), 1);
   assert.equal((await s.status()).feeds[0]!.to, '2026-03-02');
+});
+
+test('來源給過的最後一天：一張表有兩天取後面的，退回舊的也不倒退', async (t) => {
+  const s = await setup(t);
+  s.site.twse = [row('2026-03-02', '0000'), row('2026-02-27', '0001')];
+  await s.tick();
+  assert.deepEqual([(await s.status()).feeds[0]!.through, (await s.status()).feeds[0]!.days], ['2026-03-02', 2]);
+  s.site.twse = [row('2026-02-27', '0001')];
+  await s.commands['dividend-sync']!({});
+  assert.equal((await s.settle()).feeds[0]!.through, '2026-03-02');
 });
 
 test('時鐘曾經跑到未來：調回來之後照樣抓', async (t) => {
@@ -164,13 +177,18 @@ test('漏掉的交易日列得出來；週末與休市日不算，沒有除權�
 test('AC-T-3c 一次問整張表：網址固定、不帶代號；log 與狀態裡沒有代號與公告的內容', async (t) => {
   const s = await setup(t);
   s.site.twse = [row('2026-03-02', '0000')];
+  s.site.tpex = [row('2026-03-02', '0001')];
+  await s.commands['dividend-sync']!({});
+  assert.deepEqual((await s.settle()).feeds.map((f) => f.result), ['ok', 'ok']);
   s.site.tpex = 'html';
+  s.site.urls.length = 0;
   s.storage.saveNotices = async () => { throw new Error('0000 除息'); };
-  await s.tick();
+  await s.commands['dividend-sync']!({});
+  await s.settle();
   assert.deepEqual([...s.site.urls].sort(), ['https://openapi.twse.com.tw/v1/opendata/t187ap04_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O']);
   const seen = s.log.join('\n') + JSON.stringify(await s.status());
-  assert.ok(s.log.length >= 2);
-  assert.doesNotMatch(seen, /"0000"|除息|115\/04\/15/);
+  assert.ok(s.log.length >= 4);
+  assert.doesNotMatch(seen, /"000[01]"|除息|115\/04\/15/);
 });
 
 test('關機與沒回應的網站：不等網站，之後不再開始；平常逾時就當連不上', async (t) => {

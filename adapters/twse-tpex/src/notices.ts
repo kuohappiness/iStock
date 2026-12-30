@@ -39,7 +39,7 @@ export interface ParsedNotices {
   /** 整張表有哪幾個發言日期（不管和股利有沒有關）：知道哪幾天收過。 */
   days: string[];
   rows: number;
-  /** 日期或代號看不懂而沒收的。 */
+  /** 看不懂而沒收的：不是一列資料、日期或代號看不懂，或主旨、說明是空的（判斷不了和股利有沒有關）。 */
   skipped: number;
 }
 
@@ -50,17 +50,22 @@ const FIELDS = {
 
 /** 寬一點：多存幾則沒關係，漏了補不回來（2026-12-29 的 225 則裡約留 30 則）。第 14 款是決議股利、除權除息。 */
 const SUBJECT = /股利|股息|紅利|除權|除息|配息|配股|配發|盈餘分|收益分配|資本公積|現金發放|發放現金|發放日|退還股款|減資|面額|換發|分割|停止過戶|基準日/;
-const TEXT = /除權.{0,2}息|除息|股利發放|現金發放|發放現金|配發現金|發放日|退還股款|盈餘分|換發|停止過戶/;
+const TEXT = /股利|股息|配息|配股|除權|除息|現金發放|發放現金|配發現金|發放日|退還股款|盈餘分|換發|停止過戶/;
+/** 比對前去掉空白與換行：來源會在字的中間斷行。存的仍是原文。 */
+const compact = (text: string) => text.replaceAll(/\s+/g, '');
 const DIVIDEND_CLAUSE = /第\s*(?:14|１４|十四)\s*款/;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export function parseNotices(feed: NoticeFeed, body: unknown): ParsedNotices {
-  if (!Array.isArray(body) || !body.every(isRecord)) throw new FormatError(`${feed.id}：回應不是一列一列的資料`);
+  if (!Array.isArray(body)) throw new FormatError(`${feed.id}：回應不是一列一列的資料`);
   const out: ParsedNotices = { notices: [], days: [], rows: body.length, skipped: 0 };
+  const records = body.filter(isRecord);
+  out.skipped = body.length - records.length;
   const days = new Set<string>();
-  const rows = body.map((raw) => new Map(Object.entries(raw).map(([key, value]) => [key.trim(), value])));
-  for (const names of Object.values(FIELDS)) if (rows.length && !rows.some((row) => names.some((n) => row.has(n)))) throw new FormatError(`${feed.id}：少了「${names[0]}」這一欄`);
+  const rows = records.map((raw) => new Map(Object.entries(raw).map(([key, value]) => [key.trim(), value])));
+  for (const names of Object.values(FIELDS)) if (body.length && !rows.some((row) => names.some((n) => row.has(n)))) throw new FormatError(`${feed.id}：少了「${names[0]}」這一欄`);
+  let readable = false;
   for (const row of rows) {
     const field = (names: readonly string[]) => {
       const value = names.map((n) => row.get(n)).find((v) => v !== undefined && v !== null);
@@ -70,9 +75,12 @@ export function parseNotices(feed: NoticeFeed, body: unknown): ParsedNotices {
     const day = parseDate(field(FIELDS.day));
     if (!day || !code) { out.skipped++; continue; }
     days.add(day);
-    if (SUBJECT.test(subject) || TEXT.test(text) || DIVIDEND_CLAUSE.test(clause)) out.notices.push({ venue: feed.venue, code, day, time: /^\d{1,6}$/.test(time) ? time.padStart(6, '0') : time, subject, clause, text });
+    if (subject && text) readable = true;
+    if (SUBJECT.test(compact(subject)) || TEXT.test(compact(text)) || DIVIDEND_CLAUSE.test(clause)) out.notices.push({ venue: feed.venue, code, day, time: /^\d{1,6}$/.test(time) ? time.padStart(6, '0') : time, subject, clause, text });
+    else if (!subject || !text) out.skipped++;
   }
-  if (rows.length && !days.size) throw new FormatError(`${feed.id}：沒有一列看得懂發言日期與代號`);
+  if (body.length && !days.size) throw new FormatError(`${feed.id}：沒有一列看得懂發言日期與代號`);
+  if (body.length && !readable) throw new FormatError(`${feed.id}：每一列的主旨或說明都是空的`);
   out.days = [...days].sort();
   return out;
 }

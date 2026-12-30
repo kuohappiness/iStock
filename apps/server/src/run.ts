@@ -132,8 +132,9 @@ export function sinopacSource(options: Omit<SinopacServerOptions, 'tw' | 'future
   return { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => {
     const finlab = finlabCommands(host);
     const sites = createSiteClient();
-    const exchange = exchangeCommands(host, { sites });
+    // 除權息公告先登記：關機照登記的先後一個一個停，官方日 K 的請求可能排在公告的後面，要公告先放掉。
     const dividends = dividendCommands(host, { client: sites, isTradingDay: (day) => calendar.isTradingDay('TWSE', day) });
+    const exchange = exchangeCommands(host, { sites });
     const exchangeBusy = async () => ((await exchange['exchange-status']!({})) as { running: boolean }).running;
     // 收盤後查歷史 1 分 K 的那幾件（指數、台指期、台股全市場、美股），與 K 棒資料模組的匯出不同時跑。
     const kbarsRef: { busy?: () => boolean } = {};

@@ -46,6 +46,8 @@ const STATUS_META = 'dividend.notices';
 const HOUR = 3_600_000_000;
 const AGAIN = 3 * HOUR;
 const RETRY = HOUR;
+/** 連不上（櫃買偶爾回 525）很快就再試：伺服器不一定一直開著。 */
+const RETRY_NETWORK = HOUR / 6;
 const CHECK_MS = 60_000;
 /** 排在官方日 K 的請求後面時要等；這麼久還沒回就下次再試。 */
 const TIMEOUT_MS = 3 * 60_000;
@@ -84,7 +86,7 @@ export function dividendCommands(host: CommandHost, options: DividendOptions): R
   const due = (feed: FeedStatus | undefined): boolean => {
     // 時鐘往回調過（上次抓的時間在未來）：當成還沒抓過。
     if (!feed || feed.lastTryAt > now()) return true;
-    if (now() - feed.lastTryAt < (feed.result === 'ok' ? AGAIN : RETRY)) return false;
+    if (now() - feed.lastTryAt < (feed.result === 'ok' ? AGAIN : feed.result === 'network' ? RETRY_NETWORK : RETRY)) return false;
     const { microsOfDay } = localParts(now(), 'TWSE');
     const trading = microsOfDay >= MARKET_HOURS[0] && microsOfDay < MARKET_HOURS[1];
     return !trading || (feed.through ?? '') < expected();
