@@ -40,7 +40,7 @@ const DAILY = { open: 102, high: 110, low: 90, close: 106, volume: 6000 };
 const pick = (b: Bar | undefined) => b && { open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume };
 const openDays = (from: string, to: string) => { const out: string[] = []; for (let d = from; d <= to; d = addDays(d, 1)) if (days.isOpen(d)) out.push(d); return out; };
 
-interface Status { last: { stopped: string; requested: number; empty: number; failed: number; daily: number; minute: number } | null; progress: Record<string, { through?: string; cursor?: string; earliest?: string }>; night: { bytes: number } }
+interface Status { last: { stopped: string; requested: number; empty: number; failed: number; daily: number; minute: number } | null; progress: Record<string, { through?: string; cursor?: string; earliest?: string; empties?: number }>; night: { bytes: number } }
 interface Setup {
   at?: string;
   list?: string[];
@@ -83,7 +83,9 @@ async function base(t: TestContext, o: Setup) {
   t.after(async () => { for (const s of stops) await s(); });
   const read = async (id: string, interval: '1m' | '1d') => (await storage.readBars({ instrument: id, interval, from: 0, to: Number.MAX_SAFE_INTEGER })).bars;
   const at = (text: string) => { clock.now = tpe(text); core.tradingDay = text.slice(0, 10); };
-  return { storage, scheduler, requests, source, clock, core, host, historyBars, usage, sent, logs, list, read, at };
+  /** 到下一個晚上：台股換日，流量的帳也歸零。 */
+  const nextNight = async () => { clock.now += 86_400_000_000; core.tradingDay = addDays(core.tradingDay!, 1); await scheduler.newTradingDay(core.tradingDay); };
+  return { storage, scheduler, requests, source, clock, core, host, historyBars, usage, sent, logs, list, read, at, nextNight };
 }
 
 async function setup(t: TestContext, o: Setup = {}) {
@@ -123,7 +125,7 @@ test('第一個晚上：有人要的先補、只補美股；往後到美股的�
     assert.deepEqual(daily.map((b) => b.tradingDay), openDays('2026-11-02', '2026-12-16'), '今天（12-17）還沒收完的不寫');
     for (const b of daily) assert.deepEqual({ ...pick(b), source: b.source, start: b.start }, { ...DAILY, source: 'sinopac', start: localToMicros('US', b.tradingDay) });
     assert.equal((await s.read(id, '1m')).length, daily.length * ROWS.length);
-    assert.deepEqual(st.progress[id], { through: '2026-12-16', cursor: '2026-10-20', earliest: '2026-10-20' });
+    assert.deepEqual(st.progress[id], { through: '2026-12-16', cursor: '2026-10-20', earliest: '2026-10-20', tried: '2026-12-17' });
   }
   assert.equal((await s.read(STOCK, '1m')).length, 0);
   assert.deepEqual(s.sent, ['us'], '開著的裝置重拿');
@@ -223,6 +225,102 @@ test('停牌超過一段又恢復：跳到最近那一段接著補，不卡住',
   assert.deepEqual((await s.read(A, '1d')).map((b) => b.tradingDay), ['2026-08-03', '2026-12-14', '2026-12-15', '2026-12-16']);
 });
 
+test('很久沒查又回來：先接最近的，中間來源還有的那幾個月由往前的補回來', async (t) => {
+  let from = '2026-03-02';
+  const s = await setup(t, { at: '2026-03-05T14:40:00', list: [A], answer: (r) => openDays(r.start, r.end).filter((d) => d >= from).flatMap((d) => barsOf(A, d)) });
+  assert.equal((await s.fireTick()).progress[A]!.earliest, '2026-02-04');
+  from = '2026-06-22';
+  s.at('2026-12-17T14:40:00');
+  const st = await s.fireTick();
+  assert.deepEqual([st.last?.stopped, st.progress[A]!.through], ['finished', '2026-12-16']);
+  assert.deepEqual((await s.read(A, '1d')).map((b) => b.tradingDay), [...openDays('2026-03-02', '2026-03-04'), ...openDays('2026-06-22', '2026-12-16')]);
+});
+
+test('檔數多到一個晚上做不完：輪流，每一檔都補得到最近的', async (t) => {
+  // 130 MB：一晚 8.1 MB，只夠一檔新的（22 天），或 11 檔往後一天；一共 12 檔
+  const ids = Array.from({ length: 12 }, (_, i) => `US:T${String(i).padStart(2, '0')}`);
+  const s = await setup(t, { list: ids, wanted: ids, limitBytes: 130_000_000, answer: (r) => { const d = openDays(r.start, r.end).at(-1); return d ? barsOf(r.instrument, d) : []; } });
+  let st = await s.fireTick();
+  assert.deepEqual([st.last?.stopped, Object.values(st.progress).filter((p) => p.through).length], ['budget', 1]);
+  for (let night = 1; night < 28; night++) { await s.nextNight(); st = await s.fireTick(); }
+  // 最近收完的是 2027-01-12；輪不到的那幾檔隔一兩個晚上就補
+  assert.deepEqual(ids.map((id) => [id, st.progress[id]?.through]).filter(([, day]) => !(day && day >= '2027-01-08')), []);
+});
+
+test('往前補的輪流：每一檔都往前一段，才有人往前第二段', async (t) => {
+  const ids = Array.from({ length: 8 }, (_, i) => `US:T${i}`);
+  const s = await setup(t, { list: ids, wanted: ids, limitBytes: 500_000_000, answer: (r) => { const d = openDays(r.start, r.end).at(-1); return d ? barsOf(r.instrument, d) : []; } });
+  let st = await s.fireTick();
+  for (let night = 1; night < 5; night++) { await s.nextNight(); st = await s.fireTick(); }
+  assert.deepEqual(ids.filter((id) => st.progress[id]!.cursor! > '2026-11-01'), []);
+});
+
+test('一直查不到的檔：排在前面也不擋住後面的，隔幾個晚上才再查；有了就接上', async (t) => {
+  let listed = false;
+  const s = await setup(t, { list: [A, B, C, 'US:DDD'], limitBytes: 500_000_000, answer: (r) => (r.instrument !== 'US:DDD' && !listed ? [] : openDays(r.start, r.end).filter((d) => d >= '2026-11-18').flatMap((d) => barsOf(r.instrument, d))) });
+  let st = await s.fireTick();
+  assert.deepEqual([st.last?.stopped, st.progress['US:DDD']!.through, st.progress[A]!.empties], ['budget', '2026-12-16', 1]);
+  const asked: string[] = [];
+  for (let night = 1; night <= 20; night++) {
+    s.requests.length = 0;
+    await s.nextNight();
+    st = await s.fireTick();
+    if (s.requests.some((r) => r.instrument === A)) asked.push(String(night));
+  }
+  assert.deepEqual(asked, ['1', '3', '6', '10', '15'], '隔 1、2、3、4、5 個晚上，再來 6、7');
+  assert.equal(st.progress['US:DDD']!.through, '2027-01-05');
+  listed = true;
+  await s.nextNight();
+  st = await s.fireTick();
+  assert.deepEqual([st.progress[A]!.through! >= '2027-01-05', st.progress[A]!.empties], [true, undefined]);
+});
+
+test('停牌很久、來源已經不留它有資料的那天：算到了最早，別檔照樣往前；只有它一檔時不亂記', async (t) => {
+  const progress = JSON.stringify({ [A]: { through: '2026-06-10', cursor: '2026-05-20' } });
+  for (const [list, stopped, earliest] of [[[A, B], 'finished', '2026-05-20'], [[A], 'sourceEmpty', undefined]] as const) {
+    const s = await setup(t, { list: [...list], answer: (r) => (r.instrument === A ? [] : undefined) });
+    await s.storage.setMarketMeta('us.history', progress);
+    const st = await s.fireTick();
+    assert.deepEqual([st.last?.stopped, st.progress[A]!.earliest], [stopped, earliest]);
+    if (list.length > 1) assert.equal(st.progress[B]!.earliest, '2026-10-20');
+  }
+});
+
+test('最近還查得到、往前時連已知有資料的那天也回空：來源怪怪的，停下來，不記成最早', async (t) => {
+  const s = await setup(t, { list: [A, B] });
+  await s.storage.setMarketMeta('us.history', JSON.stringify({ [A]: { through: '2026-12-15', cursor: '2026-12-10' }, [B]: { through: '2026-12-15', cursor: '2026-11-10' } }));
+  let asked = 0;
+  s.source.answer = (r) => (r.instrument === A && (r.end !== '2026-12-16' || asked++ > 0) ? [] : undefined);
+  const st = await s.fireTick();
+  assert.deepEqual([st.last?.stopped, st.progress[A]!.through, st.progress[A]!.earliest], ['sourceEmpty', '2026-12-16', undefined]);
+});
+
+test('美股回空不停掉台股當天的查詢', async (t) => {
+  let empty = false;
+  const s = await setup(t, { list: [A], answer: () => (empty ? [] : barsOf(A, '2026-12-16')) });
+  await s.storage.setMarketMeta('us.history', JSON.stringify({ [A]: { through: '2026-12-16', cursor: '2026-12-16' } }));
+  empty = true;
+  assert.equal((await s.fireTick()).last?.stopped, 'sourceEmpty');
+  assert.equal(s.scheduler.status().halted, undefined);
+});
+
+test('臨時標美股休市：最近收完的那天算前一個交易日', async (t) => {
+  const own = createCalendar(holidayTables());
+  own.markClosed('US', '2026-12-16');
+  const s = await base(t, { list: [A] });
+  let tick: (() => Promise<void>) | undefined;
+  const jobs = historyJobs(s.host, {
+    historyBars: s.historyBars, usage: s.usage, exportBusy: () => false, calendar: own, continuous: [], otherVenues: ['US'],
+    systemNow: () => s.clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {},
+  });
+  await jobs.commands['index-history-auto']!({ on: false });
+  await jobs.commands['futures-history-auto']!({ on: false });
+  await jobs.commands['minute-auto']!({ on: false });
+  await tick!();
+  for (let i = 0; i < 6000 && jobs.busy(); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(s.requests[0]!.end, '2026-12-15');
+});
+
 test('一檔查失敗：別檔照補，10 分鐘後再試它；一直失敗的用完今晚的那一份就停，不佔台股的', async (t) => {
   const s = await setup(t, { limitBytes: 1_000_000_000, earliest: '2026-12-01', answer: (r) => (r.instrument === A ? 'fail' : undefined) });
   assert.equal((await s.fireTick()).last?.stopped, 'sourceFailed');
@@ -268,11 +366,12 @@ async function jobsOf(t: TestContext, off: readonly Job[] = [], us = true) {
   // 官方日 K：全市場 1 分 K 照它挑要補的天
   await s.storage.importDailyBars(openDays('2026-12-01', '2026-12-16').map((d) => ({ ...barsOf(STOCK, d)[2]!, interval: '1d', source: 'exchange', start: localToMicros('TWSE', d) })));
   const ticks: (() => Promise<void>)[] = [];
-  const state: { exporting: boolean; hold?: Promise<void> | undefined } = { exporting: false };
+  const state: { exporting: boolean; hold?: Promise<void> | undefined; holdTw?: Promise<void> | undefined } = { exporting: false };
   const jobs = historyJobs(s.host, {
     historyBars: async (r) => {
       if (r.instrument === A) { const got = await s.historyBars(r); await state.hold; return got; }
       s.requests.push(r);
+      await state.holdTw;
       const list = openDays(r.start < '2026-12-01' ? '2026-12-01' : r.start, r.end).map((d): Bar => ({ ...barsOf(r.instrument, d)[2]!, start: localToMicros('TWSE', d, 13, 29) }));
       return { ok: true, value: list };
     },
@@ -310,6 +409,14 @@ test('誰先誰後：指數、台指期、台股全市場都做完了美股才�
     assert.deepEqual(s.order(), expected, `關掉 ${off.join('、')}`);
     assert.ok('us-history' in s.jobs.commands);
   }
+  // 隔天晚上重新等一次
+  const again = await jobsOf(t);
+  await again.rounds();
+  again.requests.length = 0;
+  again.at('2026-12-18T14:40:00');
+  await again.storage.importDailyBars([{ ...barsOf(STOCK, '2026-12-17')[2]!, interval: '1d', source: 'exchange', start: localToMicros('TWSE', '2026-12-17') }]);
+  await again.rounds();
+  assert.deepEqual([again.order().at(-1), again.order().includes(STOCK)], [A, true]);
   const none = await jobsOf(t, [], false);
   await none.rounds();
   assert.deepEqual([none.order(), Object.keys(none.jobs.commands).some((c) => c.startsWith('us-'))], [[INDEX, FUTURE, STOCK], false]);
@@ -335,5 +442,26 @@ test('同時只有一件：K 棒資料模組匯出時美股不開始；美股正
     s.requests.length = 0;
     await s.rounds(2);
     assert.ok(s.requests.length > 0 && s.requests.every((r) => r.instrument !== A), job);
+  }
+});
+
+test('別的正在查時美股不開始：全市場 1 分 K 手動跑的、指數與台指期斷線之後重試的', async (t) => {
+  for (const job of ['minute', 'index-history', 'futures-history'] as const) {
+    const s = await jobsOf(t, (['minute', 'index-history', 'futures-history'] as const).filter((x) => x !== job || job === 'minute'));
+    let release = () => {};
+    s.state.holdTw = new Promise((resolve) => { release = resolve; });
+    if (job === 'minute') assert.equal((await s.jobs.commands['minute-run']!({}) as { result: string }).result, 'started');
+    else { await s.tick(); await s.tick(); }
+    for (let i = 0; i < 200 && s.requests.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    if (job !== 'minute') await s.jobs.commands[`${job}-auto`]!({ on: false }); // 不再搶先，只剩「正在跑」擋得住
+    await s.tick();
+    await s.tick();
+    assert.ok(s.requests.length > 0 && s.requests.every((r) => r.instrument !== A), job);
+    assert.equal((await s.jobs.commands['us-history']!({}) as { running: boolean }).running, false, job); // 排程一次只送一個：看有沒有開始
+    s.state.holdTw = undefined;
+    release();
+    await s.idle();
+    await s.rounds(2);
+    assert.ok(s.requests.some((r) => r.instrument === A), `${job}：做完就輪到`);
   }
 });
