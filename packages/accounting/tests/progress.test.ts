@@ -7,16 +7,20 @@ import { all, at, closedLot, open, openLot, position, positionsRound, realizedRo
 
 const progress = (db: Parameters<typeof rebuild>[0]) => { rebuild(db); return readProgress(db)[0]!; };
 
-test('已實現查到哪一天：那天下午 5 點以前查的不算；中間有洞就停在洞的前面；往回補的不算「開始收集的那天」', async () => {
+test('已實現查到哪一天：那天下午 5 點以前查的不算；中間有洞就停在洞的前面；往回補的不算「開始收集的那天」；最早的平倉是哪一天', async () => {
   const db = await open();
   realizedRound(db, ['2026-03-02', '2026-03-04'], [], [], at('2026-03-04', '16:59'));
-  assert.deepEqual(progress(db).realized, { from: '2026-03-02', start: '2026-03-02', firstRows: undefined, next: '2026-03-04' });
+  assert.deepEqual(progress(db).realized, { from: '2026-03-02', start: '2026-03-02', next: '2026-03-04' });
+  assert.equal(progress(db).firstClose, undefined);
   realizedRound(db, ['2026-03-06', '2026-03-09'], [], [], at('2026-03-09'));
   assert.equal(progress(db).realized!.next, '2026-03-04');
   realizedRound(db, ['2026-03-04', '2026-03-05'], [], [], at('2026-03-09'));
   assert.equal(progress(db).realized!.next, '2026-03-10');
-  record(db, { query: 'realized', from: '2026-02-01', to: '2026-03-01', purpose: 'backfill', fetchedAt: at('2026-03-09', '20:40'), rows: [sale({ date: '2026-02-20' })] });
-  assert.deepEqual(progress(db).realized, { from: '2026-02-01', start: '2026-03-02', firstRows: '2026-02-01', next: '2026-03-10' });
+  record(db, { query: 'realized', from: '2026-02-01', to: '2026-03-01', purpose: 'backfill', fetchedAt: at('2026-03-09', '20:40'), rows: [sale({ date: '2026-02-20' }), sale({ id: 1, date: '2026-02-25' })] });
+  assert.deepEqual(progress(db).realized, { from: '2026-02-01', start: '2026-03-02', next: '2026-03-10' });
+  assert.equal(progress(db).firstClose, '2026-02-20');
+  record(db, { query: 'realized', account: 'acct-2', from: '2026-01-05', to: '2026-01-09', fetchedAt: at('2026-03-09', '20:50'), rows: [sale({ date: '2026-01-06' })] });
+  assert.equal(progress(db).firstClose, '2026-02-20', '別的帳戶的不算');
 });
 
 test('庫存：明細每一筆都查到才算有那一天；0 股的不用明細；和別的種類各算各的；查失敗的不算', async () => {

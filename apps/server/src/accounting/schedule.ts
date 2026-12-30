@@ -137,15 +137,14 @@ export function recheckDue(slot: Slot, progress: AccountProgress | undefined, re
   return list.length ? { at: Math.max(...list.map((r) => r.at / 1000)) + RECHECK_MS, list } : undefined;
 }
 
-/** 💡 連續這麼多個月沒有資料就不再往回補；最多補到幾年前。 */
-const EMPTY_MONTHS = 24;
-const MAX_MONTHS = 180;
+/** 💡 往回補到幾年前。中間不管空幾個月都查完：好幾年沒有賣過，更早的還是可能有。 */
+export const BACKFILL_YEARS = 15;
 const months = (a: string, b: string): number => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7));
 /** 往回補的下一個月；補完了是 undefined。照已經查過的算，斷在哪裡都接得上。 */
 export function backfillNext(realized: AccountProgress['realized']): { from: string; to: string } | undefined {
   if (!realized) return undefined;
-  const { from, start, firstRows } = realized;
-  if (months(from, firstRows ?? start) >= EMPTY_MONTHS || months(from, start) >= MAX_MONTHS) return undefined;
+  const { from, start } = realized;
+  if (months(from, start) >= BACKFILL_YEARS * 12) return undefined;
   const to = addDays(from, -1);
   return { from: `${to.slice(0, 7)}-01`, to };
 }
