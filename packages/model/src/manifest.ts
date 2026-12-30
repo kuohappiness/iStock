@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { minutesOf } from './bars.ts';
 import { marketProblems } from './market-check.ts';
-import { COLOR_TOKENS, isThemeToken, THEME_TOKENS, tokenValueOk, unresolvedVars } from './theme.ts';
+import { isThemeToken, REQUIRED_COLORS, THEME_TOKENS, tokenValueOk, unresolvedVars } from './theme.ts';
 import { evaluateWarmup } from './warmup.ts';
 
 const ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
@@ -22,7 +22,7 @@ export const CAPABILITIES = [
 /** 不帶參數的權限；network:<網域>、credentials:<名稱> 另外比對。 */
 export const PLAIN_PERMISSIONS = ['account.read', 'order.place', 'notify.push', 'storage.device'] as const;
 const PERMISSION = new RegExp(`^(?:${PLAIN_PERMISSIONS.map((p) => p.replace('.', '\\.')).join('|')}|network:[a-z0-9]+(?:[.-][a-z0-9]+)*|credentials:[A-Za-z][A-Za-z0-9_-]*)$`);
-const ACTIVATION = /^(?:startup|(?:panel|widget|group|layer|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
+const ACTIVATION = /^(?:startup|(?:panel|page|widget|group|layer|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
 
 /** 帳務的標準資料（核心格式 2.8）。 */
 const ACCOUNT_TYPES: ReadonlySet<string> = new Set(['position', 'balance']);
@@ -59,6 +59,9 @@ const widget = z.strictObject({ id: localId, title, slot: z.enum(WIDGET_SLOTS) }
 const group = z.strictObject({ id: localId, title, panel: localId.optional(), private: z.boolean().optional() });
 // 圖層（畫線第 3 段）：模組畫在 K 線圖上的一層（例如畫線）。K 線圖只給圖面（SDK 的 ChartSurface），不認得圖層的內容。
 const layer = z.strictObject({ id: localId, title });
+// 整頁（交易分析第 4 段）：外殼的一整頁，和看盤那一頁並排，網址是 #/page/<id>。頂端一行照這裡列出入口；hidden 是還沒做完、先不列。
+// devices 只寫 desktop 的，iPad 直放與手機不列。要讀帳務的（account.read）沒有帳務時也不列。
+const page = z.strictObject({ id: localId, title, devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1), hidden: z.boolean().optional() });
 const indicator = z.strictObject({
   id: localId, title, input: z.string().min(1), params: z.array(param),
   outputs: z.array(z.strictObject({ id: localId, title, plot: z.enum(['line', 'histogram', 'band', 'marker']), place: z.enum(['overlay', 'pane']) })).min(1),
@@ -148,6 +151,7 @@ export const manifestSchema = z.strictObject({
   requires: z.array(z.strictObject({ type: z.string().min(1), v: z.int().min(0), mode: z.enum(['live', 'history', 'snapshot']) })).optional(),
   provides: z.strictObject({
     panels: z.array(panel).optional(),
+    pages: z.array(page).optional(),
     widgets: z.array(widget).optional(),
     groups: z.array(group).optional(),
     layers: z.array(layer).optional(),
@@ -200,6 +204,7 @@ export const manifestSchema = z.strictObject({
   if (m.provides.widgets && !m.runsOn.includes('device')) add(['runsOn'], '小元件要跑在裝置上（runsOn 要有 device）');
   if (m.provides.themes && !m.runsOn.includes('device')) add(['runsOn'], '主題要跑在裝置上（runsOn 要有 device）');
   if (m.provides.groups && !m.runsOn.includes('device')) add(['runsOn'], '自動群組要跑在裝置上（runsOn 要有 device）');
+  if (m.provides.pages && !m.runsOn.includes('device')) add(['runsOn'], '整頁要跑在裝置上（runsOn 要有 device）');
   if (m.provides.layers && !m.runsOn.includes('device')) add(['runsOn'], '圖層要跑在裝置上（runsOn 要有 device）');
   // 市場規則兩邊都要用（K 棒、交易日在伺服器算，圖與升降單位在裝置算）：不是說明書的別種東西順便帶的，自己一個模組。
   if (m.provides.markets) {
@@ -218,8 +223,8 @@ export const manifestSchema = z.strictObject({
       if (!isThemeToken(name)) add(['provides', 'themes', i, 'tokens', name], '不認得的樣式變數（能設的見 packages/model/src/theme.ts 的 THEME_TOKENS）');
       else if (!tokenValueOk(THEME_TOKENS[name], value)) add(['provides', 'themes', i, 'tokens', name], `值不是${KIND_TEXT[THEME_TOKENS[name]]}：${value.slice(0, 40)}`);
     }
-    const missing = COLOR_TOKENS.filter((c) => !Object.hasOwn(t.tokens, c));
-    if (missing.length) add(['provides', 'themes', i, 'tokens'], `主題要給齊所有顏色，少了 ${missing.join('、')}`);
+    const missing = REQUIRED_COLORS.filter((c) => !Object.hasOwn(t.tokens, c));
+    if (missing.length) add(['provides', 'themes', i, 'tokens'], `主題要給齊必填的顏色，少了 ${missing.join('、')}`);
     const loops = unresolvedVars(Object.fromEntries(Object.entries(t.tokens).filter(([name]) => isThemeToken(name))));
     if (loops.length) add(['provides', 'themes', i, 'tokens'], `var() 繞圈或指到沒有值的變數：${loops.join('、')}`);
   });
@@ -255,7 +260,7 @@ export const manifestSchema = z.strictObject({
   });
   if (m.provides.themes?.length === 0) add(['provides', 'themes'], '至少要有一個主題');
   const ids: Record<string, Set<string>> = {};
-  for (const kind of ['panels', 'widgets', 'groups', 'layers', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
+  for (const kind of ['panels', 'pages', 'widgets', 'groups', 'layers', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
     const seen = new Set<string>();
     (m.provides[kind] ?? []).forEach((item, i) => {
       if (seen.has(item.id)) add(['provides', kind, i, 'id'], `id 重複：${item.id}`);
@@ -263,11 +268,14 @@ export const manifestSchema = z.strictObject({
     });
     ids[kind] = seen;
   }
-  const activationKind: Record<string, string> = { panel: 'panels', widget: 'widgets', group: 'groups', layer: 'layers', indicator: 'indicators', condition: 'conditions', command: 'commands' };
+  const activationKind: Record<string, string> = { panel: 'panels', page: 'pages', widget: 'widgets', group: 'groups', layer: 'layers', indicator: 'indicators', condition: 'conditions', command: 'commands' };
   m.activation.forEach((a, i) => {
     const [prefix, id] = a.split(':') as [string, string | undefined];
     const kind = activationKind[prefix];
     if (kind && id && !ids[kind]!.has(id)) add(['activation', i], `provides.${kind} 沒有 ${id}`);
+  });
+  m.provides.pages?.forEach((p, i) => {
+    if (!m.activation.includes(`page:${p.id}`)) add(['provides', 'pages', i, 'id'], `activation 要有 page:${p.id}`);
   });
   // 小元件只照載入時機 widget:<id> 載入：只寫在 provides.widgets、沒寫載入時機的，主程式永遠載不到（獨立查核第 1 輪）
   m.provides.widgets?.forEach((w, i) => {
@@ -322,7 +330,7 @@ export function checkManifest(value: unknown): { ok: true; manifest: Manifest } 
 
 /** 每一邊的進入點要匯出哪幾種（草案 6.2：用說明書裡的 id 當名稱）。 */
 const KINDS_BY_SIDE = {
-  device: ['panels', 'widgets', 'groups', 'layers', 'indicators', 'conditions', 'commands'],
+  device: ['panels', 'pages', 'widgets', 'groups', 'layers', 'indicators', 'conditions', 'commands'],
   server: ['indicators', 'conditions'],
 } as const;
 
@@ -346,7 +354,7 @@ export function checkEntryExports(manifest: Manifest, side: 'device' | 'server',
     for (const id of names) if (!declared.has(id)) errors.push({ path: where, message: `多匯出 ${kind}.${id}（說明書的 provides.${kind} 沒有）` });
     // 自動群組的提供者是函式（GroupProviderFactory）：不是的話開 App 才會壞（自選股第 5 段獨立查核第 1 輪 10）
     // 圖層的提供者也一樣（LayerFactory，畫線第 3 段）
-    if (kind === 'groups' || kind === 'layers') for (const id of names) if (declared.has(id) && typeof (exported as Record<string, unknown>)[id] !== 'function') errors.push({ path: where, message: `匯出的 ${kind}.${id} 要是函式（建立提供者）` });
+    if (kind === 'groups' || kind === 'layers' || kind === 'pages') for (const id of names) if (declared.has(id) && typeof (exported as Record<string, unknown>)[id] !== 'function') errors.push({ path: where, message: `匯出的 ${kind}.${id} 要是函式（建立提供者）` });
   }
   const hasAdapter = manifest.provides.adapter !== undefined && side === 'server';
   if (hasAdapter && moduleExports.adapter === undefined) errors.push({ path: where, message: '少匯出 adapter（說明書有 provides.adapter）' });

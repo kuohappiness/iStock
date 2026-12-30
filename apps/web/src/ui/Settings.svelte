@@ -3,7 +3,7 @@
      旁邊的預覽（LookPreview）用範例資料畫自選股、報價、五檔與 K 線，不用切回看盤就看得到。 -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { COLOR_TOKENS, contrastProblems, parseColor, TOKEN_LABELS, TOKEN_DEFAULTS, UNUSED_TOKENS } from '@istock/sdk';
+  import { COLOR_GROUPS, COLOR_TOKENS, contrastProblems, parseColor, TOKEN_LABELS, TOKEN_DEFAULTS, UNUSED_TOKENS } from '@istock/sdk';
   import type { ThemeToken } from '@istock/sdk';
   import { pushStatus, enablePush, sendTestPush } from '../push.ts';
   import { computeTokens, joinColor, LIMITS, splitColor, storedToken } from '../appearance.ts';
@@ -46,7 +46,8 @@
   const lightThemes = themes().filter((t) => t.scheme === 'light');
   const themePx = (t: ThemeToken) => Number.parseFloat(theme.tokens[t] ?? TOKEN_DEFAULTS[t] ?? '');
   const label = (t: ThemeToken) => TOKEN_LABELS[t] ?? t;
-  const pickers = COLOR_TOKENS.filter((t) => !UNUSED_TOKENS.includes(t));
+  const grouped = COLOR_GROUPS.flatMap((g) => g.tokens);
+  const pickers = [{ title: '', tokens: COLOR_TOKENS.filter((t) => !UNUSED_TOKENS.includes(t) && !grouped.includes(t)) }, ...COLOR_GROUPS];
   /** 閃色的長短（秒）：主題可能寫成 0.4s 或 400ms。 */
   const seconds = (v: string) => { const m = /^\s*(\d*\.?\d+)(m?s)\s*$/.exec(v); return m ? Number(m[1]) / (m[2] === 'ms' ? 1000 : 1) : 0; };
 
@@ -184,12 +185,14 @@
     {#if problems.length}
       <ul class="look-warn" data-testid="appearance-contrast">
         {#each problems as p (`${p.pair.text}|${p.pair.back}|${p.pair.under ?? ''}`)}
-          <li>「{label(p.pair.text)}」在「{label(p.pair.back)}」{p.pair.under ? `（疊在「${label(p.pair.under)}」上）` : ''}上的對比只有 {p.ratio.toFixed(1)}:1，低於建議的 4.5:1，字可能看不清楚。</li>
+          <li>「{label(p.pair.text)}」在「{label(p.pair.back)}」{p.pair.under ? `（疊在「${label(p.pair.under)}」上）` : ''}上的對比只有 {p.ratio.toFixed(1)}:1，低於建議的 {p.pair.line ? '3:1，線' : '4.5:1，字'}可能看不清楚。</li>
         {/each}
       </ul>
     {/if}
+    {#each pickers as g (g.title)}
+    {#if g.title}<h4>{g.title}</h4>{/if}
     <div class="look-colors">
-      {#each pickers as t (t)}
+      {#each g.tokens as t (t)}
         {@const c = colorOf(t)}
         <div class="look-color" data-token={t}>
           <label for={`look-c${t}`}>{label(t)}</label>
@@ -199,6 +202,7 @@
         </div>
       {/each}
     </div>
+    {/each}
     <p><button type="button" data-testid="appearance-reset" onclick={resetTheme}>回到這個主題的原樣</button></p>
     </div>
     <details class="look-preview" open>

@@ -17,6 +17,8 @@ export const THEME_TOKENS = {
   '--chart-ma-2': 'color', '--chart-ma-3': 'color', '--chart-ma-4': 'color', '--chart-ma-5': 'color', '--chart-ma-6': 'color', '--chart-ma-7': 'color', '--chart-ma-8': 'color',
   // 畫線的 8 個顏色（線存 c1～c8；和均線的 8 色同一組、順序不同）
   '--draw-1': 'color', '--draw-2': 'color', '--draw-3': 'color', '--draw-4': 'color', '--draw-5': 'color', '--draw-6': 'color', '--draw-7': 'color', '--draw-8': 'color',
+  // 交易分析（D-023）：自己的線、大盤的線、除息的點。選填，主題沒給的用 TOKEN_DEFAULTS
+  '--analysis-own': 'color', '--analysis-market': 'color', '--analysis-dividend': 'color',
   '--chart-font': 'font', '--chart-font-size': 'length', '--font-ui': 'font', '--font-num': 'font',
   '--weight-normal': 'weight', '--weight-strong': 'weight', '--weight-bold': 'weight',
   '--fs-base': 'length', '--fs-sm': 'length', '--fs-md': 'length', '--fs-lg': 'length', '--fs-price': 'length',
@@ -31,9 +33,10 @@ export const COLOR_TOKENS = (Object.keys(THEME_TOKENS) as ThemeToken[]).filter((
 
 /**
  * 顏色以外的預設值（tokens.css 的 :root 就是這些，加上內建主題預設的「沉穩（深色）」的顏色；tests 比對兩邊一樣）。
- * 主題一定要給齊所有顏色（深色、淺色不會混在一起）；其他沒給的用這裡的值。
+ * 主題一定要給齊所有顏色（深色、淺色不會混在一起）；其他沒給的用這裡的值。這裡有的顏色是選填：只能指到必填的顏色，不寫實際的值。
  */
 export const TOKEN_DEFAULTS: Readonly<Partial<Record<ThemeToken, string>>> = {
+  '--analysis-own': 'var(--accent)', '--analysis-market': 'var(--muted)', '--analysis-dividend': 'var(--chart-ma)',
   '--chart-font': 'var(--font-num)', '--chart-font-size': '12px',
   '--font-ui': 'system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif',
   '--font-num': 'ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Roboto Mono", monospace',
@@ -44,6 +47,9 @@ export const TOKEN_DEFAULTS: Readonly<Partial<Record<ThemeToken, string>>> = {
   '--cell-pad-y': '3px', '--cell-pad-x': '6px', '--radius-sm': '3px', '--radius-md': '4px', '--radius-pill': '999px',
   '--flash-duration': '0.4s',
 };
+
+/** 主題少一個就整套不收的顏色。之後要加顏色，放進 TOKEN_DEFAULTS 當選填，已有的主題才照收。 */
+export const REQUIRED_COLORS = COLOR_TOKENS.filter((t) => TOKEN_DEFAULTS[t] === undefined);
 
 /** 設定頁與對比提示用的名稱。 */
 export const TOKEN_LABELS: Readonly<Partial<Record<ThemeToken, string>>> = {
@@ -56,7 +62,11 @@ export const TOKEN_LABELS: Readonly<Partial<Record<ThemeToken, string>>> = {
   '--chart-up': 'K 線（漲）', '--chart-down': 'K 線（跌）', '--chart-volume-up': '成交量（漲）', '--chart-volume-down': '成交量（跌）', '--chart-ma': '均線（第 1 條）',
   '--chart-ma-2': '均線（第 2 條）', '--chart-ma-3': '均線（第 3 條）', '--chart-ma-4': '均線（第 4 條）', '--chart-ma-5': '均線（第 5 條）', '--chart-ma-6': '均線（第 6 條）', '--chart-ma-7': '均線（第 7 條）', '--chart-ma-8': '均線（第 8 條）',
   '--draw-1': '畫線（第 1 色）', '--draw-2': '畫線（第 2 色）', '--draw-3': '畫線（第 3 色）', '--draw-4': '畫線（第 4 色）', '--draw-5': '畫線（第 5 色）', '--draw-6': '畫線（第 6 色）', '--draw-7': '畫線（第 7 色）', '--draw-8': '畫線（第 8 色）',
+  '--analysis-own': '自己的線', '--analysis-market': '大盤的線', '--analysis-dividend': '除息的點',
 };
+
+/** 設定頁〈顏色〉下面另外分組的：哪一頁用的。 */
+export const COLOR_GROUPS: readonly { title: string; tokens: readonly ThemeToken[] }[] = [{ title: '交易分析', tokens: ['--analysis-own', '--analysis-market', '--analysis-dividend'] }];
 
 /** 設定頁不列取色器的：還沒有畫面在用、改了看不到變化（審查的小 5）。漲停、跌停的底色已經用在自選股的成交價那一格，現在沒有。 */
 export const UNUSED_TOKENS: readonly ThemeToken[] = [];
@@ -173,7 +183,7 @@ export function contrast(a: Rgba, b: Rgba): number {
 }
 
 /** 一組「字 × 底」；底是半透明的（閃色）時，先疊在 under 上。 */
-export interface ContrastPair { text: ThemeToken; back: ThemeToken; under?: ThemeToken }
+export interface ContrastPair { text: ThemeToken; back: ThemeToken; under?: ThemeToken; /** 圖上的線與點，不是字：3:1 就夠（WCAG 1.4.11）。 */ line?: true }
 
 const TEXTS: ThemeToken[] = ['--text', '--muted', '--up', '--down', '--flat', '--stale', '--accent', '--warn', '--ok', '--error'];
 const BACKS: ThemeToken[] = ['--bg', '--panel', '--control-bg', '--selected-bg'];
@@ -185,6 +195,8 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
   { text: '--chart-text', back: '--chart-bg' },
   // 自選股漲停、跌停時成交價那一格：底色整格填滿、字反白
   { text: '--on-limit', back: '--limit-up' }, { text: '--on-limit', back: '--limit-down' },
+  // 交易分析的線與點畫在面板底色上
+  ...(['--analysis-own', '--analysis-market', '--analysis-dividend'] as const).map((text) => ({ text, back: '--panel' as const, line: true as const })),
   ...(['--flash-up', '--flash-down'] as const).flatMap((back) => (['--panel', '--selected-bg'] as const).map((under) => ({ text: '--on-flash' as const, back, under }))),
 ];
 
@@ -208,7 +220,7 @@ export function contrastProblems(values: Readonly<Record<string, string | undefi
     const text = solid(color(pair.text), back);
     if (!back || !text) continue;
     const ratio = contrast(text, back);
-    if (ratio < min) out.push({ pair, ratio });
+    if (ratio < (pair.line ? min * 2 / 3 : min)) out.push({ pair, ratio });
   }
   return out;
 }
