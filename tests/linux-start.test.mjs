@@ -52,7 +52,25 @@ esac`);
   assert.ok(existsSync(join(dir, 'bin/failed')));
   assert.match(stdout, /還設不了[^]*設好了/);
   const set = ['serve reset', 'serve --bg --https=443 unix:/run/istock/server.sock', 'serve --bg --https=8443 unix:/run/istock/manager.sock'];
-  assert.deepEqual(calls().map((line) => line.replace('--socket=/control/tailscaled.sock ', '')), ['status', 'status', 'status', ...set, ...set]);
+  // 之後看的那兩分鐘：問不到名稱就不動。
+  const looks = Array(12).fill('status --json --peers=false');
+  assert.deepEqual(calls().map((line) => line.replace('--socket=/control/tailscaled.sock ', '')), ['status', 'status', 'status', ...set, ...set, ...looks]);
+});
+
+test('設轉送：主機剛改名，網址晚一點才換過來，就用新的網址再設一次', linux, (t) => {
+  // 看第三次時名稱才換；設的時候記在當時的名稱底下，和真的一樣。
+  const { dir, start, calls } = run(t, 'forward.sh', `here="$(dirname "$0")"
+name() { [ "$(grep -c peers "$here/../calls")" -ge 3 ] && echo istock-server || echo istock-trial; }
+case "$*" in
+  *"serve status"*) printf '{\n  "Web": {\n    "%s.example:443": {}\n  }\n}\n' "$(cat "$here/set")";;
+  *peers*) printf '{\n  "Self": {\n    "HostName": "istock-server",\n    "DNSName": "%s.example.",\n  }\n}\n' "$(name)";;
+  *--https=443*) name > "$here/set";;
+esac`);
+  const { status, stdout } = start();
+  assert.equal(status, 0);
+  assert.equal(readFileSync(join(dir, 'bin/set'), 'utf8').trim(), 'istock-server');
+  assert.equal(stdout.split('網址換了').length, 2, stdout);
+  assert.equal(calls().filter((line) => line.endsWith('serve reset')).length, 2);
 });
 
 /** 開 tailscale.sh：假的 tailscaled 記下參數、一直活著，收到 TERM 才結束。 */
@@ -65,7 +83,7 @@ async function tailscale(t, { fake = 'exit 0', ready = '轉送設好了' } = {})
   const source = readFileSync(new URL('../installer/linux/start/tailscale.sh', import.meta.url), 'utf8')
     .replace('[ -w /state ] && [ -w /control ] && [ -w /serve-status ] && [ -x /run/istock ]', 'true').replaceAll('/serve-status/', `${status}/`);
   writeFileSync(join(status, 'serve-status.json'), 'unix:/run/istock/server.sock');
-  const child = spawn('sh', ['-c', source, 'istock-tailscale', 'true'], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ISTOCK_NAME: 'istock-trial', PATH: `${join(dir, 'bin')}:${process.env.PATH}` } });
+  const child = spawn('sh', ['-c', source, 'istock-tailscale', 'true'], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ISTOCK_NAME: 'istock-server', PATH: `${join(dir, 'bin')}:${process.env.PATH}` } });
   t.after(() => child.kill('SIGKILL'));
   const exited = once(child, 'exit');
   let out = '';
@@ -79,7 +97,7 @@ async function tailscale(t, { fake = 'exit 0', ready = '轉送設好了' } = {})
 test('開 Tailscale：參數一字不差，沒有多開別的入口、不把 log 傳出去', { ...linux, timeout: 20_000 }, async (t) => {
   const { args, calls } = await tailscale(t);
   assert.deepEqual(args, ['--tun=userspace-networking', '--statedir=/state', '--socket=/control/tailscaled.sock', '--no-logs-no-support']);
-  assert.deepEqual(calls(), ['--socket=/control/tailscaled.sock status --json', '--socket=/control/tailscaled.sock up --hostname=istock-trial --accept-dns=false --accept-routes=false --timeout=600s']);
+  assert.deepEqual(calls(), ['--socket=/control/tailscaled.sock status --json', '--socket=/control/tailscaled.sock up --hostname=istock-server --accept-dns=false --accept-routes=false --timeout=600s']);
 });
 
 test('Tailscale 自己結束了：容器馬上跟著結束、代碼不是 0，由 Docker 重開', { ...linux, timeout: 20_000 }, async (t) => {

@@ -17,6 +17,7 @@ const USAGE = `用法：./istock <指令>
   stop            停伺服器（主機重開也維持關著）
   standby         待命：另一台在用時先停著，主機重開也維持
   summary         每天的摘要：記憶體、CPU、K 線多快、有沒有自己結束；加 --trial 看換成真的行情之前、試跑時的
+  daily           一次看完：摘要、到價提醒多快、行情中斷、永豐的用量、全市場 1 分 K、帳務有沒有存到
   update          換成最新的版本；盤中會先問，加 --yes 不問
   pair            產生配對碼，用手機或電腦的瀏覽器打開印出來的網址輸入
   keys            這台主機准不准用真的券商金鑰；keys allow 准許驗一次下單鎖，keys close 關上
@@ -125,12 +126,30 @@ function trialSummary(layout: Layout): string {
   try { return readFileSync(join(layout.app, TRIAL_SUMMARY), 'utf8').trim(); } catch { return '沒有試跑的摘要：還沒從模擬行情換成真的行情'; }
 }
 
+/** 伺服器的管理指令；--data-dir 由這裡給。 */
+const admin = (layout: Layout, args: string[]) => spawnSync(process.execPath, [join(versionDir(layout), 'apps/server/src/admin-cli.ts'), '--data-dir', layout.data, ...args], { stdio: 'inherit' }).status ?? 1;
+const summary = async () => { for (const line of await askManager(CONTROL_SOCKET, 'summary') as string[]) console.log(line); };
+
+/** 每天看的數字。有一項問不到照樣印其他的。 */
+const DAILY = [['到價提醒各段的時間', 'alert-timings'], ['行情中斷', 'alert-outages'], ['永豐今天的用量', 'usage'], ['全市場 1 分 K', 'minute-status'], ['帳務', 'accounting-status']] as const;
+async function daily(layout: Layout): Promise<number> {
+  console.log('— 摘要 —');
+  await summary();
+  let failed = 0;
+  for (const [title, command] of DAILY) {
+    console.log(`— ${title} —`);
+    const code = admin(layout, [command]);
+    failed ||= code;
+  }
+  return failed;
+}
+
 async function main(): Promise<number> {
   const { layout, rest } = parseLayout(process.argv.slice(2));
   const [command, ...args] = rest;
   // 這兩個在主機上直接做，管家不知道，會忘了另一台比較新。
   if (command === 'admin' && args.some((arg) => /^user-data-(?:import|keep)$/.test(arg))) { console.error('主機上放資料包用控制面板；要用主機自己的資料用 ./istock use-this-data'); return 2; }
-  if (command === 'admin') return spawnSync(process.execPath, [join(versionDir(layout), 'apps/server/src/admin-cli.ts'), '--data-dir', layout.data, ...args], { stdio: 'inherit' }).status ?? 1;
+  if (command === 'admin') return admin(layout, args);
   if (command === 'revoke-panel') {
     if (args.length !== 1 || !/^(?:all|[0-9a-f]+)$/.test(args[0]!)) { console.error(USAGE); return 2; }
     const count = await askManager(CONTROL_SOCKET, `revoke-panel ${args[0]}`) as number;
@@ -147,7 +166,8 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'stop': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'stop'); console.log('停好了'); return 0;
-    case 'summary': if (args.length) { console.log(trialSummary(layout)); return 0; } for (const line of await askManager(CONTROL_SOCKET, 'summary') as string[]) console.log(line); return 0;
+    case 'summary': if (args.length) { console.log(trialSummary(layout)); return 0; } await summary(); return 0;
+    case 'daily': return daily(layout);
     case 'standby': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'standby'); console.log('停好了，待命中；要再開用 ./istock start'); return 0;
     case 'update': return update(args.length > 0);
     case 'use-this-data': return useThisData(args.length > 0);
