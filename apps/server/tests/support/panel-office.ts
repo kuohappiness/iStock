@@ -10,11 +10,14 @@ import { createServer } from 'node:https';
 import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createAdminChannel } from '../../src/admin/channel.ts';
 import { saveBackupKey } from '../../src/admin/backup-key.ts';
 import { currentPlatform } from '../../src/platform/index.ts';
 import type { SwitchOptions } from '../../src/platform/linux/manager/switch.ts';
 import type { WiringOptions } from '../../src/platform/linux/manager/wiring.ts';
+import { USERDATA_FILE } from '../../src/storage/generation.ts';
+import { STANDBY_SETTING } from '../../src/storage/standby.ts';
 import { createMemoryVault } from '../../src/vault/vault.ts';
 import { tempDir } from '../harness.ts';
 import { forwarded, group, HOST, running, wired } from '../manager-harness.ts';
@@ -27,6 +30,10 @@ export const { perform } = await load('panel-host/elevated.mjs');
 export const { createHelper } = await load('panel-host/helper.mjs');
 export const { openStore } = await load('panel-host/store.mjs');
 export const { capture, createLocal } = await load('panel-host/local.mjs');
+
+const standbyRow = (dir: string, sql: string) => { const db = new DatabaseSync(join(dir, USERDATA_FILE)); try { return db.prepare(sql).get(STANDBY_SETTING); } finally { db.close(); } };
+/** 這個資料夾記了「是主機的備援」沒有（storage/standby.ts）。 */
+export const isStandby = (dir: string) => standbyRow(dir, 'SELECT value FROM setting WHERE key = ?') !== undefined;
 
 export const ADDRESS = `https://${HOST}:8443`;
 export const DAY = 24 * 3_600_000;
@@ -108,6 +115,7 @@ export async function office(t: TestContext, { source = 'sinopac', power = {}, c
       if (other) return other;
       return perform({ ...job, service: 'istock', dataDir: laptop }, { power: move });
     },
+    notStandby: async () => { standbyRow(laptop, 'DELETE FROM setting WHERE key = ?'); return true; },
     devices: async () => undefined as unknown,
     revoke: async (id: string) => { pc.revoked.push(id); return true; },
     backupKey: real.backupKey, books: real.books, sealBooks: real.sealBooks, checkBooks: real.checkBooks, mergeBooks: real.mergeBooks, adminLine: real.adminLine,

@@ -134,6 +134,10 @@
 - 檔放在資料夾的 `kbars/` 底下，只有服務讀得到。
 - 1 分 K 也放進同一個資料模組：一個月一個檔，`manifest.json` 多一段 `minute`；格式與收什麼見 [1 分 K 的規格 3.7](minute-kbars.md#37-k-棒資料模組的-1-分-k)，同步到使用者的資料夾見 3.8。
 - 放上私人 GitHub repo（✅ 使用者 2026-12-07 選）：`istock-admin set-secret github.kbars-token` 存金鑰（fine-grained，只給那個 repo 的 Contents 讀寫），`kbars-publish <帳號/repo>` 第一次設定並上傳；之後每次匯出完自己上傳。每個檔一個 release（tag 是檔名去掉 `.sqlite`），tag `manifest` 的 release 放最新的 `manifest.json`。repo 是空的時先放一個 README。其他專案用一把只能讀那個 repo 的金鑰，先抓 `manifest.json` 再照順序抓檔、核對 `sha256`。
+- **一次只有一台上傳**（[伺服器搬到 Linux 主機](linux-host.md) 第 5 段加的）：
+    - 上傳之前先看 repo 上的 `manifest.json` 是不是這一台上次放的，不是就一個檔都不傳，說要先拿回來。
+    - 換機器用 `kbars-restore [帳號/repo]`：照 repo 上的清單一個一個抓、核對 `sha256`、寫進資料庫（只補洞），全部做完才換上那份清單，之後從那裡接著出。停在一半就再跑一次，抓過、寫過的不重做；做完之前不匯出、不同步、不上傳。
+    - 主機的備援（`kbars-standby`）不匯出、不同步、不上傳。控制面板在兩台之間換的時候自己記；以後改回只用那台電腦，跑 `kbars-standby off`，再 `kbars-restore` 接上主機出過的。
 
 ### 3.8 管理通道
 

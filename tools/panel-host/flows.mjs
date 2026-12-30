@@ -307,6 +307,8 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     const part = backups.part();
     const packed = await local.elevate({ do: 'give', file: part });
     if (!packed.ok) { backups.drop(part); return back(packed); }
+    // 第一次換就沒換成、又開回這台電腦：K 棒還是由它做。
+    if (wasOn && !packed.result.standby) { const reopen = undo; undo = async () => await reopen() && (await local.notStandby(), true); }
     const { file, info } = backups.keep(part, 'pc', choice === 'host');
     store.save({ pcGeneration: info.generation, pcCounts: true, unsure: undefined, newest: max(store.data.newest, info.generation) });
     // 說停好了，主機才肯換資料；做帳務時說的「在用」要先說完，晚到會把這一句蓋掉。

@@ -212,6 +212,7 @@ test('撤銷電腦上的裝置：istock-admin 說失敗時看清單，早就撤�
   const said: string[][] = [];
   const fine = createLocal({ service: 'istock', folder: tempDir(t), env: {}, run: async (_: string, args: string[]) => { said.push(args.slice(1, 3)); return { code: 0, stdout: '{}' }; } });
   assert.deepEqual([await fine.revoke(on), said], [true, [['revoke', on]]]);
+  assert.deepEqual([await fine.notStandby(), said[1], await local.notStandby()], [true, ['kbars-standby', 'off'], false]);
   assert.notEqual((await capture(join(tempDir(t), '沒有這個程式'), [])).code, 0);
   assert.notEqual((await capture(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { timeoutMs: 200 })).code, 0);
 });

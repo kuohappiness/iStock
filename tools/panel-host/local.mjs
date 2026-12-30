@@ -118,6 +118,8 @@ export function createLocal({ service, folder, env = process.env, run = capture,
     stop: async () => (await run(process.execPath, [join(REPO, 'tools', 'stop-server.mjs'), '--service', service, '--yes'])).code === 0,
     elevate,
     devices,
+    /** 沒有換成、這台電腦照舊用：K 棒還是由它匯出與上傳（storage/standby.ts）。伺服器要開著。 */
+    notStandby: async () => await admin(['kbars-standby', 'off']) !== undefined,
     /** 備份的鑰匙；create：還沒有就做一把。id 分得出是哪一把，看不出內容；code 是復原碼。 */
     backupKey: async (create = false) => {
       try {
