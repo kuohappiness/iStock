@@ -365,6 +365,8 @@ importers:
         specifier: workspace:*
         version: link:../model
 
+  packages/trade-analysis: {}
+
 packages:
 
   '@emnapi/core@2.0.0-beta.2':

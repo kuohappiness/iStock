@@ -38,7 +38,7 @@ docs/decisions/D-xxx.md ……… 一條決定一個檔，寫「來自」；索�
 | 資料夾 | 用途 | 什麼放得進去 | 細節 |
 |---|---|---|---|
 | [`apps/`](../apps/) | 跑起來的程式：`server/` 是核心服務（事件匯流排、K 棒合成、訂閱額度、儲存、連線、推播），`web/` 是網頁 App 的外殼（版面、模組載入） | 每個模組都要用到的核心與外殼；單一功能做成模組，不放這裡 | [藍圖第 4 節](plans/product-vision.md#4-原子化模組架構) |
-| [`packages/`](../packages/) | 前後端共用的套件：`model/` 是標準資料模型、編碼與解碼、模組說明書的格式，`sdk/` 是模組唯一可以引用的介面；`accounting/` 是帳務資料庫，單獨一份、不引用其他套件（格式見 [`FORMAT.md`](../packages/accounting/FORMAT.md)） | 兩邊都要用的定義與工具；改公開的格式要先看相不相容 | [核心格式](plans/core-formats.md) |
+| [`packages/`](../packages/) | 前後端共用的套件：`model/` 是標準資料模型、編碼與解碼、模組說明書的格式，`sdk/` 是模組唯一可以引用的介面；`accounting/` 是帳務資料庫，單獨一份、不引用其他套件（格式見 [`FORMAT.md`](../packages/accounting/FORMAT.md)）；`trade-analysis/` 是交易分析的計算，純函式（[規格](tasks/trade-analysis.md)） | 兩邊都要用的定義與工具；改公開的格式要先看相不相容 | [核心格式](plans/core-formats.md) |
 | [`modules/`](../modules/) | 功能模組：畫面、運算、市場規則、主題，一個模組一個資料夾 | 一份說明書（`manifest.json`）加它的程式；只能引用自己的檔、`packages/sdk` 與自己的 `package.json` 列出的外部套件，測試另外可以用 Node 的內建模組，`pnpm check` 會擋 | [核心格式第 6 節](plans/core-formats.md#6-寫法) |
 | [`adapters/`](../adapters/) | 資料來源的轉接器，一個來源一個資料夾 | 把一個來源換成標準資料的程式與說明書；引用的限制和模組一樣，但程式也可以用 Node 的內建模組 | [quality.md〈接新的外部來源〉](agents/quality.md#接新的外部來源) |
 | [`installer/`](../installer/) | 安裝、啟動、更新伺服器的腳本與說明；`linux/` 是一直開著的 Linux 主機用的容器設定（`compose.yml` 由 `tools/linux-compose.mjs` 產生） | 使用者在自己的電腦上會點、會照著做的 | [安裝說明](../installer/README.md) |
