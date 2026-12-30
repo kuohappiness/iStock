@@ -177,6 +177,8 @@ export async function withStored(storage: Pick<CommandHost['storage'], 'readBars
 const LONG_PAUSE = 29;
 /** 💡 一直回空的那一檔，最多隔幾個晚上再查一次（第一次回空隔一個晚上，之後一次多隔一個）。 */
 const EMPTY_WAIT = 7;
+/** 💡 一個晚上看了幾次都還沒有商品（清單查不到），就不再擋住後面的；自己照樣再試。 */
+const IDLE_TRIES = 3;
 
 /** 屬於哪一個晚上：14:30 起算，過了午夜還是同一個。 */
 export const nightOf = (micros: number) => localParts(micros - MINUTE_START * 60_000_000, 'TWSE').day;
@@ -205,6 +207,8 @@ export interface MinuteHistory {
   wantsTurn(): boolean;
   /** 同上，連往前的也還沒做完。 */
   olderTurn(): boolean;
+  /** 開始過幾輪（history-jobs.ts 照這個排誰先）。 */
+  begun(): number;
 }
 
 export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, options: MinuteHistoryOptions): MinuteHistory {
@@ -471,6 +475,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
     if (running) return 'busy';
     if (stopping) return 'stopping';
     running = true;
+    begun++;
     current = round().catch((error: unknown) => {
       if (last) last.stopped = `error:${error instanceof Error ? error.name : 'unknown'}`;
       host.log.warn(`${spec.name}.failed`, { kind: error instanceof Error ? error.name : 'unknown' });
@@ -484,6 +489,9 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
   let autoOff = false;
   /** 讓過一次的晚上：這一輪停在 10 分鐘後再試的原因時，下一次不再搶先（不一直擋住全市場 1 分 K）。 */
   let yieldedFor: string | undefined;
+  /** 今晚有幾輪還沒有商品可以查。 */
+  let idle = { night: '', count: 0 };
+  let begun = 0;
   /** 往後的做完、往前的在等別的先做的晚上。 */
   let recentFor: string | undefined;
   const tick = async () => {
@@ -499,6 +507,10 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
       if (last?.stopped && last.stopped !== spec.none && !RETRY_SOON.has(last.stopped)) doneFor = night;
       // 來源斷線之類的：讓給全市場的（剛開機還沒有交易日或商品的不算，下一次照樣先輪到這裡）。
       else if (last?.stopped === 'sourceFailed' || (spec.mayStayUnlisted && last?.stopped === spec.none)) yieldedFor = night;
+      else if (last?.stopped === spec.none) {
+        idle = { night, count: idle.night === night ? idle.count + 1 : 1 };
+        if (idle.count >= IDLE_TRIES) yieldedFor = night;
+      }
       await saveNight().catch(() => undefined);
     });
   };
@@ -514,6 +526,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
   };
   return {
     busy: () => running,
+    begun: () => begun,
     wantsTurn: () => olderTurn() && recentFor !== nightOf(now()),
     olderTurn,
     commands: {

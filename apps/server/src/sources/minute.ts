@@ -37,7 +37,7 @@ const TODAY_EMPTY_STREAK = 5;
 const FAIL_STREAK = 5;
 /** 💡 有失敗的段最多再看幾輪。 */
 const RETRY_TRIES = 3;
-/** 💡 當天的一個晚上做幾輪還沒做完（來源一直斷線）就不再擋住別的收集；自己照樣每 10 分鐘再試。 */
+/** 💡 當天的一個晚上做幾輪還沒做完（來源一直斷線）就不再擋住美股最近的一天；自己照樣再試。 */
 const TODAY_TRIES = 3;
 /** 💡 每一輪至少再看最近幾段。 */
 const RECENT_WINDOWS = 2;
@@ -127,8 +127,12 @@ export interface MinuteCollector {
   busy(): boolean;
   /** 自動收集開著、今晚（14:30 起算）還沒做完：排在它後面的（美股的歷史，us-history.ts）等它，預算先給台股用。 */
   waiting(): boolean;
-  /** 自動收集開著、今晚當天的還沒做完：美股最近的一天、各市場補舊的都等它。試過 TODAY_TRIES 輪就算（來源一直失敗時不擋住別的）。 */
+  /** 自動收集開著、今晚當天的還沒做完：補舊的都等它（整晚做不完就整晚不補舊的，流量留給它）。 */
+  todayPending(): boolean;
+  /** 同上，但試過 TODAY_TRIES 輪就不算：美股最近的一天等它，只用一小份流量，不必等一整晚。 */
   todayTurn(): boolean;
+  /** 開始過幾輪（history-jobs.ts 照這個排誰先）。 */
+  begun(): number;
 }
 
 /**
@@ -148,9 +152,10 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
   let current: Promise<void> | undefined;
   let timer: unknown;
   let last: RoundReport | undefined;
-  /** 當天的做完了（或試過好幾次）的晚上，與今晚試了幾次。 */
+  /** 當天的做完了的晚上，與今晚沒做完的有幾輪。 */
   let todayFor: string | undefined;
   let todayTries = { night: '', count: 0 };
+  let begun = 0;
   host.onStop(async () => {
     stopping = true;
     if (timer !== undefined) (options.clearTimer ?? ((t) => clearInterval(t as ReturnType<typeof setInterval>)))(timer);
@@ -454,6 +459,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     if (running) return 'busy';
     if (stopping) return 'stopping';
     running = true;
+    begun++;
     current = round(max, manual).catch((error: unknown) => {
       if (last) last.stopped = `error:${error instanceof Error ? error.name : 'unknown'}`;
       host.log.warn('minute.failed', { kind: error instanceof Error ? error.name : 'unknown' });
@@ -478,20 +484,19 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     if (doneFor === night || (todayFor === night && last?.stopped === 'turn' && options.holdOlder?.()) || running || stopping || options.exportBusy?.() || options.indexBusy?.() || options.indexFirst?.()) return;
     if (start() !== 'started') return;
     current = current?.then(async () => {
-      // 當天的沒做完（來源斷線）：10 分鐘後再試，補舊的先不搶；一直不行就不再擋住別的。
-      if (todayFor !== night) {
-        todayTries = todayTries.night === night ? { night, count: todayTries.count + 1 } : { night, count: 1 };
-        if (todayTries.count >= TODAY_TRIES) todayFor = night;
-      }
+      if (todayFor !== night) todayTries = todayTries.night === night ? { night, count: todayTries.count + 1 } : { night, count: 1 };
       if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night;
       if (last?.stopped === 'finished' || last?.stopped === 'budget') await host.storage.setMarketMeta(NIGHT_META, night).catch(() => undefined);
     });
   };
   if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(tick, options.checkEveryMs ?? 10 * 60_000);
 
+  const todayPending = () => !stopping && autoOn && todayFor !== nightOf(now()) && doneFor !== nightOf(now());
   return {
     busy: () => running,
-    todayTurn: () => !stopping && autoOn && todayFor !== nightOf(now()) && doneFor !== nightOf(now()),
+    begun: () => begun,
+    todayPending,
+    todayTurn: () => todayPending() && !(todayTries.night === nightOf(now()) && todayTries.count >= TODAY_TRIES),
     waiting: () => !stopping && autoOn && doneFor !== nightOf(now()),
     commands: {
       'minute-run': async (args) => {
