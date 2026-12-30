@@ -662,6 +662,13 @@ test('美股最近的一天只先用一小份（預算的 5%），其餘的排�
   await full.scheduler.request({ kind: 'history.bar', key: 'tw', estimateBytes: 236_000_000, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) });
   await full.rounds();
   assert.equal(full.requests.length, 2);
+  // 今晚那一小份重開前用完了（還沒記到做完就關掉）：重開不再給一份
+  const used = await jobsOf(t, ['minute', 'index-history', 'futures-history'], true, { limitBytes: 500_000_000 });
+  await used.scheduler.request({ kind: 'history.bar', key: 'tw', estimateBytes: 230_000_000, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) });
+  await used.storage.setMarketMeta('us.history.night', JSON.stringify({ night: '2026-12-17', bytes: 12_000_000, recent: 12_000_000 }));
+  used.restart();
+  await used.rounds();
+  assert.equal(used.requests.length, 0);
 });
 
 test('補舊的都停在九成：指數、台指期往前補到一半就停，當天的照樣做，留下的給斷線補 K 棒', async (t) => {
