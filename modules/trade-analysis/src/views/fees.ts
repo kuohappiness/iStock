@@ -1,5 +1,5 @@
 // 手續費折扣（3.8）：每個帳戶填幾折、最低手續費、從哪天起；改過折扣的，以前的照以前的算。存在伺服器，整份換掉。
-import type { AnalysisState, FeePlan } from '@istock/sdk';
+import type { AnalysisReport, AnalysisState, FeePlan } from '@istock/sdk';
 import { longDay } from '../core.ts';
 import { choices, focusKey, h, link, term } from '../dom.ts';
 import type { Env, Picked } from '../env.ts';
@@ -12,14 +12,14 @@ const BASIS: readonly { id: Basis; title: string }[] = [{ id: 'auto', title: '�
 /** 正在填的那一份：from 是原本的開始日（新加的是 undefined），填到一半的字留在這裡，整頁重畫也不會不見。 */
 export interface FeeForm { account: string; old: string | undefined; discount: string; minFee: string; from: string; basis: Basis }
 
-type Ctx = Pick<Env, 'picked' | 'command' | 'render'> & { state: AnalysisState; /** 自動判斷的結果；報表還沒拿到時沒有。 */ plans: readonly { account: string; from: string; resolved: 'list' | 'net' | 'unknown' }[] | undefined };
+type Ctx = Pick<Env, 'picked' | 'command' | 'render'> & { state: AnalysisState; /** 自動判斷的結果；報表還沒拿到時沒有。 */ plans: AnalysisReport['checks']['plans'] | undefined };
 
 export function drawFees(c: Ctx): Node[] {
   const { state, picked, render } = c;
   const seen = new Map<string, number>();
   const many = (broker: string) => state.accounts.filter((a) => a.broker === broker).length > 1;
   return [
-    h('div', { class: 'ta-back' }, link('fees-back', '← 回到交易分析', () => { picked.fees = undefined; settle(picked); render(); focusKey(document, 'fees'); }, { disabled: busy(picked) })),
+    h('div', { class: 'ta-back' }, link('fees-back', '← 回到交易分析', () => { picked.fees = undefined; settle(picked); render(); focusKey(document, 'fees'); })),
     h('section', { class: 'ta-fees' },
       h('h2', {}, term('手續費折扣')),
       h('p', { class: 'ta-unit' }, '每家券商填一份，這一頁就照折扣算，折讓一律算在成交當天。沒填的照券商的數字。庫存面板不受影響。'),
@@ -39,7 +39,8 @@ function account(c: Ctx, id: string, name: string): Node {
   const plans = sorted(state.feePlans, id);
   const form = picked.fees?.form?.account === id ? picked.fees.form : undefined;
   const key = `fees|${id}`;
-  const wait = busy(picked);
+  // 填到一半時別的先按不動，才不會被換掉
+  const wait = busy(picked) || picked.fees?.form !== undefined;
   const edit = (p: FeePlan | undefined) => {
     settle(picked);
     picked.fees = { form: p ? { account: id, old: p.from, discount: String(Number((p.discount * 10).toPrecision(6))), minFee: String(p.minFee), from: p.from, basis: p.basis }
@@ -51,8 +52,10 @@ function account(c: Ctx, id: string, name: string): Node {
   const store = (next: readonly Omit<FeePlan, 'account'>[]) => save(c, key, { op: 'feePlans', account: id, plans: next.map(({ discount, minFee, from, basis }) => ({ discount, minFee, from, basis })) });
   const result = (p: FeePlan): Node | undefined => {
     if (p.basis !== 'auto') return h('small', {}, p.basis === 'list' ? '券商給的還沒打折，會扣掉折讓' : '券商給的已經打過折，不再扣');
-    const found = c.plans?.find((x) => x.account === id && x.from === p.from)?.resolved;
-    if (!found) return undefined;
+    if (!c.plans) return undefined;
+    // 剛改過、還沒重算完：手上的是照以前的折扣判斷的
+    const found = c.plans.find((x) => x.account === id && x.from === p.from && x.discount === p.discount && x.minFee === p.minFee && x.basis === p.basis)?.resolved;
+    if (!found) return h('small', {}, '自動判斷：重算好才知道');
     return found === 'unknown' ? h('small', { class: 'ta-warn' }, '看不出券商給的打過折了沒，先不套；請按修改，自己選一種') : h('small', {}, `自動判斷：${found === 'list' ? '還沒打折，會扣掉折讓' : '已經打過折，不再扣'}`);
   };
   return h('div', { class: 'ta-account' }, h('h3', {}, name),
@@ -75,6 +78,8 @@ function fields(c: Ctx, form: FeeForm, plans: readonly FeePlan[], store: (next: 
     if (discount === undefined) { say('打幾折看不懂：6 折填 6，65 折填 6.5，沒打折填 10'); return; }
     if (minFee === undefined) { say('最低手續費請填 0 以上的數字'); return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(form.from)) { say('請填從哪天起算'); return; }
+    // 年份打到一半（0002 年）、多打一位的，不要存進去
+    if (form.from < '1990-01-01' || Number(form.from.slice(0, 4)) > Number((c.state.through ?? form.from).slice(0, 4)) + 1) { say('從哪天起算的年份不對'); return; }
     const others = plans.filter((p) => p.from !== form.old);
     if (others.some((p) => p.from === form.from)) { say(`${longDay(form.from)} 起已經有一份了`); return; }
     void store([...others, { discount, minFee, from: form.from as FeePlan['from'], basis: form.basis }].sort((a, b) => (a.from < b.from ? -1 : 1))).then((ok) => { if (ok && picked.fees?.form === form) close(); });

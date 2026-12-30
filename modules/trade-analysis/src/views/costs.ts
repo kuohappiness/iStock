@@ -17,7 +17,7 @@ function facts({ now, before, words, period }: Env): Fact[] {
   const even = shown(c.breakEven, (n) => share(n, 2), '至少漲這麼多才不賠');
   return [
     { term: '手續費與稅', value: h('b', {}, amount(words.money(c.total), masked)), note: old ? lastYear(period, old.total, words.money) : '' },
-    { term: '成本佔毛利', value: value(gross), note: c.ofGross.value === null ? '還沒扣費用就是賠的' : gross.note },
+    { term: '成本佔毛利', value: value(gross), note: c.ofGross.value !== null ? gross.note : c.total ? '還沒扣費用就是賠的' : '沒有付過費用' },
     { term: '平均每段成本', ...money(c.perEpisode, old ? lastYear(period, old.perEpisode.value, words.money) : '') },
     { term: '週轉率', value: value(turn), note: turn.note }, { term: '損益兩平', value: value(even), note: even.note },
   ];
@@ -95,7 +95,7 @@ const monthly: View = {
     const estimated = () => h('em', {}, term('推算'));
     const rebates = t.rebates !== 0 || (old?.totals.rebates ?? 0) !== 0;
     const rows = [
-      ...(rebates ? [line(term('手續費（公定價）'), (r) => r.costs.fee + r.totals.rebates), line(h('span', {}, term('折讓'), h('em', {}, '照你填的折扣')), (r) => r.totals.rebates, -1)] : [line(term('手續費'), (r) => r.costs.fee)]),
+      ...(rebates ? [line(term('折讓前的手續費'), (r) => r.costs.fee + r.totals.rebates), line(h('span', {}, term('折讓'), h('em', {}, '照你填的折扣')), (r) => r.totals.rebates, -1)] : [line(term('手續費'), (r) => r.costs.fee)]),
       line(h('span', {}, term('證交稅'), estimated()), (r) => r.costs.tax),
       ...(k.interest + k.borrowFee || (old && old.costs.interest + old.costs.borrowFee) ? [line('利息與借券費', (r) => r.costs.interest + r.costs.borrowFee)] : []),
       ...(k.unsplit || old?.costs.unsplit ? [line('拆不出是手續費還是稅的', (r) => r.costs.unsplit)] : []),
@@ -113,7 +113,7 @@ const turnover: View = {
     const { words, now } = env;
     const masked = words.masked();
     const { months, contributions, episodes } = now.report;
-    if (!months.some((m) => m.turnover.value !== null)) return [h('p', { class: 'ta-empty' }, '這段期間沒有買進的部位。')];
+    if (!months.some((m) => m.turnover.value !== null)) return [h('p', { class: 'ta-empty' }, '這段期間沒有抱過夜的股票，算不出週轉率。')];
     const names = monthNames(months);
     // 一個月通常不到 1 倍：多寫一位，不然每一根都是 0.2
     const digits = months.some((m) => (m.turnover.value ?? 0) >= 10) ? 0 : 2;

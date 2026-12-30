@@ -3,8 +3,9 @@ import { ticks } from './core.ts';
 import { COLOR, h, s, swatch } from './dom.ts';
 import type { Tips } from './tip.ts';
 
-/** 一次最多畫幾條線、幾個圓：再多也看不清楚，只會變慢；合計與平均照全部的算，畫面要寫出來。 */
+/** 一次最多畫幾個圓、幾條線：再多也看不清楚，只會變慢；合計與平均照全部的算，畫面要寫出來。 */
 export const DRAWN = 1500;
+export const LINES = 500;
 
 export interface Plot { svg: SVGSVGElement; x(v: number): number; y(v: number): number; left: number; right: number; top: number; bottom: number }
 export interface PlotOptions {

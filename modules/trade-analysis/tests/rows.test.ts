@@ -1,9 +1,10 @@
-// 每一段的走勢分好幾次問：全部到齊才畫，不會拿一部分的當成全部（docs/tasks/trade-analysis.md 3.10）。
+// 習慣頁的走勢圖。每一段的走勢分好幾次問：全部到齊才畫，不會拿一部分的當成全部（docs/tasks/trade-analysis.md 3.10）。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ANALYSIS_MAX_PATHS } from '@istock/sdk';
 import type { EpisodeRow } from '@istock/sdk';
 import type { Env } from '../src/env.ts';
+import { limits } from '../src/views/habits.ts';
 import { collect } from '../src/views/rows.ts';
 
 const list = Array.from({ length: ANALYSIS_MAX_PATHS * 2 + 1 }, (_, id) => ({ id })) as EpisodeRow[];
@@ -32,4 +33,12 @@ test('伺服器換了新的一份、還沒拿到之前不問：段的 id 已經�
   const x = env(full, false);
   assert.deepEqual(collect(x.env, 'paths', list), {});
   assert.deepEqual(x.asked, []);
+});
+
+test('圖的上下界：極端的幾條細線超出去沒關係，平均線一定整條放得下', () => {
+  const lines = [...Array.from({ length: 300 }, () => [0, 0.02, -0.02]), [0, 0.9], [0, -0.9]];
+  const [low, high] = limits(lines, []);
+  assert.ok(high < 0.05 && low > -0.05, `${low}、${high}`);
+  const wide = limits(lines, [{ line: [0, 0.6] }, { line: [0, -0.4] }]);
+  assert.ok(wide[1] > 0.6 && wide[0] < -0.4 && wide[1] < 0.7, `${wide}`);
 });

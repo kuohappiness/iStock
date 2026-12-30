@@ -77,6 +77,8 @@ test('一排圓點：不疊在一起，賺的和賠的不同邊；太多時疊�
 
 test('打幾折：6 是六折、6.5 和 65 是六五折、10 是沒打折；看不懂的不收', () => {
   for (const [text, d] of [['6', 0.6], ['6.5', 0.65], ['65', 0.65], ['６折', 0.6], [' 2.8 折 ', 0.28], ['10', 1], ['100', 1], ['1', 0.1]] as const) assert.equal(discountOf(text), d, text);
-  for (const text of ['', '0', '六折', '-6', '101', '6,5', '1e1', '6.5555', '6 5']) assert.equal(discountOf(text), undefined, text);
+  for (const text of ['', '0', '0.6', '0.65', '.6', '65.555', '六折', '-6', '101', '6,5', '1e1', '6.5555', '6 5']) assert.equal(discountOf(text), undefined, text);
+  // 存得進去的，按「修改」帶出來的字一定看得懂
+  for (const text of ['6.555', '65.55', '1', '99.99', '10']) { const d = discountOf(text)!; assert.equal(discountOf(String(Number((d * 10).toPrecision(6)))), d, text); }
   assert.deepEqual([0.6, 0.65, 0.28, 1].map(discountText), ['6 折', '6.5 折', '2.8 折', '不打折']);
 });

@@ -4,12 +4,12 @@ import { ANALYSIS_MAX_PATHS } from '@istock/sdk';
 import { longDay, pct } from '../core.ts';
 import { gain, h } from '../dom.ts';
 import type { Env } from '../env.ts';
-import { DRAWN, row } from '../plot.ts';
+import { row } from '../plot.ts';
 
 /** 這兩頁固定只算「交易」；看的是「全部」時寫出來，免得和上面的總損益對不起來。 */
 export const onlyTrades = (env: Env): string => (env.picked.selection === 'all' ? '只算「交易」，不含長期持有。' : '');
 export const none = (env: Env): HTMLElement => h('p', { class: 'ta-empty' }, `${env.period === 'all' ? '' : '這段期間'}還沒有整段賣光的交易。`);
-export const crowded = (count: number, what: string): Node | undefined => (count > DRAWN ? h('p', { class: 'ta-unit' }, `段數太多，圖上只畫最近的 ${DRAWN.toLocaleString('en-US')} ${what}；其他的數字照全部的算。`) : undefined);
+export const crowded = (count: number, most: number, what: string): Node | undefined => (count > most ? h('p', { class: 'ta-unit' }, `段數太多，圖上只畫最近的 ${most.toLocaleString('en-US')} ${what}；其他的數字照全部的算。`) : undefined);
 
 type PathKind = Extract<AnalysisKind, 'paths' | 'afterPaths'>;
 /** 分好幾次問，全部到齊才給；有一份沒查成就寫原因。段的 id 只在同一份裡有效，換了新的還沒拿到時先等。 */

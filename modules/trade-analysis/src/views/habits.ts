@@ -4,7 +4,7 @@ import { longDay, pct, plain, REASONS, share, shown, timeTicks, toneOf } from '.
 import { COLOR, gain, h, shownTone, link, s, swatch, table, term, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
 import { holds, lanes, meanLine, quantile, swarm, swings } from '../figures.ts';
-import { bold, dot, DRAWN, hover, nearest, note, padded, plot, row, thin, tone } from '../plot.ts';
+import { bold, dot, DRAWN, hover, LINES, nearest, note, padded, plot, row, thin, tone } from '../plot.ts';
 import type { Plot } from '../plot.ts';
 import { heat, lastYear } from './profit.ts';
 import { collect, crowded, episodeRows, none, onlyTrades } from './rows.ts';
@@ -27,11 +27,12 @@ function facts({ now, before, period }: Env): Fact[] {
 }
 /** 比率的軸：整數的不寫小數。 */
 const rateAxis = (n: number): string => pct(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0);
-/** 細線的上下界：極端的幾條不要把其他的壓扁，超出的貼在邊上。 */
-function limits(lines: readonly (readonly number[])[]): [number, number] {
+/** 上下界：極端的幾條細線不要把其他的壓扁，超出的貼在邊上；平均線一定整條放得下。 */
+export function limits(lines: readonly (readonly number[])[], means: readonly { line: readonly number[] }[]): [number, number] {
+  const thick = means.flatMap((m) => m.line);
   const highs = lines.map((l) => l.reduce((a, b) => Math.max(a, b), 0));
   const lows = lines.map((l) => l.reduce((a, b) => Math.min(a, b), 0));
-  return padded(Math.min(-0.01, quantile(lows, 0.02)), Math.max(0.01, quantile(highs, 0.98)), 0.04);
+  return padded(thick.reduce((a, b) => Math.min(a, b), Math.min(-0.01, quantile(lows, 0.02))), thick.reduce((a, b) => Math.max(a, b), Math.max(0.01, quantile(highs, 0.98))), 0.04);
 }
 /** 兩條（或三條）粗線的名字寫在線尾，疊在一起時往下推開。 */
 function names(p: Plot, list: readonly { line: readonly number[]; name: string; color: string }[]): void {
@@ -56,13 +57,13 @@ const efficiency: View = {
     if (!all.length) return [none(env)];
     const last = Math.max(10, Math.min(120, Math.ceil(quantile(all.map((l) => l.length), 0.95) / 10) * 10));
     const cut = (lines: readonly number[][]) => lines.map((l) => l.slice(0, last + 1));
-    const p = plot({ width: env.width, height: 340, x: [0, last], y: limits(cut(all)), axis: rateAxis, right: 130, summary: `進出場效率：${all.length} 段從進場起每天的賺賠` });
     const [win, loss] = [cut(of(list.filter((e) => e.pnl > 0))), cut(of(list.filter((e) => e.pnl < 0)))];
-    const some = cut(of(list.slice(0, DRAWN).filter((e) => e.pnl > 0)));
-    const other = cut(of(list.slice(0, DRAWN).filter((e) => e.pnl < 0)));
+    const means = [{ line: meanLine(win), name: '獲利平均', color: COLOR.up }, { line: meanLine(loss), name: '虧損平均', color: COLOR.down }];
+    const p = plot({ width: env.width, height: 340, x: [0, last], y: limits(cut(all), means), axis: rateAxis, right: 130, summary: `進出場效率：${all.length} 段從進場起每天的賺賠` });
+    const some = cut(of(list.slice(0, LINES).filter((e) => e.pnl > 0)));
+    const other = cut(of(list.slice(0, LINES).filter((e) => e.pnl < 0)));
     const faint = Math.max(0.12, 0.4 - list.length / 1000);
     p.svg.append(thin(some, p, COLOR.up, faint), thin(other, p, COLOR.down, faint));
-    const means = [{ line: meanLine(win), name: '獲利平均', color: COLOR.up }, { line: meanLine(loss), name: '虧損平均', color: COLOR.down }];
     for (const m of means) if (m.line.length) p.svg.append(...bold(m.line, p, m.color));
     names(p, means);
     for (let d = 0; d <= last; d += last <= 50 ? 5 : last <= 80 ? 10 : 20) p.svg.append(note(p.x(d), 334, d ? `${d} 天` : '進場', 'middle'));
@@ -71,7 +72,7 @@ const efficiency: View = {
       if (d < 0 || d > last) return null;
       return [h('strong', {}, d ? `進場後第 ${d} 個交易日` : '進場那天的收盤'), ...means.map((m) => row(m.name, m.line[d] === undefined ? '剩不到 5 段' : pct(m.line[d]), m.color)), `還抱著的 ${all.filter((l) => l.length > d).length} 段`];
     });
-    return [h('div', {}, p.svg), h('p', { class: 'ta-unit' }, '橫軸是交易日。平均只畫到還剩 5 段為止。'), crowded(list.length, '條線')];
+    return [h('div', {}, p.svg), h('p', { class: 'ta-unit' }, '橫軸是交易日。平均只畫到還剩 5 段為止。'), crowded(list.length, LINES, '條線')];
   },
 };
 
@@ -193,14 +194,14 @@ const after: View = {
     const below = table(['賣光之後', '平均漲跌', term('和大盤差'), term('後來更高的'), '看得到的段數'], afterSales.map((a) => [`${a.days} 個交易日`, cellOf(a.average, pct), cellOf(a.excess, pct), cellOf(a.higher, share, false), `${a.count} 段`]));
     const small = h('p', { class: 'ta-unit' }, '還沒滿那麼多天的不算，所以越下面段數越少；圖只畫滿 60 天的。');
     if (full.length < 5) return [h('p', { class: 'ta-empty' }, `賣光之後滿 60 個交易日的只有 ${full.length} 段，滿 5 段才畫圖。`), below, small];
-    const p = plot({ width: env.width, height: 300, x: [0, DAYS_AFTER], y: limits(full.map((f) => f.own)), axis: rateAxis, right: 150, summary: `賣出後走勢：${full.length} 段賣光之後 60 個交易日的漲跌` });
     const of = (win: boolean) => full.filter((f) => (win ? f.e.pnl > 0 : f.e.pnl < 0));
-    const faint = Math.max(0.1, 0.3 - full.length / 1500);
-    for (const win of [true, false]) p.svg.append(thin(of(win).slice(0, DRAWN / 2).map((f) => f.own), p, win ? COLOR.up : COLOR.down, faint));
     const means = [
       { line: meanLine(full.filter((f) => f.market.length > DAYS_AFTER).map((f) => f.market)), name: '大盤', color: COLOR.market },
       { line: meanLine(of(true).map((f) => f.own)), name: '賺錢賣的', color: COLOR.up }, { line: meanLine(of(false).map((f) => f.own)), name: '賠錢賣的', color: COLOR.down },
     ];
+    const p = plot({ width: env.width, height: 300, x: [0, DAYS_AFTER], y: limits(full.map((f) => f.own), means), axis: rateAxis, right: 150, summary: `賣出後走勢：${full.length} 段賣光之後 60 個交易日的漲跌` });
+    const faint = Math.max(0.1, 0.3 - full.length / 1500);
+    for (const win of [true, false]) p.svg.append(thin(of(win).slice(0, LINES / 2).map((f) => f.own), p, win ? COLOR.up : COLOR.down, faint));
     for (const m of means) if (m.line.length) p.svg.append(...bold(m.line, p, m.color, m.name === '大盤'));
     names(p, means);
     for (const d of [0, 5, 10, 20, 40, 60]) p.svg.append(note(p.x(d), 294, d ? `${d} 天` : '賣光', 'middle'));
@@ -208,7 +209,7 @@ const after: View = {
       const d = Math.round((x - p.left) / (p.right - p.left) * DAYS_AFTER);
       return d < 0 || d > DAYS_AFTER ? null : [h('strong', {}, d ? `賣光後第 ${d} 個交易日` : '賣光那天'), ...means.flatMap((m) => (m.line.length ? [row(m.name, pct(m.line[d]!), m.color)] : []))];
     });
-    return [h('div', {}, p.svg), below, small, crowded(full.length, '條線')];
+    return [h('div', {}, p.svg), below, small, crowded(full.length, LINES, '條線')];
   },
 };
 
@@ -243,7 +244,7 @@ const averaging: View = {
       const cash = (n: number) => gain(n, env.words.gain(n), env.words.masked());
       return [h('span', {}, name), h('span', {}, `${o.count} 段`), cellOf(o.winRate, share), cellOf(o.payoff, plain), o.expectancy.value === null ? cellOf(o.expectancy, plain) : cash(o.expectancy.value), cash(list.reduce((n, e) => (e.averagedDown === yes ? n + e.pnl : n), 0))];
     };
-    return [h('div', {}, svg), table(['', '段數', term('勝率'), term('盈虧比'), term('期望值'), '合計損益'], [line('有向下攤平', both.yes, true), line('沒有', both.no, false)]), crowded(list.length, '個圓')];
+    return [h('div', {}, svg), table(['', '段數', term('勝率'), term('盈虧比'), term('期望值'), '合計損益'], [line('有向下攤平', both.yes, true), line('沒有', both.no, false)]), crowded(list.length, DRAWN, '個圓')];
   },
 };
 export const habits: Tab = { id: 'habits', title: '習慣', facts, views: [efficiency, timeline, spread, after, averaging] };

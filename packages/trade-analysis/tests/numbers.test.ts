@@ -144,6 +144,12 @@ test('賣出後走勢：含息、和大盤比；還沒滿的不算', () => {
   assert.deepEqual([path.own.length, path.market.length], [38, 38], '只到最後一天');
   assert.equal(run(input({ openLots: [held(day(1), 100, 1000)], bars: { [A]: closes([100]) } })).a.afterPath(0), null, '還沒賣光的沒有');
   assert.equal(run(input({ ...part, through: day(6) })).r.episodes.afterSales[0]!.count, 0);
+  // 有一次拆不出現金：買進以前的不影響；賣光之後的，那天以後才沒有。表和圖看到的段數一樣
+  const early = run(input({ ...part, events: [...part.events, { instrument: A, day: day(1), cash: null }] }));
+  assert.deepEqual(early.r.episodes.afterSales.map((x) => x.count), [1, 1, 1, 0]);
+  const late = run(input({ ...part, events: [...part.events, { instrument: A, day: day(10), cash: null }] }));
+  assert.deepEqual(late.r.episodes.afterSales.map((x) => x.count), [1, 0, 0, 0]);
+  assert.equal(late.a.afterPath(late.r.episodes.list[0]!.id)!.own.length, 8);
 });
 
 test('成本：佔毛利、每段平均、損益兩平、週轉率', () => {

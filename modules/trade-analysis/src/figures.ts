@@ -101,13 +101,13 @@ export function breakdown({ contributions, costs, totals }: Pick<AnalysisReport[
 
 // ---- 手續費折扣 ----
 
-/** 「6」「6.5」是六折、六五折，「65」也是六五折；看不懂的是 undefined。 */
+/** 「6」「6.5」是六折、六五折，「65」也是六五折；看不懂的是 undefined。「0.6」分不出是六折還是 0.6 折，不收。 */
 export function discountOf(text: string): number | undefined {
   const plain = text.normalize('NFKC').trim().replace(/\s*折$/, '');
-  if (!/^\d{1,3}(\.\d{1,3})?$/.test(plain)) return undefined;
   const n = Number(plain);
+  if (!(n > 10 ? /^\d{2,3}(\.\d{1,2})?$/ : /^\d{1,2}(\.\d{1,3})?$/).test(plain) || n < 1) return undefined;
   const d = n <= 10 ? n / 10 : n / 100;
-  return d > 0 && d <= 1 ? Number(d.toPrecision(6)) : undefined;
+  return d <= 1 ? Number(d.toPrecision(6)) : undefined;
 }
 /** 0.6 → 6 折、0.65 → 6.5 折、1 → 不打折。 */
 export const discountText = (d: number): string => (d >= 1 ? '不打折' : `${Number((d * 10).toPrecision(6))} 折`);

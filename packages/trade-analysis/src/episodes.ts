@@ -152,7 +152,7 @@ export function stopLoss(units: readonly Unit[], m: Market, limit: number, optio
 }
 
 /** 從頭抱著的含息漲跌，一天一天乘起來（等於股利馬上再投入，和報酬指數一樣）；算不出來的那天起是 NaN（只在裡面用）。 */
-export function totalReturn(instrument: string, m: Market, from = 0, to = m.last): Float64Array {
+export function totalReturn(instrument: string, m: Market, from: number, to: number): Float64Array {
   const { price, events } = m.of(instrument);
   const at = new Map(events.map((e) => [e.at, e]));
   const out = new Float64Array(to - from + 1).fill(Number.NaN);
@@ -186,20 +186,12 @@ export function afterPath(unit: Unit, m: Market): AfterPath | null {
 export interface AfterSale { days: number; count: number; average: Figure; /** 比大盤多多少。 */ excess: Figure; /** 之後比賣的時候高的佔幾成。 */ higher: Figure }
 /** 整段賣光之後，那一檔含息又漲跌多少；還沒滿的不算。 */
 export function afterSales(units: readonly Unit[], m: Market): AfterSale[] {
-  const levels = new Map<string, Float64Array>();
-  const level = (instrument: string): Float64Array => { let l = levels.get(instrument); if (!l) levels.set(instrument, l = totalReturn(instrument, m)); return l; };
+  // 和畫面的走勢圖同一份：一次拆不出現金的除權息只斷掉它後面的，不會讓整檔都沒有
+  const paths = units.flatMap((u) => afterPath(u, m) ?? []);
   return HORIZONS.map((days) => {
-    const own: number[] = [];
-    const extra: number[] = [];
-    for (const u of units) {
-      if (!u.closed || u.kind === 'dust' || u.direction !== 'long' || u.end + days > m.last) continue;
-      const l = level(u.instrument);
-      const change = l[u.end + days]! / l[u.end]! - 1;
-      if (!Number.isFinite(change)) continue;
-      own.push(change);
-      const market = m.index[u.end + days]! / m.index[u.end]! - 1;
-      if (Number.isFinite(market)) extra.push(change - market);
-    }
+    const seen = paths.filter((p) => p.own[days] !== undefined);
+    const own = seen.map((p) => p.own[days]!);
+    const extra = seen.flatMap((p) => (p.market[days] === undefined ? [] : [p.own[days]! - p.market[days]]));
     return { days, count: own.length, average: own.length ? figure(mean(own)) : missing('none'), excess: extra.length ? figure(mean(extra)) : missing(own.length ? 'noIndex' : 'none'), higher: own.length ? figure(own.filter((v) => v > 1e-9).length / own.length) : missing('none') };
   });
 }

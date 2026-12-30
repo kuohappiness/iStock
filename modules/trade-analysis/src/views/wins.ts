@@ -69,7 +69,7 @@ const scatter: View = {
       const bin = x >= start ? bins.find((b) => y >= p.y(b.to) && y < p.y(b.from)) : undefined;
       return bin ? [h('strong', {}, `${pct(bin.from)}～${pct(bin.to)}`), `${bin.count} 段`] : null;
     });
-    return [h('div', {}, p.svg), crowded(list.length, '個圓')];
+    return [h('div', {}, p.svg), crowded(list.length, DRAWN, '個圓')];
   },
 };
 

@@ -119,13 +119,33 @@ test('習慣：五格、每一段一條線、分組加起來是全部、賣出�
   // 同一色的細線合成一個元素，一段一個 M
   const thin = await page.locator('.ta-chart path.ta-line').evaluateAll((l) => l.map((x) => x.getAttribute('d')!.split('M').length - 1));
   assert.deepEqual(thin.slice(0, 2), [held.filter((x) => x.pnl > 0).length, held.filter((x) => x.pnl < 0).length]);
+  // 粗線的名字寫的是那一群的平均，停在還剩 5 段的最後一天
+  const texts = await page.locator('.ta-chart text').allTextContents();
+  const edge = Math.max(...texts.flatMap((t) => (/^\d+ 天$/.test(t) ? [Number.parseInt(t, 10)] : [])));
+  const mean = (some: typeof held) => {
+    const lines = some.map((x) => fake.analysis.path(x.id)!);
+    let d = edge;
+    while (lines.filter((l) => l.length > d).length < 5) d--;
+    const here = lines.filter((l) => l.length > d).map((l) => l[d]!);
+    return pct(here.reduce((a, b) => a + b, 0) / here.length);
+  };
+  assert.ok(texts.includes(`獲利平均 ${mean(held.filter((x) => x.pnl > 0))}`) && texts.includes(`虧損平均 ${mean(held.filter((x) => x.pnl < 0))}`), texts.join('、'));
 
   await go(page, '習慣', '持股時間軸');
   const bars = await page.locator('.ta-span').count();
   assert.ok(bars >= e.list.length, `${bars} 條`);
   assert.ok(await page.locator('.ta-still').count() > 0, '還沒賣的有虛線框');
   assert.match(await page.locator('.ta-chart').evaluate((x) => x.getAttribute('aria-label')!), new RegExp(`${bars} 段`));
-  assert.ok(curve.days.length > 0);
+  // 每一段的起訖都在對的位置：左邊 104 是第一個交易日，右邊離邊 4 是最後一天收盤
+  const time = (d: string) => Date.parse(d) / 86_400_000;
+  const [t0, t1] = [time(curve.days[0]!), time(curve.days.at(-1)!) + 1];
+  const drawn = await page.locator('.ta-span').evaluateAll((l) => l.map((x) => [Number(x.getAttribute('x')), Number(x.getAttribute('width'))] as const));
+  const wide = await page.locator('.ta-chart').evaluate((x) => Number(x.getAttribute('width')));
+  const at = (t: number) => 104 + (Math.min(t1, Math.max(t0, t)) - t0) / (t1 - t0) * (wide - 108);
+  for (const x of e.list.filter((k) => k.tradingDays > 5)) {
+    const [from, to] = [at(time(x.open)), at(time(x.close) + 1) - 2];
+    assert.ok(drawn.some(([a, w]) => Math.abs(a - from) < 0.2 && Math.abs(a + w - to) < 0.2), `${x.open}～${x.close} 那一條`);
+  }
 
   await go(page, '習慣', '持有天數分布');
   const label = await page.locator('.ta-chart').evaluate((x) => x.getAttribute('aria-label')!);
@@ -134,6 +154,9 @@ test('習慣：五格、每一段一條線、分組加起來是全部、賣出�
   assert.deepEqual([pairs.reduce((n, [a]) => n + a, 0), pairs.reduce((n, [, b]) => n + b, 0)], [e.list.filter((x) => x.pnl > 0).length, e.list.filter((x) => x.pnl < 0).length]);
 
   await go(page, '習慣', '賣出後走勢');
+  const after = e.list.flatMap((x) => { const l = fake.analysis.afterPath(x.id); return l && l.own.length > 60 ? [{ win: x.pnl > 0, end: l.own[60]! }] : []; });
+  const names = await page.locator('.ta-chart text').allTextContents();
+  for (const [name, some] of [['賺錢賣的', after.filter((x) => x.win)], ['賠錢賣的', after.filter((x) => !x.win)]] as const) assert.ok(names.includes(`${name} ${pct(some.reduce((n, x) => n + x.end, 0) / some.length)}`), names.join('、'));
   const plus = (n: number) => pct(n).replace(/^[+-](?=0\.0%)/, '');
   assert.deepEqual(await cells('.ta-view .ta-table tbody tr'), e.afterSales.map((a) => [`${a.days} 個交易日`, plus(a.average.value!), plus(a.excess.value!), share(a.higher.value!), `${a.count} 段`]));
 
@@ -144,6 +167,11 @@ test('習慣：五格、每一段一條線、分組加起來是全部、賣出�
 
   await go(page, '習慣', '向下攤平');
   assert.equal(await page.locator('.ta-dots circle').count(), e.list.length);
+  // 平均那條直線：字寫多少，就在 0% 的哪一邊
+  const average = e.averagedDown.no.expectancyRate.value!;
+  assert.ok((await page.locator('.ta-over text').allTextContents()).includes(`平均 ${pct(average)}`));
+  const [rule, zero] = [await page.locator('.ta-over .ta-rule').last().evaluate((x) => Number(x.getAttribute('x1'))), await page.locator('.ta-chart .ta-axis').evaluate((x) => Number(x.getAttribute('x1')))];
+  assert.equal(Math.sign(rule - zero), Math.sign(average));
   const table = await cells('.ta-view .ta-table tbody tr');
   assert.deepEqual(table.map((r) => [r[1], r[5]]), [true, false].map((yes) => { const some = e.list.filter((x) => x.averagedDown === yes); return [`${some.length} 段`, signed(some.reduce((n, x) => n + x.pnl, 0))]; }));
 });
@@ -165,12 +193,38 @@ test('成本：五格、損益拆解加到總損益、每月費用與前一年�
   const last = Number(fake.state.through!.slice(0, 4)) - 1;
   const before = fake.analysis.report({ selection: 'all', from: `${last}-01-01`, to: `${last}-12-31` });
   const fees = await cells('.ta-view .ta-table tbody tr');
-  assert.deepEqual(fees.find((x) => x[0]!.startsWith('折讓')), ['折讓照你填的折扣', signed(-t.rebates), signed(-before.totals.rebates), pct(-t.rebates / k.traded, 3)]);
+  // 第一根：藍的是手續費、灰的是稅，高度照金額；提示寫的也是
+  const [month] = r.months;
+  const bars = await page.locator('.ta-chart rect').evaluateAll((l) => l.slice(0, 2).map((x) => [x.getAttribute('style')!, Number(x.getAttribute('height'))] as const));
+  const [tax, fee] = [bars.find((x) => x[0].includes('--analysis-market'))![1], bars.find((x) => x[0].includes('--analysis-own'))![1] + 2];
+  assert.ok(Math.abs(fee / tax - month!.fee / month!.tax) < 0.05, `${fee}、${tax}`);
+  const chart = (await page.locator('.ta-chart').boundingBox())!;
+  await page.mouse.move(chart.x + 64 + (chart.width - 72) / r.months.length / 2, chart.y + 150);
+  const tip = await page.locator('.ta-point').innerText();
+  assert.match(tip.replaceAll('\n', ' '), new RegExp(`手續費 *${money(month!.fee)} +證交稅 *${money(month!.tax)}`));
+  assert.deepEqual(fees[0], ['折讓前的手續費', money(k.fee + t.rebates), money(before.costs.fee + before.totals.rebates), share((k.fee + t.rebates) / k.traded, 3)]);
+  assert.deepEqual(fees.find((x) => x[0]!.startsWith('折讓照')), ['折讓照你填的折扣', signed(-t.rebates), signed(-before.totals.rebates), pct(-t.rebates / k.traded, 3)]);
   assert.deepEqual(fees.at(-1), ['合計', money(k.total), money(before.costs.total), share(k.total / k.traded, 3)]);
 
   await go(page, '成本', '週轉率');
   const top = [...r.contributions].sort((a, b) => b.sold - a.sold).slice(0, 5);
   assert.deepEqual((await cells('.ta-view .ta-table tbody tr')).map((x) => [x[0], x[2], x[3], x[4]]), top.map((c) => [nameOf(c.instrument), money(c.sold), money(c.costs), signed(c.pnl)]));
+  // 段數含長期持有與明細不齊的：把第一檔標成長期持有，它的段搬到另一份清單，段數不變
+  const id = top[0]!.instrument;
+  const count = r.episodes.list.filter((x) => x.instrument === id).length;
+  assert.ok(count > 0);
+  const row = () => cells('.ta-view .ta-table tbody tr').then((x) => x[0]!);
+  assert.deepEqual((await row()).slice(0, 2), [nameOf(id), `${count} 段`]);
+  fake.marks.set(id, 'long');
+  fake.recompute();
+  await go(page, '勝率', '報酬散佈圖');
+  await until(() => page.locator('.ta-dots circle').count(), (n) => n === r.episodes.list.length - count, '圖上少了那一檔');
+  await go(page, '成本', '週轉率');
+  assert.deepEqual((await row()).slice(0, 2), [nameOf(id), `${count} 段`]);
+  fake.marks.delete(id);
+  fake.recompute();
+  await go(page, '勝率', '報酬散佈圖');
+  await until(() => page.locator('.ta-dots circle').count(), (n) => n === r.episodes.list.length, '改回來');
 });
 
 test('持股集中度：最大一檔之外，還有前三大合計', async () => {
@@ -197,6 +251,9 @@ test('手續費折扣：加一段、改、拿掉；看不懂的不送；存好�
   const ok = page.getByRole('button', { name: '存', exact: true });
   await ok.click();
   assert.match(await say(), /打幾折看不懂/);
+  await discount.fill('0.6');
+  await ok.click();
+  assert.match(await say(), /6 折填 6/);
   await discount.fill('2.8');
   assert.match(await first.innerText(), /公定價 142 元，2\.8 折是 39 元/);
   await min.fill('-1');
@@ -206,6 +263,10 @@ test('手續費折扣：加一段、改、拿掉；看不懂的不送；存好�
   await from.fill('');
   await ok.click();
   assert.match(await say(), /從哪天/);
+  await from.fill('0002-01-01');
+  await ok.click();
+  assert.match(await say(), /年份不對/);
+  assert.equal(await page.locator('.ta-account').nth(1).getByRole('button').evaluateAll((l) => l.every((b) => (b as HTMLButtonElement).disabled)), true, '填到一半時，別的按不動，不會被換掉');
   const old = fake.state.feePlans.find((p) => p.account === 'sample-1')!;
   await from.fill(old.from);
   await ok.click();
@@ -226,6 +287,15 @@ test('手續費折扣：加一段、改、拿掉；看不懂的不送；存好�
 
   await button(page, '手續費折扣').click();
   await first.locator('li').first().getByRole('button', { name: '修改' }).click();
+  // 伺服器重新算、暫時沒有東西可以看：填到一半的還在
+  const good = fake.state;
+  await discount.fill('7');
+  fake.send({ ...good, revision: null, computing: true });
+  await until(() => page.locator('.ta-account').nth(1).innerText(), (t) => !t.includes('自動判斷：'), '沒有報表，不知道判斷成哪一種');
+  assert.equal(await discount.inputValue(), '7');
+  fake.send(good);
+  await until(() => page.locator('.ta-account').nth(1).innerText(), (t) => t.includes('自動判斷：'), '算好了');
+  await discount.fill('2.8');
   assert.equal(await discount.inputValue(), '2.8');
   assert.equal(await from.inputValue(), start);
   // 伺服器不收：填的還在，寫原因
@@ -259,6 +329,11 @@ test('手續費折扣：看不出有沒有打過折的寫出來、請使用者�
   await button(page, '手續費折扣').click();
   const [a, b] = [page.locator('.ta-account').nth(0), page.locator('.ta-account').nth(1)];
   assert.match(await a.innerText(), /示範證券（第 1 個帳戶）[\s\S]*看不出券商給的打過折了沒/);
+  // 剛改過、伺服器還沒重算完：不寫照舊的折扣判斷的結果
+  fake.send({ ...fake.state, computing: true, feePlans: [{ ...fake.state.feePlans[0]!, discount: 0.28 }] });
+  await until(() => a.innerText(), (t) => t.includes('重算好才知道') && !t.includes('看不出'), '等重算');
+  fake.send(fake.state);
+  await until(() => a.innerText(), (t) => t.includes('看不出'), '算好了');
   assert.match(await b.innerText(), /示範證券（第 2 個帳戶）[\s\S]*沒填，照券商的數字算/);
   await b.getByRole('button', { name: '填折扣' }).click();
   assert.equal(await page.locator('#ta-from').inputValue(), fake.state.since, '第一份從最早的一筆算起');
@@ -284,4 +359,19 @@ test('遮住金額：成本頁與加減碼的圖沒有刻度與股數，比例�
   await eye(page).evaluate((b) => { (b as HTMLElement).click(); });
   await until(() => total(page), (v) => v !== MASK, '打開');
   assert.deepEqual(main.errors, []);
+});
+
+test('存折扣時伺服器要排隊：可以先離開；沒有存成功的寫在別頁的最上面', async () => {
+  const { page, fake } = await open();
+  await button(page, '手續費折扣').click();
+  let finish: (() => void) | undefined;
+  fake.hold = new Promise<void>((done) => { finish = done; });
+  fake.refuseNext = 'internal';
+  await page.getByRole('button', { name: '拿掉' }).first().click();
+  await page.locator('.ta-saving').filter({ hasText: '存檔中' }).waitFor();
+  await button(page, '← 回到交易分析').click();
+  await ready(page);
+  finish!();
+  fake.hold = undefined;
+  await until(() => page.locator('.ta').innerText(), (t) => t.includes('剛才改的沒有存成功'), '寫在最上面');
 });

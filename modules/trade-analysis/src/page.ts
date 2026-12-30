@@ -70,15 +70,19 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const state = analysis.state();
     store.begin();
     // 沒有東西可以看的時候，手上舊的也放掉
-    if (!state?.revision) { current = undefined; picked.receiving = undefined; picked.fees = undefined; }
+    if (!state?.revision) { current = undefined; picked.receiving = undefined; }
+    if (!state) picked.fees = undefined;
     if (state === null) return [message('還沒有交易分析', '這台伺服器沒有帳務，或還沒更新到有這個功能的版本。')];
+    const fees = (report?: AnalysisReport) => drawFees({ picked, command: (c) => analysis.command(c), render, state, plans: report?.checks.plans });
+    // 還沒算好也看得到折扣，填到一半的不會因為重算不見
+    if (state.revision === null && picked.fees) return fees();
     if (state.revision === null) return [state.problem ? message('算不出來', state.problem === 'database' ? '伺服器打不開帳務資料庫，要到伺服器那邊看。' : '伺服器算的時候出錯了，要到伺服器那邊看。') : message('正在算', '第一次要把全部的交易算一遍，算好會自己出現。')];
     const periods = periodsOf(state);
     if (!periods.length) return [message('還沒有交易', '帳務裡還沒有任何一筆買賣。')];
     const period = picked.period !== undefined && periods.includes(picked.period) ? picked.period : periods[0]!;
     const { selection } = picked;
     const now = store.get('report', askOf(period, selection));
-    if (picked.fees) { current = now.value; return drawFees({ picked, command: (c) => analysis.command(c), render, state, plans: now.fresh ? now.value?.checks.plans : undefined }); }
+    if (picked.fees) { current = now.value; return fees(now.value); }
     const top = line(state, periods, period);
     if (!now.value) { current = undefined; return [top, waiting({ store }, now.error)]; }
     current = now.value;
