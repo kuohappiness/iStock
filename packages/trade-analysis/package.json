@@ -1,0 +1,11 @@
+{
+  "name": "@istock/trade-analysis",
+  "version": "0.0.0",
+  "description": "交易分析的計算：吃帳務的每一批、收盤價、股利與指數，吐出每一頁的數字；純函式，不讀檔、不連網、不引用畫面（D-023）",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./sample": "./src/sample.ts"
+  }
+}
