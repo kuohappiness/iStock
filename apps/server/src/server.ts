@@ -50,7 +50,7 @@ import { isSessionClock } from '@istock/adapter-sim';
 import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
 import { memorySettingsText } from './memory-settings.ts';
 import type { VapidKeys } from './net/webpush.ts';
-import type { Adapter, MarketClock, MarketData, Micros, Venue } from '@istock/sdk';
+import type { Adapter, DailyHistory, InstrumentId, MarketClock, MarketData, Micros, Venue } from '@istock/sdk';
 
 /** 私人網路的網址（主機名稱，或「主機:埠」）。 */
 const HOST = /^(?=.{1,253}(?::\d{1,5})?$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{1,5})?$/;
@@ -107,6 +107,8 @@ export interface AdapterHost {
   log: Logger;
 }
 
+export type DailyHistoryOf = (instrument: InstrumentId) => Promise<DailyHistory | undefined>;
+
 /** 另外加的管理指令（第 8 段：永豐的來源的檢查與量測）拿得到的。 */
 export interface CommandHost {
   core: Core;
@@ -119,6 +121,8 @@ export interface CommandHost {
   dataDir: string;
   /** 庫存的服務（accounting/holdings.ts）：配對過的裝置連上時送、變了就推。 */
   holdings(service: HoldingsService): void;
+  /** 一檔的日 K 的歷史來源補到哪裡、為什麼還沒有（sources/tiingo.ts）：和價格調整一起給裝置。 */
+  dailyHistory(ask: DailyHistoryOf): void;
   /** 伺服器關機時、核心停下之前要做的（例如結束背景的子程序）。 */
   onStop(fn: () => Promise<void> | void): void;
   /** 伺服器關機時、核心停下（來源停了、資料庫關了）之後、log 關掉之前要做的（例如向來源登出）。 */
@@ -362,6 +366,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   /** 關機時、核心停下之前要做的（另外加的指令登記的）。 */
   const stopHooks: (() => Promise<void> | void)[] = [];
   let holdings: HoldingsService | undefined;
+  let dailyHistory: DailyHistoryOf | undefined;
   /** 關機時、核心停下之後要做的。 */
   const stoppedHooks: (() => Promise<void> | void)[] = [];
   /** 這次啟動之後發過的配對碼（doctor 掃 log 用；只在記憶體）。 */
@@ -519,7 +524,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       return { dropped: n };
     }),
   };
-  for (const [name, fn] of Object.entries(options.commands?.({ core, vault: () => vault!, log, connections: () => http?.sessions().length ?? 0, storage, dataDir: options.dataDir, holdings: (service) => { holdings = service; }, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } }) ?? {})) {
+  for (const [name, fn] of Object.entries(options.commands?.({ core, vault: () => vault!, log, connections: () => http?.sessions().length ?? 0, storage, dataDir: options.dataDir, holdings: (service) => { holdings = service; }, dailyHistory: (ask) => { dailyHistory = ask; }, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } }) ?? {})) {
     if (name in commands) throw new Error(`管理指令的名稱重複：${name}`);
     // 要用保管處的指令：打不開時一開始就說原因，不叫人去存一把現在存不了的金鑰，也不讓人登入到最後才失敗。
     commands[name] = NEEDS_VAULT.has(name) ? (args) => {
@@ -618,6 +623,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     webRoot: options.webRoot,
     hostSupportEnds: options.hostSupportEnds,
     holdings: () => holdings,
+    dailyHistory: async (id) => dailyHistory?.(id),
     rolls: async (id) => {
       // 看代碼的市場，不看商品清單：剛開機、清單還沒有期貨時 K 棒照樣給，裝置要知道這裡有換月
       const { venue } = parseInstrumentId(id);

@@ -231,7 +231,7 @@ test('接上永豐的來源：有沒有公司行動真的看交易所的事件�
   const commands = server.commands({
     core: { tradingDay: '2026-12-30', actionChecksRevision: 0, actionCheck: () => undefined, instrument: () => undefined, instrumentList: () => [], snapshots: { get: () => undefined }, status: () => ({}) } as never,
     storage: { getSetting: async (key: string) => settings[key], loadCorporateActions: async () => [], readBars: async () => ({ bars: [] }) } as never,
-    vault: () => s.vault, log: s.options.log, connections: () => 0, dataDir: s.dataDir, holdings: (got) => { service = got; }, onStop: (fn) => { stops.push(fn); }, onStopped() {},
+    vault: () => s.vault, log: s.options.log, connections: () => 0, dataDir: s.dataDir, dailyHistory() {}, holdings: (got) => { service = got; }, onStop: (fn) => { stops.push(fn); }, onStopped() {},
   });
   t.after(async () => { for (const stop of stops) await stop(); await server.source?.close(); });
   const blocked = async (through: string, hour: number) => {

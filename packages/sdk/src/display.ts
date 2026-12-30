@@ -50,20 +50,20 @@ export interface StockPrices {
 }
 
 /**
- * 個股頁要寫的價格（D-020 第 4 點：正規盤與盤外兩種都寫）。beforeLast：上一個正規盤的再前一個收盤（最近兩根日 K，outside-hours.ts），
- * 夜盤、盤前時算「上一個正規盤那天的漲跌」用；不知道就不寫漲跌。
+ * 個股頁要寫的價格（D-020 第 4 點：正規盤與盤外兩種都寫）。lastSession：上一個正規盤那天的漲跌（最近兩根日 K，outside-hours.ts），
+ * 夜盤、盤前時寫在主要的那一行；不知道就不寫。
  */
-export function stockPrices(q: Priced | undefined, beforeLast?: number): StockPrices {
-  const lines = priceLines(q, beforeLast);
+export function stockPrices(q: Priced | undefined, lastSession?: Change): StockPrices {
+  const lines = priceLines(q, lastSession);
   return { ...lines, closed: q?.outside?.now === CLOSED && lines.outside?.label !== CLOSED ? CLOSED : '' };
 }
 
-function priceLines(q: Priced | undefined, beforeLast: number | undefined): Omit<StockPrices, 'closed'> {
+function priceLines(q: Priced | undefined, lastSession: Change | undefined): Omit<StockPrices, 'closed'> {
   const outside = q?.outside;
   const latest = { price: q?.last, change: quoteChange(q) };
   if (!q || !outside) return { main: latest, outside: undefined };
   if (outside.regularLast === undefined) {
-    const main = { price: q.referencePrice, change: change(q.referencePrice, beforeLast) };
+    const main = { price: q.referencePrice, change: lastSession };
     // 正規盤剛開、第一筆還沒到：最新價是盤前的
     return { main, outside: q.last === undefined && (!outside.now || outside.now === CLOSED) ? undefined : { label: outside.now || '盤外', ...latest } };
   }

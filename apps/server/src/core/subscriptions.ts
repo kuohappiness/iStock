@@ -75,8 +75,8 @@ export interface SubscriptionManager {
   /** 這台裝置這個用途要的那幾檔（整份換掉）。 */
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   removeDevice(device: string): void;
-  /** 任何裝置、任何用途要的（來源拒絕過的也算）。 */
-  demandedList(): InstrumentId[];
+  /** 任何裝置要的（來源拒絕過的也算）；給了用途就只算那個用途。 */
+  demandedList(purpose?: Purpose): InstrumentId[];
   /**
    * 自選股的順序（照名額的優先順序接起來）。tiers[i] 是 instruments[i] 的層（小的先；沒給是 0）：
    * 自選股這一類先看層、再看這個順序，不看最近用過（3.3：正在看的群組、一直即時的、自動的照群組的順序）。
@@ -345,7 +345,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       demands.delete(device);
       recompute();
     },
-    demandedList: () => [...new Set([...demands.values()].flatMap((byPurpose) => [...byPurpose.values()].flatMap((set) => [...set])))],
+    demandedList: (purpose) => [...new Set([...demands.values()].flatMap((byPurpose) => (purpose ? [...byPurpose.get(purpose) ?? []] : [...byPurpose.values()].flatMap((set) => [...set]))))],
     setWatchlistOrder(instruments, tiers) {
       watchlistIndex = new Map();
       watchlistTier = new Map();

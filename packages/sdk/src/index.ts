@@ -4,7 +4,7 @@
 import type { IndicatorInfo } from './indicator.ts';
 import type { ChartSurface, LayerHost } from './surface.ts';
 import type { TodayHost, TodayScale } from './today.ts';
-import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, HoldingsState, HoldingTotal, HoldingValue, Instrument, InstrumentDay, InstrumentId, MarketData, MarketPhase, Micros, Position, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DailyHistory, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, HoldingsState, HoldingTotal, HoldingValue, Instrument, InstrumentDay, InstrumentId, MarketData, MarketPhase, Micros, Position, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
 
 export * from '@istock/model';
 // 畫線的格式、交易分鐘軸、基準換算與幾何（@istock/model/drawing）：畫線模組只能引用 @istock/sdk，從這裡拿（畫線第 4 段）。
@@ -270,6 +270,8 @@ export interface SeriesResult {
    * spread 是 null 的那一次沒有價差、沒調。圖上標換月、畫線換算用。
    */
   rolls?: readonly ContinuousRoll[];
+  /** 日 K 的歷史來源補到哪裡、為什麼還沒有（美股的日、週、月 K 才有；離線時先用存著的那一份沒有）。 */
+  history?: DailyHistory;
   /** 這次的資料從哪裡來（效能紀錄用；資料中心自己記，不從時間猜）。 */
   origin: DataOrigin;
 }

@@ -47,6 +47,14 @@ test('大盤指數第 1 段：轉接器說這一檔只有成交（liveKinds，�
   assert.deepEqual(m.units().map((u) => `${u.instrument}|${u.kind}`).sort(), ['SIM:A001|book', 'SIM:A001|trade', 'SIM:IX0001|trade'], '3 個額度剛好夠');
 });
 
+test('有人要的那幾檔：全部裝置、全部用途；給了用途只算那個用途（美股第 4 段先補正在看的）', () => {
+  const { m } = manager(10);
+  m.setDemand('d1', 'watchlist', ['SIM:W00', 'SIM:W01']);
+  m.setDemand('d1', 'viewing', ['SIM:W01']);
+  m.setDemand('d2', 'viewing', ['SIM:W02', 'SIM:W01']);
+  assert.deepEqual([m.demandedList().sort(), m.demandedList('viewing').sort(), m.demandedList('alert')], [['SIM:W00', 'SIM:W01', 'SIM:W02'], ['SIM:W01', 'SIM:W02'], []]);
+});
+
 test('要的比額度多，沒分到的那一檔之前被要求晚一點再試：時間到了只重分一次，不是之後每一次 tick 都重分；有名額了照樣訂', async () => {
   let asked = 0;
   let busy = true;
