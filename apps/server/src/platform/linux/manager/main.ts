@@ -4,6 +4,7 @@
 import { mkdirSync, rmSync } from 'node:fs';
 import module from 'node:module';
 import { join } from 'node:path';
+import { ActionError } from './action-error.ts';
 import { answering, askBarTimes } from './ask-server.ts';
 import { waitForClock } from './clock.ts';
 import { CONTROL_SOCKET, listenControl } from './control.ts';
@@ -22,6 +23,7 @@ import { TIMES } from './supervisor.ts';
 import { linuxMeasure } from '../measure.ts';
 import { createSwitch } from './switch.ts';
 import { beforeTrial, notCounted, PROVE, watchTrial } from './trial.ts';
+import { settleSource } from './trial-data.ts';
 import { createUpdater, finishRollback } from './updater.ts';
 import { wire } from './wiring.ts';
 
@@ -79,6 +81,8 @@ async function main(): Promise<void> {
   /** 剛換回上一版、資料還沒還原好：不開伺服器。 */
   let restoring = launch?.rolledBack !== undefined;
   let problem: string | undefined;
+  /** 資料和這一次的行情來源對不上：不開伺服器，原因與下一步。 */
+  let mismatch: string | undefined;
 
   // 只是比較慢，不擋：空間滿了也要能還原、能更新。
   try { mkdirSync(serverCache(layout), { recursive: true }); } catch { log('建不了放快取的資料夾'); }
@@ -94,6 +98,8 @@ async function main(): Promise<void> {
     // 還沒確定開得好的新版要開伺服器了：先記，管家在這時候壞掉才換得回來。
     beforeStart: () => { const next = launch && beforeTrial(launch, bootId()); if (next) save(next); },
   });
+
+  power.guard(() => { if (mismatch) throw new ActionError('wrong-data', mismatch); });
 
   const giveUp = (why: string) => { writeGaveUp(layout.app, layout.version, why); return power.giveUp(); };
 
@@ -133,7 +139,7 @@ async function main(): Promise<void> {
 
   const wiring = wire({
     layout, power, updater, marketOpen, log, source, summary: async () => { await keeper.refresh(); return diary.summary(await holidays()); },
-    state: () => ({ ready, usable: ready && !restoring, problem, launch }),
+    state: () => ({ ready, usable: ready && !restoring && !mismatch, problem: problem ?? mismatch, mismatch, launch }),
   });
   await listenControl(CONTROL_SOCKET, wiring.control);
   await wiring.openPanel();
@@ -142,6 +148,8 @@ async function main(): Promise<void> {
 
   await finishRollback({ version: layout.version, app: layout.app, data: layout.data, launch: launchState, log, signal: ending.signal, retryMs: 60_000, onProblem: (text) => { problem = text; } });
   if (ending.signal.aborted) return;
+  mismatch = settleSource({ app: layout.app, data: layout.data, source, backup: launch?.backup, diary, log });
+  if (mismatch) log(mismatch);
   restoring = false;
 
   ready ||= await prepareUntilReady({
@@ -155,7 +163,8 @@ async function main(): Promise<void> {
   if (launch?.current !== layout.version) save({ current: layout.version });
   // 管家平常不結束，等不到 Node 在結束時自己存。
   module.flushCompileCache();
-  await power.resume(justSwapped ? { trusted: true } : { waitMs: bootWait * 1000 });
+  // 對不上時不照上次的開，也不改「要開還是關」：改好來源重新部署就照原本的開。
+  if (!mismatch) await power.resume(justSwapped ? { trusted: true } : { waitMs: bootWait * 1000 });
   await watchTrial({ ...launchState, server: power.server, healthy, giveUp, log, signal: ending.signal, ...PROVE }).catch((error: unknown) => {
     log(`記不住新版開得好不好：${error instanceof Error ? error.message : '不明的錯誤'}`);
     return giveUp('記不住新版開得好不好');

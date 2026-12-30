@@ -50,6 +50,8 @@ export interface Diary {
   bars(pid: number, counts: readonly number[]): void;
   /** 伺服器沒有在跑：不算，下一次的 CPU 從頭算。 */
   idle(crashes: number): void;
+  /** 從頭記：之前的全部不要了。 */
+  clear(): void;
   /** 管家要結束了：還沒存的存起來。 */
   close(crashes: number): void;
   /** 有紀錄的每一天一行；今天的寫「到現在」，平日的休市日標出來。 */
@@ -120,6 +122,7 @@ export function createDiary(file: string, now: () => number = Date.now, tick: ()
       lastBars = { pid, counts };
     },
     idle(total) { count(total); last = undefined; },
+    clear() { rows = []; last = lastBars = undefined; current().boots++; save(); },
     close(total) { count(total); save(); },
     summary(holiday = () => false) {
       const days = Map.groupBy(rows, (row) => dayOf(row.at));

@@ -138,7 +138,7 @@ test('看到一半換了伺服器、讀不到用量：不算；沒回答的記�
   const seen: (number | undefined)[] = [];
   let idle = 0;
   let counted = 0;
-  const diary = { look: ({ answerMs, crashes }: { answerMs: number | undefined; crashes: number }) => { seen.push(answerMs); counted = crashes; }, idle: () => { idle++; }, bars() {}, close: (crashes: number) => { closed = crashes; }, summary: () => { throw new Error('壞的紀錄'); } };
+  const diary = { look: ({ answerMs, crashes }: { answerMs: number | undefined; crashes: number }) => { seen.push(answerMs); counted = crashes; }, idle: () => { idle++; }, bars() {}, clear() {}, close: (crashes: number) => { closed = crashes; }, summary: () => { throw new Error('壞的紀錄'); } };
   let closed: number | undefined;
   let at = Date.parse('2026-03-02T23:59:00+08:00');
   const server = { state: 'running' as ServerState, pid: 7 as number | undefined, crashes: 0 };
@@ -231,7 +231,7 @@ test('K 線多快算進每天：同一個伺服器只加多出來的，換一個
 
 test('每看 10 次問一次 K 線多快，要看摘要時馬上問；伺服器沒在跑、問到一半換了、沒回答都不算', linux, async (t) => {
   const got: [number, readonly number[]][] = [];
-  const diary = { look() {}, idle() {}, close() {}, bars: (pid: number, counts: readonly number[]) => { got.push([pid, counts]); }, summary: () => [] };
+  const diary = { look() {}, idle() {}, clear() {}, close() {}, bars: (pid: number, counts: readonly number[]) => { got.push([pid, counts]); }, summary: () => [] };
   const server = { state: 'running' as ServerState, pid: 7 as number | undefined, crashes: 0 };
   let looks = 0;
   let asked = 0;

@@ -1,5 +1,6 @@
 // 在 istock 容器的終端機裡用的指令：./istock <指令>（管家每次啟動時把它寫在 /app，指到現在這一版）。
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { allowKeyTrial, closeKeysByUser, readKeyGate, TRIAL_MS } from '../key-gate.ts';
@@ -8,13 +9,14 @@ import { askManager, CONTROL_SOCKET } from './control.ts';
 import { parseLayout, versionDir } from './layout.ts';
 import type { Layout } from './layout.ts';
 import type { PanelInfo } from './panel-keys.ts';
+import { TRIAL_SUMMARY } from './trial-data.ts';
 
 const USAGE = `用法：./istock <指令>
   status          現在怎麼樣
   start           開伺服器
   stop            停伺服器（主機重開也維持關著）
   standby         待命：另一台在用時先停著，主機重開也維持
-  summary         每天的摘要：記憶體、CPU、K 線多快、有沒有自己結束
+  summary         每天的摘要：記憶體、CPU、K 線多快、有沒有自己結束；加 --trial 看換成真的行情之前、試跑時的
   update          換成最新的版本；盤中會先問，加 --yes 不問
   pair            產生配對碼，用手機或電腦的瀏覽器打開印出來的網址輸入
   keys            這台主機准不准用真的券商金鑰；keys allow 准許驗一次下單鎖，keys close 關上
@@ -29,9 +31,10 @@ const STATES: Record<string, string> = { off: '關著', starting: '正在啟動'
 const WANTS: Record<string, string> = { on: '自己開起來', off: '維持關著', standby: '維持待命（關著）' };
 
 async function status(layout: Layout): Promise<void> {
-  const now = await askManager(CONTROL_SOCKET, 'status') as { version: string; ready: boolean; want: string; server: string; since: number | null; crashes: number; hold: string | null; updating: string | null; problem: string | null; unproven: boolean; failed: string | null; failedWhy: string | null; inUse: boolean; generation: number | null; newest: number; supportEnds: string | null; supportEndsSoon: boolean };
+  const now = await askManager(CONTROL_SOCKET, 'status') as { version: string; ready: boolean; want: string; server: string; since: number | null; crashes: number; hold: string | null; updating: string | null; problem: string | null; unproven: boolean; failed: string | null; failedWhy: string | null; inUse: boolean; generation: number | null; newest: number; supportEnds: string | null; supportEndsSoon: boolean; source: string };
   console.log(`版本：${now.version.slice(0, 7)}${now.ready ? '' : '（還在安裝，看 istock 與 istock-builder 的記錄）'}`);
   console.log(`伺服器：${STATES[now.server] ?? now.server}${now.since ? `，從 ${new Date(now.since).toLocaleString('sv-SE')}` : ''}${now.crashes ? `；自己結束過 ${now.crashes} 次` : ''}`);
+  console.log(`行情：${now.source === 'sinopac' ? '真的' : '模擬（試跑）'}`);
   if (now.hold) console.log(now.hold === 'boot' ? '剛開機，等一下就開伺服器（要馬上開：./istock start）' : '等主機的時鐘校正好才開伺服器，原因看 istock 的記錄');
   console.log(`主機重開後：${WANTS[now.want] ?? now.want}`);
   if (now.problem) console.log(now.problem);
@@ -118,6 +121,10 @@ async function useThisData(yes: boolean): Promise<number> {
   return 0;
 }
 
+function trialSummary(layout: Layout): string {
+  try { return readFileSync(join(layout.app, TRIAL_SUMMARY), 'utf8').trim(); } catch { return '沒有試跑的摘要：還沒從模擬行情換成真的行情'; }
+}
+
 async function main(): Promise<number> {
   const { layout, rest } = parseLayout(process.argv.slice(2));
   const [command, ...args] = rest;
@@ -130,7 +137,7 @@ async function main(): Promise<number> {
     console.log(count ? `撤銷了 ${count} 個` : '沒有這個面板，或已經撤銷了');
     return count ? 0 : 1;
   }
-  const allowed: Record<string, string[]> = { update: ['--yes'], 'use-this-data': ['--yes'], keys: ['allow', 'close'] };
+  const allowed: Record<string, string[]> = { summary: ['--trial'], update: ['--yes'], 'use-this-data': ['--yes'], keys: ['allow', 'close'] };
   if (args.length && !(args.length === 1 && allowed[command ?? '']?.includes(args[0]!))) { console.error(USAGE); return 2; }
   switch (command) {
     case 'status': await status(layout); return 0;
@@ -140,7 +147,7 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'stop': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'stop'); console.log('停好了'); return 0;
-    case 'summary': for (const line of await askManager(CONTROL_SOCKET, 'summary') as string[]) console.log(line); return 0;
+    case 'summary': if (args.length) { console.log(trialSummary(layout)); return 0; } for (const line of await askManager(CONTROL_SOCKET, 'summary') as string[]) console.log(line); return 0;
     case 'standby': console.log('正在停，最多等 1 分半'); await askManager(CONTROL_SOCKET, 'standby'); console.log('停好了，待命中；要再開用 ./istock start'); return 0;
     case 'update': return update(args.length > 0);
     case 'use-this-data': return useThisData(args.length > 0);
