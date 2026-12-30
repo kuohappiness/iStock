@@ -49,7 +49,20 @@ const near = (a: number, b: number, d: number, what: string) => assert.ok(Math.a
 async function reload(seen = true): Promise<void> {
   await page.reload();
   await page.waitForFunction(() => Number(document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('data-bars')) > 50, undefined, { timeout: 30_000 });
-  if (seen) await drawn();
+  if (seen) { await drawn(); await nextTrade(); }
+}
+/**
+ * 等到一筆即時成交再停住行情：剛打開時今日走勢只有收完的那幾分鐘，下一筆成交到了圓點才是現價（K 線一打開就是）。
+ * 行情一直停著的話，上一分鐘的收盤剛好不是現價時，兩邊就一直差著。
+ */
+async function nextTrade(): Promise<void> {
+  const total = () => page.locator('[data-panel="intraday"]').first().evaluate((e) => /總量 ([\d,]+)/.exec(e.textContent ?? '')?.[1]);
+  const before = await total();
+  assert.ok(before, '看得到總量');
+  await server.resume();
+  for (const until = Date.now() + 20_000; await total() === before; ) { assert.ok(Date.now() < until, '等不到下一筆成交'); await page.waitForTimeout(50); }
+  await server.pause();
+  await page.waitForTimeout(500);
 }
 async function pick(symbol: string): Promise<void> {
   await page.locator(`[data-panel="watchlist"] tr[data-instrument="SIM:${symbol}"]`).click();
