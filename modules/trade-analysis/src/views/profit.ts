@@ -38,7 +38,7 @@ const cumulative: View = {
     // 畫面夠寬時右邊放每月損益與各檔貢獻（草稿 P14 的第 1 張）
     const wide = env.width >= 1500;
     const chart = lineChart({
-      days: curve.days, width: wide ? env.width - SIDE - 60 : env.width, height: 340, zero: true, text: pct, axis: (n) => pct(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0), tips: env.tips,
+      days: curve.days, width: wide ? env.width - SIDE - 60 : env.width, height: env.tall(340), zero: true, text: pct, axis: (n) => pct(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0), tips: env.tips,
       series: [{ name: '大盤', values: curve.market, color: COLOR.market, label: true }, { name: '我', values: curve.own, color: COLOR.own, width: 2.5, label: true }],
       ...(dots.length ? { dots: { name: '除息', at: dots } } : {}),
       summary: `累計報酬率：我 ${shown(r.total, pct).text}，大盤 ${shown(r.market, pct).text}`,
@@ -73,6 +73,8 @@ export function heat({ tones }: Pick<Env, 'tones'>, n: number, max: number): str
 }
 
 const mode = (env: Env): 'money' | 'rate' => (env.words.masked() ? 'rate' : env.picked.monthly);
+/** 手機一次放幾年。 */
+const YEARS = 4;
 const monthly: View = {
   id: 'monthly', term: '每月損益',
   how: () => ['一格是一個月，顏色越深幅度越大。點一格，下面就寫那個月是哪幾檔造成的。'],
@@ -92,19 +94,34 @@ const monthly: View = {
     const latest = months.findLast((m) => env.period === 'all' || m.startsWith(env.period)) ?? months.at(-1)!;
     const month = env.picked.month !== undefined && months.includes(env.picked.month) ? env.picked.month : latest;
     const text = (n: number | null) => (n === null ? '—' : rate ? pct(n).replace('%', '') : unit.text(n));
+    const cellOf = (year: string, m: (typeof rows)[number]['months'][number], i: number): HTMLElement => {
+      if (!m) return h('span', { class: 'ta-month-none' });
+      const n = rate ? m.rate : m.pnl;
+      const b = h('button', { type: 'button', class: 'ta-month', style: heat(env, n ?? 0, max), 'data-key': `month-${m.month}`, 'aria-pressed': String(m.month === month), 'aria-label': `${year} 年 ${i + 1} 月 ${text(n)}${n === null ? '' : rate ? '%' : env.words.masked() ? '' : ` ${unit.name}`}` }, text(n));
+      b.addEventListener('click', () => { env.picked.month = m.month; env.render(); });
+      return b;
+    };
+    const wholeYear = (r: (typeof rows)[number]) => h('b', { class: `ta-year-total ${toneOf(rate ? r.rate : r.pnl)}` }, rate ? (r.rate === null ? '—' : pct(r.rate)) : unit.text(r.pnl));
+    const below = [h('p', { class: 'ta-unit' }, rate ? '單位：%' : `單位：${unit.name}`), oneMonth(env, month, whole)];
+    if (env.shape === 'phone') {
+      // 手機：月份直排、年份橫排，一次四年
+      const back = Math.min(env.picked.yearsBack, Math.floor((rows.length - 1) / YEARS));
+      const some = rows.slice(back * YEARS, (back + 1) * YEARS).reverse();
+      const turn = (key: string, name: string, to: number) => link(key, name, () => { env.picked.yearsBack = to; env.render(); });
+      return [
+        h('div', { class: 'ta-months ta-months-tall', style: `--years:${some.length}` }, h('i', {}), ...some.map((r) => h('i', {}, r.year)),
+          ...Array.from({ length: 12 }, (_, m) => [h('i', { class: 'ta-year' }, `${m + 1}月`), ...some.map((r) => cellOf(r.year, r.months[m]!, m))]).flat(), h('i', { class: 'ta-year' }, '全年'), ...some.map(wholeYear)),
+        rows.length > YEARS ? h('div', { class: 'ta-turn' }, (back + 1) * YEARS < rows.length && turn('years-back', '‹ 更早的年份', back + 1), back > 0 && turn('years-next', '比較近的年份 ›', back - 1)) : undefined,
+        ...below,
+      ];
+    }
     const grid = h('div', { class: 'ta-months' }, h('i', {}), ...Array.from({ length: 12 }, (_, m) => h('i', {}, `${m + 1}月`)), h('i', { class: 'ta-year-head' }, '全年'),
       ...rows.flatMap((r) => [
         h('i', { class: 'ta-year' }, r.year),
-        ...r.months.map((m, i) => {
-          if (!m) return h('span', { class: 'ta-month-none' });
-          const n = rate ? m.rate : m.pnl;
-          const b = h('button', { type: 'button', class: 'ta-month', style: heat(env, n ?? 0, max), 'data-key': `month-${m.month}`, 'aria-pressed': String(m.month === month), 'aria-label': `${r.year} 年 ${i + 1} 月 ${text(n)}${n === null ? '' : rate ? '%' : env.words.masked() ? '' : ` ${unit.name}`}` }, text(n));
-          b.addEventListener('click', () => { env.picked.month = m.month; env.render(); });
-          return b;
-        }),
-        h('b', { class: `ta-year-total ${toneOf(rate ? r.rate : r.pnl)}` }, rate ? (r.rate === null ? '—' : pct(r.rate)) : unit.text(r.pnl)),
+        ...r.months.map((m, i) => cellOf(r.year, m, i)),
+        wholeYear(r),
       ]));
-    return [grid, h('p', { class: 'ta-unit' }, rate ? '單位：%' : `單位：${unit.name}`), oneMonth(env, month, whole)];
+    return [grid, ...below];
   },
 };
 

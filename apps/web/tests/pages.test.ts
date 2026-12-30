@@ -26,7 +26,7 @@ test('網址認得是哪一頁；看盤與不認得的都不是', () => {
 
 test('交易分析在第 5 段做完、使用者對過數字（AC-T-17）以前，頂端沒有入口', () => {
   const { provides } = JSON.parse(readFileSync(new URL('../../../modules/trade-analysis/manifest.json', import.meta.url), 'utf8')) as { provides: { pages: { id: string; hidden?: boolean; devices: string[] }[] } };
-  assert.deepEqual(provides.pages.map((p) => [p.id, p.hidden, p.devices]), [['trade-analysis', true, ['desktop']]]);
+  assert.deepEqual(provides.pages.map((p) => [p.id, p.hidden, p.devices]), [['trade-analysis', true, ['desktop', 'tablet', 'phone']]]);
   // 入口沒開時，設定頁也不列它的三個顏色：改了看不到變化。兩邊要一起打開
   assert.deepEqual(UNUSED_TOKENS, COLOR_GROUPS.find((g) => g.title === '交易分析')!.tokens);
 });
