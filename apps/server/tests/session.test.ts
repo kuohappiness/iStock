@@ -95,6 +95,9 @@ test('4-9 送不出去：暫停讀取時每條「狀態」只留最新一筆、�
   await s.advance(5_000);
   const session = s.http.sessions()[0]!;
   await waitUntil(() => session.stats().queued === 0, '暫停之前佇列送完');
+  // 佇列空了，送出去的可能還在路上（機器慢時）：問一句、等到回答，前面的就都收到了。不然它們算進恢復之後的，逐筆還沒到齊就往下比。
+  ws.send({ type: 'whatever' });
+  await ws.waitFor((m) => m.type === 'error');
   const before = ws.messages.length;
   session.hold(true);
   await s.advance(5 * 60_000);

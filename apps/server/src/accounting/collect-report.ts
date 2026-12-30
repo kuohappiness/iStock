@@ -45,7 +45,8 @@ const CLUES: Readonly<Record<string, string>> = {
   size_tiny: '差 5 元以內', size_fee: '差成交額 0.5% 以內', size_some: '差成交額 0.5%～5%', size_big: '差成交額 5% 以上',
   fits_as_is: '照現在的算法就合理', fits_dividend_added: '加上除權息就合理', fits_dividend_removed: '減掉除權息就合理', fits_without_interest: '不扣利息就合理', fits_without_fees: '不扣明細的費用就合理',
   fits_lot_cost: '改用明細的成本就合理', fits_lot_cost_without_fees: '改用明細的成本、不扣費用就合理', fits_interest_income: '利息當成收入就合理', fits_reversed: '當成先賣後買就合理', fits_none: '哪一種算法都不合理',
-  other_symbol: '代號不同', all_lots: '整份都不同', some_lots: '只有幾批不同', quantity_same: '股數一樣', quantity_differs: '股數也不同', fits_other_row: '剛好是清單的另一筆', asked_once: '只查過一次、會再查', asked_again: '查過兩次以上',
+  price_empty: '明細沒寫價格', price_negative: '明細的價格是負的', cost_given: '有寫成本', cost_empty: '沒寫成本', cost_not_positive: '成本是 0 或負的',
+  other_symbol: '代號不同', all_lots: '整份都是', some_lots: '只有幾批是', quantity_same: '股數一樣', quantity_differs: '股數也不同', fits_other_row: '剛好是清單的另一筆', fits_as_listed: '照清單的種類算也說得通', fits_both_ways: '照清單或明細的種類算都說得通', listed_negative: '照清單的種類倒推是負的', listed_too_big: '照清單的種類倒推太大', listed_fee_missing: '明細沒寫費用', listed_ex_dividend: '有除權息', asked_once: '只查過一次、會再查', asked_again: '查過兩次以上',
   symbol_stock: '像一般股票', symbol_etf: '像 ETF', symbol_warrant: '像權證', symbol_bond: '像可轉債', symbol_other: '其他代號', closed_this_year: '最後賣在今年', closed_5_years: '最後賣在 5 年內', closed_older: '更早以前賣的', never_closed: '還沒賣過',
 };
 const clueText = (clue: string): string => (Object.hasOwn(CLUES, clue) ? CLUES[clue]! : '其他');
@@ -76,7 +77,7 @@ function accountLines(a: AccountStatus): string[] {
   if (a.unknownVenue) out.push(`  找不到市場的：${a.unknownVenue} 檔${cluesOf(a, 'venue', 'unknown')}`);
   const checks = a.checks.reduce((n, c) => n + c.count, 0);
   if (checks) out.push(`  對不上、要看的 ${checks} 件（後面是每一種情況各幾件，分開數的）：`);
-  for (const c of a.checks) out.push(`    ${CHECKS[c.what] ?? c.what}（${(Object.hasOwn(CHECK_REASONS, c.reason) ? CHECK_REASONS[c.reason] : '') || (/^[a-z_]+$/.test(c.reason) ? c.reason : '其他')}）${c.count}${cluesOf(a, c.what, c.reason)}`);
+  for (const c of a.checks) out.push(`    ${CHECKS[c.what] ?? c.what}（${(Object.hasOwn(CHECK_REASONS, c.reason) ? CHECK_REASONS[c.reason] : '') || (/^unreadable_[a-z_]+$/.test(c.reason) ? `看不懂 ${c.reason.slice(11)}` : '') || (/^[a-z_]+$/.test(c.reason) ? c.reason : '其他')}）${c.count}${cluesOf(a, c.what, c.reason)}`);
   return out;
 }
 

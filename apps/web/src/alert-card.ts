@@ -1,6 +1,6 @@
 // 到價提示的一則（手機 alert-toast.ts、電腦 alert-desk.ts 共用）：鈴鐺、股票與條件、觸發時間與現價，以及手指左右滑掉。
 // 放在哪裡、多大、多久收起來，由各自的檔決定。
-import { describeCondition, formatClock, formatPrice, mainName } from '@istock/sdk';
+import { describeCondition, formatClock, formatPrice, marketTag, shownSymbol } from '@istock/sdk';
 import type { AlertEvent, InstrumentInfo } from '@istock/sdk';
 
 /** 💡 滑多遠算滑掉（像素）。 */
@@ -21,7 +21,8 @@ export function cardText(e: AlertEvent, info: InstrumentInfo | undefined): CardT
   const id = e.instrument!;
   const decimals = info?.priceDecimals ?? 2;
   return {
-    name: info ? mainName(info) : id.split(':')[1] ?? id,
+    // 美股寫代號：英文名太長，寫了就放不下條件，省略之後同一家公司的 ETF 又分不出是哪一檔
+    name: info && !marketTag(id) ? info.name : shownSymbol(id, info),
     cond: e.condition && e.value !== undefined ? describeCondition({ condition: e.condition, value: e.value }, decimals, e.level) : '到價',
     when: `${formatClock(e.tradeTs ?? e.recvTs, id, true)} 觸發`,
     // 漲到、漲幅到的用漲的顏色，跌到、跌幅到的用跌的顏色
