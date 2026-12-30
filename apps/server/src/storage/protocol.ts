@@ -2,6 +2,7 @@
 import type { AlertEvent, AlertPushState, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
 import type { BarQuery, BarRow, DaySpan, GapRecord, InstrumentCache } from './market-db.ts';
 import type { DrawingEnvelope } from './drawings-db.ts';
+import type { NoticeRow } from './notices-db.ts';
 import type { AlertCommit, AlertRecord, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord } from './userdata-db.ts';
 
 export interface WriterInit {
@@ -36,6 +37,8 @@ export type WriterRequest = { id: number } & (
   | { type: 'market.meta.set'; key: string; value: string | undefined }
   | { type: 'minute.coverage'; instrument: InstrumentId; from: Micros; to: Micros }
   | { type: 'history.actions'; actions: CorporateAction[] }
+  | { type: 'notices.save'; venue: string; notices: NoticeRow[]; days: string[]; now: Micros }
+  | { type: 'notices.summary' }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }
   | { type: 'journal-mode'; which: Which }
   | { type: 'watchlist.get' }

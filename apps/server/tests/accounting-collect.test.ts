@@ -81,7 +81,7 @@ test('AC-2-2 往回補到一半結束，重開後接著補；補完再跑一次�
   assert.deepEqual([asked[0]!.what, asked[0]!.begin_date, asked[0]!.end_date], ['profit_loss', '2025-08-01', '2025-08-31']);
   assert.ok(asked.every((a) => !String(a.what).startsWith('position') && a.what !== 'account_balance'), '每天的已經有了，不重查');
   const done = (await s.status()).accounts[0]!;
-  assert.deepEqual([done.realized?.from, done.backfill], ['2022-12-01', 'done']);
+  assert.deepEqual([done.realized?.from, done.backfill], ['2024-12-01', 'done']);
   const dump = () => s.query('SELECT * FROM realized ORDER BY 1').concat(s.query('SELECT * FROM trade ORDER BY 1'), s.query('SELECT * FROM closed_lot ORDER BY 1, 2'));
   const before = dump();
   assert.equal(before.length, 4 + 4 + s.query('SELECT 1 FROM trade').length);
@@ -91,6 +91,36 @@ test('AC-2-2 往回補到一半結束，重開後接著補；補完再跑一次�
   assert.deepEqual(dump(), before);
   assert.deepEqual(s.asked(next).map((a) => a.what).filter((w) => w.startsWith('profit')), ['profit_loss'], '只重查最近 10 個交易日的清單，齊的明細不查');
   assert.equal(s.query("SELECT COUNT(*) FROM fetch WHERE query = 'realized' AND purpose = 'backfill' AND day_from = '2025-08-01'")[0], '1');
+});
+
+test('AC-2-2 以前空了兩年就說補完的：更新後自己從停的地方往前補，隔好幾年的也找得到，不用下指令', async (t) => {
+  const s = await collectKit(t, { backfillYears: undefined });
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  const old = s.fake.closed.at(-1)!;
+  s.fake.closed = [...s.fake.closed, [{ ...old[0], date: '2013-03-04' }, old[1].map((lot) => ({ ...lot, date: '2013-03-02' }))]];
+  await s.on();
+  // 舊版停在 2022-12，記成補完了。
+  s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && String(b.begin_date) < '2022-12-01') throw 500; return undefined; };
+  await s.tick();
+  const state = JSON.parse(readFileSync(s.stateFile, 'utf8')) as { tried: Record<string, unknown> };
+  state.tried['2026-12-28/backfill'] = { n: 1, nextAt: s.clock.now, reason: 'done' };
+  writeFileSync(s.stateFile, JSON.stringify(state));
+  await s.restart();
+  s.fake.override = undefined;
+  let account = (await s.status()).accounts[0]!;
+  assert.deepEqual([account.realized?.from, account.backfill, account.firstCloseYear], ['2022-12-01', 'more', '2024']);
+  const from = s.fake.requests.length;
+  s.clock.now = at('2026-12-29T20:00');
+  await s.tick();
+  const asked = s.asked(from);
+  const months = asked.filter((a) => a.what === 'profit_loss' && String(a.begin_date) < '2026-01-01').map((a) => String(a.begin_date).slice(0, 7));
+  assert.deepEqual([months[0], months.at(-1), months.length], ['2022-11', '2011-12', 132], '每個月一次，查過的不重查');
+  assert.ok(asked.findIndex((a) => a.what === 'account_balance') < asked.findIndex((a) => a.begin_date === '2022-11-01'), '每天的先存完');
+  account = (await s.status()).accounts[0]!;
+  assert.deepEqual([account.realized?.from, account.backfill, account.firstCloseYear], ['2011-12-01', 'done', '2013']);
+  assert.deepEqual(s.query("SELECT lots_complete FROM realized WHERE close_day = '2013-03-04'"), ['1']);
+  const text = statusLines(await s.status()).join('\n');
+  assert.match(text, /往回補：補完了（往前 15 年，到 2011 年）｜查得到的最早平倉在 2013 年\n/);
 });
 
 test('AC-2-3 給了別筆的明細：整輪作廢重來，不存；一直一樣地對不上就照存、列成對不上', async (t) => {
