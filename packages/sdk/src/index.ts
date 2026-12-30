@@ -853,6 +853,19 @@ export interface Panel {
 
 export type PanelFactory<Element = object> = (context: PanelContext<Element>) => Panel;
 
+/** 主程式給一整頁的（說明書的 provides.pages；網址 #/page/<id>）。離開那一頁就關掉，看盤那一頁一直留著。 */
+export interface PageContext<Element = object> {
+  readonly element: Element;
+  readonly data: DeviceData;
+  /** 跟著人走的設定（只碰得到這個模組自己的）；帳務的內容不能放進來。 */
+  readonly settings: SettingsAccess;
+  /** 帳務；說明書沒寫 account.read 的模組沒有。 */
+  readonly account?: AccountAccess;
+  readonly layout: 'phone' | 'desktop';
+}
+export interface Page { dispose(): void }
+export type PageFactory<Element = object> = (context: PageContext<Element>) => Page;
+
 /**
  * 跟著人走的設定：存在伺服器上，同一台伺服器配對的每台裝置都一樣，改了推給其他連著的裝置。名稱是 1～64 個英數字、. _ -；
  * 值要能寫成 JSON、不超過 16 KB。沒連上時改的先生效，連上再送；兩台同時改同一筆，後到伺服器的算數。
