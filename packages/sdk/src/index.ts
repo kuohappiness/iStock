@@ -4,7 +4,7 @@
 import type { IndicatorInfo } from './indicator.ts';
 import type { ChartSurface, LayerHost } from './surface.ts';
 import type { TodayHost, TodayScale } from './today.ts';
-import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DailyHistory, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, HoldingsState, HoldingTotal, HoldingValue, Instrument, InstrumentDay, InstrumentId, MarketData, MarketPhase, Micros, Position, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, AnalysisCommand, AnalysisCommandResult, AnalysisKind, AnalysisQueries, AnalysisReply, AnalysisState, Bar, Book, ContinuousRoll, CorporateAction, DailyHistory, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, HoldingsState, HoldingTotal, HoldingValue, Instrument, InstrumentDay, InstrumentId, MarketData, MarketPhase, Micros, Position, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
 
 export * from '@istock/model';
 // 畫線的格式、交易分鐘軸、基準換算與幾何（@istock/model/drawing）：畫線模組只能引用 @istock/sdk，從這裡拿（畫線第 4 段）。
@@ -602,6 +602,19 @@ export interface AccountAccess {
   cancelRefresh(): void;
   /** 金額現在要不要遮住（外殼的眼睛圖示，整台裝置一個開關）。模組只能看，不能打開。股數、均價、市值、損益金額一律用 amounts.ts 的 amountText 寫成字。 */
   readonly privacy: PrivacyAccess;
+  /** 交易分析（docs/tasks/trade-analysis.md 3.10）。 */
+  readonly analysis: AnalysisAccess;
+}
+/** 伺服器算好的交易分析；規矩和庫存一樣，查到的結果也只能放在記憶體。 */
+export interface AnalysisAccess {
+  /** null：這台伺服器沒有帳務、還沒有這個功能，或還沒連上過。 */
+  state(): AnalysisState | null;
+  /** 算好新的一份、正在算、清掉了。回傳取消登記的函式。revision 換了，手上的結果就是舊的：重查，段的 id 也不能再用。 */
+  onChange(listener: () => void): () => void;
+  /** 照現在這一份查；斷線、還沒算好時也會回，不會一直等。 */
+  query<K extends AnalysisKind>(kind: K, ask: AnalysisQueries[K]['ask']): Promise<AnalysisReply<K>>;
+  /** 存標記、實收的股利、手續費折扣。斷線時不留著等，回 disconnected。 */
+  command(command: AnalysisCommand): Promise<AnalysisCommandResult | { ok: false; code: 'disconnected' }>;
 }
 /** 隱私模式（docs/tasks/accounting.md 第 3 段 3b 第 4 點）。 */
 export interface PrivacyAccess {

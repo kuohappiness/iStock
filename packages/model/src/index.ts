@@ -3,6 +3,7 @@
 // 畫線的格式與幾何在 @istock/model/drawing（只有畫線模組與之後的碰線提醒用）。
 export type * from './types.ts';
 export type * from './protocol.ts';
+export type * from './analysis.ts';
 export * from './market.ts';
 export * from './listing.ts';
 export * from './price.ts';

@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import type { DeviceMessage, HoldingQuote, HoldingsState, InstrumentId, Position } from '@istock/sdk';
+import type { AnalysisState, ConnectionState, DeviceMessage, HoldingQuote, HoldingsState, InstrumentId, Position } from '@istock/sdk';
 import { accountReaders, createAccountHub } from '../src/data/account.ts';
+import type { AnalysisMessage } from '../src/data/analysis.ts';
 
 const position = (over: Partial<Position> = {}): Position => ({
   accountRef: 'acct-1', instrument: 'SIM:9101', symbol: '9101', name: '虛構一', kind: 'cash', side: 'long', currency: 'TWD', multiplier: 1, priceDecimals: 6, quantity: 1000,
@@ -13,16 +14,21 @@ const state = (positions: Position[]): HoldingsState => ({ accounts: [{ accountR
 
 function kit() {
   let receive: (s: HoldingsState | null) => void = () => {};
+  let hear: (m: AnalysisMessage) => void = () => {};
+  let connection: (s: ConnectionState) => void = () => {};
+  const online = { on: true };
   const watchers = new Set<{ ids: readonly InstrumentId[]; fn: () => void }>();
   const quotes = new Map<string, HoldingQuote>([['SIM:9101', { tradingDay: '2026-03-05', priceDecimals: 2, last: 5200, referencePrice: 5100 }]]);
   const sent: DeviceMessage[] = [];
   const masked = { on: true, listeners: new Set<() => void>() };
   const hub = createAccountHub({
     takeHoldings: (fn) => { receive = fn; return (m) => { sent.push(m); return true; }; },
+    takeAnalysis: (fn) => { hear = fn; return (m) => { if (online.on) sent.push(m); return online.on; }; },
+    onConnection: (fn) => { connection = fn; return () => {}; },
     tradedQuote: (id) => quotes.get(id),
     watch: (ids, fn) => { const w = { ids, fn }; watchers.add(w); return () => { watchers.delete(w); }; },
   }, (module) => module === 'istock.holdings', { masked: () => masked.on, onChange: (fn) => { masked.listeners.add(fn); return () => { masked.listeners.delete(fn); }; } });
-  return { hub, masked, quotes, sent, watchers, receive: (s: HoldingsState | null) => receive(s), tick: () => { for (const w of [...watchers]) w.fn(); } };
+  return { hub, masked, quotes, sent, watchers, online, hear: (m: AnalysisMessage) => hear(m), connect: (device: ConnectionState['device']) => connection({ device, source: null, market: null }), receive: (s: HoldingsState | null) => receive(s), tick: () => { for (const w of [...watchers]) w.fn(); } };
 }
 
 test('AC-3-1 說明書沒寫 account.read 的模組拿不到入口', () => {
@@ -100,4 +106,74 @@ test('眼睛圖示照這台伺服器有沒有帳務出現：只在有變沒有�
   s.receive(state([position()]));
   s.receive(null);
   assert.deepEqual(seen, [true, false]);
+});
+
+const analysis = (revision: string | null): AnalysisState => ({ revision, computing: false, through: '2026-03-05', since: '2026-01-02', dividendsThrough: '2026-03-04', accounts: [{ accountRef: 'acct-1', at: 1 }] });
+
+test('交易分析：只有寫了 account.read 的模組拿得到；沒有資料時不送查詢', async () => {
+  const s = kit();
+  assert.equal(s.hub.accountFor('istock.watchlist')?.analysis, undefined);
+  const { analysis: a } = s.hub.accountFor('istock.holdings')!;
+  assert.equal(a.state(), null);
+  assert.deepEqual(await a.query('report', { selection: 'all' }), { ok: false, code: 'notReady' });
+  s.hear({ type: 'analysis', state: analysis(null) });
+  assert.deepEqual(await a.query('report', { selection: 'all' }), { ok: false, code: 'notReady' }, '還沒算好第一份');
+  assert.deepEqual(s.sent, []);
+});
+
+test('交易分析：回答照 id 對回去，先問的後到也不會弄混；多帶的欄位蓋不掉 kind', async () => {
+  const s = kit();
+  const { analysis: a } = s.hub.accountFor('istock.holdings')!;
+  s.hear({ type: 'analysis', state: analysis('r1') });
+  const first = a.query('episode', { id: 7 });
+  const second = a.query('priceChart', { instrument: 'SIM:9101', kind: 'report' } as { instrument: string });
+  assert.deepEqual(s.sent, [
+    { type: 'analysis.query', id: 1, revision: 'r1', query: { kind: 'episode', id: 7 } },
+    { type: 'analysis.query', id: 2, revision: 'r1', query: { kind: 'priceChart', instrument: 'SIM:9101' } },
+  ]);
+  s.hear({ type: 'analysis.reply', id: 2, reply: { ok: true, value: null } });
+  s.hear({ type: 'analysis.reply', id: 99, reply: { ok: true, value: null } });
+  s.hear({ type: 'analysis.reply', id: 1, reply: { ok: false, code: 'busy' } });
+  assert.deepEqual([await first, await second], [{ ok: false, code: 'busy' }, { ok: true, value: null }]);
+});
+
+test('交易分析：等的時候換了新的一份、清掉、斷線，都馬上有結果；同一份再送一次（正在算）不打斷', async () => {
+  const s = kit();
+  const { analysis: a } = s.hub.accountFor('istock.holdings')!;
+  let told = 0;
+  const off = a.onChange(() => { told++; });
+  s.hear({ type: 'analysis', state: analysis('r1') });
+  const same = a.query('paths', {});
+  s.hear({ type: 'analysis', state: { ...analysis('r1'), computing: true } });
+  s.hear({ type: 'analysis.reply', id: 1, reply: { ok: true, value: { 3: [0.01] } } });
+  assert.deepEqual(await same, { ok: true, value: { 3: [0.01] } });
+  const old = a.query('paths', {});
+  s.hear({ type: 'analysis', state: analysis('r2') });
+  assert.deepEqual(await old, { ok: false, code: 'stale' });
+  const lost = a.query('paths', {});
+  const saving = a.command({ op: 'mark', instrument: 'SIM:9101', mark: 'long' });
+  s.online.on = false;
+  s.connect('closed');
+  assert.deepEqual([await lost, await saving, a.state()?.revision], [{ ok: false, code: 'disconnected' }, { ok: false, code: 'disconnected' }, 'r2']);
+  assert.deepEqual([await a.query('paths', {}), await a.command({ op: 'mark', instrument: 'SIM:9101', mark: null })], [{ ok: false, code: 'disconnected' }, { ok: false, code: 'disconnected' }], '沒連上時馬上說');
+  s.online.on = true;
+  const cleared = a.query('paths', {});
+  s.hear({ type: 'analysis', state: null });
+  assert.deepEqual([await cleared, a.state(), told], [{ ok: false, code: 'notReady' }, null, 4]);
+  off();
+  s.hear({ type: 'analysis', state: analysis('r3') });
+  assert.equal(told, 4);
+});
+
+test('交易分析：存標記的結果照 opId 對回去', async () => {
+  const s = kit();
+  const { analysis: a } = s.hub.accountFor('istock.holdings')!;
+  const one = a.command({ op: 'feePlans', account: 'acct-1', plans: [] });
+  const two = a.command({ op: 'mark', instrument: 'SIM:9101', mark: 'long' });
+  const ids = s.sent.map((m) => (m.type === 'analysis.command' ? m.opId : ''));
+  assert.equal(new Set(ids).size, 2);
+  s.hear({ type: 'analysis.result', opId: null, result: { ok: false, code: 'badOpId' } });
+  s.hear({ type: 'analysis.result', opId: ids[1]!, result: { ok: true } });
+  s.hear({ type: 'analysis.result', opId: ids[0]!, result: { ok: false, code: 'unknownAccount' } });
+  assert.deepEqual([await one, await two], [{ ok: false, code: 'unknownAccount' }, { ok: true }]);
 });
