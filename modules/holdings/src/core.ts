@@ -1,6 +1,6 @@
 // 庫存面板寫什麼（docs/tasks/accounting.md 第 3 段 3b 第 2、3 點）：把帳務的樣子（AccountView）換成要寫的字與順序。純計算、不碰 DOM。
 // 這裡的字都沒有股數與金額：那些只由 SDK 的 amountText 寫（panel.ts、widget.ts），遮住時才不會漏。
-import { change, localParts } from '@istock/sdk';
+import { change, localParts, marketDays, parseInstrumentId } from '@istock/sdk';
 import type { AccountView, HoldingBlock, HoldingKind, HoldingRow, InstrumentId, Micros, Position, Quote, RefreshReason } from '@istock/sdk';
 
 /** 台北時間：帳務的時間都是台灣的券商給的。 */
@@ -163,23 +163,78 @@ export function weights(view: AccountView, quote: (id: InstrumentId) => Quote | 
   return all > 0 ? [...sum].map(([id, x]) => ({ id, name: x.name, share: x.market / all, pct: x.pct })).sort((a, b) => b.share - a.share || (a.id < b.id ? -1 : 1)) : [];
 }
 
-/** 個股頁那一行：這一檔的每一列。一列就寫股數與均價；好幾列（融資與現股、不同帳戶）不合併股數與均價，寫幾筆與加起來的損益。 */
+/**
+ * 個股頁那一行：這一檔前一個交易日收盤後與現在各有多少。好幾列（現股與融資、不同帳戶）的股數加總，均價不合併；
+ * 多空都有的不加，只寫幾筆。這裡的字沒有股數與金額，股數由畫面用 amountText 寫。
+ */
 export interface Holding {
-  one: Position | undefined; count: number; tags: Tag[];
+  /** 只有一列時才有均價。 */
+  one: Position | undefined;
+  /** 現在有幾列；今天賣光的是 0。 */
+  count: number;
+  tags: Tag[];
+  /** 多空都有：下面的股數都沒有。 */
+  mixed: boolean;
+  /** 前一個交易日收盤後的股數，那天沒存到是 undefined；label 是「昨日」，資料的交易日不是今天的（週末、半夜）寫日期。 */
+  before: { label: string; short: string; quantity: number | undefined };
+  /** 現在的股數與單位。 */
+  now: number; unit: string;
+  /** 資料那個交易日增減多少；沒有變的、還沒含那一天的交易的沒有。那天有公司行動（股數可能被調整）或還沒看過的，quantity 是 undefined。 */
+  change: { label: string; quantity: number | undefined } | undefined;
+  /** 「現在」是什麼時候查的；note 是還沒含那一天的交易時寫的話，old 是每個帳戶都還沒含。tight 是手機的寫法。 */
+  asOf: { text: string; note: string; tight: string; old: boolean };
   /** 損益；有一列算不出來就沒有，why 是原因。 */
   unrealized: number | undefined; ratio: number | undefined; why: string;
 }
-export function holdingOf(view: AccountView | null, id: InstrumentId | undefined): Holding | undefined {
+const shortDay = (day: string) => day.split('-').slice(1).map(Number).join('/');
+export function holdingOf(view: AccountView | null, id: InstrumentId | undefined, now: Micros): Holding | undefined {
   const rows = view?.rows.filter((r) => r.position.instrument === id) ?? [];
-  if (id === undefined || !view || !rows.length) return undefined;
+  const closed = view?.closed?.filter((c) => c.instrument === id) ?? [];
+  const all = [...rows.map((r) => r.position), ...closed];
+  if (id === undefined || !view || !all.length) return undefined;
   const one = rows.length === 1 ? rows[0]!.position : undefined;
+  const short = all[0]!.side === 'short';
+  const mixed = all.some((p) => (p.side === 'short') !== short);
+
+  const { day } = all[0]!;
+  const market = marketDays(parseInstrumentId(id).venue);
+  const today = parts(now).day;
+  const current = day === null || day === today;
+  const label = current ? '今天' : shortDay(day);
+  const beforeLabel = current ? '昨日' : shortDay(all[0]!.prevDay ?? market.previous(day));
+  const before = all.some((p) => p.prevQuantity === null) ? undefined : all.reduce((n, p) => n + p.prevQuantity!, 0);
+  const quantity = rows.reduce((n, r) => n + r.position.quantity, 0);
+
+  // 不只一個帳戶時看最舊的那一個：有一個還沒重查、從沒查成過，就不能說已經含今天的交易
+  const times = view.accounts.flatMap((a) => (a.at === null ? [] : [a.at]));
+  const [oldest, newest] = [Math.min(...times), Math.max(...times)];
+  const opened = day === null ? Infinity : market.regular(day)[0]!.start;
+  const never = view.accounts.some((a) => a.at === null);
+  const missing = never || oldest < opened;
+  const old = newest < opened;
+  const at = parts(oldest);
+  const when = at.day === today ? at.clock : whenText(oldest, now);
+  const asOf = {
+    text: `${when} 查`,
+    note: !missing ? '' : old ? `不含${label}的交易${never ? '，有帳戶還沒查成' : ''}` : never ? '有帳戶還沒查成' : `有帳戶還沒含${label}的交易`,
+    tight: !missing ? `${when} 查` : old ? `${label}還沒查` : never ? '有帳戶還沒查成' : `有帳戶${label}還沒查`, old,
+  };
+
+  const adjusted = all.some((p) => p.dayBlocked);
+  const moved = !mixed && !missing && before !== undefined && quantity !== before;
   const bad = rows.find((r) => r.value.blocked)?.value.blocked;
+  const unsure = view.accounts.some((a) => a.emptyAt !== null && all.some((p) => p.accountRef === a.accountRef));
   const sum = (f: (r: HoldingRow) => number | undefined) => rows.reduce((n, r) => n + (f(r) ?? 0), 0);
   const cost = sum((r) => r.value.cost);
-  const unrealized = bad ? undefined : sum((r) => r.value.unrealized);
+  const unrealized = bad || !rows.length ? undefined : sum((r) => r.value.unrealized);
   return {
-    one, count: rows.length, tags: one ? tagsOf(one, view) : [],
-    unrealized, ratio: unrealized !== undefined && cost > 0 ? unrealized / cost : undefined, why: bad ? BLOCKED[bad][0] : '',
+    one, count: rows.length, mixed,
+    tags: one ? tagsOf(one, view) : [...(short && !mixed ? [{ text: '空方', short: '空' }] : []), ...(rows.length > 1 && !mixed ? [{ text: `${rows.length} 筆` }] : [])],
+    before: { label: beforeLabel, short: current ? '昨' : beforeLabel, quantity: mixed ? undefined : before },
+    now: quantity, unit: one && one.multiplier !== 1 ? '口' : '股',
+    change: moved ? { label, quantity: adjusted ? undefined : quantity - before } : undefined, asOf,
+    unrealized, ratio: unrealized !== undefined && cost > 0 ? unrealized / cost : undefined,
+    why: unsure ? '查到空的，還沒確認' : bad ? BLOCKED[bad][0] : mixed ? '多空都有，股數不合計' : '',
   };
 }
 

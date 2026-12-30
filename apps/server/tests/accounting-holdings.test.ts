@@ -15,8 +15,8 @@ import { collectKit } from './support/collect-kit.ts';
 const days = marketDays('TWSE');
 /** 2026-12-14（一）～12-18（五）都開盤。 */
 const at = (day: string, h: number, m = 0) => localToMicros('TWSE', day, h, m);
-const item = { symbol: '00001', kind: 'cash', direction: 'long' } as const;
-const holding = { ...item, quantity: 1000, venue: 'TWSE', name: '虛構一', currency: 'TWD', multiplier: 1, avgPrice: 50_000_000, lastPrice: 51_000_000, unrealized: 900 };
+const item = { symbol: '00001', kind: 'cash', direction: 'long', venue: 'TWSE' } as const;
+const holding = { ...item, quantity: 1000, name: '虛構一', currency: 'TWD', multiplier: 1, avgPrice: 50_000_000, lastPrice: 51_000_000, unrealized: 900 };
 const account = (over: Partial<AccountHoldings> = {}): AccountHoldings => ({ account: 'sinopac-S1', at: at('2026-12-15', 20), holdings: [holding], emptyAt: undefined, unreadableAt: undefined, days: [{ day: '2026-12-15', items: [{ ...item, quantity: 1000 }] }], ...over });
 
 interface World { accounts: AccountHoldings[]; view: boolean; day: string | undefined; checks: Record<string, 'compared' | 'unsure'>; actions: string[]; through: string | undefined; missed: string[]; reference: number; lastClose: number; broken: boolean; problem?: boolean; now: number; snapshotDay: string | undefined; wait: Promise<void> | undefined }
@@ -55,7 +55,7 @@ test('平常的白天：事件表還沒抓今天的，核心換日比過就算�
   await s.settle();
   assert.deepEqual(s.service.state(), {
     accounts: [{ accountRef: 'sinopac-S1', at: at('2026-12-15', 20), emptyAt: null, unreadableAt: null }],
-    positions: [{ accountRef: 'sinopac-S1', instrument: 'TWSE:00001', symbol: '00001', name: '虛構一', kind: 'cash', side: 'long', currency: 'TWD', multiplier: 1, priceDecimals: 6, quantity: 1000, avgPrice: 50_000_000, lastPrice: 51_000_000, unrealizedPnl: 900, day: '2026-12-16', prevQuantity: 1000, dayBlocked: false, blocked: null }],
+    positions: [{ accountRef: 'sinopac-S1', instrument: 'TWSE:00001', symbol: '00001', name: '虛構一', kind: 'cash', side: 'long', currency: 'TWD', multiplier: 1, priceDecimals: 6, quantity: 1000, avgPrice: 50_000_000, lastPrice: 51_000_000, unrealizedPnl: 900, day: '2026-12-16', prevQuantity: 1000, prevDay: '2026-12-15', dayBlocked: false, blocked: null }],
     notCovered: ['futures'], collecting: true, refresh: { state: 'idle', last: null, blocked: null },
   });
   assert.equal(s.sent.length, 1);
@@ -99,6 +99,39 @@ test('「今天」的前一天股數：從行情的交易日往前推，晚上�
   assert.equal((await s.row({ day: '2026-12-17', checks: { '2026-12-17': 'compared' } }))[2], 700, '隔天開盤前');
   assert.equal((await s.row({ day: '2026-12-18' }))[2], null, '前一天沒存到，不拿更早的');
   assert.equal((await s.row({ day: '2026-12-21', accounts: [account({ at: at('2026-12-18', 20), days: [{ day: '2026-12-18', items: [{ ...item, kind: 'margin', quantity: 5 }] }] })] }))[2], 0, '星期一前一天是星期五；融資的不是同一種');
+});
+
+test('AC-3-12 今天賣光的另外送（closed），不進庫存那幾列；今天開盤以前查的、還沒確認是空的、找不到市場的、更早一天的都不算；換日就沒有了', async (t) => {
+  const other = { ...item, symbol: '00002' };
+  const days = [
+    { day: '2026-12-15', items: [{ ...item, quantity: 1000 }, { ...other, quantity: 3000 }, { ...item, kind: 'sbl_short' as const, direction: 'short' as const, quantity: 500 }, { ...item, symbol: '00009', venue: undefined, quantity: 7 }] },
+    { day: '2026-12-14', items: [{ ...item, symbol: '00003', quantity: 9 }] },
+  ];
+  const s = kit(t, { accounts: [account({ days })] });
+  const closed = async (more: Partial<World> = {}) => { Object.assign(s.w, more); await s.settle(); return s.service.state()!.closed; };
+  assert.equal(await closed(), undefined, '昨晚查的，還沒有今天的交易');
+  assert.equal('closed' in s.service.state()!, false, '沒有就不送這一欄');
+  assert.equal(await closed({ accounts: [account({ days, at: at('2026-12-16', 8, 59) })] }), undefined);
+  const before = s.service.state()!.positions;
+  const base = { accountRef: 'sinopac-S1', day: '2026-12-16', prevDay: '2026-12-15', dayBlocked: false };
+  const gone = [{ ...base, instrument: 'TWSE:00002', kind: 'cash', side: 'long', prevQuantity: 3000 }, { ...base, instrument: 'TWSE:00001', kind: 'sblShort', side: 'short', prevQuantity: 500 }];
+  assert.deepEqual(await closed({ accounts: [account({ days, at: at('2026-12-16', 9) })] }), gone);
+  assert.deepEqual(s.service.state()!.positions, before, '庫存那幾列一列都不變');
+  assert.deepEqual(await closed({ actions: ['2026-12-16'] }), gone.map((x) => ({ ...x, dayBlocked: true })), '那天有公司行動');
+  assert.deepEqual(await closed({ actions: [], checks: {} }), gone.map((x) => ({ ...x, dayBlocked: true })), '還沒看過有沒有');
+  // 現股賣掉、換成融資：現股那一列算賣光
+  const swapped = await closed({ checks: { '2026-12-16': 'compared' }, accounts: [account({ days: [{ day: '2026-12-15', items: [{ ...item, quantity: 1000 }] }], holdings: [{ ...holding, kind: 'margin' }], at: at('2026-12-16', 9) })] });
+  assert.deepEqual(swapped, [{ ...base, instrument: 'TWSE:00001', kind: 'cash', side: 'long', prevQuantity: 1000 }]);
+  // 帳務刪掉了：和庫存一起清掉，不等重算
+  s.w.accounts = [];
+  s.change();
+  assert.equal('closed' in s.service.state()!, false);
+  // 全部賣光、確認過了：庫存是空的，今天賣光的照送
+  assert.deepEqual((await closed({ checks: { '2026-12-16': 'compared' }, accounts: [account({ days, holdings: [], at: at('2026-12-16', 20) })] }))!.length, 3);
+  assert.deepEqual(s.service.state()!.positions, []);
+  // 換日：前一天是 12-16，那天收盤已經沒有了
+  assert.equal(await closed({ day: '2026-12-17', checks: { '2026-12-17': 'compared' }, accounts: [account({ days: [{ day: '2026-12-16', items: [{ ...item, quantity: 1000 }] }, ...days], at: at('2026-12-17', 10) })] }), undefined);
+  assert.equal(await closed({ day: undefined }), undefined);
 });
 
 test('找不到市場的、券商沒給現價的照列，寫原因', async (t) => {

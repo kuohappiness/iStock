@@ -101,8 +101,10 @@
 .hd-one .num { font-family: var(--font-ui); }
 .hd-one [hidden], .hd-one > :empty { display: none; }
 .hd-one .hd-tags { margin-left: 5px; vertical-align: 1px; }
-.hd-one-phone { justify-content: space-between; gap: 0 var(--space-sm); font-size: calc(var(--fs-md) - 1px); line-height: 21px; }
+.hd-one-ratio { margin-left: var(--space-lg); }
+.hd-one-phone .hd-one-ratio { margin-left: var(--space-xs); }
+.hd-one-phone { display: block; font-size: calc(var(--fs-md) - 1px); line-height: 21px; }
+.hd-one-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 var(--space-md); }
+.hd-one-row > :empty { display: none; }
 .hd-one-phone .hd-tag[data-short] { font-size: 0; }
 .hd-one-phone .hd-tag[data-short]::before { content: attr(data-short); display: block; font-size: 10px; }
-/* 換到第二行的也靠右，和上一行的金額對齊 */
-.hd-one-phone > * + * { margin-left: auto; }

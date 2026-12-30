@@ -1,6 +1,6 @@
 // 庫存的端對端測試與量測共用：自編的庫存（apps/server/tests/support/holdings-server.ts 收）。全部是虛構的。
 import { fileURLToPath } from 'node:url';
-import type { HoldingsState, Position } from '@istock/sdk';
+import type { ClosedPosition, HoldingsState, Position } from '@istock/sdk';
 import { at, DAY } from './harness.ts';
 
 export const HOLDINGS_SERVER = fileURLToPath(new URL('../../server/tests/support/holdings-server.ts', import.meta.url));
@@ -14,6 +14,8 @@ export function position(code: string, quantity: number, avg: number, last: numb
     day: DAY, prevQuantity: quantity, dayBlocked: false, blocked: null, ...over,
   };
 }
+/** 今天賣光的一列：昨天收盤後有多少。 */
+export const sold = (code: string, prevQuantity: number, over: Partial<ClosedPosition> = {}): ClosedPosition => ({ accountRef: 'fake-S1', instrument: `SIM:${code}`, kind: 'cash', side: 'long', day: DAY, prevQuantity, dayBlocked: false, ...over });
 export function holdings(positions: Position[], over: Partial<HoldingsState> = {}): HoldingsState {
   return {
     accounts: [{ accountRef: 'fake-S1', at: at('20:00', '2026-11-30'), emptyAt: null, unreadableAt: null }],
