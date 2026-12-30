@@ -174,6 +174,178 @@ test('憑證不是主機的（別的 CA、別的名稱）：什麼都不送，�
   assert.deepEqual(seen, []);
 });
 
+test('整個接起來：給面板的只有要畫的樣子；按鈕真的換過去；配好的新手機認得出來；鑰匙與網址不在裡面', linux, async (t) => {
+  const { createPanel } = await load('panel-host/panel.mjs');
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await hostOn(o);
+  const events: any[] = [];
+  const asked: string[][] = [];
+  let git = { head: { code: 0, stdout: '2026-12-28\n' }, theirs: { code: 128, stdout: '' } };
+  const capture = async (_: string, args: string[]) => { asked.push(args); return args.includes('HEAD') ? git.head : git.theirs; };
+  const { store, local, home } = o;
+  const panel = createPanel({ store, local, folder: join(home, 'folder'), repo: home, capture, env: { APPDATA: home }, emit: (event: any) => { events.push(event); }, connect: (options: object) => createClient({ ...options, tls: o.reach }), now: () => o.clock.now, wait: async () => {} });
+  await panel.load();
+  await panel.tick();
+  await panel.tick();
+  const shown = () => events.filter((one) => one.event === 'view').at(-1).view;
+  assert.equal(asked.filter((args) => args.includes('--format=%cs') && !args.includes('HEAD')).length, 1, '沒有的那一版只問一次');
+  assert.deepEqual([shown().paired, shown().first, shown().tabs.host.tag, shown().tabs.host.version, shown().tabs.pc.version], [true, 'host', '更新中', '主機的版本這台電腦還沒有', '這台電腦 12-28 版'], '剛裝好的那一版還沒確認');
+
+  // 真的伺服器怎麼配對在 manager-wiring.test.ts；這裡只看面板拿到什麼。
+  const phone = (name: string) => ({ id: name.repeat(18), label: 'iPhone', createdAt: o.clock.now, lastSeenAt: o.clock.now, revoked: false });
+  let list = [phone('a')];
+  o.net.fake = (name, res) => {
+    const said = { devices: list, 'pair-device': { code: 'K7MP4QRW', host: HOST } }[name];
+    if (said) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, result: said }));
+    return said !== undefined;
+  };
+  assert.deepEqual((await panel.run('devices')).result.host.devices.map((one: any) => one.pairedMs), [0], '還沒按配對：沒有新的');
+  const code = await panel.run('pair');
+  assert.deepEqual([code.ok, code.result.seconds, code.result.address], [true, 300, `https://${HOST}`]);
+  assert.equal(code.result.code, 'K7MP4QRW');
+  list = [phone('a'), phone('b')];
+  assert.deepEqual((await panel.run('devices')).result.host.devices.map((one: any) => [one.id[0], one.pairedMs]), [['a', 0], ['b', 1]]);
+  o.net.fake = undefined;
+
+  const { result } = await panel.run('press', { act: 'take-over' });
+  assert.equal(result.page.title, '換到這台電腦');
+  assert.deepEqual(both(o), ['on', 'off'], '還沒確認');
+  assert.deepEqual((await panel.run('press', { act: 'take-over-now', args: { checks: {} } })).result, { page: null, side: 'pc' });
+  assert.deepEqual([both(o), shown().tabs.pc.tag, events.some((one) => one.event === 'page' && one.page === null && one.side === 'pc')], [['standby', 'running'], '開著', true]);
+
+  // 電腦更新之後再看一次：有主機的那一版了；讀不到時不留著舊的日期。
+  git = { head: { code: 128, stdout: '2026-12-28\n' }, theirs: { code: 0, stdout: '2026-12-29\n' } };
+  assert.equal((await panel.run('look')).ok, true);
+  assert.deepEqual([shown().tabs.host.version, shown().tabs.pc.version], ['主機 12-29 版', '']);
+  await panel.run('press', { act: 'ack', args: { id: 'failed:abc' } });
+  assert.equal((await o.open()).store.data.ack, 'failed:abc', '重開面板也記得看過了');
+  const quiet = JSON.stringify(events);
+  assert.ok(!quiet.includes(HOST) && !quiet.includes(await o.store.hostKey()));
+  for (const name of ['take-over', 'toString', undefined]) assert.equal((await panel.run(name, {})).code, 'no-action', '面板叫不到裡面的動作');
+  assert.equal((await panel.run('press', undefined)).result.note, '不認得的動作：控制面板關掉再打開');
+});
+
+/** 整個面板的後半，照畫面上真的有的鈕按。 */
+const desk = async (o: Office, git = (_: string[]) => ({ code: 1, stdout: '' })) => {
+  const { createPanel } = await load('panel-host/panel.mjs');
+  const views: any[] = [];
+  const { store } = await o.open();
+  const { local, home } = o;
+  const panel = createPanel({ store, local, folder: join(home, 'folder'), repo: home, capture: async (_: string, args: string[]) => git(args), env: { APPDATA: home }, emit: (event: any) => { if (event.event === 'view') views.push(event.view); }, connect: (options: object) => createClient({ ...options, tls: o.reach }), now: () => o.clock.now, wait: async () => {} });
+  await panel.load();
+  await panel.tick();
+  return { panel, views, view: () => views.at(-1), press: async (act: string, args = {}) => (await panel.run('press', { act, args })).result };
+};
+const pick = (page: any, choice: string) => page.blocks.find((one: any) => one.args?.choice === choice);
+
+test('從畫面按到底：正在用這台電腦時打開停在它那一頁；主機壞了、兩邊都改過，選一次就換得過來', linux, async (t) => {
+  const p = await office(t);
+  await group(p.data, '主機的');
+  await hostOn(p);
+  assert.equal((await p.run('take-over')).ok, true);
+  const { views } = await desk(p);
+  assert.deepEqual([views[0].first, views.map((view) => view.first).find(Boolean)], [null, 'pc']);
+
+  for (const choice of ['host', 'pc']) {
+    const o = await office(t);
+    await group(o.data, '主機的');
+    await group(o.laptop, '這台電腦的');
+    await hostOn(o);
+    const { press, panel } = await desk(o);
+    // 主機真的停電：關著，也連不到。
+    await o.power.stop();
+    o.net.mode = 'down';
+    await panel.tick();
+    assert.equal((await press('take-over')).page.title, '用備份接手');
+    const { page } = await press('take-over-now', { checks: { sure: true } });
+    const button = pick(page, choice);
+    assert.deepEqual(await press(button.act, { ...button.args, inputs: {}, checks: {} }), { page: null, side: 'pc' });
+    assert.equal(o.pc.state, 'running');
+    o.pc.state = 'off';
+    assert.deepEqual(await group(o.laptop), [choice === 'host' ? '主機的' : '這台電腦的']);
+  }
+});
+
+test('兩邊都改過、原本開著的又開不回去：選的那一頁先說兩邊都關著', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '主機的');
+  await group(o.laptop, '這台電腦的');
+  await hostOn(o);
+  const { press, view } = await desk(o);
+  o.net.fake = (name, res) => { if (name !== 'start') return false; res.writeHead(409, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, code: 'failed', error: '開不起來' })); return true; };
+  const { page } = await press('take-over-now');
+  assert.ok(pick(page, 'host'));
+  assert.deepEqual([both(o), page.blocks[0].title], [['standby', 'off'], '現在兩邊可能都關著']);
+  await press('close');
+  assert.match(JSON.stringify(view().tabs.pc.blocks), /兩邊可能都關著/);
+});
+
+test('兩邊都關著時再做一次又沒做成：還是說兩邊都關著', linux, async (t) => {
+  for (const act of ['take-over-now', 'hand-back']) {
+    const o = await office(t);
+    await group(o.data, '主機的');
+    await group(o.laptop, '這台電腦的');
+    await hostOn(o);
+    const { press, view } = await desk(o);
+    o.net.fake = (name, res) => { if (name !== 'start') return false; res.writeHead(409, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, code: 'failed', error: '開不起來' })); return true; };
+    await press('take-over-now');
+    o.pc.declined = true;
+    const { side } = await press(act, { choice: act === 'hand-back' ? 'pc' : 'host' });
+    assert.deepEqual([both(o), view().tabs[side].blocks[0].title], [['standby', 'off'], '沒有做成，兩邊可能都關著'], act);
+  }
+});
+
+test('換版時主機回 502：說正在更新，不叫人改用這台電腦；更新了這台電腦，馬上看得出主機可以更新', linux, async (t) => {
+  const o = await office(t);
+  await hostOn(o);
+  const status = await o.wiring.panel['status']!.run({}, undefined as never, () => true) as object;
+  const [old, fresh] = ['a'.repeat(40), 'b'.repeat(40)];
+  let head = old;
+  let now: { code: number; more?: object } = { code: 200, more: { updating: '換成 abc1234' } };
+  o.net.fake = (name, res) => {
+    if (now.code !== 200) { res.writeHead(now.code).end(); return true; }
+    if (name === 'status') res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, result: { ...status, updating: null, unproven: false, version: old, ...now.more } }));
+    return name === 'status';
+  };
+  const git = (args: string[]) => (args.includes('rev-parse') ? { code: 0, stdout: `${head}\n` } : args.includes('merge-base') ? { code: head === fresh ? 0 : 1, stdout: '' } : { code: 1, stdout: '' });
+  const { panel, view } = await desk(o, git);
+  const big = async () => { o.clock.now += 10_000; await panel.tick(); return view().tabs.host.big; };
+  now = { code: 502 };
+  assert.equal(await big(), '正在更新主機');
+  now = { code: 200 };
+  assert.equal(await big(), '主機開著');
+  now = { code: 502 };
+  assert.equal(await big(), '連不到主機', '沒在更新的 502 是真的壞了');
+  now = { code: 200 };
+  await big();
+  const has = () => JSON.stringify(view().tabs.host.blocks).includes('主機可以更新');
+  assert.equal(has(), false);
+  head = fresh;
+  await panel.run('look');
+  assert.equal(has(), true);
+});
+
+test('配對新手機：主機那一下連不到，拿記得的舊清單比會認錯，就不說哪一台是新的', linux, async (t) => {
+  const o = await office(t);
+  await hostOn(o);
+  const phone = (name: string) => ({ id: name.repeat(18), label: 'iPhone', createdAt: o.clock.now, lastSeenAt: o.clock.now, revoked: false });
+  let list: unknown = [phone('a')];
+  o.net.fake = (name, res) => {
+    const said = { devices: list, 'pair-device': { code: 'K7MP4QRW', host: HOST } }[name];
+    if (name === 'devices' && !list) { res.writeHead(409, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, code: 'off', error: '沒有回答' })); return true; }
+    if (said) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, result: said }));
+    return said !== undefined;
+  };
+  const { panel } = await desk(o);
+  const marks = async () => (await panel.run('devices')).result.host.devices.map((one: any) => [one.id[0], one.pairedMs]);
+  await marks();
+  list = undefined;
+  assert.equal((await panel.run('pair')).ok, true);
+  list = [phone('a'), phone('b')];
+  assert.deepEqual(await marks(), [['a', 0], ['b', 0]]);
+});
+
 test('接手再換回：主機先停、資料跟著走、兩台沒有同時開過；每一份都留了備份', linux, async (t) => {
   const o = await office(t);
   await group(o.data, '主機的');
@@ -188,7 +360,7 @@ test('接手再換回：主機先停、資料跟著走、兩台沒有同時開�
   assert.equal((await o.run('start-host')).code, 'pc-on');
 
   assert.deepEqual(await o.run('hand-back'), { ok: true, result: { generation: 2 } });
-  assert.deepEqual([both(o), generationOf(o.data), o.state().holder, o.state().pcOld], [['on', 'off'], 2, 'host', true]);
+  assert.deepEqual([both(o), generationOf(o.data), o.state().holder], [['on', 'off'], 2, 'host']);
   assert.equal((await o.run('start-pc')).code, 'take-over-first', '電腦這一份舊了，不能直接開');
   assert.deepEqual(o.names(), ['host-g0', 'host-g0', 'host-g2', 'pc-g1']);
   await o.power.stop();
@@ -1183,6 +1355,21 @@ test('換了主機之後把電腦的放進去、最後一步沒做成：電腦�
   assert.deepEqual([o.pc.state, o.state().holder], ['running', 'pc']);
   assert.equal((await o.run('stop-pc')).ok, true);
   assert.equal((await o.run('start-host')).code, 'hand-back-first');
+});
+
+test('換了主機之後第一次接手沒有回話、其實沒換成：看過電腦還是上一台換來的那一代，主機照樣開得了', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '新主機的');
+  await group(o.laptop, '以前的');
+  await perform({ do: 'keep', newest: 4, service: 'istock', dataDir: o.laptop }, { power: () => true });
+  o.store.save({ pcGeneration: 5, pcCounts: false, newest: 5 });
+  await hostOn(o);
+  o.pc.instead = (job) => (job.do === 'take' ? { ok: false, code: 'no-answer', error: '不知道做了沒' } : undefined);
+  assert.equal((await o.run('take-over', { choice: 'host' })).code, 'no-answer');
+  assert.deepEqual([o.store.data.unsure, both(o)], [5, ['standby', 'off']]);
+  o.pc.instead = undefined;
+  assert.equal((await o.run('start-host')).ok, true);
+  assert.deepEqual([o.store.data.pcGeneration, o.state().holder, both(o)], [5, 'host', ['on', 'off']]);
 });
 
 test('存不進新主機的鑰匙：上一台的設定與待撤銷的都還在', linux, async (t) => {

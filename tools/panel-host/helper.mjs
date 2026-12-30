@@ -60,12 +60,12 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
 
   /** 畫面要的全部。時間都是毫秒。 */
   function state() {
-    const { host, pcGeneration, newest, revoke, kbars: synced, logsAt, seenAt, moving } = store.data;
+    const { host, revoke, kbars: synced, logsAt, seenAt, moving } = store.data;
     if (!host) return { paired: false, pc: seen.pc };
     const at = lastBackup();
     return {
       paired: true, host: seen.host ?? null, error: seen.error ?? null, seenAt: seenAt ?? null, trial: trial(), pc: seen.pc,
-      holder: flows.pcHolds() ? 'pc' : 'host', pcOld: pcGeneration !== undefined && pcGeneration < newest,
+      holder: flows.pcHolds() ? 'pc' : 'host',
       doing: flows.doing ?? null, step: step ?? null, interrupted: flows.doing ? null : moving ?? null,
       backup: { at: at ?? null, late: seen.host !== undefined && !trial() && !flows.pcHolds() && now() - (at ?? 0) > LATE_MS },
       revoking: { host: revoke.host.length, pc: revoke.pc.length },
@@ -107,6 +107,8 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
 
   let saidAt = -Infinity;
   let triedAt = -Infinity;
+  /** 這台電腦可能剛更新過：兩邊的版本要再比一次。 */
+  let again = false;
   const look = async () => {
     const here = await local.state();
     // 不等主機：連不到時要等好幾秒。
@@ -121,7 +123,7 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
     const on = here === 'running' || here === 'starting' || here === 'stopping';
     if (on && !trial() && elapsed() - saidAt >= IN_USE_EVERY_MS && (await flows.sayUse(true)).ok) saidAt = elapsed();
     if (Math.abs(now() - (store.data.seenAt ?? 0)) > 60_000) store.note({ seenAt: now() });
-    if (changed || versions === 'pc-old') await compareVersions(asked.result.version);
+    if (changed || again || versions === 'pc-old') { again = false; await compareVersions(asked.result.version); }
     if (store.data.revoke.host.length) await retry('host');
     if (trial()) return;
     // 有一邊好好開著：上次做到一半的不用再提。
@@ -152,7 +154,7 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
 
   const actions = {
     state: async () => yes(state()),
-    look: async () => { await tick(); return yes(state()); },
+    look: async () => { again = true; await tick(); return yes(state()); },
 
     /** 用 `./istock panel` 印的網址與配對碼連接。forgot 是上一台主機上還沒撤銷到、現在不會再補做的有幾台。 */
     connect: then(({ address, code }) => settings('connect', async () => {
