@@ -52,6 +52,8 @@ export interface SettleOptions {
   source: Source;
   /** 換回上一版時要用的備份叫什麼名字：剛換的新版還沒確定開得好。 */
   backup: string | undefined;
+  /** 剛從開不好的新版換回來：還原的可能是試跑時的使用者資料。 */
+  rolledBack?: boolean;
   diary: { summary(): string[]; clear(): void };
   log(text: string): void;
 }
@@ -59,7 +61,7 @@ export interface SettleOptions {
 const ASK = '先不要刪任何東西，把這一段貼給幫你裝的人或 AI 看';
 
 /** 開伺服器之前做一次；伺服器要關著。可以開是 undefined，不能開是原因與下一步。 */
-export function settleSource({ app, data, source, backup, diary, log }: SettleOptions): string | undefined {
+export function settleSource({ app, data, source, backup, rolledBack = false, diary, log }: SettleOptions): string | undefined {
   const file = join(app, 'data-source.json');
   let text: string | undefined;
   try { text = readFileSync(file, 'utf8'); } catch (error) { if ((error as { code?: string }).code !== 'ENOENT') return `讀不到這裡放的是哪一種行情的資料，先不開伺服器：${ASK}`; }
@@ -68,7 +70,11 @@ export function settleSource({ app, data, source, backup, diary, log }: SettleOp
   try {
     if (!saved?.clearing) {
       const was = saved?.source === 'sim' || saved?.source === 'sinopac' ? saved.source : undefined;
-      if (was === source) return undefined;
+      if (was === source) {
+        // 換來源之後新版沒開好、換回來：還原的是換來源之前的使用者資料，全是試跑的就再清一次。行情檔是真的，不動。
+        if (source === 'sinopac' && rolledBack && onlyTrial(data)) { remove(data, USERDATA_FILE); log('換回上一版時還原的是試跑的自選股：清掉'); }
+        return undefined;
+      }
       let market;
       try { market = look(join(data, MARKET_FILE)); } catch { return `行情檔看不懂，不知道是模擬的還是真的，先不開伺服器：${ASK}`; }
       const real = was === 'sinopac' || (was === undefined && market.other);
@@ -78,7 +84,7 @@ export function settleSource({ app, data, source, backup, diary, log }: SettleOp
         return undefined;
       }
       // 還沒有資料、或本來就是真的（舊版沒有記）。
-      if (was === undefined && !market.sim) { save({ source }); return undefined; }
+      if (was === undefined && !market.sim && (market.other || !onlyTrial(data))) { save({ source }); return undefined; }
       const mine = market.other ? '行情檔裡有不是模擬的' : existsSync(join(data, ACCOUNTING_FOLDER, DATABASE_FILE)) ? '裡面有帳務' : notTrial(join(data, USERDATA_FILE));
       if (mine) return `換成真的行情之前要清掉試跑留下的假資料，但是${mine}，所以沒有清、先不開伺服器：${ASK}`;
       writeAtomic(join(app, TRIAL_SUMMARY), diary.summary().map((line) => `${line}\n`).join(''));
@@ -95,13 +101,20 @@ export function settleSource({ app, data, source, backup, diary, log }: SettleOp
   }
 }
 
+/** 使用者的資料裡有模擬的股票，而且全都是；看不懂的不算。 */
+function onlyTrial(data: string): boolean {
+  try { const { sim, other } = look(join(data, USERDATA_FILE)); return sim && !other; } catch { return false; }
+}
+
 /** 使用者的資料裡有什麼不是試跑的；全是模擬的就是 undefined。 */
 function notTrial(path: string): string | undefined {
   try { return look(path).other ? '自選股、備註、提醒或畫線裡有不是模擬的股票' : undefined; } catch { return '使用者的資料看不懂'; }
 }
 
+const remove = (data: string, name: string) => { for (const part of PARTS) rmSync(join(data, `${name}${part}`), { force: true }); };
+
 function clear(data: string, backup: string | undefined): void {
-  for (const name of [MARKET_FILE, USERDATA_FILE]) for (const part of PARTS) rmSync(join(data, `${name}${part}`), { force: true });
+  for (const name of [MARKET_FILE, USERDATA_FILE]) remove(data, name);
   rmSync(join(data, 'backups'), { recursive: true, force: true });
   const updates = join(data, 'update-backups');
   // 換回上一版要用的那一份留著：沒有它，換回來會一直等。

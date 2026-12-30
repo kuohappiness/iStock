@@ -40,7 +40,7 @@ async function host(t: TestContext, ids: string[] = ['SIM:A001', 'SIM:A002'], mi
   const log: string[] = [];
   const settle = (source: Source, more: Partial<SettleOptions> = {}) => settleSource({ app, data, source, backup: undefined, diary: createDiary(diaryFile), log: (text) => { log.push(text); }, ...more });
   const marker = () => { try { return JSON.parse(fs.readFileSync(join(app, 'data-source.json'), 'utf8')) as unknown; } catch { return undefined; } };
-  return { app, data, log, settle, marker, files: () => fs.readdirSync(data).sort() };
+  return { app, data, log, settle, marker, files: () => fs.readdirSync(data).sort(), main: () => fs.readdirSync(data).filter((name) => !/-(wal|shm)$/.test(name)).sort() };
 }
 const CLEARED = ['logs', 'update-backups', 'vault.json'];
 
@@ -73,6 +73,35 @@ test('存著的清單是空的，只有 K 棒看得出是試跑的，一樣清',
   sql(h.data, 'market.sqlite', 'DELETE FROM instrument_cache');
   assert.equal(h.settle('sinopac'), undefined);
   assert.deepEqual(h.files(), CLEARED);
+});
+
+test('換來源之後新版沒開好、換回上一版：還原的是試跑的自選股就再清一次，行情與真的自選股不動', async (t) => {
+  const h = await host(t, ['TWSE:000077'], ['SIM:A001']);
+  fs.writeFileSync(join(h.app, 'data-source.json'), '{"source":"sinopac"}');
+  const files = h.main();
+  assert.equal(h.settle('sinopac'), undefined);
+  assert.deepEqual(h.main(), files, '沒有換回過就不看');
+  assert.equal(h.settle('sinopac', { rolledBack: true }), undefined);
+  assert.deepEqual(h.main(), files.filter((name) => !name.startsWith('userdata.sqlite')));
+  assert.match(h.log.join('\n'), /試跑的自選股/);
+  assert.equal(h.settle('sinopac', { rolledBack: true }), undefined, '沒有自選股也開得了');
+  for (const mine of [['TWSE:000077'], ['SIM:A001', 'TWSE:000077'], []]) {
+    const real = await host(t, ['TWSE:000077'], mine);
+    fs.writeFileSync(join(real.app, 'data-source.json'), '{"source":"sinopac"}');
+    const kept = real.main();
+    assert.equal(real.settle('sinopac', { rolledBack: true }), undefined);
+    assert.deepEqual(real.main(), kept);
+  }
+});
+
+test('記號與行情檔都不在、只剩試跑的自選股：一樣清；行情是真的就不清', async (t) => {
+  const h = await host(t, [], ['SIM:A001']);
+  assert.equal(h.settle('sinopac'), undefined);
+  assert.deepEqual([h.main(), h.marker()], [CLEARED, { source: 'sinopac' }]);
+  const real = await host(t, ['TWSE:000077'], ['SIM:A001']);
+  const kept = real.main();
+  assert.equal(real.settle('sinopac'), undefined);
+  assert.deepEqual([real.main(), real.marker()], [kept, { source: 'sinopac' }]);
 });
 
 test('清掉之後每天的摘要從頭記：手上的那一份也清掉，不會又寫回去', async (t) => {
