@@ -296,6 +296,8 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
         progress.cursor ??= from;
         await save(instrument, progress);
         const { through } = progress;
+        /** 跳過中間、直接看最近那一段。 */
+        let jumped = false;
         let stop: string | undefined;
         while (from <= newest) {
           const to = addDays(from, spec.chunkDays - 1) < newest ? addDays(from, spec.chunkDays - 1) : newest;
@@ -306,11 +308,14 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
             if (!spec.mayPause || to >= newest) break;
             // 整段都沒有成交（停牌）：看最近那一段有沒有，有就從那裡接。
             const latest = addDays(newest, 1 - spec.chunkDays);
+            jumped ||= latest > addDays(to, 1);
             from = latest > to ? latest : addDays(to, 1);
             continue;
           }
           // 還沒往前查過：從第一天真的有資料的那天往前（連著它再查一次）。
           if (spec.overlap && !progress.through) progress.cursor = r.days[0]!;
+          // 跳過的那幾個月來源可能還有：當成只補到這裡，往前的會接著補。
+          if (jumped) { progress.cursor = from; delete progress.earliest; }
           progress.through = r.days.at(-1)!;
           await save(instrument, progress);
           // 夜盤可能還記在這一段最後的假日上（overlap）：從有資料的那天之後接，不是從查到的那天之後。
