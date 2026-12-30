@@ -20,7 +20,7 @@ export interface ParsedPrices {
   /** 照日期排、不重複。 */
   bars: Bar[];
   actions: CorporateAction[];
-  /** 價格看不懂或不合理的列（不存）。 */
+  /** 看不懂或不合理的列：價格、量、配息、分割有一個看不懂，那天的日 K 就不存；只有事件不合理的（配息比前收多）存日 K、不用事件。 */
   bad: number;
   /** 我們照事件還原的收盤和 Tiingo 的 adjClose 比過幾天、差超過 0.1% 的幾天。 */
   adjusted: { days: number; off: number };
@@ -43,17 +43,19 @@ export function parsePrices(instrument: InstrumentId, body: unknown): ParsedPric
   const adjClose: (number | undefined)[] = [];
   let bad = 0;
   for (const [day, row] of [...rows].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const price = (name: string) => { const v = positive(row[name]); return v === undefined ? undefined : parsePrice(v, DECIMALS).value; };
+    const price = (name: string) => { const v = positive(row[name]); return v === undefined ? undefined : positive(parsePrice(v, DECIMALS).value); };
     const [open, high, low, close] = [price('open'), price('high'), price('low'), price('close')];
     const volume = typeof row.volume === 'number' && row.volume >= 0 && Number.isFinite(row.volume) ? Math.round(row.volume) : undefined;
     const cash = typeof row.divCash === 'number' && row.divCash >= 0 ? row.divCash : undefined;
     const split = positive(row.splitFactor);
+    // 不知道那天有沒有配息、分割：當成沒有的話，漲跌與還原價會錯
+    if (cash === undefined || split === undefined) { bad++; continue; }
     const start = localToMicros('US', day);
     const ts = localToMicros('US', day, 16);
     const prevClose = bars.at(-1)?.close;
     // 第一列沒有前收，還原不到它以前：不用事件
-    if (prevClose !== undefined && (cash === undefined || split === undefined || cash > 0 || split !== 1)) {
-      const referencePrice = cash === undefined || split === undefined ? 0 : Math.round((prevClose - cash * 10 ** DECIMALS) / split);
+    if (prevClose !== undefined && (cash > 0 || split !== 1)) {
+      const referencePrice = Math.round((prevClose - cash * 10 ** DECIMALS) / split);
       if (referencePrice > 0) actions.push({ type: 'corporateAction', v: 0, instrument, source: TIINGO_SOURCE, ts, tradingDay: day, prevClose, referencePrice, kind: split === 1 ? 'dividend' : 'split' });
       else bad++;
     }
@@ -61,6 +63,8 @@ export function parsePrices(instrument: InstrumentId, body: unknown): ParsedPric
     bars.push({ type: 'bar', v: 0, instrument, source: TIINGO_SOURCE, interval: '1d', start, ts, tradingDay: day, open, high, low, close, volume, final: true });
     adjClose.push(positive(row.adjClose));
   }
+  // 一列都看不懂：欄位改了，不是這幾天壞掉
+  if (rows.size && !bars.length) throw new TiingoError('format');
   const factors = cumulativeFactors(bars, actions);
   const adjusted = { days: 0, off: 0 };
   bars.forEach((bar, i) => {

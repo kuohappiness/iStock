@@ -16,7 +16,7 @@ export function tiingoStatusLines(s: TiingoStatus): string[] {
     ...(s.notFound.length ? [`Tiingo 沒有這個代號：${s.notFound.map((id) => parseInstrumentId(id).symbol).join('、')}`] : []),
     `現在：${s.running ? '正在查' : s.pausedUntil ? `停到台北 ${microsToLocalText(s.pausedUntil, 'TWSE').slice(0, 16).replace('T', ' ')}` : '沒有在查'}`,
     `用了：這一小時 ${s.used.hour} 次、24 小時 ${s.used.day} 次、31 天 ${s.used.symbols} 檔與 ${Math.ceil(s.used.bytes / 1e6)} MB｜從頭到現在 ${s.used.total} 次`,
-    `看不懂、沒存的列：${s.bad}`,
+    `看不懂或不合理、沒存的列：${s.bad}`,
     `還原的收盤和 Tiingo 還原的比：${offText(s.adjusted)}`,
     `永豐合的日 K 換成 Tiingo 的時候，收盤：${offText(s.closes)}`,
   ];

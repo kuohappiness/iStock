@@ -78,9 +78,9 @@ test('放不進標頭的金鑰不送出去；逾時算連不上；關機時丟�
 test('日 K：照日期排、價格 4 位小數、時間是美東那天的零點；看不懂的列不存、記筆數', () => {
   const got = parsePrices('US:AAA', [
     row('2026-01-06', 12.34567), row('2026-01-05', 10.5, { volume: 12.0 }),
-    row('2026-01-07', 11, { open: 0 }), row('2026-01-08', 11, { high: 10.5 }), row('2026-01-09', 11, { low: 11.5 }), row('2026-01-12', 11, { volume: null }),
+    row('2026-01-07', 11, { open: 0 }), row('2026-01-08', 11, { high: 10.5 }), row('2026-01-09', 11, { low: 11.5 }), row('2026-01-12', 11, { volume: null }), row('2026-01-13', 11, { open: 0.00001, low: 0.00001 }),
   ]);
-  assert.equal(got.bad, 4);
+  assert.equal(got.bad, 5);
   assert.deepEqual(got.bars.map((b) => [b.tradingDay, b.open, b.high, b.low, b.close, b.volume]), [['2026-01-05', 105_000, 115_000, 95_000, 105_000, 12], ['2026-01-06', 123_457, 133_457, 113_457, 123_457, 1000]]);
   for (const b of got.bars) {
     assert.equal(b.start, localToMicros('US', b.tradingDay));
@@ -108,9 +108,11 @@ test('配息與分割：參考價＝（前收 − 配息）÷ 分割倍數；還
   assert.deepEqual(off.adjusted, { days: 2, off: 1 });
 });
 
-test('事件不合理的不用、記筆數：配息比前收多、欄位不見；第一列沒有前收也不用', () => {
+test('配息比前收多的不用那筆事件；配息、分割看不懂的那天不存（不知道有沒有，漲跌會錯）；都記筆數；第一列沒有前收也不用', () => {
   const got = parsePrices('US:AAA', [row('2026-01-05', 10, { divCash: 1 }), row('2026-01-06', 10, { divCash: 10 }), row('2026-01-07', 10, { splitFactor: undefined }), row('2026-01-08', 10, { splitFactor: 0 })]);
   assert.deepEqual(got.actions, []);
   assert.equal(got.bad, 3);
-  assert.equal(got.bars.length, 4, '日 K 還是存');
+  assert.deepEqual(got.bars.map((b) => b.tradingDay), ['2026-01-05', '2026-01-06']);
+  // 每一列都少了欄位：格式變了，整份不收
+  for (const name of ['splitFactor', 'divCash', 'close']) assert.throws(() => parsePrices('US:AAA', [row('2026-01-05', 10, { [name]: undefined }), row('2026-01-06', 10, { [name]: null })]), (e: unknown) => e instanceof TiingoError && e.kind === 'format', name);
 });
