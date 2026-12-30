@@ -394,6 +394,8 @@ test('AC-T-15 換深淺色、漲跌對調不用重新整理：線、格子與字
   await go(page, '獲利', '每月損益');
   await page.evaluate(() => { (window as unknown as { __same: Element }).__same = document.querySelector('.ta')!; });
   const look = () => page.evaluate(() => {
+    // 按鈕的顏色是漸變的：直接看換完的樣子
+    for (const x of document.getAnimations()) x.finish();
     const luma = (c: string) => { const ctx = new OffscreenCanvas(1, 1).getContext('2d')!; ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
     const cells = [...document.querySelectorAll('button.ta-month')].map((e) => { const s = getComputedStyle(e); const [a, b] = [luma(s.color), luma(s.backgroundColor)]; return { back: s.backgroundColor, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }; });
     return { cells: cells.map((c) => c.back), worst: Math.min(...cells.map((c) => c.ratio)), total: getComputedStyle(document.querySelector('.ta-total strong span')!).color, same: (window as unknown as { __same: Element }).__same === document.querySelector('.ta') };
