@@ -19,7 +19,7 @@ export function refreshButton(parent: HTMLElement, account: Pick<AccountAccess, 
       put(text, action.label);
       // 只在真的不能按時停用；用 aria-disabled 會讓人以為按了沒反應
       if (element.disabled !== (does === null)) element.disabled = does === null;
-      element.classList.toggle('hd-plain', !action.label.startsWith('更新'));
+      element.classList.toggle('hd-plain', !action.label.includes('更新'));
     },
   };
 }

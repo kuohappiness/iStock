@@ -170,7 +170,7 @@ test('庫存面板：股名、股數、現價、均價、未實現；算不出�
   const total = await panel.locator('.hd-big').first().textContent();
   assert.equal(num(total!), list.reduce((n, r) => n + (r.gain ? num(r.gain) : 0), 0));
   assert.equal(await panel.locator('.hd-notes').textContent(), '2 檔沒算進去');
-  assert.equal(await panel.locator('.hd-refresh').textContent(), '更新即時庫存張數(昨天 20:00)');
+  assert.equal(await panel.locator('.hd-refresh').textContent(), '即時部位更新(昨天 20:00)');
   assert.equal(await panel.locator('.hd-weights > i').count(), 3);
   // 市值在最上面；「今天」怎麼算平常只佔一行，點了才展開
   assert.match(await panel.locator('.hd-head > :first-child').innerText(), /^市值\s+[\d,]+$/);
@@ -317,7 +317,7 @@ test('「更新」：按了送到伺服器；查詢中、排著、沒查成、�
   await button.click();
   await until(asked, (v) => v.slice(before).join() === 'refresh,cancel', '伺服器收到取消');
   assert.deepEqual(await shown({ state: 'idle', last: { at: at('10:01'), ok: false, reason: 'timeout' }, blocked: null }, '券商沒有回應，還是昨天 20:00 的庫存'), ['再試一次', true]);
-  assert.deepEqual(await shown({ state: 'idle', last: null, blocked: { reason: 'market' } }, '行情連上以後才能更新'), ['更新即時庫存張數(昨天 20:00)', false]);
+  assert.deepEqual(await shown({ state: 'idle', last: null, blocked: { reason: 'market' } }, '行情連上以後才能更新'), ['即時部位更新(昨天 20:00)', false]);
   // 不只一個帳戶：上面寫最舊的，下面各寫各的
   await give({ ...base, accounts: [...base.accounts, { accountRef: 'fake-S2', at: at('09:40'), emptyAt: null, unreadableAt: null }] });
   await until(() => panel.locator('.hd-foot').innerText(), (v) => v.includes('S1：昨天 20:00 的') && v.includes('S2：今天 09:40 的'), '各帳戶的時間');
@@ -376,7 +376,7 @@ test('AC-3-10 遮上之後價格跳動、換了新資料、換群組再回來都
   const again = held();
   again[0] = position('A001', 8123, 502.77, 580);
   await give(holdings(again, { accounts: [{ accountRef: 'fake-S1', at: at('10:05'), emptyAt: null, unreadableAt: null }] }));
-  await panel.getByText('更新即時庫存張數(10:05)').waitFor();
+  await panel.getByText('即時部位更新(10:05)').waitFor();
   await deskGroup(page, '自選股').click();
   await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"] .wl-name').click();
   await page.locator('[data-panel="kline"] .kl-holding').getByText('昨:').waitFor();
@@ -741,7 +741,7 @@ test('檔數多、捲到最底時點「「今天」怎麼算」，展開的字�
       await until(shown, Boolean, `${kind}：說明看得到`);
       if (kind === 'phone') continue;
       await panel.evaluate((e) => { (e as HTMLElement).style.width = '200px'; });
-      assert.equal(await panel.locator('.hd-refresh').textContent(), '更新即時庫存張數(11/20 20:00)');
+      assert.equal(await panel.locator('.hd-refresh').textContent(), '即時部位更新(11/20 20:00)');
       assert.deepEqual(await panel.locator('.hd').evaluate((e) => [e.scrollWidth - e.clientWidth, e.querySelector('.hd-line')!.scrollWidth - e.querySelector('.hd-line')!.clientWidth]), [0, 0]);
     } finally { await one.context.close(); }
   }
@@ -813,8 +813,8 @@ test('開著過夜：過了午夜，庫存的「20:00」變成「昨天 20:00」
     const line = () => page.locator('[data-panel="kline"] .kl-holding').innerText().then((v) => v.replace(/\s+/g, ' ').trim());
     await until(line, (v) => v === '昨:6,841股 現:0股 (20:00)', '午夜以前的那一行');
     const when = () => page.locator('[data-panel="holdings"] .hd-refresh').textContent();
-    await until(when, (v) => v === '更新即時庫存張數(20:00)', '午夜以前');
-    await until(when, (v) => v === '更新即時庫存張數(昨天 20:00)', '過了午夜', 30_000);
+    await until(when, (v) => v === '即時部位更新(20:00)', '午夜以前');
+    await until(when, (v) => v === '即時部位更新(昨天 20:00)', '過了午夜', 30_000);
     await until(line, (v) => v === '11/30:6,841股 現:0股 (昨天 20:00)', '過了午夜，那一行換成日期');
   } finally { await context.close(); await night.dispose(); }
 });

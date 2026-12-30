@@ -126,7 +126,7 @@ export function summarize(view: AccountView, now: Micros, online: boolean): Summ
   const action: Action = state === 'running' ? { label: '查詢中', does: null }
     : state === 'queued' ? { label: '取消', does: 'cancel' }
       : failed ? askAgain(view, online)
-        : { ...askAgain(view, online), label: `更新即時庫存張數${since ? `(${since.replace(/^今天 /, '')})` : ''}` };
+        : { ...askAgain(view, online), label: `即時部位更新${since ? `(${since.replace(/^今天 /, '')})` : ''}` };
 
   const notes: Summary['notes'] = [];
   const out = stocks(view.rows.filter((r) => excluded(r, view)));
