@@ -266,6 +266,9 @@ test('手續費折扣：加一段、改、拿掉；看不懂的不送；存好�
   await from.fill('0002-01-01');
   await ok.click();
   assert.match(await say(), /年份不對/);
+  await from.fill('2126-01-01');
+  await ok.click();
+  assert.match(await say(), /年份不對/);
   assert.equal(await page.locator('.ta-account').nth(1).getByRole('button').evaluateAll((l) => l.every((b) => (b as HTMLButtonElement).disabled)), true, '填到一半時，別的按不動，不會被換掉');
   const old = fake.state.feePlans.find((p) => p.account === 'sample-1')!;
   await from.fill(old.from);
@@ -374,4 +377,42 @@ test('存折扣時伺服器要排隊：可以先離開；沒有存成功的寫�
   finish!();
   fake.hold = undefined;
   await until(() => page.locator('.ta').innerText(), (t) => t.includes('剛才改的沒有存成功'), '寫在最上面');
+});
+
+test('段數很多：線只畫最近的 500 條、寫出來；少數幾段抱很久又賺很多時，平均的粗線還在圖裡面；沒有費用時的原因', async () => {
+  const TIMES = 1000;
+  const fake = new FakeAnalysis();
+  const answer = fake.answer.bind(fake);
+  const winners = new Set(year(fake).episodes.list.filter((e) => e.tradingDays > 0 && e.pnl > 0).slice(0, 5).map((e) => e.id));
+  // 每一段抄成 40 段；五段抱很久、每天漲 2%，其他的不到 30 天、都在 1% 以內
+  fake.answer = (query) => {
+    if (query.kind === 'report') {
+      const reply = answer(query);
+      if (!reply.ok) return reply;
+      const v = reply.value as AnalysisReport;
+      const { episodes: e, costs: k } = v.report;
+      return { ok: true, value: { ...v, report: { ...v.report, costs: { ...k, total: 0, ofGross: { value: null, why: 'none' } }, episodes: { ...e, list: e.list.flatMap((x) => Array.from({ length: 40 }, (_, i) => ({ ...x, id: x.id * TIMES + i }))) } } } };
+    }
+    if (query.kind !== 'paths' && query.kind !== 'afterPaths') return answer(query);
+    const value: Record<number, unknown> = {};
+    for (const id of query.ids) {
+      const l = query.kind === 'paths' ? fake.analysis.path(Math.floor(id / TIMES)) : fake.analysis.afterPath(Math.floor(id / TIMES));
+      if (!l) continue;
+      value[id] = !Array.isArray(l) ? l : winners.has(id / TIMES) ? Array.from({ length: 121 }, (_, i) => i / 50) : l.slice(0, 30).map((x) => Math.max(-0.01, Math.min(0.01, x)));
+    }
+    return { ok: true, value } as ReturnType<typeof answer>;
+  };
+  const { page } = await open(fake);
+  const lines = async () => (await page.locator('.ta-chart path.ta-line').evaluateAll((l) => l.slice(0, 2).map((x) => x.getAttribute('d')!.split('M').length - 1))).reduce((a, b) => a + b, 0);
+  await go(page, '習慣', '進出場效率');
+  assert.equal(await lines(), 500);
+  assert.match(await page.locator('.ta-view').innerText(), /只畫最近的 500 條線/);
+  const at = await page.locator('.ta-chart text').evaluateAll((l) => l.filter((x) => x.textContent!.startsWith('獲利平均')).map((x) => [x.textContent, Number(x.getAttribute('y'))] as const));
+  assert.equal(at[0]![0], '獲利平均 +60.0%');
+  assert.ok(at[0]![1] > 5 && at[0]![1] < 340, `${at[0]![1]}`);
+  await go(page, '習慣', '賣出後走勢');
+  assert.equal(await lines(), 500);
+  assert.match(await page.locator('.ta-view').innerText(), /只畫最近的 500 條線/);
+  await go(page, '成本');
+  assert.match(await page.locator('.ta-facts').innerText(), /沒有付過費用/);
 });

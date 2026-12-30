@@ -200,8 +200,10 @@ const after: View = {
       { line: meanLine(of(true).map((f) => f.own)), name: '賺錢賣的', color: COLOR.up }, { line: meanLine(of(false).map((f) => f.own)), name: '賠錢賣的', color: COLOR.down },
     ];
     const p = plot({ width: env.width, height: 300, x: [0, DAYS_AFTER], y: limits(full.map((f) => f.own), means), axis: rateAxis, right: 150, summary: `賣出後走勢：${full.length} 段賣光之後 60 個交易日的漲跌` });
+    // full 照賣光的日子由近到遠排
+    const drawn = full.slice(0, LINES);
     const faint = Math.max(0.1, 0.3 - full.length / 1500);
-    for (const win of [true, false]) p.svg.append(thin(of(win).slice(0, LINES / 2).map((f) => f.own), p, win ? COLOR.up : COLOR.down, faint));
+    for (const win of [true, false]) p.svg.append(thin(drawn.filter((f) => (win ? f.e.pnl > 0 : f.e.pnl < 0)).map((f) => f.own), p, win ? COLOR.up : COLOR.down, faint));
     for (const m of means) if (m.line.length) p.svg.append(...bold(m.line, p, m.color, m.name === '大盤'));
     names(p, means);
     for (const d of [0, 5, 10, 20, 40, 60]) p.svg.append(note(p.x(d), 294, d ? `${d} 天` : '賣光', 'middle'));
@@ -229,8 +231,9 @@ const averaging: View = {
     const step = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5].find((n) => (high - low) / n <= 10) ?? 10;
     for (let k = Math.ceil(low / step); k * step <= high + 1e-9; k++) svg.append(s('line', { class: k === 0 ? 'ta-axis' : 'ta-grid', x1: x(k * step), x2: x(k * step), y1: 6, y2: 260 }), note(x(k * step), 280, rateAxis(k * step), 'middle'));
     const points: { x: number; y: number; e: EpisodeRow }[] = [];
+    const drawn = recent(list).slice(0, DRAWN);
     for (const [yes, y, title] of [[true, 70, '有向下攤平'], [false, 198, '沒有']] as const) {
-      const some = recent(list.filter((e) => e.averagedDown === yes)).slice(0, DRAWN / 2).sort((a, b) => a.rate - b.rate);
+      const some = drawn.filter((e) => e.averagedDown === yes).sort((a, b) => a.rate - b.rate);
       const stats = yes ? both.yes : both.no;
       svg.append(note(0, y - 4, title, 'start', 'ta-strong'), note(0, y + 14, `${stats.count} 段`));
       swarm(some.map((e) => x(e.rate)), x(0), 12, room).forEach((at, i) => points.push({ x: at.x, y: y + at.y, e: some[i]! }));
