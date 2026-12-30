@@ -68,6 +68,13 @@ test('模擬換成真的：全是試跑的就自己清掉，試跑的摘要另�
   }
 });
 
+test('存著的清單是空的，只有 K 棒看得出是試跑的，一樣清', async (t) => {
+  const h = await host(t);
+  sql(h.data, 'market.sqlite', 'DELETE FROM instrument_cache');
+  assert.equal(h.settle('sinopac'), undefined);
+  assert.deepEqual(h.files(), CLEARED);
+});
+
 test('清掉之後每天的摘要從頭記：手上的那一份也清掉，不會又寫回去', async (t) => {
   const h = await host(t);
   const file = join(h.app, 'diary.ndjson');
@@ -141,6 +148,16 @@ test('清到一半斷電：重開接著清完才開，用不到清了一半的�
       assert.equal(fs.readFileSync(join(h.app, TRIAL_SUMMARY), 'utf8'), '先存好的\n', '不拿清掉之後的蓋掉');
     }
   }
+  // 最後一步做不成：記號還是「正在清」，下次接著做完。
+  const stuck = await host(t);
+  assert.match(stuck.settle('sinopac', { diary: { summary: () => [], clear() { throw new Error('x'); } } })!, /會接著做/);
+  assert.deepEqual(stuck.marker(), { source: 'sim', clearing: true });
+  assert.equal(stuck.settle('sinopac'), undefined);
+  // 記號讀不到（不是沒有）：不猜。
+  const blind = await host(t);
+  fs.mkdirSync(join(blind.app, 'data-source.json'));
+  assert.match(blind.settle('sinopac')!, /讀不到這裡放的是哪一種/);
+  assert.ok(blind.files().includes('market.sqlite'));
   const h = await host(t);
   fs.mkdirSync(join(h.app, 'data-source.json.tmp'));
   assert.match(h.settle('sinopac')!, /會接著做/);

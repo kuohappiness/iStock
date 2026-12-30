@@ -581,8 +581,8 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     // 還沒登入行情時商品清單是空的，檔裡的會全部被略過。
     const venues = new Set(instruments().map((i) => i.venue as string));
     if (![...VENUES].every((venue) => venues.has(venue))) throw new KbarsError('股票清單還沒拿到：等行情登入好了再跑');
-    const before = await loadRestore();
-    const state = { repo, imported: before?.repo === repo ? before.imported : [] };
+    // 寫過的照內容認，換一個 repo 拿也不用再寫一次。
+    const state = { repo, imported: (await loadRestore())?.imported ?? [] };
     const save = () => host.storage.setSetting(RESTORE_SETTING, JSON.stringify(state));
     await save();
     const box = join(dir, 'restore');

@@ -4,7 +4,7 @@
 // - kbars-restore：拿回來的和原本那一台一樣，接著出更新檔；停在哪裡都能再跑一次接著做；做完之前不匯出、不上傳；內容不對的不收。
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Bar, Instrument } from '@istock/sdk';
 import { localToMicros } from '@istock/sdk';
@@ -13,6 +13,7 @@ import { createKbars } from '../src/sources/kbars.ts';
 import { fetchFile } from '../src/sources/kbars-restore.ts';
 import { markMinuteDirty, minuteDirty } from '../src/sources/minute-dirty.ts';
 import { sha256File } from '../src/sources/kbars-mirror.ts';
+import { markStandby } from '../src/storage/standby.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 import { fakeGitHub } from './support/fake-github.ts';
 
@@ -30,13 +31,13 @@ const minutes = (day: string) => [[9, 0, 1000, 1010, 995, 1005], [13, 29, 1005, 
 
 type Status = { running: boolean; standby: boolean; restoring: boolean; job: { what: string; file?: string; error?: string; result: any }; manifest: { full: { name: string }; updates: { name: string }[]; minute?: { files: { month: string }[] } } | null };
 
-async function machine(t: TestContext, clock: { now: number }, hub: ReturnType<typeof fakeGitHub>, list = [A, B]) {
+async function machine(t: TestContext, clock: { now: number }, hub: ReturnType<typeof fakeGitHub>, list = [A, B], minuteBusy = () => false) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   const instruments = [...list];
   const auto: { tick?: () => Promise<void> } = {};
   const host = { dataDir: dir, storage, core: { instrumentList: () => instruments }, log: { info() {}, warn() {} }, onStop() {}, vault: () => ({ get: () => '0000-token' }) } as unknown as CommandHost; // leak-ok: 測試用的假金鑰
-  const { commands } = createKbars(host, { systemNow: () => clock.now, exchangeBusy: async () => false, publishFetch: hub.fetch, setTimer: (fn) => { auto.tick = fn; return 1; }, clearTimer: () => {} });
+  const { commands } = createKbars(host, { systemNow: () => clock.now, exchangeBusy: async () => false, minuteBusy, publishFetch: hub.fetch, setTimer: (fn) => { auto.tick = fn; return 1; }, clearTimer: () => {} });
   const settle = async () => {
     for (let i = 0; i < 1000; i++) {
       const s = await commands['kbars-status']!({}) as Status;
@@ -90,6 +91,12 @@ test('主機的備援不匯出、不同步、不上傳；改回自己用就照�
   await old.commands['kbars-standby']!({ on: false });
   const s = await old.tick();
   assert.deepEqual([s.job.what, s.job.result.published.uploaded, s.job.result.mirror.copied], ['update', 1, 1]);
+});
+
+test('還沒有資料的電腦：沒有東西要記，也不會因此多出一個空的資料庫', async (t) => {
+  const dir = tempDir(t);
+  assert.equal(await markStandby(dir, Date.now()), false);
+  assert.deepEqual(readdirSync(dir), []);
 });
 
 test('repo 上的清單是別台放的：不上傳，一個檔都不碰；自己放好、還沒記下來就停掉的認得', async (t) => {
@@ -200,6 +207,47 @@ test('kbars-restore：股票清單還沒拿到、repo 是空的、清單看不�
   assert.equal((await next.settle()).restoring, true);
   await next.commands['kbars-publish']!({ repo: 'owner0000/other' });
   assert.equal((await next.settle()).restoring, false);
+});
+
+test('kbars-restore：這一台自己出過的換成 repo 上的；只有這裡有的月份、還有沒出過的改動的月份，接上之後重出', async (t) => {
+  const { clock, hub, old } = await published(t);
+  const busy = { on: false };
+  const next = await machine(t, clock, hub, [A, B], () => busy.on);
+  await next.storage.importDailyBars([daily(A, '2026-11-30')]);
+  await next.storage.importMinuteBars(minutes('2026-11-30'));
+  await next.run('kbars-export', { full: true });
+  await markMinuteDirty(next.storage, ['2026-11']);
+  await next.run('kbars-minute-export');
+  assert.deepEqual(next.kbars().filter((name) => name.includes('1m')).length, 1);
+  busy.on = true;
+  await assert.rejects(async () => next.commands['kbars-restore']!({ repo: REPO }), /正在收集/);
+  busy.on = false;
+  await markMinuteDirty(next.storage, ['2026-12']);
+  // 資料夾裡同名、一樣大，內容卻不對的不能拿來用。
+  const name = (await old.settle()).manifest!.full.name;
+  writeFileSync(join(next.dir, 'kbars', name), Buffer.alloc(statSync(join(old.dir, 'kbars', name)).size));
+  assert.equal((await next.run('kbars-restore', { repo: REPO })).job.error, undefined);
+  assert.deepEqual(next.kbars(), old.kbars());
+  assert.equal(await sha256File(join(next.dir, 'kbars', name)), await sha256File(join(old.dir, 'kbars', name)));
+  assert.deepEqual((await minuteDirty(next.storage)).toSorted(), ['2026-11', '2026-12']);
+});
+
+test('repo 上的清單：傳到一半的不算，換名換到一半的認得', async (t) => {
+  const { clock, hub, old } = await published(t);
+  const release = hub.releases.find((r) => r.tag === 'manifest')!;
+  release.assets[0]!.name = 'manifest.json.new';
+  release.assets.unshift({ id: 9000, name: 'manifest.json', state: 'starter', size: 0, data: Buffer.from('{') });
+  const next = await machine(t, clock, hub);
+  const s = await next.run('kbars-restore', { repo: REPO });
+  assert.deepEqual([s.job.error, s.manifest], [undefined, (await old.settle()).manifest]);
+});
+
+test('下載時伺服器要關了：停下來；一開始就沒有回應也會停', async (t) => {
+  const folder = tempDir(t);
+  const file = { name: 'kbars-x.sqlite', sha256: '0'.repeat(64), bytes: 9 };
+  await assert.rejects(fetchFile({ file, folder, already: folder, open: async () => (async function* one() { yield Buffer.from('a'); })(), stopping: () => true }), /要關了/);
+  const silent = (_name: string, signal: AbortSignal) => new Promise<never>((_, reject) => { signal.addEventListener('abort', () => { reject(new Error('aborted')); }); });
+  await assert.rejects(fetchFile({ file, folder, already: folder, open: silent, stopping: () => false, stallMs: 30 }), /斷線/);
 });
 
 test('下載到一半沒有東西來了：停掉、說斷線，不會一直等', async (t) => {

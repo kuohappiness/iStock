@@ -269,6 +269,18 @@ async function checkSwitch() {
   const daily = command('daily');
   // 還沒有金鑰，用量問不到：其他的照樣印。
   check('每天看的一次印完，有一項問不到也接著印', ['摘要', '到價提醒各段的時間', '行情中斷', '永豐今天的用量', '全市場 1 分 K', '帳務'].every((title) => daily.text.includes(`— ${title} —`)) && !daily.text.includes('不認得的指令'), daily.text);
+  // 反過來：真的資料夾誤傳了模擬行情的安裝檔。
+  userdata(setting('真的'));
+  environment.ISTOCK_SOURCE = 'sim';
+  deploy();
+  await until('說資料對不上', 60_000, () => command('status').text.includes('不能拿來跑模擬行情'));
+  const start = command('start');
+  await nap((BOOT_WAIT + 3) * 1000);
+  check('真的資料換成模擬行情：不開，按開始也不開，資料沒有動', start.code === 1 && start.text.includes('不能拿來跑模擬行情') && serverIs('關著')() && JSON.parse(userdata())[0] === '真的', `${start.text}｜${command('status').text}｜${userdata()}`);
+  delete environment.ISTOCK_SOURCE;
+  deploy();
+  await until('改回真的行情', 120_000, serverIs('開著'));
+  check('改回來就照原本的開，資料還在', JSON.parse(userdata())[0] === '真的', userdata());
 }
 
 /** 使用者的資料庫裡的東西：看換版、換回來之後在不在。write 是另外要寫的 SQL。 */
