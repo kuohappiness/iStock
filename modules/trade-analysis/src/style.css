@@ -1,0 +1,140 @@
+/* 交易分析（草稿 P14、P15）。只讀樣式變數；文字不加底色，選到的用重點色（使用者 2026-12-30），有底色的只有圖裡代表賺賠的格子與長條。 */
+.ta { position: absolute; inset: 0; overflow: auto; background: var(--panel); color: var(--text); font-family: var(--font-ui); font-size: var(--fs-base); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.ta-body { box-sizing: border-box; max-width: 1760px; min-width: 640px; margin: 0 auto; padding: 14px 28px 40px; }
+.ta b, .ta strong { font-weight: var(--weight-strong); }
+.ta small, .ta em { font-size: var(--fs-sm); font-style: normal; font-weight: var(--weight-normal); color: var(--muted); }
+.ta em { margin-left: 5px; }
+.ta h2 { margin: 0 0 8px; font-size: var(--fs-md); font-weight: var(--weight-strong); }
+.ta h2 small { margin-left: 10px; }
+.ta-masked { color: var(--muted); letter-spacing: 1px; }
+.ta-none { color: var(--muted); }
+.ta-warn { color: var(--warn); }
+.ta-link, .ta-tab { padding: 0; border: none; background: none; color: var(--accent); font: inherit; text-align: inherit; cursor: pointer; }
+.ta-link.ta-warn { color: var(--warn); }
+.ta-link:focus-visible, .ta-tab:focus-visible, .ta-month:focus-visible, .ta dfn:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
+@media (hover: hover) { .ta-link:hover:not(:disabled) { background: none; text-decoration: underline; } .ta :is(.ta-tab, .ta-q):not(:disabled):hover { background: none; } }
+.ta dfn { font-style: normal; cursor: help; text-decoration: underline dotted 1.5px color-mix(in srgb, var(--muted) 60%, transparent); text-underline-offset: 4px; }
+@media (hover: hover) { .ta dfn:hover { color: var(--accent); text-decoration-color: currentColor; } }
+
+.ta-line { display: flex; justify-content: flex-end; align-items: center; gap: 18px; color: var(--muted); font-size: var(--fs-sm); }
+.ta-period { padding: 2px 4px; border: none; background: none; color: var(--text); font-size: var(--fs-base); }
+.ta-period option { background: var(--panel); }
+.ta-hero { display: flex; align-items: flex-start; gap: 40px; }
+.ta-total { flex: 1; min-width: 0; color: var(--muted); }
+.ta-total > strong { display: block; font-size: calc(var(--fs-base) * 3.8); line-height: 1.25; }
+.ta-total > strong > .ta-masked { letter-spacing: 6px; }
+.ta-parts { display: flex; flex-wrap: wrap; gap: 0 8px; font-size: var(--fs-sm); }
+.ta-parts i { font-style: normal; }
+.ta-metric { padding-top: 18px; color: var(--muted); }
+.ta-metric > b { display: block; color: var(--text); font-size: calc(var(--fs-base) * 1.85); line-height: 1.35; font-weight: var(--weight-normal); }
+.ta-metric > b.up, .ta-facts b.up { color: var(--up); }
+.ta-metric > b.down, .ta-facts b.down { color: var(--down); }
+.ta-metric > b.ta-none, .ta-facts b.ta-none { color: var(--muted); font-size: var(--fs-md); line-height: 2.1; }
+.ta-metric > small { display: block; }
+.ta-notices { margin-top: 4px; font-size: var(--fs-sm); color: var(--muted); }
+.ta-notice-line { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.ta-coarse { max-width: 620px; }
+
+.ta-nav { display: flex; align-items: center; margin: 12px 0 16px; border-bottom: 1px solid var(--line); min-height: 38px; }
+.ta-tab { padding: 8px 18px; color: var(--muted); border-radius: 0; }
+.ta-tab[aria-current] { color: var(--text-strong); box-shadow: 0 2px var(--accent); }
+.ta-choices { display: flex; flex-wrap: wrap; gap: 0 24px; }
+.ta-choices > .ta-link { color: var(--muted); }
+.ta-choices > .ta-link[aria-pressed="true"] { color: var(--accent); font-weight: var(--weight-strong); }
+.ta-nav > .ta-choices { margin-left: auto; }
+.ta-facts { display: flex; margin-bottom: 16px; }
+.ta-facts > div { flex: 1; min-width: 0; padding-left: 14px; border-left: 1px solid var(--line); color: var(--muted); }
+.ta-facts > div:first-child { padding-left: 0; border-left: none; }
+.ta-facts b { display: block; color: var(--text); font-size: calc(var(--fs-base) * 1.5); line-height: 1.5; font-weight: var(--weight-normal); }
+.ta-sub { display: flex; justify-content: space-between; gap: 24px; margin-bottom: 12px; }
+.ta-how { display: flex; align-items: flex-start; gap: 10px; min-height: 20px; margin-bottom: 10px; color: var(--muted); }
+.ta-q { flex: none; box-sizing: border-box; padding: 0; background: none; width: 16px; height: 16px; margin-top: 2px; border: 1px solid var(--muted); border-radius: 50%; color: var(--muted); font-size: 10px; line-height: 14px; text-align: center; }
+.ta-swatch { display: inline-block; width: 16px; height: 3px; margin: 0 5px 0 2px; border-radius: 2px; background: var(--c); vertical-align: middle; }
+.ta-swatch-dot { width: 9px; height: 9px; border-radius: 50%; }
+.ta-swatch-dash { background: linear-gradient(90deg, var(--c) 60%, transparent 0) 0 / 8px 3px; }
+.ta-empty { margin: 24px 0; color: var(--muted); }
+.ta-empty .ta-link { margin-left: 10px; }
+.ta-message { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18vh 24px; color: var(--muted); text-align: center; }
+.ta-message strong { color: var(--text); font-size: var(--fs-md); }
+.ta-unit { margin: 6px 0 0; color: var(--muted); font-size: var(--fs-sm); }
+
+/* 線圖 */
+.ta-chart { display: block; }
+.ta-chart text { fill: var(--muted); font-size: var(--fs-sm); font-family: inherit; }
+.ta-chart .ta-strong { fill: var(--text); font-size: var(--fs-base); }
+.ta-halo { stroke: var(--panel); stroke-width: 4px; paint-order: stroke; }
+.ta-grid { stroke: var(--line-soft); }
+.ta-axis { stroke: var(--line); }
+.ta-line { fill: none; stroke-linejoin: round; }
+.ta-area { opacity: 0.35; }
+.ta-between { opacity: 0.12; }
+.ta-shade { fill: var(--text); opacity: 0.06; }
+.ta-dot { stroke-width: 2px; }
+.ta-cross { pointer-events: none; }
+.ta-cross line { stroke: var(--muted); stroke-dasharray: 3 3; }
+
+/* 每月損益 */
+.ta-months { display: grid; grid-template-columns: 44px repeat(12, minmax(0, 1fr)) 84px; gap: 3px; align-items: center; }
+.ta-months > i { color: var(--muted); font-size: var(--fs-sm); font-style: normal; text-align: center; }
+.ta-months > .ta-year { text-align: left; }
+.ta-months > .ta-year-head { text-align: right; }
+.ta-month { min-width: 0; height: 44px; padding: 0; border: none; border-radius: var(--radius-sm); background: var(--control-bg); color: var(--text); text-align: center; white-space: nowrap; overflow: hidden; }
+.ta-month[aria-pressed="true"] { box-shadow: 0 0 0 1px var(--panel), 0 0 0 3px var(--text); }
+.ta-year-total { text-align: right; font-size: var(--fs-md); }
+
+/* 累計報酬率的右邊（畫面夠寬時）；560px 和 views/profit.ts 的 SIDE 一樣 */
+.ta-wide { display: grid; grid-template-columns: minmax(0, 1fr) 560px; gap: 0 60px; }
+.ta-mini-months { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; margin-bottom: 22px; }
+.ta-mini-months > .ta-month { box-sizing: border-box; height: auto; padding: 5px 9px; text-align: left; }
+.ta-mini-months i { display: block; font-size: 11px; font-style: normal; line-height: 1.4; }
+
+/* 兩欄、表、長條 */
+.ta-view > div + .ta-table, .ta-chart + .ta-table { margin-top: 18px; }
+.ta-two { display: grid; grid-template-columns: minmax(260px, 2fr) minmax(320px, 3fr); gap: 0 48px; margin-top: 20px; }
+.ta-even { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 40px; margin-top: 4px; }
+.ta-table { width: 100%; margin-top: 8px; border-collapse: collapse; }
+.ta-table th { padding: 0 0 5px 12px; color: var(--muted); font-size: var(--fs-sm); font-weight: var(--weight-normal); text-align: right; white-space: nowrap; }
+.ta-table td { padding: 7px 0 7px 12px; border-top: 1px solid var(--line-soft); text-align: right; }
+.ta-table :is(th, td):first-child { padding-left: 0; text-align: left; }
+.ta-table small { margin-left: 6px; }
+.ta-table th .ta-link { color: inherit; }
+.ta-trades tr.ta-trade { cursor: pointer; }
+.ta-trades .ta-trade td:first-child .ta-link, .ta-long td:first-child .ta-link { color: var(--text); }
+.ta-trades .ta-open td:first-child .ta-link, .ta-long td:first-child .ta-link[aria-pressed="true"] { color: var(--accent); }
+.ta-trades > thead th:is(:nth-child(2), :nth-child(3)), .ta-trade > td:is(:nth-child(2), :nth-child(3)) { text-align: left; }
+@media (hover: hover) { .ta-trades tr.ta-trade:hover td { background: var(--control-bg); } }
+.ta-trades .ta-detail > td { padding: 0 0 16px 18px; border-top: none; }
+.ta-detail .ta-two { margin-top: 0; }
+.ta-rate { white-space: nowrap; }
+.ta-rate > :last-child { display: inline-block; min-width: 58px; }
+.ta-track { position: relative; display: block; height: 16px; }
+.ta-track::before { content: ''; position: absolute; top: 0; bottom: 0; left: var(--zero, 50%); width: 1px; background: var(--line); }
+.ta-mini { display: inline-block; width: 110px; height: 8px; margin-right: 8px; }
+.ta-bar { position: absolute; top: 0; bottom: 0; min-width: 1px; border-radius: var(--radius-sm); background: var(--stale); }
+.ta-bar-up { background: var(--up); }
+.ta-bar-down { background: var(--down); }
+.ta-bar-own { background: var(--analysis-own); }
+.ta-bar-row { display: grid; grid-template-columns: minmax(90px, 160px) minmax(0, 1fr) 100px; align-items: center; gap: 14px; height: 28px; }
+.ta-bar-row > :last-child { text-align: right; }
+.ta-bar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ta-bar-name small { margin-left: 6px; }
+.ta-one-side { --zero: 0; }
+.ta-one-side .ta-bar-row { grid-template-columns: minmax(80px, 130px) minmax(0, 1fr) 48px; }
+.ta-edit { display: inline-flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 0 12px; }
+.ta-input { width: 8em; padding: 2px 6px; text-align: right; }
+.ta-saving { font-size: var(--fs-sm); color: var(--muted); }
+.ta-saving.ta-warn { color: var(--warn); }
+.ta-marks { margin-top: 28px; max-width: 720px; }
+.ta-marks ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.ta-marks li { display: grid; grid-template-columns: 140px 1fr auto; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line-soft); }
+
+/* 說明卡與圖上的提示 */
+.ta-tip, .ta-point { position: fixed; z-index: 30; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--control-bg); color: var(--text); pointer-events: none; }
+.ta-tip { width: 340px; max-width: calc(100vw - 16px); padding: 12px 14px; }
+.ta-tip p { margin: 4px 0 0; }
+.ta-tip .ta-tip-more { display: grid; grid-template-columns: 32px 1fr; gap: 8px; color: var(--muted); font-size: var(--fs-sm); }
+.ta-tip i { font-style: normal; }
+.ta-tip .ta-tip-more i { color: var(--accent); }
+.ta-point { padding: 8px 10px; font-size: var(--fs-sm); }
+.ta-point-row { display: flex; align-items: center; color: var(--muted); }
+.ta-point-row b { margin-left: auto; padding-left: 14px; color: var(--text); }

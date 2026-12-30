@@ -1,0 +1,20 @@
+{
+  "manifest": 0,
+  "id": "istock.trade-analysis",
+  "name": "交易分析",
+  "version": "0.1.0",
+  "description": "用自己的交易紀錄看獲利、風險與長期持有的一整頁；數字在自己的伺服器算好，這裡只畫",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["page:trade-analysis"],
+  "requires": [
+    { "type": "position", "v": 0, "mode": "snapshot" }
+  ],
+  "provides": {
+    "pages": [
+      { "id": "trade-analysis", "title": "交易分析", "devices": ["desktop"], "hidden": true }
+    ]
+  },
+  "permissions": ["account.read"],
+  "entry": { "device": "src/index.ts" }
+}

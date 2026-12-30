@@ -862,8 +862,6 @@ export interface PageContext<Element = object> {
   /** 帳務；說明書沒寫 account.read 的模組沒有。 */
   readonly account?: AccountAccess;
   readonly layout: 'phone' | 'desktop';
-  /** 回看盤，看這一檔（連動群組 A）。 */
-  readonly open: (instrument: InstrumentId, input: SwitchInput) => void;
 }
 export interface Page { dispose(): void }
 export type PageFactory<Element = object> = (context: PageContext<Element>) => Page;

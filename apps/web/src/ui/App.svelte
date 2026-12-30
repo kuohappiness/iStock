@@ -57,7 +57,6 @@
   const fullPage = (element: HTMLElement, type: PageType) => {
     const mounted = mountPage(element, type, {
       data: center, layout: phone ? 'phone' : 'desktop', accountFor: account.accountFor, settingsFor: (module) => center.settingsFor(module),
-      open: (id, input) => { location.hash = '#/'; links.select('A', id, input); },
     });
     return { destroy: () => mounted.dispose() };
   };
