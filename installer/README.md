@@ -318,9 +318,9 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 - **看有沒有跑好**：`./istock status` 看現在，`./istock summary` 每天一行（記憶體、CPU、K 線多快、自己結束幾次），`./istock daily` 再加上提醒、行情中斷、用量、1 分 K 與帳務。
 - **更新**：面板的「更新」，或 `./istock update`。新版開不起來會自己換回上一版。
 - **主機重開、停電**：上次開著的話會自己回來，剛開機先等約 1 分半。主機本身要設成「電源恢復後自動開機」。
-- **K 棒放在私人 repo 的人**：一次只能有一台上傳。換到主機時，在主機先 `./istock admin set-secret github.kbars-token` 存一把**主機自己的**權杖（不和電腦共用，之後才能分開作廢；要能讀寫那個私人 repo 的內容），再跑 `./istock admin kbars-restore 帳號/repo`，把 repo 上的檔拿回來、核對過，之後由主機接著上傳。拿完之前程式會擋住上傳；中斷了再跑一次同一行會接著做，進度看 `./istock admin kbars-status`：`restore` 那一段的 `state` 是 `done`、`job` 沒有 `error` 才是拿完；`never` 是還沒開始，`unfinished` 是中途停了，兩種都看 `job` 裡的 `error` 寫什麼。拿完之後跑 `./istock admin minute-auto on`，每天收盤後才會接著收全市場的 1 分 K（預設關著）。電腦連接過主機、換過去之後就不再上傳；以後不用主機、要改回電腦自己上傳時，在電腦跑 `istock-admin kbars-standby off`，再跑一次 `kbars-restore`；電腦的服務原本設成自動啟動的，換到主機時已經改成手動，要改回來照第 11 步的 `Set-Service`。
+- **K 棒放在私人 repo 的人**：一次只能有一台上傳。換到主機**之前**，在電腦跑 `istock-admin kbars-publish`，`kbars-status` 的 `dividends` 看到 `"uploaded": true` 再換（除權息公告只有這裡有，過了補不回來）。換到主機時，在主機先 `./istock admin set-secret github.kbars-token` 存一把**主機自己的**權杖（不和電腦共用，之後才能分開作廢；要能讀寫那個私人 repo 的內容），再跑 `./istock admin kbars-restore 帳號/repo`，把 repo 上的檔拿回來、核對過，之後由主機接著上傳。拿完之前程式會擋住上傳；中斷了再跑一次同一行會接著做，進度看 `./istock admin kbars-status`：`restore` 那一段的 `state` 是 `done`、`job` 沒有 `error` 才是拿完；`never` 是還沒開始，`unfinished` 是中途停了，兩種都看 `job` 裡的 `error` 寫什麼。拿完之後跑 `./istock admin minute-auto on`，每天收盤後才會接著收全市場的 1 分 K（預設關著）。電腦連接過主機、換過去之後就不再上傳；以後不用主機、要改回電腦自己上傳時，在電腦跑 `istock-admin kbars-standby off`，再跑一次 `kbars-restore`；電腦的服務原本設成自動啟動的，換到主機時已經改成手動，要改回來照第 11 步的 `Set-Service`。
     - 寫「內容和清單對不上」：多半是電腦傳到一半就停了。照順序：控制面板換到這台電腦 → 在電腦跑 `istock-admin kbars-standby off`、再跑 `istock-admin kbars-publish`，`kbars-status` 看到 `"running": false`、`job` 沒有錯 → 跑 `istock-admin kbars-standby on` → 換回主機，在主機再跑一次 `kbars-restore`。
-    - 寫哪個月的「1 分 K 檔不見了或壞了」：再跑一次 `kbars-restore`，會拿回來。
+    - 寫哪個月的「1 分 K 檔不見了或壞了」、或「除權息公告的檔不見了或壞了」：再跑一次 `kbars-restore`，會拿回來。
 - **把帳務匯出給別的軟體**（試算表、Python）：主機不出沒加密的檔，從電腦上最近一份備份匯出，不用連主機。在 iStock 的資料夾跑 `node apps/server/src/admin-cli.ts accounting-export <資料夾> --from <備份的資料夾> --csv`：第一個是要放在哪裡（要先建好，不能在 git 的資料夾或會同步到雲端硬碟的地方），第二個是第 16 步最後寫的那個 `accounting` 資料夾。**做完會看到**：裡面多一層資料夾，有一份完整的副本和每個檢視表一個 CSV。那是真的持股與金額，用完就刪。
 
 ### 17-4 沿用電腦原本的網址

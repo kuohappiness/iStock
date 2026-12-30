@@ -107,6 +107,15 @@ test('來源給過的最後一天：一張表有兩天取後面的，退回舊�
   assert.equal((await s.settle()).feeds[0]!.through, '2026-03-02');
 });
 
+test('有一列的日期寫到未來：公告照存，不算收過那一天，盤中照樣等昨天的', async (t) => {
+  const s = await setup(t);
+  s.site.twse = [row('2026-02-27', '0000'), row('2026-05-01', '0001')];
+  s.site.tpex = [row('2026-03-02', '0002')];
+  await s.tick(at(7, 0));
+  assert.deepEqual([s.saved().length, (await s.status()).feeds[0]!.to, (await s.status()).feeds[0]!.through], [3, '2026-02-27', '2026-02-27']);
+  assert.equal(await s.tick(at(10, 0)), 1);
+});
+
 test('時鐘曾經跑到未來：調回來之後照樣抓', async (t) => {
   const s = await setup(t);
   s.site.twse = s.site.tpex = [row('2026-03-02', '0000')];

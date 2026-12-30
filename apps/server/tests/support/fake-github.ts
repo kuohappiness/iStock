@@ -11,17 +11,18 @@ export function fakeGitHub(token: string) {
   const calls: string[] = [];
   let next = 1;
   /** 下載某個檔時換成別的內容：斷線、壞掉。 */
-  const hooks: { download?: (name: string, data: Buffer, signal?: AbortSignal) => AsyncIterable<Uint8Array> | undefined } = {};
+  const hooks: { /** 這個要求斷線。 */ cut?: (method: string, url: string) => boolean; download?: (name: string, data: Buffer, signal?: AbortSignal) => AsyncIterable<Uint8Array> | undefined } = {};
   const asset = (id: number) => releases.flatMap((r) => r.assets).find((a) => a.id === id);
   const fetch: PublishFetch = async (url, init) => {
     const u = new URL(url);
     const path = u.pathname.replace(/^\/repos\/[^/]+\/[^/]+/, '');
     calls.push(`${init.method} ${path}${u.search}`);
+    if (hooks.cut?.(init.method, url)) throw new TypeError('fetch failed');
     assert.equal(init.headers.Authorization, `Bearer ${token}`);
     const reply = (status: number, body: unknown = {}) => ({ status, json: async () => body, text: async () => JSON.stringify(body) });
     const id = Number(path.split('/').at(-1));
     if (path === '/commits') return reply(200, []);
-    if (path.startsWith('/releases/tags/')) { const found = releases.find((r) => r.tag === path.slice('/releases/tags/'.length)); return found ? reply(200, found) : reply(404); }
+    if (path.startsWith('/releases/tags/')) { const found = releases.find((r) => r.tag === path.slice('/releases/tags/'.length)); return found ? reply(200, { ...found, assets: found.assets.map((a) => ({ ...a })) }) : reply(404); }
     if (init.method === 'POST' && path === '/releases') {
       const { tag_name, body } = JSON.parse(String(init.body)) as { tag_name: string; body: string };
       const made: Release = { id: next++, tag: tag_name, body, assets: [] };

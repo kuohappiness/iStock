@@ -47,18 +47,22 @@ export interface MirrorFile { name: string; sha256: string; bytes: number }
 /** 一個檔最多多大：一個月的全市場 1 分 K 約 0.5 GB。 */
 const FILE_MAX = 4 * 1024 ** 3;
 
-/** 別處拿來的 manifest.json 列的檔，照套用的順序（完整檔、更新檔、每個月的 1 分 K）；看不懂是 undefined。minute 是有沒有 1 分 K 那一段。 */
-export function listedFiles(manifestJson: string): { files: MirrorFile[]; minute: boolean } | undefined {
-  let manifest: { format?: unknown; full?: MirrorFile; updates?: unknown; minute?: { files?: unknown } } | null;
+/** 別處拿來的 manifest.json 列的檔，照套用的順序（完整檔、更新檔、每個月的 1 分 K、除權息公告）；看不懂是 undefined。minute、dividends 是有沒有 1 分 K、除權息公告那一段。 */
+export function listedFiles(manifestJson: string): { files: MirrorFile[]; minute: boolean; dividends: boolean } | undefined {
+  let manifest: { format?: unknown; full?: MirrorFile; updates?: unknown; minute?: { files?: unknown }; dividends?: { files?: unknown } } | null;
   try { manifest = JSON.parse(manifestJson) as typeof manifest; } catch { return undefined; }
   const minute = manifest?.minute?.files ?? [];
-  if (manifest?.format !== 'istock-kbars' || !Array.isArray(manifest.updates) || !Array.isArray(minute)) return undefined;
-  const files = [...(manifest.full ? [manifest.full] : []), ...manifest.updates as MirrorFile[], ...minute as MirrorFile[]];
+  const dividends = manifest?.dividends?.files ?? [];
+  if (manifest?.format !== 'istock-kbars' || !Array.isArray(manifest.updates) || !Array.isArray(minute) || !Array.isArray(dividends)) return undefined;
+  const files = [...(manifest.full ? [manifest.full] : []), ...manifest.updates as MirrorFile[], ...minute as MirrorFile[], ...dividends as MirrorFile[]];
   const right = files.every((file) => typeof file?.name === 'string' && OURS.test(file.name) && /^[0-9a-f]{64}$/.test(file.sha256) && Number.isSafeInteger(file.bytes) && file.bytes >= 0 && file.bytes <= FILE_MAX);
   // 同一個檔名列兩次：不知道哪一個是對的。
   if (!right || new Set(files.map((file) => file.name)).size !== files.length) return undefined;
-  return { files: files.map(({ name, sha256, bytes }) => ({ name, sha256, bytes })), minute: minute.length > 0 };
+  return { files: files.map(({ name, sha256, bytes }) => ({ name, sha256, bytes })), minute: minute.length > 0, dividends: dividends.length > 0 };
 }
+
+/** 清單沒有那一段時（舊版的程式出的），資料夾裡的那些檔一個都不刪。 */
+export const keepUnlisted = (listed: { minute: boolean; dividends: boolean }) => (name: string): boolean => (!listed.minute && name.startsWith('kbars-1m-')) || (!listed.dividends && name.startsWith('kbars-dividends'));
 
 export interface MirrorResult {
   copied: number;
