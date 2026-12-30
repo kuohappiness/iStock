@@ -48,8 +48,8 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   clear-host           清掉私人網路的網址
   set-secret <名稱>    存一把金鑰進保管處（接著從鍵盤輸入，不顯示）
   secrets              保管處裡有哪些名稱（不印值）
-  mark-closed <日期>   把某一天標成休市（YYYY-MM-DD）
-  unmark-closed <日期> 取消休市的標記（標錯了的時候）
+  mark-closed <日期> [市場]   把某一天標成休市（YYYY-MM-DD）。不寫市場是台股與台指期；美股臨時休市寫 US
+  unmark-closed <日期> [市場] 取消休市的標記（標錯了的時候）
   perf [--json]        裝置上傳的效能紀錄（每台最新的一份）：每種情況的次數、中位數、p95、最大值
   alert-timings        到價提醒最近幾則各段的時間（毫秒）：成交到收到、判斷、交給推播服務、推播服務回應、手機收到
   alert-outages        到價提醒最近幾段行情中斷：時段、推了什麼、補查了沒有
@@ -315,7 +315,7 @@ async function main(): Promise<number> {
     case 'mark-closed':
     case 'unmark-closed':
       if (!rest[0]) { console.error(USAGE); return 2; }
-      request = { cmd: command, args: { day: rest[0] } };
+      request = { cmd: command, args: { day: rest[0], ...(rest[1] ? { venue: rest[1] } : {}) } };
       break;
     case 'set-host':
     case 'set-secret':

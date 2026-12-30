@@ -26,6 +26,7 @@
 
 ## 休市日與提早收盤
 
+- 臨時休市（例如國家哀悼日）：還沒過的用 `istock-admin mark-closed <日期> US` 標；不寫 `US` 只標台股與台指期。
 - **休市日的前一天晚上沒有夜盤**，休市那天晚上開始的是下一個交易日的，和期貨相反（期貨封關日晚上照開）。寫 `dayBefore` 就會這樣算，不用另外列。
 - 提早收盤的三天寫在 `exceptions`：正規盤 13:00 收，盤後 13:00～17:00。
 - 每年底把隔年的加進來：改 `years`、`closed`、`exceptions` 與測試（`packages/model/tests/market-us.test.ts`）。

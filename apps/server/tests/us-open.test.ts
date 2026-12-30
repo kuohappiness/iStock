@@ -3,10 +3,11 @@
 // 價格、量都是自編的。台北 2026-12-02（三）10:30 台股盤中，美股剛開 12-02 的夜盤（冬令 10:00 起）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { INDEXES, SHIOAJI_VERSION, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import { decodeBars } from '@istock/model';
 import type { Venue } from '@istock/model';
@@ -16,7 +17,7 @@ import { currentPlatform } from '../src/platform/index.ts';
 import { sinopacSource } from '../src/run.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
 import { tempDir } from './harness.ts';
-import { request, serveJson, startServer, waitUntil, wsConnect } from './server-harness.ts';
+import { connectTestAdmin, request, serveJson, startServer, waitUntil, wsConnect } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
 import { usSource } from './support/us-source.ts';
@@ -52,9 +53,11 @@ async function source(t: T, start = tw('10:30:00')) {
   return { fake, us, state };
 }
 type Source = Awaited<ReturnType<typeof source>>;
+const opened = new WeakMap<TestServer, Source>();
 
 /** 用正式的那一份來源開伺服器。沒給 otherVenues 就是正式打開的那幾個市場。 */
-async function open(t: T, { fake }: Source, dir: string, otherVenues?: readonly Venue[]) {
+async function open(t: T, from: Source, dir: string, otherVenues?: readonly Venue[]) {
+  const { fake } = from;
   const platform = currentPlatform();
   platform.preparePrivateDir(dir);
   const bin = join(dir, 'shioaji', 'bin', SHIOAJI_VERSION);
@@ -83,6 +86,7 @@ async function open(t: T, { fake }: Source, dir: string, otherVenues?: readonly 
     dir, start: fake.clock.now(), realSource: true, query: (port) => ({ kind: 'ok', stdout: serveJson(port) }),
     platform: { createVault: () => vault }, server: { ...real, calendar },
   });
+  opened.set(s, from);
   return s;
 }
 
@@ -98,8 +102,16 @@ async function go(s: TestServer, { fake }: Source, micros: number) {
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
 }
-/** 等條件成立；每等一下就 tick 一次（時鐘不動）。 */
-const settle = (s: TestServer, cond: () => boolean, what: string) => waitUntil(async () => { s.fire(); await s.core.tick(); return cond(); }, what, 15_000);
+/** 等條件成立；每等一下就 tick 一次。時鐘先不動，等超過半秒才每次走一秒（剛開機時還沒連上、訂不到的，核心過幾秒才再試）。 */
+const settle = (s: TestServer, cond: () => boolean, what: string) => {
+  let slow = Date.now() + 500;
+  return waitUntil(async () => {
+    if (Date.now() > slow) { slow += 250; const { fake } = opened.get(s)!; s.clock.set(fake.clock.now() + 1_000_000); fake.advance(fake.clock.now() + 1_000_000); }
+    s.fire();
+    await s.core.tick();
+    return cond();
+  }, what, 15_000);
+};
 const get = async (s: TestServer, cookie: string, path: string) => request(s.port, { path, headers: { Cookie: cookie } });
 const json = async (s: TestServer, cookie: string, path: string) => JSON.parse((await get(s, cookie, path)).body.toString()) as Record<string, unknown>;
 const searched = async (s: TestServer, cookie: string, q: string) => ((await json(s, cookie, `/api/search?q=${q}`)).instruments as { instrument: string }[]).map((i) => i.instrument);
@@ -122,7 +134,8 @@ async function withList(s: TestServer, items: readonly string[]) {
 }
 const items = async (s: TestServer) => (await s.core.watchlist.get()).groups.flatMap((g) => g.items);
 
-const usTick = (ts: number, price: string, total: number) => ({ code: 'SPY', exchange_datetime: ts, price, volume: 100, total_volume: total, total_amount: '0', tick_type: 1, odd_lot: false, updates_last: false, trade_cond: 0, ext_trade_cond: 0, session: 'Overnight' });
+/** 時間寫半秒之後：同一刻才在路上的快照不會蓋掉它。 */
+const usTick = (ts: number, price: string, total: number) => ({ code: 'SPY', exchange_datetime: ts + 500_000, price, volume: 100, total_volume: total, total_amount: '0', tick_type: 1, odd_lot: false, updates_last: false, trade_cond: 0, ext_trade_cond: 0, session: 'Overnight' });
 
 /** 台股、加權、台指期都正常：訂得到、推得到、今天的 1 分 K 有、快照與歷史 K 查得到，查詢沒有停掉。 */
 async function taiwanWorks(s: TestServer, from: Source, cookie: string) {
@@ -138,7 +151,7 @@ async function taiwanWorks(s: TestServer, from: Source, cookie: string) {
   assert.deepEqual([status.source, status.market, status.scheduler?.halted], ['connected', 'normal', undefined]);
   const bars = await s.core.adapter.historyBars({ instrument: STOCK, interval: '1m', start: DAY, end: DAY });
   assert.ok(bars.ok && bars.value.length > 0, '台股的歷史 K 查得到');
-  assert.ok((await s.core.adapter.snapshots([STOCK])).ok, '台股的快照查得到');
+  assert.ok((await s.core.snapshots.query([STOCK]))?.answered.has(STOCK), '台股的快照照樣排得到、查得到');
   const list = (await json(s, cookie, '/api/instruments')).instruments as { instrument: string }[];
   assert.ok(list.some((i) => i.instrument === STOCK), '台股的清單在');
 }
@@ -238,6 +251,53 @@ test('台北 10:00 台股盤中美股換日、重抓清單：台股的 1 分 K�
   assert.ok(ws.messages.filter((m) => m.type === 'tradingDay').every((m) => m.tradingDay === DAY));
 });
 
+/** 台指期 12 月的一筆成交。 */
+const txTick = (time: string, price: number) => ({
+  code: 'TXFL6', date: DAY, time, open: String(price), high: String(price), low: String(price), close: String(price), volume: 1, total_volume: 5, amount: String(price), total_amount: String(price * 5),
+  tick_type: 1, price_chg: '60', chg_type: 2, simtrade: false,
+});
+
+test('颱風天標休市：不寫市場只標台股與台指期，美股照常；寫 US 只標美股', async (t) => {
+  const from = await source(t, tw('14:58:30'));
+  const { fake, us } = from;
+  us.snapshot = { ext_close: 601, total_volume: 900 };
+  const dir = tempDir(t);
+  const s = await open(t, from, dir);
+  await withList(s, [SPY, STOCK, TX]);
+  await settle(s, () => us.subscribed.includes('SPY|Tick') && fake.futuresSubscribed.size > 0 && s.core.snapshots.get(SPY)?.last !== undefined, '訂到');
+  const admin = await connectTestAdmin(s);
+  t.after(() => admin.close());
+  const marked = async () => (await s.storage.closedDays()).map((d) => `${d.venue} ${d.tradingDay}`).sort();
+  const usDay = () => s.core.marketDays().find((m) => m.market === 'us')?.tradingDay;
+
+  // 今天：美股的夜盤已經開了，不能換回前一天、不能停收
+  await admin.call('mark-closed', { day: DAY });
+  assert.deepEqual(await marked(), [`TAIFEX ${DAY}`, `TWSE ${DAY}`]);
+  await go(s, from, fake.clock.now() + 3_000_000);
+  fake.send('tick_stk_us', usTick(fake.clock.now(), '605', 1000));
+  await settle(s, () => s.core.snapshots.get(SPY)?.last === 6_050_000, '美股照收');
+  assert.equal(usDay(), DAY);
+  await admin.call('unmark-closed', { day: DAY });
+  assert.deepEqual(await marked(), []);
+
+  // 明天：今晚台指期的夜盤算再下一個交易日，美股照樣算今天
+  const next = '2026-12-03';
+  await admin.call('mark-closed', { day: next });
+  await go(s, from, tw('15:00:05'));
+  fake.send('tick_fop', txTick('15:00:05.000000', 30_060));
+  await settle(s, () => s.core.snapshots.get(TX)?.last === 30_060, '台指期的夜盤');
+  assert.deepEqual([s.core.snapshots.get(TX)?.tradingDay, usDay()], ['2026-12-04', DAY]);
+
+  // 指令寫市場：只標美股
+  const run = (...args: string[]) => new Promise<string>((resolve, reject) => {
+    execFile(process.execPath, [fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url)), ...args, '--data-dir', dir], (error, stdout, stderr) => { if (error) reject(new Error(stderr || stdout)); else resolve(stdout); });
+  });
+  assert.match(await run('mark-closed', '2026-12-07', 'US'), /標好了/);
+  assert.deepEqual(await marked(), [`TAIFEX ${next}`, `TWSE ${next}`, 'US 2026-12-07']);
+  assert.match(await run('unmark-closed', '2026-12-07', 'US'), /取消了/);
+  assert.deepEqual(await marked(), [`TAIFEX ${next}`, `TWSE ${next}`]);
+});
+
 test('怎麼關：自選股裡沒有美股就不再查、不再訂；整個拿掉美股市場時，自選股裡的美股留著、台股照常，再打開就回來', async (t) => {
   const from = await source(t);
   const { fake, us } = from;
@@ -254,6 +314,8 @@ test('怎麼關：自選股裡沒有美股就不再查、不再訂；整個拿�
   await go(s, from, fake.clock.now() + 600_000_000);
   assert.deepEqual(count(), before, '之後十分鐘一次都沒問');
   await command(ws, { op: 'add', groupId: GROUP, instrument: SPY });
+  ws.send({ type: 'alert.command', opId: 'alert', command: { op: 'create', alertId: 'a-us', instrument: SPY, condition: 'price.gte', value: 7_000_000, daily: false } });
+  assert.equal(((await ws.waitFor((m) => m.type === 'alert.result')).result as { ok: boolean }).ok, true);
   ws.close();
   await s.stop('test');
 
@@ -263,6 +325,8 @@ test('怎麼關：自選股裡沒有美股就不再查、不再訂；整個拿�
   s = await open(t, from, dir, ['TAIFEX']);
   await taiwanWorks(s, from, cookie);
   assert.deepEqual(count().filter(([, n]) => n !== 0), [], '完全不碰美股');
+  // 美股的提醒留著、不算漏看：重開與行情中斷都不說「沒辦法補查」
+  assert.deepEqual([s.core.alerts.list().map((a) => a.id), s.core.alerts.outages()], [['a-us'], []]);
   const again = await wsConnect(s.port, { headers: { Cookie: cookie } });
   const hello = await again.waitFor((m) => m.type === 'hello');
   assert.deepEqual((hello.others as { market: string }[]).map((o) => o.market), ['taifex']);
