@@ -344,6 +344,16 @@ test('把估算的股利改成實收：看不懂的不送；存好之後寫「�
   finish!();
   await until(() => got.count(), (n) => n === 1, '存好了');
   assert.equal(fake.commands.length, 3);
+  assert.equal(await page.locator('.ta-saving').count(), 0);
+  // 伺服器不收：寫原因，填的還在，按鈕又按得動
+  fake.refuseNext = 'internal';
+  await got.getByRole('button', { name: '改', exact: true }).click();
+  await page.keyboard.type('88888');
+  await input.press('Enter');
+  await until(() => page.locator('.ta-saving.ta-warn').innerText().catch(() => ''), (t) => t.includes('沒有存'), '沒有存成功');
+  assert.equal(await input.inputValue(), '88888');
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal(await page.locator('.ta-saving').count(), 0);
 });
 
 test('標成長期持有：建議的排前面；存好之後那一檔移過去，可以改回來', async () => {
@@ -406,8 +416,8 @@ test('AC-T-15 換深淺色、漲跌對調不用重新整理：線、格子與字
   await set({ '--up': down!, '--down': up! });
   const swapped = await until(look, (v) => v.total !== dark.total && v.worst >= 4.4, '漲跌對調');
   assert.notDeepEqual(swapped.cells, dark.cells);
-  await set({ '--up': '#ffe9a8', '--down': '#bfe3ff' });
-  await until(look, (v) => v.total === 'rgb(255, 233, 168)' && v.worst >= 4.4, '自訂的淺色：深的格子上改用黑字');
+  await set({ '--up': '#8a1c1c', '--down': '#0f4d2e' });
+  await until(look, (v) => v.total === 'rgb(138, 28, 28)' && v.worst >= 4.4, '自訂的深色：最濃的格子本來是黑字，改用白字');
   await set({ '--up': up!, '--down': down! });
   await until(look, (v) => v.total === dark.total, '換回來');
 });

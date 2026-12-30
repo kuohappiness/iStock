@@ -1,7 +1,7 @@
 // 交易分析的端對端測試用的假伺服器：用計算套件的虛構交易（packages/trade-analysis 的 sample）算出報表，照 docs/tasks/trade-analysis.md 3.10 回答查詢。
 // 真的伺服器還沒有這一段（第 3 段）。股名、代號、帳戶與交易全部是編的；代號一律 0000 開頭。
 import type { WebSocketRoute } from 'playwright';
-import type { AnalysisCommand, AnalysisQuery, AnalysisReply, AnalysisReport, AnalysisSpan, AnalysisState, EpisodeDetail, FeePlan, InstrumentId, Mark, Received, ServerMessage } from '@istock/sdk';
+import type { AnalysisCommand, AnalysisCommandReject, AnalysisQuery, AnalysisReply, AnalysisReport, AnalysisSpan, AnalysisState, EpisodeDetail, FeePlan, InstrumentId, Mark, Received, ServerMessage } from '@istock/sdk';
 import { analyze } from '../../../packages/trade-analysis/src/index.ts';
 import type { Analysis, AnalysisInput, OpenLot, ShareEvent } from '../../../packages/trade-analysis/src/index.ts';
 import { makeSample } from '../../../packages/trade-analysis/src/sample.ts';
@@ -47,6 +47,8 @@ export class FakeAnalysis {
   commands: AnalysisCommand[] = [];
   /** 下一次查詢改回這個（用一次就沒了）。 */
   failNext: AnalysisReply | undefined;
+  /** 下一次存設定改回這個，不存（用一次就沒了）。 */
+  refuseNext: AnalysisCommandReject | undefined;
   /** 有的話，存設定等它好了才存、才回答（伺服器在排隊）。 */
   hold: Promise<void> | undefined;
   #push: (message: ServerMessage) => void = () => undefined;
@@ -140,6 +142,7 @@ export class FakeAnalysis {
         this.#push({ type: 'analysis.reply', id: message.id, reply });
       } else if (message?.type === 'analysis.command') {
         const store = () => {
+          if (this.refuseNext) { this.#push({ type: 'analysis.result', opId: message.opId, result: { ok: false, code: this.refuseNext } }); this.refuseNext = undefined; return; }
           this.#store(message.command);
           this.#push({ type: 'analysis.result', opId: message.opId, result: { ok: true } });
           this.recompute();
