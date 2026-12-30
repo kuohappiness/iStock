@@ -11,38 +11,13 @@ import { group, linux, running } from './manager-harness.ts';
 import { collected, confirmed, daysIn, KEY, KEY_TEXT, noKey, pc } from './support/books-kit.ts';
 import type { Books } from './support/books-kit.ts';
 import { at, collectKit } from './support/collect-kit.ts';
+import { D28, D29, first, onHost, onPc, putOnHost } from './support/books-office.ts';
 import { DAY, hostOn, load, office } from './support/panel-office.ts';
 import type { Office } from './support/panel-office.ts';
 
 const { createBookFiles } = await load('panel-host/books.mjs');
-const D28 = '2026-12-28';
-const D29 = '2026-12-29';
 const D30 = '2026-12-30';
 
-/** 主機上現在有哪幾天：照面板那樣拿一份出來看。 */
-async function onHost(t: TestContext, o: Office): Promise<string[]> {
-  const got = await o.wiring.panel['accounting-backup']!.run({ key: KEY_TEXT }, undefined as never, () => true) as { fd: number };
-  const file = join(tempDir(t), 'host');
-  try { fs.writeFileSync(file, fs.readFileSync(got.fd)); } finally { fs.closeSync(got.fd); }
-  return daysIn(file);
-}
-const onPc = (s: Books) => s.query("SELECT DISTINCT trading_day FROM fetch WHERE query = 'balance' AND status = 'ok' ORDER BY 1");
-/** 放進主機（主機停著）。 */
-async function putOnHost(t: TestContext, o: Office, from: Books) {
-  const file = join(tempDir(t), 'put');
-  await pc(from).backup(file, KEY);
-  await o.wiring.panel['accounting-put']!.run({}, fs.createReadStream(file), () => true);
-  return o.wiring.panel['accounting-merge']!.run({ key: KEY_TEXT, same: ['sinopac-S1'] }, undefined as never, () => true);
-}
-/** 電腦用過一陣子、收集過這幾天，主機是空的：第一次搬之前的樣子。 */
-async function first(t: TestContext, ...days: string[]) {
-  const books = await collected(await collectKit(t), ...days);
-  const o = await office(t, { books });
-  await group(o.laptop, '電腦');
-  o.pc.state = 'running';
-  await o.helper.tick();
-  return { o, books };
-}
 const names = (o: Office) => o.sealed().map((name) => name.replace(/-\d{13}/, ''));
 const asked = (o: Office) => o.net.asked.filter((name) => name.startsWith('accounting'));
 
@@ -62,13 +37,14 @@ test('沒有收集帳務的人：什麼都不提、不多叫主機做事，步�
 });
 
 test('第一次把帳務搬進主機：換回主機時一起搬，一模一樣；接著每天備份，電腦核對過、主機記下來才算', linux, async (t) => {
-  const { o, books } = await first(t, D28, D29);
+  const { o, books } = await first(t, [D28, D29]);
   assert.deepEqual([o.state().books.pc, o.state().books.host, o.state().books.code], [true, false, false]);
   const code = await o.keepCode();
   assert.equal(code, recoveryCode(KEY));
   const done = await o.run('hand-back');
   assert.ok(done.ok, done.error);
   assert.ok(done.result.books.done);
+  await o.helper.tick();
   assert.deepEqual([await onHost(t, o), onPc(books)], [[D28, D29], [D28, D29]], '電腦上的還在');
   const { books: after } = o.state();
   assert.deepEqual([after.host, after.todo, after.confirm, after.late], [true, null, { host: true, pc: false }, false]);
@@ -89,7 +65,7 @@ test('第一次把帳務搬進主機：換回主機時一起搬，一模一樣�
 });
 
 test('沒收好復原碼：不備份、帳務不跟著換，看盤照換；收好之後再按一次就合進去，主機自己開回來', linux, async (t) => {
-  const { o } = await first(t, D28);
+  const { o } = await first(t, [D28]);
   const done = await o.run('hand-back');
   assert.ok(done.ok, done.error);
   assert.equal(done.result.books.done, false);
@@ -106,7 +82,7 @@ test('沒收好復原碼：不備份、帳務不跟著換，看盤照換；收�
 });
 
 test('接手再換回：兩邊各有對方沒有的日子，合併後都在；沒確認帳戶之前不收集', linux, async (t) => {
-  const { o, books } = await first(t, D28);
+  const { o, books } = await first(t, [D28]);
   await o.keepCode();
   assert.ok((await o.run('hand-back')).ok);
   assert.equal((await o.run('books-confirmed', { side: 'host' })).ok, true);
@@ -128,6 +104,8 @@ test('接手再換回：兩邊各有對方沒有的日子，合併後都在；�
   assert.ok(taken.result.books.done);
   assert.deepEqual(onPc(books), [D28, D29]);
   assert.deepEqual(o.state().books.confirm, { host: false, pc: true });
+  const { result: lines } = await o.run('books-line');
+  assert.deepEqual(lines.map((line: string) => /accounting-[a-z]+(?: on)?/.exec(line)![0]), ['accounting-confirm', 'accounting-auto on']);
   books.clock.now = at(`${D30}T20:00`);
   books.children.length = 0;
   await books.tick();
@@ -154,7 +132,7 @@ test('接手再換回：兩邊各有對方沒有的日子，合併後都在；�
 });
 
 test('連不到主機、用備份接手：帳務從最近一份備份合進來', linux, async (t) => {
-  const { o, books } = await first(t, D28);
+  const { o, books } = await first(t, [D28]);
   await o.keepCode();
   assert.ok((await o.run('hand-back')).ok);
   // 電腦上的刪掉了，只剩備份。
@@ -168,9 +146,10 @@ test('連不到主機、用備份接手：帳務從最近一份備份合進來',
 });
 
 test('備份：哪一步沒做成都不刪舊的；做好的留 3 份；太大、壞掉、鑰匙不對的不算', linux, async (t) => {
-  const { o } = await first(t, D28);
+  const { o } = await first(t, [D28]);
   await o.keepCode();
   assert.ok((await o.run('hand-back')).ok);
+  await o.helper.tick();
   const mine = () => o.sealed().filter((name) => name.startsWith('host-'));
   const next = async () => { o.clock.now += DAY + 1000; await o.helper.tick(); };
   await next(); await next();
@@ -210,7 +189,7 @@ test('備份：哪一步沒做成都不刪舊的；做好的留 3 份；太大�
 });
 
 test('主機的帳務變少：舊的全部收起來不刪，合併回去就補齊；刪掉帳務之後備份還在，問過才刪', linux, async (t) => {
-  const { o, books } = await first(t, D28, D29);
+  const { o, books } = await first(t, [D28, D29]);
   await o.keepCode();
   assert.ok((await o.run('hand-back')).ok);
   // 主機改用過比較舊的檔：少了一天。
@@ -243,7 +222,7 @@ test('主機的帳務變少：舊的全部收起來不刪，合併回去就補�
 });
 
 test('核對沒過、要問是不是同一個帳戶、改用過前一晚的：看盤照換，說得出來，兩邊的檔都留著', linux, async (t) => {
-  const { o, books } = await first(t, D29);
+  const { o, books } = await first(t, [D29]);
   await o.keepCode();
   // 主機上有另一台各自收集的：看不出是不是同一個帳戶。
   await o.power.standby();
@@ -278,7 +257,7 @@ test('核對沒過、要問是不是同一個帳戶、改用過前一晚的：�
 });
 
 test('電腦問要不要合併：回 ask 時什麼都沒動，說是同一個再合進來；為了拿帳務開的電腦停不下來就不開主機', linux, async (t) => {
-  const { o, books } = await first(t, D29);
+  const { o, books } = await first(t, [D29]);
   await o.keepCode();
   await o.power.standby();
   await putOnHost(t, o, await collected(await collectKit(t), D28));
@@ -341,7 +320,7 @@ test('備份的檔：時鐘跑掉存的不當最新；上次做到一半的（�
 });
 
 test('第一次整份搬，主機說不完全一樣就不算；主機沒記下來的備份照樣拿來接手；帳務那一步出了意外也不擋切換', linux, async (t) => {
-  const { o, books } = await first(t, D28);
+  const { o, books } = await first(t, [D28]);
   await o.keepCode();
   const say = (name: string, status: number, body: object) => { o.net.fake = (asked, res) => { if (asked !== name) return false; res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); return true; }; };
   say('accounting-merge', 200, { ok: true, result: { fetches: 5, rows: 9, confirm: [], checked: { missing: 0, same: false, summary: {} } } });
@@ -366,9 +345,10 @@ test('第一次整份搬，主機說不完全一樣就不算；主機沒記下�
 });
 
 test('連不到主機、還不知道它有沒有帳務：不說主機上沒有了；換一台主機：要重新合一次，上一台的待辦與確認不算', linux, async (t) => {
-  const { o } = await first(t, D28);
+  const { o } = await first(t, [D28]);
   await o.keepCode();
   assert.ok((await o.run('hand-back')).ok);
+  await o.helper.tick();
   o.net.mode = 'down';
   await o.helper.tick();
   assert.deepEqual([o.state().host, o.state().books.host, o.state().books.orphan, o.state().books.late], [null, null, false, false]);

@@ -12,15 +12,16 @@ const WHO = { host: '主機', pc: '這台電腦' };
 const open = (text, page) => ({ text, act: 'open', args: { page } });
 
 /** 「更多」裡的那幾列；沒有帳務的人一列都沒有。 */
-export function bookRows({ books, trial, holder }, now) {
+export function bookRows({ books, trial, holder, doing }, now) {
   if (!books) return [];
   if (trial) return [row('帳務備份', '主機還在用模擬行情試跑，不備份')];
   if (books.orphan) return [row('帳務備份', `主機上沒有帳務，這台電腦還有 ${books.copies} 份備份`, open('處理', 'books-orphan'))];
   if (!books.code) return [row('帳務備份', '還沒開始：要先收好復原碼', open('開始', 'books-code'))];
   const side = holder === 'pc' ? 'pc' : 'host';
   const code = row('帳務的復原碼', '電腦壞了，要靠它打開帳務的備份', open('看', 'books-code'));
+  if (doing === 'back-up-books') return [row('帳務備份', '正在備份，可以先做別的'), code];
   // 主機還沒有帳務：換過去時才搬。
-  if (!books[side] && !books.at[side]) return [row('帳務備份', '帳務還在這台電腦，換到主機時一起搬'), code];
+  if (!books[side] && !books.at[side]) return [row('帳務備份', side === 'host' ? '帳務還在這台電腦，換到主機時一起搬' : '這台電腦上還沒有帳務'), code];
   return [row('帳務備份', `${books.at[side] ? `${moment(books.at[side], now)}，留最近 3 份` : '還沒有備份'}\n面板開著時每天自動做一次`, { text: '現在備份', act: 'back-up-books' }), code];
 }
 
@@ -49,19 +50,21 @@ export const bookPages = {
       text('兩邊的帳務用同一個代稱，但看不出是不是同一個帳戶。下面是兩邊都查過的那幾天。'),
       ...todo.ask.map(({ account, same, differ }) => row(account, `${same} 筆一樣，${differ} 筆只有一邊有`)),
       ...(todo.to === 'host' && s.host?.want === 'on' ? [small('按下去之後主機會停一兩分鐘，好了自己開回來。')] : []),
-      go('是同一個，合併', 'books-merge', { to: todo.to, same: todo.ask.map((one) => one.account) }), alt('不是，先不要合併', 'close'),
+      go('是同一個，合併', 'books-merge', { to: todo.to, same: todo.ask.map((one) => one.account), ...(todo.from ? { from: todo.from } : {}) }), alt('不是，先不要合併', 'close'),
     ] };
   },
 
-  'books-confirm': ({ side, line }) => ({ title: '確認是哪個帳戶', blocks: [
-    text(side === 'host' ? '帳務合進來之後，要先說代稱是哪個帳戶，主機才會再收集。金鑰要先放好。' : '帳務合進來之後，要先說代稱是哪個帳戶，這台電腦才會再收集。'),
-    { kind: 'code', text: side === 'host' ? './istock admin accounting-confirm' : line, label: side === 'host' ? '在主機的終端機輸入：' : '在 PowerShell 貼上：' },
-    small('它會列出帳號最後兩碼，照著選。那一段不要貼給別人。'),
+  /** lines：這台電腦的那兩行；主機的寫在這裡。 */
+  'books-confirm': ({ side, lines = ['./istock admin accounting-confirm', './istock admin accounting-auto on'] }) => ({ title: '確認是哪個帳戶', blocks: [
+    text(side === 'host' ? '說好代稱是哪個帳戶，主機才會再收集帳務。金鑰要先放好。' : '說好代稱是哪個帳戶，這台電腦才會再收集帳務。'),
+    { kind: 'code', text: lines[0], label: side === 'host' ? '先在主機的終端機輸入：' : '先在 PowerShell 貼上：' },
+    small('它會列出帳號最後兩碼，照著選。\n那一段不要貼給別人。'),
+    { kind: 'code', text: lines[1], label: '再打開每天自動收集（開過也可以再輸入）：' },
     go('做好了', 'books-confirmed', { side }), alt('晚點再做', 'close'),
   ] }),
 
   'books-held': ({ s, side }) => ({ title: '帳務變少了', blocks: [
-    text(`${WHO[side]}最近一次的帳務備份比之前的少。收起來的 ${s.books.held[side]} 份舊備份都還在，可以把少掉的合併回去。`),
+    text(`${WHO[side]}最近一次的帳務備份比之前的少。舊的 ${s.books.held[side]} 份先收起來了，可以把少掉的合併回去。`),
     go('合併回去', 'ask-books', { to: side, from: 'held' }), alt('不用，照平常備份', 'books-release', { side }), cancel,
   ] }),
 

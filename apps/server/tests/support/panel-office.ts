@@ -38,7 +38,7 @@ export function certificate(dir: string, name: string) {
   return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
 }
 
-export async function office(t: TestContext, { source = 'sinopac', power = {}, connected = true, books }: { source?: WiringOptions['source']; power?: Partial<SwitchOptions>; connected?: boolean; /** 這台電腦上收集帳務的那一份。 */ books?: Books } = {}) {
+export async function office(t: TestContext, { source = 'sinopac', power = {}, connected = true, books, booksMs }: { source?: WiringOptions['source']; power?: Partial<SwitchOptions>; connected?: boolean; /** 這台電腦上收集帳務的那一份。 */ books?: Books; /** 換的途中帳務最多做多久。 */ booksMs?: number } = {}) {
   const w = await wired(t, power);
   w.wires.source = source;
 
@@ -64,6 +64,8 @@ export async function office(t: TestContext, { source = 'sinopac', power = {}, c
         answer.pipe(res);
       });
       pass.on('error', () => { req.socket.destroy(); });
+      // 面板不等了：和真的轉送一樣，往裡面的那一條也切斷。
+      res.on('close', () => { pass.destroy(); });
       req.pipe(pass);
     })();
   });
@@ -118,7 +120,7 @@ export async function office(t: TestContext, { source = 'sinopac', power = {}, c
   const git = { code: 1, stdout: '' };
   const open = async () => {
     const store = openStore({ file, protection });
-    const helper = createHelper({ store, local, folder: join(home, 'folder'), repo: home, capture: async () => git, env: { APPDATA: home }, emit: (event: unknown) => { events.push(event); }, connect: (options: object) => createClient({ ...options, tls: reach }), now: () => clock.now, elapsed: () => clock.now - clock.began - clock.jumped, wait: async () => {} });
+    const helper = createHelper({ store, local, folder: join(home, 'folder'), repo: home, capture: async () => git, env: { APPDATA: home }, emit: (event: unknown) => { events.push(event); }, connect: (options: object) => createClient({ ...options, tls: reach }), now: () => clock.now, elapsed: () => clock.now - clock.began - clock.jumped, wait: async () => {}, booksMs });
     await helper.load();
     return { store, helper };
   };

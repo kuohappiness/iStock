@@ -73,11 +73,11 @@ for await (const raw of createInterface({ input: process.stdin })) {
 `);
     writeFileSync(join(base, 'installer', 'istock-host.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0..\\fake.mjs" %*\r\n`);
     const json = join(root, 'live.json');
-    writeFileSync(json, JSON.stringify({ live: { act: 'open', args: { page: 'more', word: '換到這台電腦 😀' } } }));
+    writeFileSync(json, JSON.stringify({ live: { act: 'open', args: { page: 'more', word: '換到這台電腦 😀', same: ['sinopac-S1'] } } }));
     const { code, out } = await panel(base, ['-Scene', json]);
     assert.equal(code, 0, out);
     assert.ok(out.includes('|page=T/2|side=host|exited=True/False|fields=dir'), out);
-    assert.deepEqual(JSON.parse(readFileSync(join(base, 'got.txt'), 'utf8').trim()), { id: 1, cmd: 'press', args: { act: 'open', args: { page: 'more', word: '換到這台電腦 😀' } } });
+    assert.deepEqual(JSON.parse(readFileSync(join(base, 'got.txt'), 'utf8').trim()), { id: 1, cmd: 'press', args: { act: 'open', args: { page: 'more', word: '換到這台電腦 😀', same: ['sinopac-S1'] } } }, '只有一項的清單也還是清單');
     // 換到一半打開別的頁填字：做完的回答不會把它關掉，也不會換到另一台的分頁。
     writeFileSync(json, JSON.stringify({ live: { act: 'hand-back', args: {}, page: { title: 'KEEP', blocks: [{ kind: 'input', id: 'address', label: '網址' }] } } }));
     const other = await panel(base, ['-Scene', json]);

@@ -102,7 +102,7 @@ const LIST = [
   ['44-把帳務合進主機前先說', 'host', books({ todo: { ...NO_CODE, code: 'missing' } }), {}, ['ask-books', { to: 'host' }]],
   ['45-正在把帳務放進主機', 'host', { ...books(), doing: 'books-host' }],
   ['46-在主機確認帳戶', 'host', books({ confirm: { host: true, pc: false } }), {}, ['open', { page: 'books-confirm', side: 'host' }]],
-  ['47-在這台電腦確認帳戶', 'pc', { ...ON_PC, ...books({ confirm: { host: false, pc: true } }) }, { 'books-line': { ok: true, result: "& 'C:\\Program Files\\nodejs\\node.exe' 'D:\\iStock\\apps\\server\\src\\admin-cli.ts' accounting-confirm --data-dir 'C:\\ProgramData\\iStock\\data\\istock'" } }, ['open', { page: 'books-confirm', side: 'pc' }]],
+  ['47-在這台電腦確認帳戶', 'pc', { ...ON_PC, ...books({ confirm: { host: false, pc: true } }) }, { 'books-line': { ok: true, result: ["& 'C:\\Program Files\\nodejs\\node.exe' 'D:\\iStock\\apps\\server\\src\\admin-cli.ts' accounting-confirm --data-dir 'C:\\ProgramData\\iStock\\data\\istock'", "& 'C:\\Program Files\\nodejs\\node.exe' 'D:\\iStock\\apps\\server\\src\\admin-cli.ts' accounting-auto on --data-dir 'C:\\ProgramData\\iStock\\data\\istock'"] } }, ['open', { page: 'books-confirm', side: 'pc' }]],
   ['48-主機的帳務變少了', 'host', books({ held: { host: 3, pc: 0 } })],
   ['49-變少了怎麼處理', 'host', books({ held: { host: 3, pc: 0 } }), {}, ['open', { page: 'books-held', side: 'host' }]],
   ['50-主機上沒有帳務了', 'host', books({ host: false, orphan: true })],

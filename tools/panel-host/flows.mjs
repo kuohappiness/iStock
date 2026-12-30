@@ -5,7 +5,8 @@
 // - 連不到主機時不知道它是不是還開著：要使用者說確定關了（sure）才用備份接手；每次按都先再問主機一次，連得到就走平常的。
 // - 哪一邊開之前都先撤銷欠著的裝置，沒撤銷成就不開。
 // - 帳務（books.mjs）跟著換，但兩邊合併、不看誰新；沒合成不擋看盤的切換，留一個待辦（store 的 books.todo），之後可以再按（mergeBooks）。
-//   放進主機在這台電腦還開著時就做，放進這台電腦在它開好之後做：不會多斷線。
+//   放進主機在這台電腦還開著時就做，放進這台電腦在它開好之後做：不會多斷線。換的途中最多等 booksMs，太久就停下來、接著換。
+//   使用者要做別的時，自己在做的帳務備份馬上停下來讓他。
 // 同一時間只做一件；開始之前等 settled（每 30 秒說的那一句還在路上）：晚到的「我在用」會把剛說的「停好了」蓋掉。
 // 每個動作回 { ok: true, result } 或 { ok: false, code, error, compare?, bothOff? }。
 import { PACKAGE_MAX, UserDataError } from '../../apps/server/src/storage/user-package.ts';
@@ -20,7 +21,7 @@ const said = (error) => (error instanceof UserDataError ? no(error.code, error.m
 const isOff = (state) => state === 'off' || state === 'missing';
 
 /** revokeHost 撤銷主機上欠著的，全部做到才是 true；revoked 記下這台電腦上的這幾台做到了。 */
-export function createFlows({ store, host, local, backups, books, revokeHost, revoked, elapsed = () => performance.now(), progress = () => {}, settled = async () => {}, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
+export function createFlows({ store, host, local, backups, books, revokeHost, revoked, elapsed = () => performance.now(), progress = () => {}, settled = async () => {}, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), booksMs = 150_000 }) {
   let doing;
   let running = Promise.resolve();
   /** 停了一邊之後、換好之前：做不成就把它開回去，回有沒有一邊是開著的。 */
@@ -31,6 +32,22 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     return on ? answer : bothOff(answer);
   };
   const bothOff = (answer) => ({ ...answer, error: `${answer.error}。${BOTH_OFF}`, bothOff: true });
+  /** 正在做的帳務備份：要做別的就停下來。 */
+  let backing;
+  const YIELD = no('stopped', '先做別的，這次的帳務備份停下來了');
+  const LATE = no('stopped', '太久沒做完，先停下來');
+  /** 做帳務的那一步，最多 ms；太久就停下來，回答是 LATE。 */
+  const within = async (ms, work) => {
+    const stop = new AbortController();
+    const timer = setTimeout(() => { stop.abort(LATE); }, ms);
+    try { return await work(stop.signal); } finally { clearTimeout(timer); }
+  };
+  /** 帳務可能要做好幾分鐘：這段時間 helper 照樣每 30 秒跟主機說這台電腦在用，不然主機等 90 秒會自己開。 */
+  let talking = false;
+  const talk = async (work) => {
+    talking = true;
+    try { return await work(); } finally { talking = false; }
+  };
   let moved = false;
   const attempt = async (work) => {
     moved = false;
@@ -48,11 +65,16 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
       progress(undefined);
     }
   };
-  /** 一次一件：前一件還在做就不做；是自己在做的每日備份的話，等它做完。 */
+  /** 一次一件：前一件還在做就不做；是自己在做的每日備份的話，等它做完，帳務的叫它停。 */
   const one = async (name, work) => {
-    while (doing === 'back-up' || doing === 'back-up-books') await running;
+    while (doing === 'back-up' || doing === 'back-up-books') {
+      if (doing === 'back-up-books' && name.startsWith('back-up')) return no('busy', '正在備份，等它做完');
+      backing?.abort(YIELD);
+      await running;
+    }
     if (doing) return no('busy', '上一件還在做，等它做完');
     doing = name;
+    if (name === 'back-up-books') backing = new AbortController();
     running = attempt(work);
     return running;
   };
@@ -131,42 +153,50 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
   };
 
   /** 把主機的帳務合進這台電腦（要開著）。連不到主機就用最近一份備份。沒有帳務是 undefined。 */
-  const takeBooks = async (status, same = []) => {
+  const takeBooks = async (status, { same, signal } = {}) => {
     if (status && !status.accounting) return undefined;
     let file = books.files.list('host')[0]?.file;
     if (!status && !file) return undefined;
     step('books');
     if (status) {
-      const got = await books.fromHost();
+      const got = await books.fromHost(signal);
       // 主機沒記下來也沒關係：檔拿到、核對過了。
       file = got.ok ? got.result.file : got.kept;
       if (!file) return books.failed('pc', got);
     }
     const seen = await books.look();
-    return books.toPc(file, same, seen?.has === false);
+    return books.toPc(file, { same, whole: seen?.has === false, signal });
   };
   /**
    * 把這台電腦的帳務合進主機（要先停著）。伺服器關著、又可能有還沒放進去的：開一下拿完再關，那時主機已經停了。
-   * file：改放這一份備份。沒有東西要放是 undefined。
+   * 沒有東西要放是 undefined。asked：剛才問過這台電腦的帳務了。
    */
-  const giveBooks = async (status, { same = [], file } = {}) => {
-    let from = file;
-    if (!from) {
-      const on = !isOff(await local.state());
-      if (!on && !store.data.books.fresh) return undefined;
-      if (store.data.books.pc) step('books');
+  const giveBooks = async (status, { same, signal, asked } = {}) => {
+    const on = !isOff(await local.state());
+    if (!on && !store.data.books.fresh) return undefined;
+    if (store.data.books.pc) step('books');
+    let got;
+    try {
       if (!on) { const opened = await openPc(); if (!opened.ok) return books.failed('host', opened); }
-      const got = await books.fromPc();
-      if (!on) await local.stop();
-      if (!got) return undefined;
-      if (!got.ok) return books.failed('host', got);
-      from = got.result.file;
-    }
+      got = await books.fromPc(signal, asked);
+      // 不管怎麼了都關回去：留著開的話主機就不能開。
+    } finally { if (!on) await local.stop(); }
+    if (!got) return undefined;
+    if (!got.ok) return books.failed('host', got);
     step('books');
-    return books.toHost(from, same, !status.accounting);
+    return books.toHost(got.result.file, { same, whole: !status.accounting, signal });
+  };
+  /** 把以前的備份放進一邊，一份一份來；有一份沒合成就停。 */
+  const putBack = async (to, from, list, { same, whole, signal }) => {
+    let merged;
+    for (const file of list) {
+      merged = await (to === 'pc' ? books.toPc : books.toHost)(file, { same, whole: whole && !merged, from, signal });
+      if (!merged.result.done) break;
+    }
+    return merged;
   };
   /** 不讓帳務的錯擋住切換。 */
-  const quietly = async (to, work) => { try { return (await work())?.result; } catch (error) { return books.failed(to, said(error)).result; } };
+  const quietly = async (to, work, { ms = booksMs, from } = {}) => { try { return (await within(ms, work))?.result; } catch (error) { return books.failed(to, said(error), from).result; } };
 
   /** 換到這台電腦。choice：'host' 留主機（備份）的、'pc' 留這台電腦的。 */
   const takeOver = ({ sure = false, choice } = {}) => one('take-over', async () => {
@@ -227,7 +257,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     if (!done.result.revoked) return bothOff(no('not-revoked', '資料換過來了，但弄丟的裝置還沒撤銷成，先不開：按開始再試一次'));
     step('start-pc');
     if (!await local.start()) return bothOff(no('not-started', '資料換過來了，但這台電腦的伺服器沒有開好：按開始再試一次'));
-    const merged = await quietly('pc', () => takeBooks(asked.ok ? asked.result : undefined));
+    const merged = await talk(() => quietly('pc', (signal) => takeBooks(asked.ok ? asked.result : undefined, { signal })));
     return { ok: true, result: { generation, ...(kept ? {} : { kept }), ...(merged ? { books: merged } : {}) } };
   });
 
@@ -256,6 +286,8 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     moving();
     if (!wasOn) undo = async () => false;
     step('stop-host');
+    // 主機停下來要一會兒，同時問這台電腦有沒有帳務：沒有收集帳務的人不多等。
+    const seen = wasOn ? books.look().catch(() => undefined) : undefined;
     const stopped = await host().call('standby');
     if (!stopped.ok) return back(stopped);
     // 留電腦的時，主機那一份也要在使用者手上。
@@ -264,7 +296,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
       const pulled = await pull(true);
       if (!pulled.ok && pulled.code !== 'no-data') return back(pulled);
     }
-    const merged = await quietly('host', () => giveBooks(asked.result));
+    const merged = await talk(() => quietly('host', (signal) => giveBooks(asked.result, { signal, asked: seen })));
     step('stop-pc');
     if (wasOn) undo = async () => !isOff(await local.state()) || (await openPc()).ok;
     const part = backups.part();
@@ -272,7 +304,8 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     if (!packed.ok) { backups.drop(part); return back(packed); }
     const { file, info } = backups.keep(part, 'pc', choice === 'host');
     store.save({ pcGeneration: info.generation, pcCounts: true, unsure: undefined, newest: max(store.data.newest, info.generation) });
-    // 說停好了，主機才肯換資料。
+    // 說停好了，主機才肯換資料；做帳務時說的「在用」要先說完，晚到會把這一句蓋掉。
+    await settled();
     const told = await sayUse(false);
     if (!told.ok) return back(told);
 
@@ -371,24 +404,35 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
 
   /** 每天一次的帳務備份：用哪一邊就備份哪一邊的。 */
   const backUpBooks = () => one('back-up-books', async () => {
-    if (pcHolds()) return await books.fromPc() ?? no('no-data', '這台電腦還沒有帳務');
-    const asked = await ask();
-    if (!asked.ok) return asked;
-    if (isTrial(asked.result)) return TRIAL;
-    return books.fromHost();
+    const { signal } = backing;
+    return talk(async () => {
+      if (pcHolds()) return await books.fromPc(signal) ?? no('no-data', '這台電腦還沒有帳務');
+      const asked = await ask();
+      if (!asked.ok) return asked;
+      if (isTrial(asked.result)) return TRIAL;
+      return books.fromHost(signal);
+    });
   });
 
-  /** 之前沒合成的再做一次，或把以前的備份放進去。from：'held' 是收起來的那一份、'backup' 是最近一份。放進主機時它會停一兩分鐘。 */
+  /** 之前沒合成的再做一次，或把以前的備份放進去。from：'held' 是收起來的那幾份、'backup' 是最近一份。放進主機時它會停一兩分鐘。
+   *  使用者自己按的，比換的途中多等一些。 */
   const mergeBooks = ({ to, same, from }) => one(`books-${to}`, async () => {
-    const pick = () => (from === 'held' ? books.files.list(to, true)[0] : from === 'backup' ? books.files.list('host')[0] : undefined)?.file;
-    if (from && !pick()) return no('no-data', '找不到那一份備份');
+    const pick = () => (from === 'held' ? books.files.heldTops(to) : books.files.list('host').slice(0, 1).map(({ file }) => file));
+    if (from !== undefined && !(['held', 'backup'].includes(from) && pick().length)) return no('no-data', '找不到那一份備份');
     step('ask-host');
     const asked = await ask();
     if (asked.ok && isTrial(asked.result)) return TRIAL;
-    const finish = (merged) => { if (from === 'held' && merged?.result.done) books.files.release(to); return { ok: true, result: merged?.result ?? null }; };
+    const merge = async (status, work) => {
+      const merged = await quietly(to, (signal) => (from ? putBack(to, from, pick(), { same, whole: to === 'host' && !status.accounting, signal }) : work(signal)), { ms: booksMs * 4, from });
+      if (from === 'held' && merged?.done) books.files.release(to);
+      // 放好的是以前的備份：這台電腦自己的還沒合進主機的話，接著提。
+      if (from && to === 'host' && merged?.done && !store.data.books.todo && store.data.books.fresh && !pcHolds()) books.failed('host', no('left', '這台電腦還有沒放進主機的帳務'));
+      return { ok: true, result: merged ?? null };
+    };
     if (to === 'pc') {
       if (await local.state() !== 'running') return no('pc-off', '這台電腦的伺服器要開著才合得進來');
-      return finish(from ? await books.toPc(pick(), same) : await takeBooks(asked.ok ? asked.result : undefined, same));
+      const status = asked.ok ? asked.result : undefined;
+      return talk(() => merge(status, (signal) => takeBooks(status, { same, signal })));
     }
     if (!asked.ok) return asked;
     if (others(asked.result)) return OTHERS;
@@ -399,14 +443,16 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     // 早就關著的不改成待命。
     const stopped = wasOn || asked.result.server !== 'off' ? await host().call('standby') : { ok: true };
     if (!stopped.ok) return back(stopped);
-    const merged = await giveBooks(asked.result, { same, file: pick() });
+    const work = () => merge(asked.result, (signal) => giveBooks(asked.result, { same, signal }));
+    // 主機等一下要開回去的不說在用：說了它 90 秒內不肯開。
+    const answer = await (wasOn ? work() : talk(work));
     undo = undefined;
-    if (!wasOn) return finish(merged);
+    if (!wasOn) return answer;
     step('start-host');
     const started = await reopen();
     if (!started.ok) return bothOff(no('not-started', `帳務處理好了，但主機沒有開：${started.error}`));
-    return finish(merged);
+    return answer;
   });
 
-  return { one, backUpBooks, mergeBooks, takeOver, handBack, startPc, stopPc, startHost, compare, backUp, plain, ask, isTrial, pcHolds, tellNewer, sayUse, get doing() { return doing; } };
+  return { one, backUpBooks, mergeBooks, takeOver, handBack, startPc, stopPc, startHost, compare, backUp, plain, ask, isTrial, pcHolds, tellNewer, sayUse, get doing() { return doing; }, get talking() { return talking; } };
 }

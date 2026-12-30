@@ -11,23 +11,25 @@ import { AdminError } from '../../apps/server/src/admin/channel.ts';
 import { currentPlatform } from '../../apps/server/src/platform/index.ts';
 import { powershellExe, system32 } from '../../apps/server/src/platform/windows/system.ts';
 import { serviceDataDir } from '../start-server.mjs';
+import { stopped } from './client.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ADMIN_CLI = join(REPO, 'apps', 'server', 'src', 'admin-cli.ts');
 
 const no = (code, error) => ({ ok: false, code, error });
 
-/** 跑一個程式，不擋住別的事；回 { code, stdout }。input 從它的標準輸入給。 */
-export function capture(file, args, { timeoutMs = 120_000, input } = {}) {
+/** 跑一個程式，不擋住別的事；回 { code, stdout }。input 從它的標準輸入給；signal 停下來時把它結束。 */
+export function capture(file, args, { timeoutMs = 120_000, input, signal } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(file, args, { cwd: REPO, windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], timeout: timeoutMs });
+    const child = spawn(file, args, { cwd: REPO, windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], timeout: timeoutMs, signal });
     // 還沒讀就結束了：看它的結束代碼。
     child.stdin?.on('error', () => {});
     child.stdin?.end(input);
     const chunks = [];
     child.stdout.on('data', (chunk) => { chunks.push(chunk); });
     const done = (code) => { resolve({ code: code ?? 1, stdout: Buffer.concat(chunks).toString('utf8') }); };
-    child.once('error', () => { done(1); });
+    // 自己停下來的等它真的結束：它還開著的檔，Windows 刪不掉。
+    child.once('error', () => { if (!signal?.aborted || child.pid === undefined) done(1); });
     child.once('close', done);
   });
 }
@@ -86,14 +88,15 @@ export function createLocal({ service, folder, env = process.env, run = capture,
   };
 
   /** 帳務的指令：鑰匙從標準輸入給，不放命令列。沒做成也看得到原因。 */
-  const books = async (args, key) => {
-    const { stdout } = await run(process.execPath, [ADMIN_CLI, ...args, '--json', '--key-stdin', '--data-dir', dataDir()], { timeoutMs: BOOKS_MS, input: `${key}\n` });
+  const books = async (args, key, signal) => {
+    if (signal?.aborted) return stopped(signal);
+    const { stdout } = await run(process.execPath, [ADMIN_CLI, ...args, '--json', '--key-stdin', '--data-dir', dataDir()], { timeoutMs: BOOKS_MS, input: `${key}\n`, signal });
     try {
       const answer = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
       if (answer.ok === true) return { ok: true, result: answer.result };
       if (typeof answer.code === 'string' && typeof answer.error === 'string') return no(answer.code, answer.error);
     } catch { /* 沒印、印到一半 */ }
-    return no('interrupted', '這台電腦上處理帳務的那一步中途停了：再試一次');
+    return signal?.aborted ? stopped(signal) : no('interrupted', '這台電腦上處理帳務的那一步中途停了：再試一次');
   };
 
   /** 'running'、'off'、'starting'、'stopping'、'missing'、'unknown'。 */
@@ -129,9 +132,9 @@ export function createLocal({ service, folder, env = process.env, run = capture,
     books: async () => { const status = await admin(['accounting-status']); return status && { has: Boolean(status.file ?? status.dbError), confirm: status.confirm?.length > 0 }; },
     /** 給使用者自己在 PowerShell 跑的那一行。 */
     adminLine: (command) => `& ${quote(process.execPath)} ${quote(ADMIN_CLI)} ${command} --data-dir ${quote(dataDir())}`,
-    sealBooks: (file, key) => books(['accounting-backup', file], key),
-    checkBooks: (file, key) => books(['accounting-check', file], key),
-    mergeBooks: (file, key, same) => books(['accounting-import', file, ...(same?.length ? ['--same', same.join(',')] : [])], key),
+    sealBooks: (file, key, signal) => books(['accounting-backup', file], key, signal),
+    checkBooks: (file, key, signal) => books(['accounting-check', file], key, signal),
+    mergeBooks: (file, key, same, signal) => books(['accounting-import', file, ...(same?.length ? ['--same', same.join(',')] : [])], key, signal),
     /** 早就撤銷了、不在清單裡的也算做到：istock-admin 對這兩種回失敗。 */
     revoke: async (id) => {
       if (await admin(['revoke', id]) !== undefined) return true;

@@ -530,6 +530,16 @@ test('備份帳務：成功、變少、沒做成都說；太久沒備份、變�
   assert.equal((await note({ ok: true, result: { fetches: 9 } })).text, '帳務備份好了');
   assert.match((await note({ ok: true, result: { fetches: 3, fewer: true } })).text, /比上一份少/);
   assert.deepEqual(await note(no('damaged', '打不開')), { kind: 'note', bad: true, text: '打不開' });
+  // 要好幾分鐘的不讓面板等：做完寫在主機那一頁，他去做別的而停下來的不提。
+  for (const [end, title] of [[{ ok: true, result: { fetches: 9 } }, '帳務備份'], [no('damaged', '打不開'), '帳務沒有備份成'], [no('stopped', '先讓開'), undefined]]) {
+    let finish;
+    const slow = fakeUi(withBooks(), { 'back-up-books': () => new Promise((resolve) => { finish = resolve; }) }, { soon: async () => undefined });
+    assert.match(words((await slow.press('back-up-books')).page), /正在備份，可以先做別的/);
+    finish(end);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(slow.view().tabs.host.blocks.find((one) => one.kind === 'card' && /帳務/.test(one.title))?.title, title);
+  }
+  assert.match(words((await fakeUi(withBooks({}, { doing: 'back-up-books' })).press('open', { page: 'more' })).page), /正在備份，可以先做別的/);
   const cards = (more, side = 'host', state = {}) => fakeUi(withBooks(more, state)).view().tabs[side].blocks.filter((one) => one.kind === 'card').map((one) => [one.title, one.button.act, one.button.args?.page]);
   assert.deepEqual(cards({}), []);
   assert.deepEqual(cards({ late: true, at: NO_COPY, code: false }), [['帳務還沒有備份過', 'open', 'books-code']]);
@@ -551,7 +561,7 @@ test('備份帳務：成功、變少、沒做成都說；太久沒備份、變�
   const gone = fakeUi(withBooks({ orphan: true, host: false }), { 'books-drop': { ok: true, result: { left: 0 } } });
   assert.deepEqual(buttons((await gone.press('open', { page: 'books-orphan' })).page.blocks).map(([, act]) => act), ['ask-books', 'ask-books-drop', 'close']);
   const asking = (await gone.press('ask-books-drop')).page;
-  assert.match(words(asking), /3 份備份會從這台電腦刪掉/);
+  assert.match(words(asking), /3 份帳務備份都會刪掉/);
   assert.deepEqual([gone.asked, buttons(asking.blocks)[0]], [[], ['刪掉', 'books-drop']]);
   assert.equal((await gone.press('books-drop')).page, null);
   assert.match(words(gone.view().tabs.host.blocks), /帳務的備份刪掉了/);
@@ -578,7 +588,7 @@ test('換過來、換回的帳務：先說會不會跟著；沒合成的說原�
   const [done, left] = await said({ generation: 4, books: { done: false, code: 'missing' } }, { todo });
   assert.doesNotMatch(done[1], /帳務/);
   assert.deepEqual([left[0], left[2]], ['帳務還沒合進主機', 'ask-books']);
-  assert.match(left[1], /核對時有 2 次查詢沒有找到。\n看盤不受影響，兩邊的帳務都還在/);
+  assert.match(left[1], /核對時有 2 次查詢沒有找到。\n看盤不受影響，兩邊的帳務都在/);
   // 自己再按一次的。
   assert.match((await said({ done: true, restored: 'missing' }, {}, 'books-merge'))[0].join(), /帳務合進主機了.*不見了/);
   assert.deepEqual((await said({ done: false }, { todo }, 'books-merge')).map(([title]) => title), ['帳務還沒合進主機']);
@@ -607,11 +617,16 @@ test('換過來、換回的帳務：先說會不會跟著；沒合成的說原�
   await one.press(act, args);
   assert.deepEqual(one.asked, [['books-merge', { to: 'host', same: ['sinopac-S1', 'sinopac-F1'], from: undefined }]]);
   assert.match(words((await fakeUi(withBooks()).press('open', { page: 'books-ask' })).page), /已經處理好了/);
+  // 合的是收起來的那一份：再試一次、答是同一個都還是它；先改用過前一晚的也說。
+  const old = fakeUi(withBooks({ todo: { ...ask, from: 'held', restored: 'missing' } }));
+  assert.match(old.view().tabs.host.blocks[0].text, /主機的帳務檔不見了，先改用前一晚的/);
+  assert.equal((await old.press('open', { page: 'books-ask' })).page.blocks.find((block) => block.kind === 'go').args.from, 'held');
+  assert.deepEqual(fakeUi(withBooks({ todo: { ...todo, from: 'backup' } })).view().tabs.host.blocks[0].button.args, { to: 'host', from: 'backup' });
 
   // 重新確認帳戶：主機和電腦的指令不一樣。
-  const sure = fakeUi(withBooks({ confirm: { host: true, pc: true } }), { 'books-line': { ok: true, result: "& 'node' 'cli'" } });
-  const line = async (side) => { const { blocks } = (await sure.press('open', { page: 'books-confirm', side })).page; const code = blocks.find((block) => block.kind === 'code'); return [code.label, code.text, /，(主機|這台電腦)才會/.exec(blocks[0].text)[1]]; };
-  assert.deepEqual([await line('host'), await line('pc')], [['在主機的終端機輸入：', './istock admin accounting-confirm', '主機'], ['在 PowerShell 貼上：', "& 'node' 'cli'", '這台電腦']]);
+  const sure = fakeUi(withBooks({ confirm: { host: true, pc: true } }), { 'books-line': { ok: true, result: ["& 'node' 'cli'", 'auto'] } });
+  const line = async (side) => { const { blocks } = (await sure.press('open', { page: 'books-confirm', side })).page; const code = blocks.find((block) => block.kind === 'code'); assert.equal(blocks.filter((block) => block.kind === 'code')[1].text, side === 'pc' ? 'auto' : './istock admin accounting-auto on'); return [code.label, code.text, /，(主機|這台電腦)才會/.exec(blocks[0].text)[1]]; };
+  assert.deepEqual([await line('host'), await line('pc')], [['先在主機的終端機輸入：', './istock admin accounting-confirm', '主機'], ['先在 PowerShell 貼上：', "& 'node' 'cli'", '這台電腦']]);
   await sure.press('books-confirmed', { side: 'pc' });
   assert.deepEqual(sure.asked.at(-1), ['books-confirmed', { side: 'pc' }]);
   assert.match(fakeUi(withBooks({}, { doing: 'books-host' })).view().leaving, /還在換/);

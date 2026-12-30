@@ -37,7 +37,30 @@ $PageXaml = @"
     </Button>
     <TextBlock x:Name="PageTitle" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
   </Grid>
-  <ScrollViewer MaxHeight="560" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="PageBody"/></ScrollViewer>
+  <ScrollViewer MaxHeight="560" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer.Resources>
+      <Style TargetType="ScrollBar">
+        <Setter Property="Width" Value="9"/>
+        <Setter Property="MinWidth" Value="9"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="ScrollBar">
+              <Track x:Name="PART_Track" IsDirectionReversed="True">
+                <Track.Thumb>
+                  <Thumb>
+                    <Thumb.Template>
+                      <ControlTemplate TargetType="Thumb"><Border Margin="5,0,0,0" CornerRadius="2" Background="#4A4A4A"/></ControlTemplate>
+                    </Thumb.Template>
+                  </Thumb>
+                </Track.Thumb>
+              </Track>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+    </ScrollViewer.Resources>
+    <StackPanel x:Name="PageBody"/>
+  </ScrollViewer>
   <TextBlock x:Name="PageNote" Margin="0,10,0,0" FontSize="12" Foreground="#E07A6A" TextWrapping="Wrap" TextAlignment="Center" Visibility="Collapsed"/>
 </StackPanel>
 "@

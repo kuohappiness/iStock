@@ -63,7 +63,7 @@ function cleanBooks(books) {
   return {
     code: /^[0-9a-f]{16}$/.test(books?.code) ? books.code : undefined, pc: books?.pc === true, fresh: books?.fresh === true,
     todo: ['host', 'pc'].includes(todo?.to) && typeof todo.code === 'string' && typeof todo.error === 'string'
-      ? { to: todo.to, code: todo.code, error: todo.error, ...(isAsk(todo.ask) ? { ask: todo.ask.map(({ account, same, differ }) => ({ account, same, differ })) } : {}) } : undefined,
+      ? { to: todo.to, code: todo.code, error: todo.error, ...(['held', 'backup'].includes(todo.from) ? { from: todo.from } : {}), ...(['missing', 'damaged'].includes(todo.restored) ? { restored: todo.restored } : {}), ...(isAsk(todo.ask) ? { ask: todo.ask.map(({ account, same, differ }) => ({ account, same, differ })) } : {}) } : undefined,
     confirm: { host: books?.confirm?.host === true, pc: books?.confirm?.pc === true },
   };
 }

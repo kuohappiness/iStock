@@ -98,12 +98,12 @@ test('記在電腦的：檔壞了、欄位不對都打得開；換了主機的�
   const odd = openStore({ file, protection }).data;
   assert.deepEqual([odd.host, odd.newest, odd.moving, odd.revoke, odd.kbars], [undefined, 0, undefined, { host: [], pc: [] }, undefined]);
   // 帳務的：放進主機做到一半的記得住；被改過的不收，多出來的欄位不留。
-  const books = { code: 'f'.repeat(16), pc: true, fresh: true, todo: { to: 'host', code: 'ask', error: 'x', ask: [{ account: 'sinopac-S1', same: 1, differ: 2 }] }, confirm: { host: true, pc: false } };
+  const books = { code: 'f'.repeat(16), pc: true, fresh: true, todo: { to: 'host', code: 'ask', error: 'x', ask: [{ account: 'sinopac-S1', same: 1, differ: 2 }], from: 'backup', restored: 'damaged' }, confirm: { host: true, pc: false } };
   store.save({ moving: 'books-host', books });
   const kept = openStore({ file, protection }).data;
   assert.deepEqual([kept.moving, kept.books], ['books-host', books]);
   const nothing = { code: undefined, pc: false, fresh: false, todo: undefined, confirm: { host: false, pc: false } };
-  for (const [bad, want] of [[undefined, nothing], [{ code: 'x', pc: 1, fresh: 'a', todo: { to: 'zz', code: 'a', error: 'b' }, confirm: 3 }, nothing], [{ todo: { ...books.todo, more: 1, ask: [{ account: 5 }] } }, { ...nothing, todo: { to: 'host', code: 'ask', error: 'x' } }], [{ todo: { to: 'pc', code: 3, error: 'b' } }, nothing]]) {
+  for (const [bad, want] of [[undefined, nothing], [{ code: 'x', pc: 1, fresh: 'a', todo: { to: 'zz', code: 'a', error: 'b' }, confirm: 3 }, nothing], [{ todo: { ...books.todo, more: 1, from: 'zz', restored: 1, ask: [{ account: 5 }] } }, { ...nothing, todo: { to: 'host', code: 'ask', error: 'x' } }], [{ todo: { to: 'pc', code: 3, error: 'b' } }, nothing]]) {
     fs.writeFileSync(file, JSON.stringify({ ...saved, books: bad }));
     assert.deepEqual(openStore({ file, protection }).data.books, want);
   }
@@ -228,10 +228,10 @@ test('看兩邊的那一次出錯：小程式不能跟著結束，後面的動�
 });
 
 test('帳務的指令：鑰匙只從標準輸入給；沒印、印到一半的說得出來；要使用者自己貼的那一行帶完整的路徑', async () => {
-  const asked: { args: string[]; input: string | undefined }[] = [];
+  const asked: { args: string[]; input: string | undefined; signal: AbortSignal | undefined }[] = [];
   let stdout = '';
   const vault = createMemoryVault();
-  const local = createLocal({ service: 'istock', folder: '.', env: { ProgramData: 'X:' }, vault: async () => vault, run: async (_: string, args: string[], more: { input?: string }) => { asked.push({ args, input: more.input }); return { code: 1, stdout }; } });
+  const local = createLocal({ service: 'istock', folder: '.', env: { ProgramData: 'X:' }, vault: async () => vault, run: async (_: string, args: string[], more: { input?: string; signal?: AbortSignal }) => { asked.push({ args, input: more.input, signal: more.signal }); return { code: 1, stdout }; } });
   assert.equal((await local.backupKey()).code, 'no-key');
   const { result } = await local.backupKey(true);
   assert.deepEqual((await local.backupKey(true)).result, result, '已經有的不換');
@@ -241,9 +241,32 @@ test('帳務的指令：鑰匙只從標準輸入給；沒印、印到一半的�
     assert.equal((await local.mergeBooks('file', result.key, ['sinopac-S1', 'sinopac-F1'])).code, code);
   }
   assert.ok(asked.every(({ args, input }) => input === `${result.key}\n` && !args.join(' ').includes(result.key) && args.join(' ').includes('--same sinopac-S1,sinopac-F1')));
+  const { signal } = new AbortController();
+  await local.sealBooks('x', result.key, signal);
+  await local.checkBooks('x', result.key, signal);
+  await local.mergeBooks('x', result.key, [], signal);
+  assert.ok(asked.slice(-3).every((one) => one.signal === signal));
   assert.match(local.adminLine('accounting-confirm'), /^& '.+' '.+admin-cli\.ts' accounting-confirm --data-dir 'X:.+istock'$/);
   await vault.set('accounting.backup-key', '看不懂');
   assert.equal((await local.backupKey()).code, 'key');
+});
+
+test('停下來的：等那個程式真的結束才回答（它開著的檔才刪得掉），說為什麼停；早就停的不開', async (t) => {
+  const file = join(tempDir(t), 'open');
+  const stop = new AbortController();
+  const asked = capture(process.execPath, ['-e', `const fs = require('fs'); fs.writeSync(fs.openSync(process.argv[1], 'w'), String(process.pid)); setInterval(() => {}, 1000);`, file], { signal: stop.signal });
+  assert.ok(await until(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8') !== ''));
+  const pid = Number(fs.readFileSync(file, 'utf8'));
+  stop.abort();
+  await asked;
+  assert.throws(() => process.kill(pid, 0));
+  fs.rmSync(file);
+
+  let ran = 0;
+  const local = createLocal({ service: 'istock', folder: '.', env: { ProgramData: 'X:' }, run: async () => { ran++; return { code: 1, stdout: '' }; } });
+  const late = new AbortController();
+  late.abort({ ok: false, code: 'stopped', error: '太久了' });
+  assert.deepEqual([await local.sealBooks('x', 'k', late.signal), await local.checkBooks('x', 'k', AbortSignal.abort()), ran], [{ ok: false, code: 'stopped', error: '太久了' }, { ok: false, code: 'stopped', error: '做到一半先停下來了' }, 0]);
 });
 
 test('Windows：備份的鑰匙存在這個帳號、檔裡看不到；istock-admin 用的是同一把', windows, async (t) => {
