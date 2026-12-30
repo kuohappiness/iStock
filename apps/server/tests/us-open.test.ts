@@ -26,6 +26,7 @@ const SPY = 'US:SPY';
 const TX = 'TAIFEX:TXFR1';
 const TAIEX = INDEXES[0]!.instrument;
 const STOCK = ['TWSE', 'A001'].join(':');
+const OTC = ['TPEX', 'A002'].join(':');
 const DAY = '2026-12-02';
 const tw = (time: string) => Date.parse(`${DAY}T${time}+08:00`) * 1000;
 /** 來源的時間文字（UTC）。 */
@@ -314,8 +315,11 @@ test('怎麼關：自選股裡沒有美股就不再查、不再訂；整個拿�
   await go(s, from, fake.clock.now() + 600_000_000);
   assert.deepEqual(count(), before, '之後十分鐘一次都沒問');
   await command(ws, { op: 'add', groupId: GROUP, instrument: SPY });
-  ws.send({ type: 'alert.command', opId: 'alert', command: { op: 'create', alertId: 'a-us', instrument: SPY, condition: 'price.gte', value: 7_000_000, daily: false } });
-  assert.equal(((await ws.waitFor((m) => m.type === 'alert.result')).result as { ok: boolean }).ok, true);
+  for (const [alertId, instrument] of [['a-us', SPY], ['a-otc', OTC]] as const) {
+    ws.send({ type: 'alert.command', opId: alertId, command: { op: 'create', alertId, instrument, condition: 'price.gte', value: 90_000_000, daily: false } });
+    const result = (await ws.waitFor((m) => m.type === 'alert.result' && m.opId === alertId)).result;
+    assert.equal((result as { ok: boolean }).ok, true, JSON.stringify(result));
+  }
   ws.close();
   await s.stop('test');
 
@@ -325,8 +329,10 @@ test('怎麼關：自選股裡沒有美股就不再查、不再訂；整個拿�
   s = await open(t, from, dir, ['TAIFEX']);
   await taiwanWorks(s, from, cookie);
   assert.deepEqual(count().filter(([, n]) => n !== 0), [], '完全不碰美股');
-  // 美股的提醒留著、不算漏看：重開與行情中斷都不說「沒辦法補查」
-  assert.deepEqual([s.core.alerts.list().map((a) => a.id), s.core.alerts.outages()], [['a-us'], []]);
+  // 美股的提醒留著、不算漏看：重開只補查上櫃那一檔、補得到；過了一分鐘也不說它「改用快照」
+  assert.deepEqual(s.core.alerts.list().map((a) => a.id).sort(), ['a-otc', 'a-us']);
+  assert.deepEqual(s.core.alerts.outages().map((o) => o.backfill), ['done']);
+  assert.deepEqual(s.core.alerts.snapshotMode(), []);
   const again = await wsConnect(s.port, { headers: { Cookie: cookie } });
   const hello = await again.waitFor((m) => m.type === 'hello');
   assert.deepEqual((hello.others as { market: string }[]).map((o) => o.market), ['taifex']);
