@@ -233,6 +233,8 @@ export function createCore(options: CoreOptions): Core {
   /** 這一檔歸哪個市場：不認得的算主要市場的。 */
   const dayOf = (instrument: InstrumentId): MarketDay => (others.size ? others.get(instrument.slice(0, instrument.indexOf(':'))) : undefined) ?? primary;
   let allDays: MarketDay[] = [];
+  /** 這一檔的市場有沒有在跑：主要市場不只一個代碼（上市、上櫃），照市場規則認。 */
+  const runs = (instrument: InstrumentId) => allDays.some((day) => marketOf(day.venue).rules.venues.includes(instrument.slice(0, instrument.indexOf(':'))));
 
   // 寫入的佇列滿了丟掉的那幾分鐘：和交接的缺口一樣用歷史 K 補。
   // 丟掉的日 K：從收盤後那一份重寫（寫進去時把日 K 的缺口標成補好）；換日之後就沒有那一份了，缺口留著。
@@ -710,10 +712,11 @@ export function createCore(options: CoreOptions): Core {
       snapshot: (id) => snapshots.get(id),
       mode: (id) => subscriptions.mode(id),
       // 盤中而且來源連著（「改用快照」只在這時計時、推；來源斷線歸 4c）。
-      watching: (id) => sourceState === 'connected' && dayOf(id).phaseAt(clock.now()) === 'open',
+      watching: (id) => sourceState === 'connected' && runs(id) && dayOf(id).phaseAt(clock.now()) === 'open',
       connected: () => sourceState === 'connected',
       ...sessionsOf(primary),
       others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, ready: () => day.ready, ...sessionsOf(day), ...extendedOf(day) })),
+      runs,
       outside: (trade) => dayOf(trade.instrument).days.place(trade)?.extended === true,
     },
     quota: () => subscriptions.baseLimit,

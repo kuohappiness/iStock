@@ -7,7 +7,7 @@
 // - 時間都是 UTC：推播的 exchange_datetime 是 epoch 微秒或 ISO 文字，快照的 ts 是奈秒，歷史 K 的 datetime 是沒有時區的 UTC 文字、標在 K 棒結束。
 // - 量是股，不用乘。成交訂 `Tick`（精簡版）：零股不送，累計量照樣含（STREAMING.md〈US Quotes〉）。
 // - 哪些成交算價格見 countsAsPrice。
-// - 交易日照市場規則（美東 21:00 起算隔天的）；來源自己在美東 20:00 以後換日（20:01 看過還沒換，幾點換待核對），20:00～21:00 沒有盤。
+// - 交易日照市場規則（美東 21:00 起算隔天的）；來源自己在美東 20:00 以後換日（2026-12-30 看到 20:01 還沒換、21:06 已經換好），20:00～21:00 沒有盤。
 // - 參考價是前一個交易日的正規盤收盤。來源的 reference 屬於 reference_date 的下一個交易日，而且已經扣掉配息；我們的漲跌要和收盤比（D-020 第 4 點），
 //   所以和快照推出來的前收差不多（SPLIT_RATIO 以內）就用前收，差很多的是分割，用來源的。
 //   商品檔每天台北 17:30 左右才換（夜盤 10:00 就開了）：還沒換時先給快照推出來的前收（early），核心先用、之後再問。
@@ -352,7 +352,11 @@ export function createUsMarket({ client, days, now, note, failure }: UsMarketOpt
       const out: CatalogEntry[] = [];
       for (let page = 1; page <= MAX_PAGES; page++) {
         const got = await client.get<{ contracts: { code: string; exchange: string }[]; total: number }>('/api/v1/data/contracts', { security_type: 'STK', region: REGION, page, page_size: PAGE });
-        if (!got.ok) return failure(got);
+        if (!got.ok) {
+          const failed = failure(got);
+          // 和商品資料一樣：清單超過限制只是晚一點才搜得到新的，不停掉當天的查詢（catalog.ts 隔 5 分鐘以上才再問）。
+          return failed.error.code === 'rateLimited' ? fail('disconnected', 'contract list rate limited') : failed;
+        }
         const list = got.value?.contracts;
         if (!Array.isArray(list)) { note([{ code: 'us.catalog-shape', message: '' }]); return fail('disconnected', 'contract list is not a list'); }
         for (const c of list) {

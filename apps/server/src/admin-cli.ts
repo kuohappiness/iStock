@@ -33,7 +33,7 @@ import type { FrameStats, PerfGroup } from '@istock/model';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** 可以加 --json 印原始結果的指令。 */
-const JSON_COMMANDS = new Set(['perf', 'pair', 'devices', 'revoke']);
+const JSON_COMMANDS = new Set(['perf', 'pair', 'devices', 'revoke', 'kbars-standby']);
 
 interface PerfUpload { device: string; frameMs: number; switches: number; frames: FrameStats | null; summary: PerfGroup[] }
 
@@ -48,8 +48,8 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   clear-host           清掉私人網路的網址
   set-secret <名稱>    存一把金鑰進保管處（接著從鍵盤輸入，不顯示）
   secrets              保管處裡有哪些名稱（不印值）
-  mark-closed <日期>   把某一天標成休市（YYYY-MM-DD）
-  unmark-closed <日期> 取消休市的標記（標錯了的時候）
+  mark-closed <日期> [市場]   把某一天標成休市（YYYY-MM-DD）。不寫市場是台股與台指期；美股臨時休市寫 US
+  unmark-closed <日期> [市場] 取消休市的標記（標錯了的時候）
   perf [--json]        裝置上傳的效能紀錄（每台最新的一份）：每種情況的次數、中位數、p95、最大值
   alert-timings        到價提醒最近幾則各段的時間（毫秒）：成交到收到、判斷、交給推播服務、推播服務回應、手機收到
   alert-outages        到價提醒最近幾段行情中斷：時段、推了什麼、補查了沒有
@@ -135,6 +135,10 @@ K 棒資料模組（docs/tasks/twse-tpex-adapter.md 3.10；只收官方有或對
                        在背景匯入一個完整檔或更新檔（服務的帳號要讀得到那個檔；給 sha256 就先核對）
   kbars-publish [帳號/repo]
                        把還沒上傳的檔與 manifest 放上私人 repo（第一次給 repo；金鑰先用 set-secret github.kbars-token 存）；之後每次匯出完自己上傳
+  kbars-restore [帳號/repo]
+                       換機器時：從私人 repo 把檔全部拿回來、寫進資料庫，從那裡接著出；停在一半就再跑一次。拿完之前不匯出、不上傳
+  kbars-standby [on|off]
+                       這台電腦是不是主機的備援：是的話 K 棒由主機匯出與上傳，這一台不做（控制面板換到主機時自己會記）
   kbars-status         匯出、匯入、上傳、同步跑到哪裡，manifest（每個檔的版本、雜湊、大小、筆數）
   kbars-minute-export [YYYY-MM]
                        在背景重出要重出的 1 分 K 月份（給月份就連那個月一起），再同步、上傳（收集完平常會自己出）
@@ -286,7 +290,11 @@ async function main(): Promise<number> {
       // 服務那邊檢查：路徑照原樣送（不換成這個帳號的目前資料夾底下），相對路徑會被拒絕。
       request = { cmd: command, args: { dir: rest[0] } };
       break;
-    case 'kbars-publish':
+    case 'kbars-standby':
+      if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'on' && rest[0] !== 'off')) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: rest[0] ? { on: rest[0] === 'on' } : {} };
+      break;
+    case 'kbars-publish': case 'kbars-restore':
       if (rest.length > 1) { console.error(USAGE); return 2; }
       request = { cmd: command, args: rest[0] ? { repo: rest[0] } : {} };
       break;
@@ -315,7 +323,7 @@ async function main(): Promise<number> {
     case 'mark-closed':
     case 'unmark-closed':
       if (!rest[0]) { console.error(USAGE); return 2; }
-      request = { cmd: command, args: { day: rest[0] } };
+      request = { cmd: command, args: { day: rest[0], ...(rest[1] ? { venue: rest[1] } : {}) } };
       break;
     case 'set-host':
     case 'set-secret':
@@ -360,7 +368,7 @@ async function main(): Promise<number> {
     const result = await client.call(request.cmd, request.args);
     // Linux 的終端機用的就是伺服器的帳號，一定讀得到：保管處的權限由伺服器那邊查。
     if (command === 'check-source') return printChecks([...(result as Check[]), ...(platform.name === 'windows' ? unreadable(checked.dir) : [])]);
-    // --json：給程式讀（控制面板的「裝置」頁用 pair、devices、revoke）。
+    // --json：給程式讀（控制面板的「裝置」頁用 pair、devices、revoke，換機器時用 kbars-standby）。
     if (parsed.values.json && JSON_COMMANDS.has(command)) console.log(JSON.stringify(result));
     else print(command, result);
     return command === 'doctor' && Array.isArray(result) ? doctorExit(result as DoctorCheck[]) : 0;

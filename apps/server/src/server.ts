@@ -74,7 +74,7 @@ const BLOCKED: Record<FunnelReason, string> = {
 };
 
 /** 另外加的管理指令裡，沒有保管處就做不了的。 */
-const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'accounting-confirm', 'accounting-backfill', 'accounting-import', 'accounting-delete', 'finlab-login-start', 'kbars-publish']);
+const NEEDS_VAULT = new Set(['source-restart', 'check-secrets', 'check-secrets-tokens', 'accounting-probe', 'accounting-confirm', 'accounting-backfill', 'accounting-import', 'accounting-delete', 'finlab-login-start', 'kbars-publish', 'kbars-restore']);
 
 /** 券商的金鑰現在能不能存進來（Linux 部署的 platform.keyGate；沒有這個的照存）。不能存時回原因。 */
 export function keyRefusal(state: KeyGateState | undefined, name: string): string | undefined {
@@ -528,7 +528,6 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     } : fn;
   }
 
-  /** mark-closed、unmark-closed 的參數。沒寫市場就是在跑的每一個：臺北市停止上班，台股和期貨同一天休市。 */
   /**
    * 休市日一次改一個（兩條管理連線同時標記、取消時，存著的和記憶體裡的才會一樣），每一個照順序：核心把要重對的起點存好、標記存好、
    * 才改記憶體。前面有一步存不進去，指令就失敗，記憶體裡的不動。
@@ -542,8 +541,9 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     closedDayQueue = run.catch(() => undefined);
     return run;
   }
+  /** mark-closed、unmark-closed 的參數。沒寫市場就是和主要市場同一個時區的：臺北市停止上班，台股和期貨同一天休市，美股照常；要標美股就寫市場。 */
   function closedDayArgs(args: Record<string, unknown>): { targets: readonly Venue[]; day: string } {
-    const targets = args.venue === undefined ? venues : venues.filter((v) => v === args.venue);
+    const targets = args.venue === undefined ? venues.filter((v) => marketOf(v).rules.timeZone === marketOf(options.venue).rules.timeZone) : venues.filter((v) => v === args.venue);
     if (!targets.length) throw new AdminError('市場只能是這台伺服器的市場');
     if (typeof args.day !== 'string' || !isTradingDayText(args.day)) throw new AdminError('日期要寫成 YYYY-MM-DD');
     return { targets, day: args.day };
