@@ -83,11 +83,11 @@ export interface Summary {
   /** rows 有庫存；其他的中間寫一段話。 */
   mode: 'rows' | 'message';
   message?: { title: string; text: string };
-  /** 庫存是幾點的、現在在查還是沒查成。 */
+  /** 現在在查還是沒查成；平常是空的，時間寫在按鈕上。 */
   line: { text: string; warn: boolean };
-  /** 平常只寫時間時後面的「的庫存」：窄的左欄放不下就不寫。 */
-  after: string;
-  /** 右邊的按鈕；does 是 null 時不能按。 */
+  /** 時間寫在按鈕上時，唸給螢幕閱讀器聽的那一句（更新好了才聽得到）。 */
+  spoken: string;
+  /** 按鈕，平常連庫存的時間一起寫；does 是 null 時不能按。 */
   action: Action;
   /** 合計旁邊：沒算進去的、還沒確認的（warn），不含哪幾種帳戶、為什麼不能更新。 */
   notes: { text: string; warn: boolean }[];
@@ -121,11 +121,12 @@ export function summarize(view: AccountView, now: Micros, online: boolean): Summ
   const line = state === 'running' ? { text: since ? `正在向券商重查，先看${since} 的` : '正在向券商查', warn: false }
     : state === 'queued' ? { text: `正在收集，可能要等幾分鐘${since ? `，先看${since} 的` : ''}`, warn: false }
       : failed ? { text: `${FAILED[failed]}${since ? `，還是${since} 的庫存` : ''}`, warn: failed !== 'cancelled' }
-        : { text: since ?? '', warn: false };
-  const after = state === 'idle' && !failed && since ? ' 的庫存' : '';
+        : { text: '', warn: false };
+  const spoken = state === 'idle' && !failed && since ? `${since} 的庫存` : '';
   const action: Action = state === 'running' ? { label: '查詢中', does: null }
     : state === 'queued' ? { label: '取消', does: 'cancel' }
-      : askAgain(view, online);
+      : failed ? askAgain(view, online)
+        : { ...askAgain(view, online), label: `更新即時庫存張數${since ? `(${since.replace(/^今天 /, '')})` : ''}` };
 
   const notes: Summary['notes'] = [];
   const out = stocks(view.rows.filter((r) => excluded(r, view)));
@@ -139,7 +140,7 @@ export function summarize(view: AccountView, now: Micros, online: boolean): Summ
   if (why) notes.push({ text: why, warn: false });
 
   const accounts = view.accounts.length > 1 ? view.accounts.map((a) => `${accountName(a.accountRef)}：${a.at === null ? '還沒有查成過' : `${whenText(a.at, now)} 的`}`) : [];
-  const base = { line, after, action, notes, accounts, todayMissing: stocks(view.rows.filter((r) => !excluded(r, view) && r.value.today === undefined)) };
+  const base = { line, spoken, action, notes, accounts, todayMissing: stocks(view.rows.filter((r) => !excluded(r, view) && r.value.today === undefined)) };
   if (view.rows.length) return { ...base, mode: 'rows' };
   return { ...base, mode: 'message', message: messageOf(view, oldest !== undefined) };
 }

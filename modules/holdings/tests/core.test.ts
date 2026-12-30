@@ -53,11 +53,12 @@ test('標籤：融資、融券、借券；兩個帳戶以上寫是哪一個；�
   assert.deepEqual(texts({ ...p, currency: 'USD' }, v), ['USD']);
 });
 
-test('平常：幾點的庫存、按得下去的「更新」；沒連上伺服器時按不下去', () => {
+test('平常：按鈕連庫存的時間一起寫，不是今天查的寫出哪一天；沒連上伺服器時按不下去，時間還在', () => {
   const v = view([position('9101', 1000, 50, 51)]);
   const s = summarize(v, NOW, true);
-  assert.deepEqual([s.mode, s.line, s.after, s.action, s.notes, s.accounts], ['rows', { text: '昨天 20:00', warn: false }, ' 的庫存', { label: '更新', does: 'refresh' }, [], []]);
-  assert.deepEqual(summarize(v, NOW, false).action, { label: '更新', does: null });
+  assert.deepEqual([s.mode, s.line, s.spoken, s.action, s.notes, s.accounts], ['rows', { text: '', warn: false }, '昨天 20:00 的庫存', { label: '更新即時庫存張數(昨天 20:00)', does: 'refresh' }, [], []]);
+  assert.deepEqual(summarize(v, NOW, false).action, { label: '更新即時庫存張數(昨天 20:00)', does: null });
+  assert.equal(summarize(view([], { accounts: [] }), NOW, true).action.label, '更新即時庫存張數');
 });
 
 test('AC-3-5 沒算進去的檔數：算不出來的、別的幣別的，同一檔算一次；「今天」算不出來的另外算', () => {
@@ -77,14 +78,14 @@ test('AC-3-5 合計旁邊寫不含期貨、複委託；每天的收集沒打開�
 
 test('按「更新」：查詢中、排著（可以取消）、沒查成留著舊的時間寫原因；後來收集查成了就不再寫沒查成', () => {
   const rows = [position('9101', 1000, 50, 51)];
-  const of = (refresh: HoldingsRefresh, accounts = [account()]) => { const s = summarize(view(rows, { refresh, accounts }), NOW, true); return [s.line.text + s.after, s.line.warn, s.action.label, s.action.does]; };
+  const of = (refresh: HoldingsRefresh, accounts = [account()]) => { const s = summarize(view(rows, { refresh, accounts }), NOW, true); assert.equal(s.spoken === '', s.line.text !== '', '時間不唸兩次'); return [s.line.text, s.line.warn, s.action.label, s.action.does]; };
   assert.deepEqual(of(idle({ state: 'running' })), ['正在向券商重查，先看昨天 20:00 的', false, '查詢中', null]);
   assert.deepEqual(of(idle({ state: 'queued' })), ['正在收集，可能要等幾分鐘，先看昨天 20:00 的', false, '取消', 'cancel']);
   const failed = idle({ last: { at: at(10, 20), ok: false, reason: 'timeout' } });
   assert.deepEqual(of(failed), ['券商沒有回應，還是昨天 20:00 的庫存', true, '再試一次', 'refresh']);
-  assert.deepEqual(of(failed, [account({ at: at(10, 25) })]), ['今天 10:25 的庫存', false, '更新', 'refresh']);
+  assert.deepEqual(of(failed, [account({ at: at(10, 25) })]), ['', false, '更新即時庫存張數(10:25)', 'refresh']);
   assert.deepEqual(of(idle({ last: { at: at(10, 20), ok: false, reason: 'cancelled' } })), ['取消了更新，還是昨天 20:00 的庫存', false, '再試一次', 'refresh']);
-  assert.deepEqual(of(idle({ last: { at: at(10, 20), ok: true } })), ['昨天 20:00 的庫存', false, '更新', 'refresh']);
+  assert.deepEqual(of(idle({ last: { at: at(10, 20), ok: true } })), ['', false, '更新即時庫存張數(昨天 20:00)', 'refresh']);
 });
 
 test('按不動的原因都寫得出來；剛更新過的只讓按鈕變淡；和「沒查成」同一個原因的不寫兩次', () => {
@@ -133,7 +134,7 @@ test('有庫存時也標：查到空的還沒確認、最近一次看不懂、�
 test('兩個帳戶：上面寫最舊的那一個，下面各寫各的', () => {
   const v = view([position('9101', 1000, 50, 51)], { accounts: [account({ at: at(10, 0) }), account({ accountRef: 'fake-S2' }), account({ accountRef: 'fake-S3', at: null })] });
   const s = summarize(v, NOW, true);
-  assert.deepEqual([s.line.text, s.accounts], ['昨天 20:00', ['S1：今天 10:00 的', 'S2：昨天 20:00 的', 'S3：還沒有查成過']]);
+  assert.deepEqual([s.action.label, s.accounts], ['更新即時庫存張數(昨天 20:00)', ['S1：今天 10:00 的', 'S2：昨天 20:00 的', 'S3：還沒有查成過']]);
 });
 
 test('持股比重：同一檔合起來、大的在前、加起來是 1；算不出來的不算；顏色照今天的漲跌', () => {

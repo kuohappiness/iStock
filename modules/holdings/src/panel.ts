@@ -1,5 +1,5 @@
 // 庫存面板（docs/tasks/accounting.md 第 3 段 3b 第 2 點，草稿 P12 的 A）：選到自選股的「庫存」群組時，主程式把它放在清單那一塊。
-// 上面是未實現、今天、持股比重、幾點的庫存與「更新」；下面一列一個部位；沒有庫存、還沒確認、打不開各有自己的一段話。
+// 上面是市值、未實現、今天、持股比重、幾點的庫存與「更新」；下面一列一個部位；沒有庫存、還沒確認、打不開各有自己的一段話。
 // 股數、均價、市值與損益金額一律由 SDK 的 amountText 寫（遮住時是圓點）；遮上時馬上重寫，不等下一個畫面。
 // 帳務只在記憶體：這裡不存任何東西，不寫 log。
 import { amountText, change, formatClock, formatPrice, ratioText } from '@istock/sdk';
@@ -32,6 +32,9 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
 
   // ---- 上面：合計、比重、幾點的庫存 ----
   const head = el('div', 'hd-head', root);
+  const market = el('div', 'hd-market', head);
+  put(el('span', 'hd-label', market), '市值');
+  const marketAmount = el('span', 'num', market);
   const totals = el('div', 'hd-totals', head);
   const total = (label: string) => {
     const box = el('div', 'hd-total', totals);
@@ -46,12 +49,12 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
   bar.setAttribute('role', 'img');
   bar.setAttribute('aria-label', '持股比重');
   const line = el('div', 'hd-line', head);
+  const button = refreshButton(line, account);
   const lineText = el('div', 'hd-line-text', line);
   lineText.setAttribute('role', 'status');
   const at = el('span', 'hd-at', lineText);
-  const after = el('span', 'hd-wide', lineText);
+  const spoken = el('span', 'sr-only', lineText);
   const notes = el('span', 'hd-notes', lineText);
-  const button = refreshButton(line, account);
 
   // ---- 下面：一列一個部位，或一段話 ----
   const table = el('div', 'hd-table', root);
@@ -64,11 +67,13 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
   const body = el('div', 'hd-body', table);
   body.setAttribute('role', 'rowgroup');
   const foot = el('div', 'hd-foot', table);
-  const market = el('div', '', foot);
-  put(el('span', '', market), '市值 ');
-  const marketAmount = el('span', 'num', market);
   const accountsLine = el('div', '', foot);
-  put(el('div', '', foot), '「今天」只算昨天收盤時就有、現在還在的；今天才買的、已經賣掉的不算，當天賣掉又買回的分不出來，會算進去。');
+  // 平常只佔一行，點了才展開（手機沒有滑過提示，所以不用 title）
+  const how = el('details', 'hd-how', foot);
+  put(el('summary', '', how), '「今天」怎麼算');
+  put(el('div', '', how), '只算昨天收盤時就有、現在還在的；今天才買的、已經賣掉的不算，當天賣掉又買回的分不出來，會算進去。');
+  // 在清單最底下：展開的字會落在看得到的範圍外，捲過去
+  how.addEventListener('toggle', () => { if ((how as HTMLDetailsElement).open) how.scrollIntoView({ block: 'nearest' }); });
   const message = el('div', 'hd-message', root);
   const messageTitle = el('strong', '', message);
   const messageText = el('span', '', message);
@@ -184,7 +189,7 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
     const s = summarize(view, data.now(), data.connection().device === 'open');
     root.dataset.mode = s.mode;
     put(at, s.line.text);
-    put(after, s.after);
+    put(spoken, s.spoken);
     at.classList.toggle('hd-warn', s.line.warn);
     const noteKey = JSON.stringify(s.notes);
     if (noteKey !== shownNotes) {
@@ -208,6 +213,7 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
     sum(today, counted?.today, counted?.todayRatio);
     put(today.missing, counted?.today !== undefined && s.todayMissing ? `${s.todayMissing} 檔沒算` : '');
     putAmount(marketAmount, counted ? amounts.money(counted.market) : '算不出來', masked && !!counted);
+    marketAmount.classList.toggle('hd-none', !counted);
     put(accountsLine, s.accounts.join('　'));
     renderWeights(weights(view, (id) => data.quote(id)));
 
@@ -220,7 +226,7 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
     // 有一列的價格是舊的，合計就也是舊的：一起變灰
     let stale = false;
     list.forEach((r, i) => { if (renderRow(rows[i]!, r, tagsOf(r.position, view), masked)) stale = true; });
-    totals.classList.toggle('stale', stale);
+    for (const e of [market, totals]) e.classList.toggle('stale', stale);
     fit('--hd-price', rows.flatMap((r) => [r.price, r.average]));
     fit('--hd-gain', rows.map((r) => r.gain));
   };
@@ -242,7 +248,7 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
   if (!phone) table.addEventListener('keydown', onKey);
 
   render();
-  // 開著過夜：過了午夜「今天 20:00」要變成「昨天 20:00」。有庫存時資料中心每 30 秒會叫重畫，沒有庫存的要自己來
+  // 開著過夜：過了午夜「20:00」要變成「昨天 20:00」。有庫存時資料中心每 30 秒會叫重畫，沒有庫存的要自己來
   const clock = setInterval(render, 60_000);
   const offs = [account.onChange(render), account.privacy.onChange(render), data.onConnection(render)];
   return {
