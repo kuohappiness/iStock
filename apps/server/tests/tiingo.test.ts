@@ -131,6 +131,16 @@ test('配息與分割存成價格調整，還原後沒有跳空；還沒到的�
   assert.equal((await s.storage.loadCorporateActions(A)).length, 3);
 });
 
+test('最近那天的前一個交易日來源沒有：告訴裝置只到前一天，不拿兩個來源的收盤算漲跌；補上了就照常', async (t) => {
+  const s = await setup(t, { answer: () => [row('2026-12-14'), row('2026-12-16')] });
+  await s.storage.importDailyBars([bar(A, '2026-12-15', 1_000_500)]);
+  await s.round();
+  assert.deepEqual(await s.history(A), { through: '2026-12-15' });
+  s.site.answer = () => [row('2026-12-15'), row('2026-12-16'), row('2026-12-17')];
+  await s.round('2026-12-18T10:00:00');
+  assert.deepEqual(await s.history(A), { through: '2026-12-17' });
+});
+
 test('先後：正在看的、還沒有歷史的、其他；中途加進來的馬上補，正在看的補好馬上叫裝置重拿', async (t) => {
   const s = await setup(t, { list: [A, B] });
   await s.round();

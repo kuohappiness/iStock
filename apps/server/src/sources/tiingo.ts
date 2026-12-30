@@ -50,6 +50,8 @@ const GAP_MS = 2_000;
 export interface TiingoEntry {
   /** 日 K 有到哪一天。 */
   through?: TradingDay;
+  /** 它的前一個交易日來源沒有（那天留著永豐合的）。 */
+  gap?: boolean;
   /** 最近收完的那天是這一天時，已經查過了（來源沒有的也算）。 */
   checked?: TradingDay;
   tries?: number;
@@ -199,6 +201,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
       for (let i = 0; i < bars.length; i += IMPORT_CHUNK) await host.storage.importDailyBars(bars.slice(i, i + IMPORT_CHUNK));
       if (actions.length) await host.storage.importCorporateActions(actions);
       entry.through = bars.at(-1)!.tradingDay;
+      if (theirs.has(days.previous(entry.through))) delete entry.gap; else entry.gap = true;
     }
     entry.bad = parsed.bad;
     if (full) entry.adjusted = parsed.adjusted;
@@ -283,8 +286,9 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
   host.dailyHistory(async (id): Promise<DailyHistory | undefined> => {
     if (parseInstrumentId(id).venue !== 'US') return undefined;
     await loaded;
-    const through = entries[id]?.through;
-    if (through) return { through };
+    const { through, gap } = entries[id] ?? {};
+    // 前一天不是它的：只說到前一天，裝置就不會拿兩個來源的收盤相減
+    if (through) return { through: gap ? days.previous(through) : through };
     const note = noteOf(id);
     return note && { note };
   });
