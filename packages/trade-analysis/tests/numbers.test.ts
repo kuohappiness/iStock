@@ -106,11 +106,24 @@ test('停損試算：收盤賠超過 10% 那天用收盤價賣', () => {
     bars: { [A]: closes([100, 100, 95, 89, 130]), [B]: closes([100, 100, 92, 95, 105]) },
   });
   const cut = run(of).a.stopLoss(0.1);
-  assert.deepEqual([cut.count, cut.stopped], [2, 1]);
+  assert.deepEqual([cut.count, cut.stopped, cut.better, cut.worse, cut.recovered], [2, 1, 0, 1, 1], '停在 −11%，後來賺了 30%');
   near(cut.before.pnl, 28_700 + 5000);
   near(cut.after.pnl, -11_000 - 890 + 5000, '賣出的費用照這一段的 1%');
   assert.equal(run(of).a.stopLoss(0.05).stopped, 2);
   assert.throws(() => run(of).a.stopLoss(0), RangeError);
+  // 一路跌的早點賣少賠；沒有賣掉的不算哪一邊。最大單段虧損看報酬率，不是看金額。
+  const down = input({
+    realized: [sale(day(4), 70, [{ openDay: day(1), openPrice: 100, quantity: 100 }]), sale(day(4), 95, [{ openDay: day(1), openPrice: 100, quantity: 1000 }], { instrument: B })],
+    bars: { [A]: closes([100, 100, 88, 80, 70]), [B]: closes([100, 100, 99, 98, 95]) },
+  });
+  const less = run(down).a.stopLoss(0.1);
+  assert.deepEqual([less.stopped, less.better, less.worse, less.recovered], [1, 1, 0, 0]);
+  near(less.before.stats.largestLossRate.value, 0.3);
+  near(less.after.stats.largestLossRate.value, 0.12);
+  near(less.before.stats.largestLoss.value, 5000, '金額最大的是另一段');
+  // 隔天用同樣的價格賣：提早一天賣沒差，兩邊都不算
+  const same = run(input({ realized: [sale(day(4), 80, [{ openDay: day(1), openPrice: 100, quantity: 1000 }])], bars: { [A]: closes([100, 100, 95, 80, 80]) } })).a.stopLoss(0.1);
+  assert.deepEqual([same.stopped, same.better, same.worse], [1, 0, 0]);
 });
 
 test('賣出後走勢：含息、和大盤比；還沒滿的不算', () => {
@@ -119,11 +132,24 @@ test('賣出後走勢：含息、和大盤比；還沒滿的不算', () => {
     realized: [sale(day(2), 100, [{ openDay: day(1), openPrice: 100, quantity: 1000 }])], events: [{ instrument: A, day: day(4), cash: 2 }],
     bars: { [A]: closes([100, 100, 100, 100, 98, 98, 98, 102.9]) }, index: DAYS.map((d, i) => ({ day: d, value: i < 6 ? 100 : 101 })),
   };
-  const after = run(input(part)).r.episodes.afterSales;
+  const { a, r } = run(input(part));
+  const after = r.episodes.afterSales;
   assert.deepEqual(after.map((x) => [x.days, x.count]), [[5, 1], [10, 1], [20, 1], [60, 0]]);
   near(after[0]!.average.value, 0.05);
   near(after[0]!.excess.value, 0.04);
+  assert.deepEqual(after.map((x) => x.higher.value), [1, 1, 1, null], '漲 5% 的是比較高');
+  const path = a.afterPath(r.episodes.list[0]!.id)!;
+  list(path.own.slice(0, 6), [0, 0, 0, 0, 0, 0.05], '賣光那天是第 0 天，除息不算跌');
+  list(path.market.slice(0, 5), [0, 0, 0, 0, 0.01], '大盤');
+  assert.deepEqual([path.own.length, path.market.length], [38, 38], '只到最後一天');
+  assert.equal(run(input({ openLots: [held(day(1), 100, 1000)], bars: { [A]: closes([100]) } })).a.afterPath(0), null, '還沒賣光的沒有');
   assert.equal(run(input({ ...part, through: day(6) })).r.episodes.afterSales[0]!.count, 0);
+  // 有一次拆不出現金：買進以前的不影響；賣光之後的，那天以後才沒有。表和圖看到的段數一樣
+  const early = run(input({ ...part, events: [...part.events, { instrument: A, day: day(1), cash: null }] }));
+  assert.deepEqual(early.r.episodes.afterSales.map((x) => x.count), [1, 1, 1, 0]);
+  const late = run(input({ ...part, events: [...part.events, { instrument: A, day: day(10), cash: null }] }));
+  assert.deepEqual(late.r.episodes.afterSales.map((x) => x.count), [1, 0, 0, 0]);
+  assert.equal(late.a.afterPath(late.r.episodes.list[0]!.id)!.own.length, 8);
 });
 
 test('成本：佔毛利、每段平均、損益兩平、週轉率', () => {
@@ -136,6 +162,13 @@ test('成本：佔毛利、每段平均、損益兩平、週轉率', () => {
   near(r.costs.breakEven.value, 0.005);
   near(r.costs.turnover.value, 100_000 / (205_000 / 3));
   assert.equal(why(r.costs.turnoverYear), 'few');
+  assert.equal(r.costs.traded, 210_000);
+  assert.deepEqual(r.contributions, [{ instrument: A, pnl: 9500, sold: 110_000, costs: 500 }]);
+  // 每個月：手續費、稅、拆不出來的分開；週轉率用那個月自己的買賣與平均市值。
+  const two = run(input({ realized: [sale(day(21), 110, [{ openDay: day(1), openPrice: 100, quantity: 1000, fee: 100 }], { cost: 440 }), sale(day(3), 100, [{ openDay: day(2), openPrice: 100, quantity: 1000, fee: 20 }], { instrument: B, cost: 320 })], bars: { [A]: closes([100]), [B]: closes([100]) }, taxClass: new Map([[A, 'stock'], [B, 'stock']]) })).r;
+  assert.deepEqual(two.months.map((m) => [m.month, m.costs, m.fee, m.tax]), [['2026-01', 440, 140, 300], ['2026-02', 440, 110, 330]]);
+  near(two.months[0]!.turnover.value, 100_000 / ((19 * 100_000 + 100_000) / 19), '買 20 萬、賣 10 萬');
+  near(two.months[1]!.turnover.value, 0, '二月沒有買');
 });
 
 test('長期持有：平均成本、含息總報酬、成本殖利率、損益兩平的價格', () => {
@@ -162,7 +195,9 @@ test('每月、各檔、集中度', () => {
   assert.deepEqual(r.months.map((m) => [m.month, m.pnl]), [['2026-01', 0], ['2026-02', 10_000]]);
   near(r.months[1]!.rate.value, 0.05);
   near(r.profitableMonths.value, 0.5);
-  assert.deepEqual(r.contributions, [{ instrument: A, pnl: 20_000 }, { instrument: B, pnl: -10_000 }]);
+  assert.deepEqual(r.contributions, [{ instrument: A, pnl: 20_000, sold: 0, costs: 0 }, { instrument: B, pnl: -10_000, sold: 0, costs: 0 }]);
   assert.deepEqual(r.concentration.holdings.map((h) => h.value), [120_000, 90_000]);
   near(r.concentration.daily.at(-1)!, 120 / 210);
+  const four = run(input({ openLots: [40, 30, 20, 10].map((price, i) => held(day(1), price, 1000, { instrument: `TWSE:00000${i + 1}` })), bars: Object.fromEntries([40, 30, 20, 10].map((price, i) => [`TWSE:00000${i + 1}`, closes([price])])) })).r.concentration;
+  assert.deepEqual([four.daily[0], four.daily3[0]], [0.4, 0.9], '最大一檔、前三大合計');
 });

@@ -142,7 +142,7 @@ export function bars(env: Env, list: readonly { instrument: string; pnl: number 
     const size = max === 0 ? 0 : Math.abs(c.pnl) / (down + up) * 100;
     return h('div', { class: 'ta-bar-row' },
       h('span', { class: 'ta-bar-name' }, env.name(c.instrument), env.now.marks[c.instrument as keyof typeof env.now.marks] === 'long' && h('small', {}, '長期')),
-      h('span', { class: 'ta-track' }, h('i', { class: `ta-bar ta-bar-${toneOf(c.pnl)}`, style: `left:${c.pnl >= 0 ? zero : zero - size}%;width:${size}%` })),
+      h('span', { class: 'ta-track' }, h('i', { class: `ta-bar ta-bar-${toneOf(c.pnl)}`, style: `left:${(c.pnl >= 0 ? zero : zero - size).toFixed(2)}%;width:${size.toFixed(2)}%` })),
       gain(c.pnl, env.words.gain(c.pnl), env.words.masked()));
   }));
 }

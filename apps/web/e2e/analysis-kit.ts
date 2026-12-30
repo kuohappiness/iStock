@@ -32,6 +32,8 @@ function makeInput(days: number): AnalysisInput {
 }
 const next = (day: string, n: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
+/** 比率四捨五入到小數第 4 位。 */
+const short = (v: number): number => Math.round(v * 1e4) / 1e4;
 const cents = (n: number): number => Math.round(n * 100) / 100;
 
 /** 假的伺服器：狀態、查詢、存設定。同樣的 seed 每次都一樣。 */
@@ -89,7 +91,7 @@ export class FakeAnalysis {
     const drawdown = report.curve.own.map((c) => { if (c === null) return null; peak = Math.max(peak, 1 + c); return (1 + c) / peak - 1; });
     const names = Object.fromEntries([...this.input.bars.keys()].map((id) => [id, nameOf(id)]));
     const { list, ...episodes } = report.episodes;
-    return JSON.parse(JSON.stringify({ report: { ...report, episodes: { ...episodes, list: list.map(({ trips: _, ...e }) => e) } }, spans, omitted: 0, drawdown, checks: this.analysis.checks, names, marks: Object.fromEntries(this.marks) })) as AnalysisReport;
+    return JSON.parse(JSON.stringify({ report: { ...report, episodes: { ...episodes, list: list.map((e) => ({ ...e, trips: e.trips.length })) } }, spans, omitted: 0, drawdown, checks: this.analysis.checks, names, marks: Object.fromEntries(this.marks) })) as AnalysisReport;
   }
   episode(id: number): EpisodeDetail | null {
     const u = this.analysis.units[id];
@@ -103,13 +105,15 @@ export class FakeAnalysis {
     const merged = [...Map.groupBy(trades, (t) => `${t.day}|${t.side}|${t.price}`).values()].map((g) => g.reduce((a, b) => ({ ...a, quantity: a.quantity + b.quantity, fee: a.fee + b.fee, tax: a.tax + b.tax, other: a.other + b.other }))).sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.side < b.side ? -1 : 1));
     const byDay = Map.groupBy(u.lots.flatMap((l) => l.dividends), (d) => d.day);
     const dividends = [...byDay].map(([day, list]) => ({ day, payDay: this.input.events.find((e) => e.instrument === u.instrument && e.day === day)?.payDay ?? null, amount: list.reduce((n, d) => n + d.amount, 0), received: list[0]!.received }));
+    const list = this.analysis.report().episodes.list.find((e) => e.id === id)?.trips ?? [];
+    const trips = list.map((t) => ({ ...t, from: days[t.from]!, to: days[t.to]! }));
     // 分割、減資、配股：那天以前的每一批各變幾股
     const own = this.input.events.filter((e) => e.instrument === u.instrument && ((e.ratio ?? 1) !== 1 || (e.stock ?? 0) > 0)).map((e) => ({ ...e, at: days.indexOf(e.day), times: (e.ratio ?? 1) * (1 + (e.stock ?? 0)) }));
     const changes = own.flatMap((e, i) => {
       const held = u.lots.filter((l) => l.open < e.at && (l.close === null || l.close >= e.at)).reduce((n, l) => n + l.quantity * own.slice(0, i).filter((x) => x.at > l.open).reduce((r, x) => r * x.times, 1), 0);
       return held ? [{ day: e.day, quantity: Math.round(held * (e.times - 1)), refund: (e.refund ?? 0) * held }] : [];
     });
-    return JSON.parse(JSON.stringify({ trades: merged, dividends, changes, trips: [] })) as EpisodeDetail;
+    return JSON.parse(JSON.stringify({ trades: merged, dividends, changes, trips })) as EpisodeDetail;
   }
   answer(query: AnalysisQuery): AnalysisReply {
     this.asked.push(query);
@@ -117,7 +121,8 @@ export class FakeAnalysis {
     switch (query.kind) {
       case 'report': return { ok: true, value: this.report(query) };
       case 'episode': return { ok: true, value: this.episode(query.id) };
-      case 'paths': return { ok: true, value: Object.fromEntries(query.ids.map((id) => [id, (this.analysis.path(id) ?? []).map((v) => Math.round(v * 1e4) / 1e4)])) };
+      case 'paths': return { ok: true, value: Object.fromEntries(query.ids.map((id) => [id, (this.analysis.path(id) ?? []).map(short)])) };
+      case 'afterPaths': return { ok: true, value: Object.fromEntries(query.ids.flatMap((id) => { const p = this.analysis.afterPath(id); return p ? [[id, { own: p.own.map(short), market: p.market.map(short) }]] : []; })) };
       case 'priceChart': return { ok: true, value: this.analysis.priceChart(query.instrument) as never };
       case 'stopLoss': return { ok: true, value: this.analysis.stopLoss(query.limit, { ...(query.from ? { from: query.from } : {}), ...(query.to ? { to: query.to } : {}) }) };
     }
@@ -126,8 +131,9 @@ export class FakeAnalysis {
   #store(command: AnalysisCommand): void {
     if (command.op === 'mark') { if (command.mark === null) this.marks.delete(command.instrument); else this.marks.set(command.instrument, command.mark); }
     if (command.op === 'received') this.received = [...this.received.filter((r) => r.instrument !== command.received.instrument || r.day !== command.received.day || r.account !== command.received.account), command.received];
+    if (command.op === 'feePlans') this.input = { ...this.input, feePlans: [...(this.input.feePlans ?? []).filter((p) => p.account !== command.account), ...command.plans.map((p) => ({ ...p, account: command.account }))] };
     if (command.op === 'removeReceived') this.received = this.received.filter((r) => r.instrument !== command.received.instrument || r.day !== command.received.day || r.account !== command.received.account);
-    this.state = { ...this.state, computing: true };
+    this.state = { ...this.state, computing: true, feePlans: [...(this.input.feePlans ?? [])] as FeePlan[] };
     this.send();
   }
   /** 接在一個頁面的 /ws 中間：交易分析的由這裡回，其他的照樣給真的伺服器。 */

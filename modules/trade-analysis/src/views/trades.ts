@@ -56,7 +56,7 @@ function line(env: Env, r: TradeRow, max: number): Node {
 }
 const rateBar = (rate: number, max: number): Node => {
   const size = max > 0 ? Math.abs(rate) / max * 50 : 0;
-  return h('span', { class: 'ta-track ta-mini', 'aria-hidden': 'true' }, h('i', { class: `ta-bar ta-bar-${toneOf(rate)}`, style: `left:${rate >= 0 ? 50 : 50 - size}%;width:${size}%` }));
+  return h('span', { class: 'ta-track ta-mini', 'aria-hidden': 'true' }, h('i', { class: `ta-bar ta-bar-${toneOf(rate)}`, style: `left:${(rate >= 0 ? 50 : 50 - size).toFixed(2)}%;width:${size.toFixed(2)}%` }));
 };
 
 function detail(env: Env, r: TradeRow): Node {

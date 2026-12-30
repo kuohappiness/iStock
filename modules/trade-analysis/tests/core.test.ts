@@ -154,7 +154,7 @@ test('成本線上下的填色：換邊的地方兩段接在一起，沒有值�
 
 test('AC-T-14 說明：每一個都有白話；沒有答案時不寫你的數字；程式裡用到的名稱都在表裡', () => {
   const empty = { value: null, why: 'few' as const };
-  const a = { report: { returns: { total: empty, market: empty, sharpe: empty, beta: empty }, drawdown: { max: empty }, episodes: { stats: { winRate: empty, payoff: empty, profitFactor: empty } } } } as unknown as AnalysisReport;
+  const a = { report: { returns: { total: empty, market: empty, sharpe: empty, beta: empty }, drawdown: { max: empty }, episodes: { list: [], stats: { winRate: empty, payoff: empty, profitFactor: empty, expectancyRate: empty } }, costs: { ofGross: empty, turnover: empty } } } as unknown as AnalysisReport;
   for (const [name, t] of Object.entries(TERMS)) {
     assert.ok(t.plain.length >= 8 && t.plain.endsWith('。'), name);
     if (t.yours) assert.equal(t.yours(a), undefined, name);

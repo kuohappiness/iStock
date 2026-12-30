@@ -300,13 +300,13 @@ def make_episode(market, lots, start, end, day_trade):
                 value[i - start] += market.close[l.instrument][i] * l.shares[k]
     cumulative, invested_to = list(accumulate(gains)), list(accumulate(invested, max))
     running, most = cumulative[-1], invested_to[-1]
-    trips, trip_pnl = (0, 0.0) if day_trade else round_trips(market, lots, start, end)
+    trips = [] if day_trade else round_trips(market, lots, start, end)
     mfe = max(0.0, max(cumulative))
     row = {'account': lots[0].account, 'instrument': lots[0].instrument, 'direction': 'long' if lots[0].sign > 0 else 'short',
            'dayTrade': day_trade, 'open': market.days[start], 'close': market.days[end], 'pnl': running, 'invested': most,
            'rate': ratio(running, most), 'mfe': mfe, 'mae': min(0.0, min(cumulative)), 'giveback': mfe - running,
-           'averagedDown': not day_trade and averaged_down(market, lots, start), 'trips': trips, 'tripPnl': trip_pnl}
-    return {'row': row, 'end': end, 'lots': lots, 'cumulative': cumulative, 'invested_to': invested_to, 'value': value}
+           'averagedDown': not day_trade and averaged_down(market, lots, start), 'trips': len(trips), 'tripPnl': sum(trips)}
+    return {'row': row, 'trips': trips, 'end': end, 'lots': lots, 'cumulative': cumulative, 'invested_to': invested_to, 'value': value}
 
 # 向下攤平：某個加碼日的買進均價，低於加碼前手上的平均價格（融券是高於）；手上的價格先扣掉已經退還的股款
 def averaged_down(market, lots, start):
@@ -334,7 +334,7 @@ def take(stack, quantity):
             stack.append((have - used, price))
     return taken, quantity
 
-# 中途加減碼：一天一天先賣再買；賣加碼的那天算 1 次、買回底倉的那天算 1 次，回傳（次數, 損益）
+# 中途加減碼：一天一天先賣再買；賣加碼的那天算 1 次、買回底倉的那天算 1 次，回傳每一次的損益
 def round_trips(market, lots, start, end):
     sign, factor, events = lots[0].sign, market.factor[lots[0].instrument], market.events[lots[0].instrument]
 
@@ -345,7 +345,7 @@ def round_trips(market, lots, start, end):
             if i < day <= end and e.get('refund'):
                 money -= e['refund'] * quantity * factor[day - 1] / factor[end]
         return quantity, money / quantity
-    added, repay, trips, pnl = [], [], 0, 0.0   # added：加碼的；repay：從底倉賣掉、等著買回的
+    added, repay, trips = [], [], []   # added：加碼的；repay：從底倉賣掉、等著買回的
     for i in sorted({l.open for l in lots} | {l.close for l in lots}):
         sold = [l for l in lots if l.close == i]
         bought = [l for l in lots if l.open == i and not l.bonus]
@@ -356,18 +356,16 @@ def round_trips(market, lots, start, end):
         if sold:
             quantity, price = merge(sold, i, sum(l.proceeds - sign * close_cost(l) for l in sold))
             matched, rest = take(added, quantity)
-            pnl += sum(sign * (price - cost) * q for q, cost in matched)
-            trips += 1 if matched else 0
+            trips += [sum(sign * (price - cost) * q for q, cost in matched)] if matched else []
             if rest > 1e-6:
                 repay.append((rest, price))
         if bought:
             quantity, price = merge(bought, i, sum(l.amount + sign * open_cost(l) for l in bought))
             matched, rest = take(repay, quantity)
-            pnl += sum(sign * (sale - price) * q for q, sale in matched)
-            trips += 1 if matched else 0        # 同一天又賣加碼又買回底倉的算 2 次
+            trips += [sum(sign * (sale - price) * q for q, sale in matched)] if matched else []   # 同一天又賣加碼又買回底倉的算 2 次
             if rest > 1e-6:
                 added.append((rest, price))
-    return trips, pnl
+    return trips
 
 # 解 XIRR：flows 是 [(日曆天, 金額)]；從很負掃到很正，每個變號的地方用二分法解，取離 0 最近的；沒有是 None
 def xirr(flows):
@@ -432,8 +430,11 @@ def returns_block(market, t, a, b, options):
              'pnl': [t['pnl'][i] for i in span], 'value': [t['value'][i] for i in span]}
     x = y = 1.0
     for i in span:   # 每天＝那天的損益 ÷（昨天收盤的市值 ＋ 今天買進的金額，不含費用）
-        row = months.setdefault(market.days[i][:7], [0.0, 1.0, 1.0, 0.0, False])
+        row = months.setdefault(market.days[i][:7], [0.0, 1.0, 1.0, 0.0, False] + [0.0] * 5 + [0])
         row[0] += t['pnl'][i]
+        for k, name in enumerate(('fee', 'tax', 'buys', 'sells', 'value')):
+            row[5 + k] += t[name][i]
+        row[10] += 1 if i >= start else 0
         row[3] += t['fee'][i] + t['tax'][i] + t['interest'][i] + t['borrow'][i]
         if i < start:
             lines['own'].append(None)
@@ -463,7 +464,7 @@ def returns_block(market, t, a, b, options):
         r['beta'] = ratio(sum((v - mean) * (m - bench_mean) for v, m in zip(own, bench)), sum((m - bench_mean) ** 2 for m in bench))
     falls = sorted(drawdowns([v for v in lines['own'] if v is not None]), key=lambda f: -f[0])
     drawdown = {'max': falls[0][0] if falls else 0.0 if n else None, 'longest': max((k for _, k in falls), default=0), 'top': falls[:3]}
-    return lines, r, drawdown, [[m, v[0], v[1] - 1 if v[4] else None, v[2] - 1 if v[4] else None, v[3]] for m, v in months.items()], start
+    return lines, r, drawdown, [[m, v[0], v[1] - 1 if v[4] else None, v[2] - 1 if v[4] else None, v[3], v[5], v[6], ratio(min(v[7], v[8]) * v[10], v[9])] for m, v in months.items()], start
 
 # 期間的損益：從每一批的已實現＋未實現變動＋股利＋退還股款加起來（不經過每天的損益，才能互相核對）
 def totals_block(market, lots, realized, a, b):
@@ -501,7 +502,8 @@ def costs_block(t, totals, episodes, a, b, start, options):
 def stats_block(rows, options):
     wins = [r['pnl'] for r in rows if round(r['pnl'], 2) > 0]
     losses = [-r['pnl'] for r in rows if round(r['pnl'], 2) < 0]
-    s = {'count': len(rows), 'wins': len(wins), 'losses': len(losses), 'largestLoss': max(losses, default=None)}
+    s = {'count': len(rows), 'wins': len(wins), 'losses': len(losses), 'largestLoss': max(losses, default=None),
+         'largestLossRate': max((-r['rate'] for r in rows if round(r['pnl'], 2) < 0), default=None)}
     names = ('winRate', 'averageWin', 'averageLoss', 'payoff', 'profitFactor', 'expectancy', 'expectancyRate')
     if len(rows) < options['minEpisodes']:
         return dict(s, **dict.fromkeys(names))
@@ -511,19 +513,62 @@ def stats_block(rows, options):
                sum(r['pnl'] for r in rows) / len(rows), rate)
     return dict(s, **dict(zip(names, answers)))
 
+# 加減碼的合計：和一段一樣的勝率、盈虧比、獲利因子與期望值
+def trip_stats(gains, options):
+    s = stats_block([{'pnl': p, 'rate': 0} for p in gains], options)
+    return [s[k] for k in ('winRate', 'payoff', 'profitFactor', 'expectancy')]
+
+# 每一檔賣出的金額、兩邊的費用；最後一個是全部的成交金額
+def stock_block(lots, a, b):
+    table, traded = {}, 0.0
+    for l in lots:
+        row = table.setdefault(l.instrument, [0.0, 0.0])
+        for day, money, cost, sells in ((l.open, l.amount, open_cost(l), l.sign < 0), (l.close, l.proceeds, close_cost(l), l.sign > 0)):
+            if a <= day <= b:
+                traded += money
+                row[1] += cost
+                row[0] += money if sells else 0
+    return [table, traded]
+
+# 每天最大的三檔佔買進部位的比例
+def top_three(market, lots, days):
+    result = []
+    for day in days:
+        i, held = market.index_of[day], defaultdict(float)
+        for l in lots:
+            if l.sign > 0 and l.open <= i < l.close:
+                held[l.instrument] += shares_at(market, l, i) * market.close[l.instrument][i]
+        whole = sum(held.values())
+        result.append(sum(sorted(held.values())[-3:]) / whole if whole else 0.0)
+    return result
+
+# 賣光之後 60 個交易日以內每一天的含息漲跌與大盤：每一段的第 1、20 天、最後一天，和有幾天
+def after_paths(market, lines, episodes):
+    result = []
+    for e in episodes:
+        line, i = lines[e['row']['instrument']], e['end']
+        if e['row']['direction'] != 'long':
+            continue
+        n = min(60, market.through - i)
+        result.append([e['row']['account'], e['row']['instrument'], e['row']['close'], e['row']['open'], e['row']['dayTrade'], n]
+                      + [x[i + min(k, n)] / x[i] - 1 for x in (line, market.index) for k in (1, 20, 60)])
+    return sorted(result)
+
 # 停損試算：累計損益 ÷ 到那天為止投入最多時的成本，第一次到負的 limit 就用那天收盤價全賣（最後一天不看）
 def stop_loss(episodes, limit, options):
-    stopped, results = 0, []
+    stopped, results, moved = 0, [], []
     for e in episodes:
         result = e['row']['pnl']
         for total, invested, value in list(zip(e['cumulative'], e['invested_to'], e['value']))[:-1]:
             if total <= -limit * invested:
                 rate = sum(close_cost(l) for l in e['lots']) / sum(l.proceeds for l in e['lots'])
                 result, stopped = total - rate * value, stopped + 1
+                moved.append((round(result, 2), round(e['row']['pnl'], 2)))
                 break
         results.append(result)
     wins = sum(1 for r in results if round(r, 2) > 0)
-    return {'stopped': stopped, 'pnl': sum(results), 'winRate': wins / len(results) if len(results) >= options['minEpisodes'] else None}
+    return {'stopped': stopped, 'better': sum(new > old for new, old in moved), 'worse': sum(new < old for new, old in moved),
+            'recovered': sum(old > 0 for _, old in moved), 'pnl': sum(results), 'winRate': wins / len(results) if len(results) >= options['minEpisodes'] else None}
 
 # 每一檔的含息累計（每天的含息漲跌乘起來），給賣出後走勢用
 def total_return_lines(market):
@@ -545,7 +590,7 @@ def after_sales(market, lines, episodes):
                 if e['row']['direction'] == 'long' and e['end'] + n <= market.through]
         own = [line[i + n] / line[i] - 1 for line, i in ends]
         bench = [market.index[i + n] / market.index[i] - 1 for _, i in ends]
-        table.append([n, len(own), ratio(sum(own), len(own)), ratio(sum(own) - sum(bench), len(own))])
+        table.append([n, len(own), ratio(sum(own), len(own)), ratio(sum(own) - sum(bench), len(own)), ratio(sum(1 for v in own if v > 1e-9), len(own))])
     return table
 
 # 長期持有的一檔：從頭到第 b 天的股數、成本、市值、股利、損益與成本殖利率；只算買進的部位
@@ -607,6 +652,10 @@ def analyze(request):
             'drawdown': drawdown, 'months': months, 'costs': costs,
             'episodes': sorted((e['row'] for e in trades), key=lambda r: [r[k] for k in keys]),
             'stats': stats_block([e['row'] for e in trades], options),
+            'trips': trip_stats([p for e in trades for p in e['trips']], options),
+            'stocks': stock_block([l for mark in chosen for l in kinds[mark]], a, b),
+            'top3': top_three(market, [l for mark in chosen for l in kinds[mark]], curve['days']),
+            'afterPaths': after_paths(market, lines, trades),
             'dust': dust_block([d for d in dusts if mark_of[d[1][0].instrument] == 'trade'], a, b),
             'stopLoss': stop_loss(trades, limit, options), 'afterSales': after_sales(market, lines, trades),
             'longTerm': [long_term(market, k, lots, b) for k in sorted(mark_of) if mark_of[k] == 'long']})

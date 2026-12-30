@@ -5,20 +5,24 @@ import { parseColor } from '@istock/sdk';
 import type { AnalysisReport, AnalysisState, InstrumentId, Page, PageContext, Rgba, Selection } from '@istock/sdk';
 import { askOf, before, dividendWord, notices, pct, periodsOf, periodText, plain, REASONS, shortDay, shown, toneOf, wordsOf } from './core.ts';
 import type { Period } from './core.ts';
-import { choices, gain, h, keepFocus, link, table, term, value } from './dom.ts';
+import { choices, focusKey, gain, h, keepFocus, link, table, term, value } from './dom.ts';
 import type { Env, Fact, Picked, Tab } from './env.ts';
 import { createStore } from './store.ts';
 import { TERMS } from './terms.ts';
 import type { TermName } from './terms.ts';
 import { createTips } from './tip.ts';
+import { costs } from './views/costs.ts';
+import { drawFees } from './views/fees.ts';
+import { habits } from './views/habits.ts';
 import { drawLong, longMetrics } from './views/long.ts';
 import { profit } from './views/profit.ts';
 import { risk } from './views/risk.ts';
 import { DEFAULT_TRADES } from './views/trades.ts';
 import { settle } from './views/save.ts';
 import { waiting } from './views/wait.ts';
+import { DEFAULT_STOP, wins } from './views/wins.ts';
 
-const TABS: readonly Tab[] = [profit, risk];
+const TABS: readonly Tab[] = [profit, risk, wins, habits, costs];
 const SCOPES: readonly { id: Selection; title: string; term: TermName }[] = [{ id: 'all', title: '全部', term: '全部' }, { id: 'trade', title: '交易', term: '交易' }, { id: 'long', title: '長期持有', term: '長期持有' }];
 
 export function createPage(context: PageContext<HTMLElement>): Page {
@@ -31,7 +35,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
   }
   const { analysis, privacy } = account;
   const words = wordsOf(privacy);
-  const picked: Picked = { selection: 'all', period: undefined, tab: TABS[0]!.id, view: {}, how: true, notes: false, monthly: 'money', month: undefined, allContributions: false, trades: DEFAULT_TRADES, long: undefined, saving: undefined, receiving: undefined };
+  const picked: Picked = { selection: 'all', period: undefined, tab: TABS[0]!.id, view: {}, how: true, notes: false, monthly: 'money', month: undefined, allContributions: false, trades: DEFAULT_TRADES, episode: undefined, stop: DEFAULT_STOP, allRows: false, fees: undefined, long: undefined, saving: undefined, receiving: undefined };
   /** 現在畫著的那一份，說明卡的「你的數字」用。 */
   let current: AnalysisReport | undefined;
   let frame = 0;
@@ -67,13 +71,18 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     store.begin();
     // 沒有東西可以看的時候，手上舊的也放掉
     if (!state?.revision) { current = undefined; picked.receiving = undefined; }
+    if (!state) picked.fees = undefined;
     if (state === null) return [message('還沒有交易分析', '這台伺服器沒有帳務，或還沒更新到有這個功能的版本。')];
+    const fees = (report?: AnalysisReport) => drawFees({ picked, command: (c) => analysis.command(c), render, state, plans: report?.checks.plans });
+    // 還沒算好也看得到折扣，填到一半的不會因為重算不見
+    if (state.revision === null && picked.fees) return fees();
     if (state.revision === null) return [state.problem ? message('算不出來', state.problem === 'database' ? '伺服器打不開帳務資料庫，要到伺服器那邊看。' : '伺服器算的時候出錯了，要到伺服器那邊看。') : message('正在算', '第一次要把全部的交易算一遍，算好會自己出現。')];
     const periods = periodsOf(state);
     if (!periods.length) return [message('還沒有交易', '帳務裡還沒有任何一筆買賣。')];
     const period = picked.period !== undefined && periods.includes(picked.period) ? picked.period : periods[0]!;
     const { selection } = picked;
     const now = store.get('report', askOf(period, selection));
+    if (picked.fees) { current = now.value; return fees(now.value); }
     const top = line(state, periods, period);
     if (!now.value) { current = undefined; return [top, waiting({ store }, now.error)]; }
     current = now.value;
@@ -119,7 +128,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const late = through !== null && (paid === null || paid < through);
     return h('div', { class: 'ta-line' }, select, h('span', {}, `資料到 ${shortDay(through!)} 收盤`),
       h('span', { class: late ? 'ta-warn' : undefined }, paid === null ? '還沒有股利的資料' : late ? `股利只更新到 ${shortDay(paid)}` : `股利更新到 ${shortDay(paid)}`),
-      state.computing && h('span', { role: 'status' }, '正在重算…'));
+      state.computing && h('span', { role: 'status' }, '正在重算…'), link('fees', '手續費折扣', () => { picked.fees = {}; settle(picked); picked.receiving = undefined; render(); focusKey(root, 'fees-back'); }));
   }
   const metrics = ({ now }: Env): Fact[] => {
     const r = now.report;

@@ -81,13 +81,13 @@ const concentration: View = {
     return [h('div', { class: 'ta-two ta-even' },
       h('div', {}, h('h2', {}, '這段期間的變化'), lineChart({
         days: curve.days, width: wide ? Math.floor((env.width - 40) * 0.6) : env.width, height: 290, low: 0, high: 1, text: share, tips: env.tips,
-        series: [{ name: '最大一檔', values: c.daily.map((v) => (v > 0 ? v : null)), color: COLOR.own, width: 2.5, label: true }],
-        summary: c.holdings.length ? `最大一檔現在佔 ${share(max)}` : '期末沒有持股',
+        series: [{ name: '前三大', values: c.daily3.map((v) => (v > 0 ? v : null)), color: COLOR.market, label: true }, { name: '最大一檔', values: c.daily.map((v) => (v > 0 ? v : null)), color: COLOR.own, width: 2.5, label: true }],
+        summary: c.holdings.length ? `最大一檔現在佔 ${share(max)}，前三大合計 ${share(c.daily3.at(-1) ?? 0)}` : '期末沒有持股',
       })),
       h('div', {}, h('h2', {}, '期末', to && h('small', {}, `${longDay(to)} 收盤`)),
         c.holdings.length ? h('div', { class: 'ta-bars ta-one-side' }, ...c.holdings.map((x) => h('div', { class: 'ta-bar-row' },
           h('span', { class: 'ta-bar-name' }, env.name(x.instrument), env.now.marks[x.instrument as keyof typeof env.now.marks] === 'long' && h('small', {}, '長期')),
-          h('span', { class: 'ta-track' }, h('i', { class: 'ta-bar ta-bar-own', style: `left:0;width:${x.weight / max * 100}%` })), h('span', {}, share(x.weight))))) : h('p', { class: 'ta-empty' }, '期末沒有持股。')))];
+          h('span', { class: 'ta-track' }, h('i', { class: 'ta-bar ta-bar-own', style: `left:0;width:${(x.weight / max * 100).toFixed(2)}%` })), h('span', {}, share(x.weight))))) : h('p', { class: 'ta-empty' }, '期末沒有持股。')))];
   },
 };
 export const risk: Tab = { id: 'risk', title: '風險', facts, views: [drawdown, rolling, concentration] };
