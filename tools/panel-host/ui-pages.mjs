@@ -16,7 +16,8 @@ const inside = (info) => `${info.instruments} 檔自選股、${info.groups} 組�
 const SURE = { kind: 'check', id: 'sure', text: '我確定主機那一份沒有在跑（主機關機、沒電，或已經到主機上關掉）' };
 
 export const pages = {
-  confirm: (title, lines, ...buttons) => ({ title, blocks: [...lines.map(text), ...buttons, cancel] }),
+  /** lines 可以夾著一塊一塊的（例如 card）。 */
+  confirm: (title, lines, ...buttons) => ({ title, blocks: [...lines.map((one) => (typeof one === 'string' ? text(one) : one)), ...buttons, cancel] }),
 
   marketOpen: () => ({ title: '更新主機', blocks: [
     { kind: 'card', tone: 'gold', title: '現在是盤中', text: '換成新版時行情會斷一兩分鐘，斷線時的走勢之後會補上。' },
@@ -70,7 +71,7 @@ export const pages = {
   ] }),
 
   /** 「更多」：只管這一頁的那一台。 */
-  more({ s, now, side, note, bad, folder }) {
+  more({ s, now, side, note, bad, folder, books = [] }) {
     if (!s.paired) return { title: '更多', blocks: [row('連接主機', '有一直開著的 Linux 主機時，從這裡管它，這台電腦當備援。', { text: '連接', act: 'open', args: { page: 'connect' } })] };
     if (side === 'pc') return { title: '更多', blocks: [row('和主機的連接', s.host ? '連著' : '現在連不到', { text: '重新連接', act: 'open', args: { page: 'connect' } }), row('不再用主機', '這裡只管這台電腦', { text: '中斷', act: 'open', args: { page: 'disconnect' } })] };
     const { backup, kbars, host } = s;
@@ -79,6 +80,7 @@ export const pages = {
     const last = kbars.at ? `${moment(kbars.at, now)} 抓了 ${kbars.copied ?? 0} 個檔${kbars.bytes ? `、${size(kbars.bytes)}` : ''}` : '還沒同步過';
     return { title: '更多', live: true, blocks: [
       row('備份', s.trial ? '主機還在用模擬行情試跑，不備份' : `${backup.at ? `${moment(backup.at, now)}，留最近 14 份` : '還沒有備份'}\n面板開著時每天自動做一次`, s.trial ? undefined : { text: '現在備份', act: 'back-up' }),
+      ...books,
       row('K 棒檔', s.trial ? '主機還在用模擬行情試跑，不同步' : doing || last, s.trial || doing ? undefined : { text: kbars.dir ? '同步' : '選資料夾', act: 'kbars' }),
       ...(kbars.dir && !s.trial && !doing ? [row('K 棒的資料夾', kbars.dir, { text: '換一個', act: 'open', args: { page: 'kbars' } })] : []),
       row('記錄檔', `${s.logsAt ? `上次 ${moment(s.logsAt, now)}` : '抓最近 14 天到這台電腦'}，給 AI 找問題用`, { text: '抓下來', act: 'logs' }),

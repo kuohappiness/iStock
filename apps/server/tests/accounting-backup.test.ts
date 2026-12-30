@@ -352,6 +352,22 @@ async function run(command: string, rest: string[], flags: FileFlags, over: Part
   } finally { [console.log, console.error] = [log, error]; }
 }
 
+test('電腦收別台的、控制面板叫的：只說了一部分是同一個帳戶，還是要問，什麼都不動', async (t) => {
+  const file = join(folder(t), 'b');
+  writeFileSync(file, 'iStock-acct-seal...');
+  const ask = [{ account: 'sinopac-S1', type: 'S', same: 1, differ: 1 }, { account: 'sinopac-F1', type: 'F', same: 0, differ: 1 }];
+  const sent: unknown[] = [];
+  const connect = (async () => ({ call: async (_name: string, args: { sure?: string[] }) => { sent.push(args.sure); return args.sure?.length ? { fetches: 1, rows: 1, confirm: [] } : { ask }; }, close: () => undefined })) as unknown as FileDeps['connect'];
+  const vault = createMemoryVault();
+  const userVault = async () => vault;
+  await run('accounting-backup-key', [], {}, { userVault });
+  const answer = async (same: string) => JSON.parse((await run('accounting-import', [file], { json: true, same }, { userVault, connect })).text);
+  assert.deepEqual(await answer('sinopac-S1'), { ok: true, result: { ask } });
+  const before = sent.length;
+  assert.equal((await answer('sinopac-S1,sinopac-F1')).result.fetches, 1);
+  assert.deepEqual([sent.slice(0, before).some((one) => (one as string[] | undefined)?.length), sent.at(-1)], [false, ['sinopac-S1', 'sinopac-F1']]);
+});
+
 test('備份的鑰匙：產生一次、復原碼放得回去；抄錯看得出來；換掉另一把要先問；沒有鑰匙不備份', async () => {
   const vault = createMemoryVault();
   const userVault = async () => vault;

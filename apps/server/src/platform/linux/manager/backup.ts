@@ -4,7 +4,7 @@
 // - 還原只在「新版把格式升級過」時做：格式沒變的話舊版看得懂，留著現在的，什麼都不掉。
 //   換下來的那一份不刪，改名留著（.replaced）。行情檔的格式變了就改名收起來，舊版會重新下載。
 //   帳務的那幾天可能只有換下來的那一份有：已經有一份就用下一個名稱（.replaced.2），不蓋掉。
-// - 加密的帳務檔照抄，格式從檔頭讀；管家沒有它的鑰匙。
+// - 加密的帳務檔照抄，格式從檔頭讀；管家沒有它的鑰匙。壞到認不出來的也照抄、不還原它：不能因為帳務壞了就整台更新不了。
 import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -64,15 +64,22 @@ function backupFolder(dataDir: string, name: string, since: string | undefined):
   for (const file of USER_FILES) {
     const path = join(dataDir, file);
     if (!existsSync(path)) continue;
-    if (file.endsWith('.json') || sealedFormat(path) !== undefined) copyFileSync(path, join(temporary, file));
-    else {
-      const db = new DatabaseSync(path);
-      try { db.prepare('VACUUM INTO ?').run(join(temporary, file)); } finally { db.close(); }
+    try {
+      // 帳務的檔與設定看不懂就照抄、不還原它：伺服器自己會說，不擋更新。使用者的資料看不懂時不換版。
+      const asIs = file.endsWith('.json') || sealedFormat(path) !== undefined || (file === DATABASE_FILE && formatOf(path) === undefined);
+      if (asIs) copyFileSync(path, join(temporary, file));
+      else {
+        const db = new DatabaseSync(path);
+        try { db.prepare('VACUUM INTO ?').run(join(temporary, file)); } finally { db.close(); }
+      }
+      flush(join(temporary, file));
+      formats[file] = formatOf(join(temporary, file)) ?? null;
+      if (formats[file] === null && !asIs) throw new Error('備份出來的讀不出格式');
+    } catch (error) {
+      // 說得出是哪一個檔；作業系統與 SQLite 的錯誤只說代碼，文字裡有路徑。
+      const { code, message } = error as { code?: unknown; message: string };
+      throw new Error(`${file === 'userdata.sqlite' ? '使用者的資料' : file === DATABASE_FILE ? '帳務檔' : '帳務的設定'}備份不了（${typeof code === 'string' ? code : message}）`, { cause: error });
     }
-    flush(join(temporary, file));
-    formats[file] = formatOf(join(temporary, file)) ?? null;
-    // 設定檔看不懂就照抄、不還原它：伺服器自己會說，不擋更新。
-    if (formats[file] === null && !file.endsWith('.json')) throw new Error('備份出來的檔讀不出格式');
   }
   const market = since === undefined ? undefined : formatsIn(dataDir, since)?.[MARKET_FILE];
   if (typeof market === 'string') formats[MARKET_FILE] = market;

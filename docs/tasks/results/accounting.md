@@ -176,7 +176,7 @@
 - 匯入的 `result` 有 `restored`（`missing`、`damaged`）時：主機的帳務檔壞過，先改用前一晚的才匯入，要告訴使用者。
 - `checked.missing` 是 0 才算搬成：來源的每一次查詢現在都找得到。第一次整份搬的 `checked.same` 要是真的。
 - 檔最多 200 MB（`SEALED_MAX`，`apps/server/src/accounting/files.ts`）；管家收檔時自己先擋，放在硬碟上的是加密的。
-- 匯入之後要使用者跑 `accounting-confirm` 才會收集。
+- 匯入之後要使用者跑 `accounting-confirm` 才會收集。`confirm` 是還沒確認的代稱，這次加了 0 筆也照樣列。
 
 **電腦**：用使用者自己的帳號跑，伺服器要開著（`accounting-check` 與 `accounting-export --from` 不用）。鑰匙在這個帳號的 `%APPDATA%\iStock\accounting-backup.json`；面板要帶給主機時用 `apps/server/src/admin/backup-key.ts` 的 `readBackupKey` 讀。
 

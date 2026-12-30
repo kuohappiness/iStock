@@ -9,6 +9,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rea
 import { dirname, join, resolve } from 'node:path';
 import { exportCsv, exportDatabase, isSealed, lastGoodOf, moveFile, openCopy, reseal, SealError, summarize } from '@istock/accounting';
 import type { Bytes, Summary } from '@istock/accounting';
+import { unconfirmed } from '../accounting/accounts.ts';
 import { DB_ERRORS, importedLines, summaryLines } from '../accounting/collect-report.ts';
 import { AccountingDbError, openAccountingDb } from '../accounting/db.ts';
 import { fileKey } from '../accounting/file-key.ts';
@@ -86,8 +87,8 @@ export function hostFiles(dataDir: string, platform: Platform, now = Date.now) {
             try { return await fn(db); } finally { await db.close(); }
           },
           reserve: (fn) => fn(),
-          // 要重新確認哪幾個帳戶，伺服器開的時候自己看得出來。
-          imported: async () => [],
+          // 要重新確認哪幾個帳戶：回真正還沒確認的，不看這次加了幾筆（上次做好了、回答沒送到，這次就是 0 筆）。
+          async imported(db) { const { accounts, first } = await db.call('progress', undefined); return unconfirmed(vault, accounts, first); },
         });
         const got = await transfer['accounting-import']({ path: file, sure, key: Buffer.from(key).toString('base64') }) as ImportStatus;
         return restored ? { ...got, restored } : got;
@@ -249,7 +250,9 @@ export async function accountingFiles(command: string, rest: readonly string[], 
       default: {
         const k = await key();
         const sure = flags.same?.split(',').filter(Boolean) ?? [];
-        const done = host ? await hostFiles(deps.dataDir, host).import(file!, k, sure) : await withClient((client) => pcFiles(client).import(file!, k, deps.sameQuestion));
+        // 給程式用的（控制面板）不在這裡問：回 ask，使用者答過再帶 --same 叫一次。
+        const asked = flags.json ? async ({ ask }: { ask: { account: string }[] }) => ask.every((one) => sure.includes(one.account)) : deps.sameQuestion;
+        const done = host ? await hostFiles(deps.dataDir, host).import(file!, k, sure) : await withClient((client) => pcFiles(client).import(file!, k, asked));
         if ('ask' in done) return { result: done, lines: ['沒有匯入，什麼都沒改'], code: 1 };
         return { result: done, lines: importedLines(done) };
       }
