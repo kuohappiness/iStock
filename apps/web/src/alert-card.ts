@@ -1,6 +1,6 @@
 // 到價提示的一則（手機 alert-toast.ts、電腦 alert-desk.ts 共用）：鈴鐺、股票與條件、觸發時間與現價，以及手指左右滑掉。
 // 放在哪裡、多大、多久收起來，由各自的檔決定。
-import { describeCondition, formatClock, formatPrice, marketTag, sideName } from '@istock/sdk';
+import { describeCondition, formatClock, formatPrice, marketTag, shownSymbol } from '@istock/sdk';
 import type { AlertEvent, InstrumentInfo } from '@istock/sdk';
 
 /** 💡 滑多遠算滑掉（像素）。 */
@@ -10,8 +10,6 @@ export const BELL = '<svg class="at-icon" viewBox="0 0 24 24" aria-hidden="true"
 
 export interface CardText {
   name: string;
-  /** 名稱旁邊的代號，只有美股寫：英文名省略之後，同一家公司的 ETF 分不出是哪一檔。 */
-  code: string;
   /** 例如「漲到 1,000」。 */
   cond: string;
   /** 例如「10:21:08 觸發」。 */
@@ -23,8 +21,8 @@ export function cardText(e: AlertEvent, info: InstrumentInfo | undefined): CardT
   const id = e.instrument!;
   const decimals = info?.priceDecimals ?? 2;
   return {
-    name: info ? info.name : id.split(':')[1] ?? id,
-    code: info && marketTag(id) ? sideName(id, info) : '',
+    // 美股寫代號：英文名太長，寫了就放不下條件，省略之後同一家公司的 ETF 又分不出是哪一檔
+    name: info && !marketTag(id) ? info.name : shownSymbol(id, info),
     cond: e.condition && e.value !== undefined ? describeCondition({ condition: e.condition, value: e.value }, decimals, e.level) : '到價',
     when: `${formatClock(e.tradeTs ?? e.recvTs, id, true)} 觸發`,
     // 漲到、漲幅到的用漲的顏色，跌到、跌幅到的用跌的顏色
@@ -38,16 +36,14 @@ export function createCardText(): { element: HTMLElement; set(text: CardText): v
   const element = el('div', 'at-text');
   const title = el('div', 'at-title');
   const name = el('span', 'at-name');
-  const code = el('span', 'at-code');
   const cond = el('span', 'at-cond');
   const sub = el('div', 'at-sub');
-  title.append(name, code, cond);
+  title.append(name, cond);
   element.append(title, sub);
   return {
     element, sub,
     set(text) {
       name.textContent = text.name;
-      code.textContent = text.code;
       cond.textContent = text.cond;
       const when = el('span', 'at-when');
       when.textContent = text.when;

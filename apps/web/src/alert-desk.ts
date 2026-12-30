@@ -124,7 +124,7 @@ export function createDeskAlerts(deps: DeskAlertDeps): { element: HTMLElement; d
     close.title = '關閉（Esc 全部關閉）';
     close.setAttribute('aria-label', `關閉 ${what.name} 的提示`);
     element.append(text.element, view, close);
-    const card: Card = { element, label: `${what.code || what.name} ${what.cond}`, timer: undefined };
+    const card: Card = { element, label: `${what.name} ${what.cond}`, timer: undefined };
     view.addEventListener('click', guarded(() => { drop([card]); deps.open(e.instrument!); }));
     close.addEventListener('click', guarded(() => drop([card])));
     attachSwipe(element, () => drop([card]), true);
