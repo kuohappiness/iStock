@@ -28,6 +28,9 @@ export interface HistoryProgress {
   cursor?: TradingDay;
   /** 來源最早有資料的那一天（查到這裡就不再往前）。 */
   earliest?: TradingDay;
+  /** 最近一次往後查是哪一個晚上、連續幾個晚上都回空（spec.mayPause 的才記）。 */
+  tried?: TradingDay;
+  empties?: number;
 }
 
 /** 查一段：回查到的 1 分 K，或停下的原因。 */
@@ -61,7 +64,12 @@ export interface MinuteHistorySpec {
   newest?(now: Micros): TradingDay;
   /** 一個請求來源會多給幾天（查到 end 的隔天）：估流量時算進去。 */
   extraDays?: number;
-  /** 可能很久沒有成交（停牌）：往後查到一整段空的，跳到最近那一段再看一次。沒寫是停在那裡，下一個晚上再查。 */
+  /**
+   * 個股：可能停牌、下市、來源沒有，檔數也可能多到一個晚上做不完。
+   * - 往後查到一整段空的，跳到最近那一段再看一次，有就把中間的留給往前補；沒寫是停在那裡，下一個晚上再查。
+   * - 流量不夠一個晚上做完時輪流：往後從最久沒查的開始，往前從補得最少的開始。
+   * - 一直回空的隔幾個晚上才再查，不每晚佔掉別檔的流量；也不因為它停掉整輪。
+   */
   mayPause?: boolean;
   /** 這一段寫進資料庫；keepFrom 以前的不留 1 分 K。start 是查的第一天。 */
   store(bars: Bar[], context: { instrument: InstrumentId; start: TradingDay; keepFrom: TradingDay }): Promise<StoredMinutes>;
@@ -155,8 +163,13 @@ export async function withStored(storage: Pick<CommandHost['storage'], 'readBars
   return read.bars.filter((b) => days.has(b.tradingDay)).map((b) => ({ ...b, source }));
 }
 
+/** 💡 一直回空的那一檔，最多隔幾個晚上再查一次（第一次回空隔一個晚上，之後一次多隔一個）。 */
+const EMPTY_WAIT = 7;
+
 /** 屬於哪一個晚上：14:30 起算，過了午夜還是同一個。 */
 export const nightOf = (micros: number) => localParts(micros - MINUTE_START * 60_000_000, 'TWSE').day;
+
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** 估一個請求的流量：天數的七分之五算交易日（偏大不偏小）。 */
 const estimateOf = (start: TradingDay, end: TradingDay, dayBytes: number) => dayBytes * Math.max(1, Math.ceil(((daysBetween(start, end) + 1) * 5) / 7));
@@ -249,10 +262,12 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
         return { bars };
       };
       /** 查一段、寫進去；回傳那一段有資料的天，或停下的原因。 */
+      let anyData = false;
       const pull = async (instrument: InstrumentId, start: TradingDay, end: TradingDay, expectData: boolean): Promise<{ days: TradingDay[] } | { stop: string }> => {
         const got = await ask(instrument, start, end, expectData);
         if ('stop' in got) return got;
         if (!got.bars.length) return { days: [] };
+        anyData = true;
         const stored = await spec.store(got.bars, { instrument, start, keepFrom });
         report.daily += stored.daily;
         report.minute += stored.minute;
@@ -272,20 +287,20 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
       const failed = new Set<InstrumentId>();
 
       // 往後：每一檔先做（使用者最常看的是最近的），上次有資料的那天之後到最近收完的那天，一次最多 30 天。
-      for (const instrument of list) {
+      const turn = spec.mayPause ? [...list].sort((a, b) => compare(state[a]?.tried ?? '', state[b]?.tried ?? '')) : list;
+      for (const instrument of turn) {
         const progress = state[instrument] ?? {};
+        if (progress.empties && daysBetween(progress.tried!, night) < Math.min(progress.empties, EMPTY_WAIT)) continue;
         // 還沒有往後的資料：從第一次定的起點查（不是每晚的最近 30 天，中間才不會漏）。
         let from = progress.through ? addDays(progress.through, 1) : (progress.cursor ?? addDays(newest, 1 - spec.chunkDays));
         progress.cursor ??= from;
         await save(instrument, progress);
+        const { through } = progress;
+        let stop: string | undefined;
         while (from <= newest) {
           const to = addDays(from, spec.chunkDays - 1) < newest ? addDays(from, spec.chunkDays - 1) : newest;
           const r = await pull(instrument, from, to, false);
-          if ('stop' in r) {
-            if (r.stop !== 'sourceFailed') { report.stopped = r.stop; return; }
-            failed.add(instrument);
-            break;
-          }
+          if ('stop' in r) { stop = r.stop; break; }
           // 回空（來源還沒更新到那裡，或剛好都休市）：停在這裡，下一個晚上從這一段再查，不跳過去留下洞。
           if (!r.days.length) {
             if (!spec.mayPause || to >= newest) break;
@@ -302,6 +317,14 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
           if (to >= newest) break;
           from = addDays(spec.overlap ? progress.through : to, 1);
         }
+        if (stop && stop !== 'sourceFailed') { report.stopped = stop; return; }
+        if (stop) failed.add(instrument);
+        if (spec.mayPause) {
+          progress.tried = night;
+          if (progress.through !== through || from > newest) delete progress.empties;
+          else if (!stop) progress.empties = (progress.empties ?? 0) + 1;
+          await save(instrument, progress);
+        }
       }
       const why = await extra();
       if (why) { report.stopped = why; return; }
@@ -310,6 +333,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
       for (;;) {
         const active = list.filter((id) => state[id]?.through && !state[id]?.earliest && !failed.has(id));
         if (!active.length) break;
+        if (spec.mayPause) active.sort((a, b) => compare(state[b]!.cursor!, state[a]!.cursor!));
         for (const instrument of active) {
           const progress = state[instrument]!;
           const end = spec.overlap ? progress.cursor! : addDays(progress.cursor!, -1);
@@ -333,7 +357,8 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
                 report.stopped = control.stop === 'empty' ? 'sourceEmpty' : control.stop;
                 return;
               }
-              if (!control.days.length) { report.stopped = 'sourceEmpty'; return; }
+              // 停牌很久、來源已經不留那天的（往後也一直回空）也是空的：這一輪別檔查得到，來源就是好的，算到了最早。
+              if (!control.days.length && !(progress.empties && anyData)) { report.stopped = 'sourceEmpty'; return; }
             }
             progress.earliest = progress.cursor!;
             host.log.info(`${spec.name}.earliest`, { earliest: progress.earliest });
