@@ -46,3 +46,17 @@
 | ETF 反分割 | `bulletin/etfRvsRslt` | POST 表單 | 同上 | 待握手 |
 
 - 待握手：每日收盤行情最早到哪一天（更早的可能在舊網址）；空的那天回什麼；同一種日期在不同表的寫法。
+
+## 股利與報酬指數
+
+2026-12-30 從雲端各讀一次（實測，只看回應的形狀與欄位），給[交易分析](../../tasks/trade-analysis.md)用。
+
+| 報表 | 網址 | 怎麼問 | 欄位 |
+|---|---|---|---|
+| ETF 分配收益 | `www.twse.com.tw/rwd/zh/ETF/etfDiv` | GET，`response=json`；不給日期回今年的（529 列） | 證券代號、證券簡稱、除息交易日、收益分配基準日、收益分配發放日、收益分配金額（每 1 受益權單位，還沒公告的是 `null`）、收益分配標準（長文字）、公告年度。日期是 `116年01月07日` 的寫法；成功時是 `status: "ok"`，不是 `stat` |
+| 除權除息預告表 | `www.twse.com.tw/rwd/zh/exRight/TWT48U` | GET，`response=json`；OpenAPI 另有 `exchangeReport/TWT48U_ALL` | 除權除息日期、股票代號、名稱、除權息、無償配股率、現金增資配股率、現金增資認購價、現金股利、詳細資料、參考價試算…；金額還沒公告的，網頁版是一段 HTML、OpenAPI 是空字串 |
+| 發行量加權股價報酬指數 | `www.twse.com.tw/rwd/zh/TAIEX/MFI94U` | GET，`date=yyyyMMdd`、`response=json`，回那一個月；OpenAPI 另有 `indicesReport/MFI94U` | 日期（`115/12/01`）、指數（帶千分位逗號） |
+| 上市公司股利分派情形 | `openapi.twse.com.tw/v1/opendata/t187ap45_L` | GET，一次全部 | 公司代號、股利年度、股利所屬期間、期別、盈餘與公積各配多少現金與股票；**沒有**除息日與發放日 |
+| 櫃買除權除息計算結果 | 同上面的 `bulletin/exDailyQ` | POST `startDate`、`endDate`、`response=json` | 權值、息值分開，另有現金股利、每仟股無償配股、現金增資認購價 |
+
+- 公開資訊觀測站〈除權息公告〉（`mops.twse.com.tw/mops/web/t108sb27`）從雲端讀，回「因為安全性考量」的頁面；同一天連著問幾次之後，證交所的網站也回同一頁（HTTP 200、內容是 HTML，要當成失敗）。

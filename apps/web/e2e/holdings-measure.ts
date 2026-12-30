@@ -14,7 +14,6 @@ try {
   await addToWatchlist(page, IDS);
   await server.admin('test.holdings', { state: holdings(IDS.map((id, i) => position(id, 1000 + i, 50 + i, 55 + i))) });
   await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').click();
-  await page.locator('.privacy-eye').click();
   const cdp = await context.newCDPSession(page);
   await cdp.send('Performance.enable');
   const busy = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value])) as Record<string, number>;

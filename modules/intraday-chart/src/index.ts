@@ -392,6 +392,16 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     else frame = requestAnimationFrame(draw);
   };
 
+  /** 最後一分鐘跟上剛推來的現價。 */
+  const mergeQuote = () => {
+    const id = current;
+    const q = id ? context.data.quote(id) : undefined;
+    if (!id || q?.last === undefined || q.ts === undefined || !q.streamed) return;
+    const axis = axisOf(id);
+    const m = axis.minuteOf(q.ts);
+    if (m >= 0 && m <= axis.total) mergePrice(minutes, m, q.last);
+  };
+
   const load = (id: InstrumentId) => {
     const mine = ++token;
     loaded = false;
@@ -404,6 +414,8 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       minutes = [...fetched, ...later];
       day = bars.at(-1)?.tradingDay ?? day;
       loaded = true;
+      // 拿到的只有收完的那幾分鐘：現價早就推來過（例如剛接到 K 線旁邊）的話，不等下一筆成交
+      mergeQuote();
       // 換股、接上 K 線或放回來時先畫了一次空的：今天的走勢到了馬上畫，不等 0.25 秒（那是給盤中一直跳的報價用的）
       clearTimeout(timer);
       timer = undefined;
@@ -425,16 +437,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     else minutes.splice(i, 0, k);
     schedule();
   };
-  const onQuote = () => {
-    const id = current;
-    const q = id ? context.data.quote(id) : undefined;
-    if (id && q?.last !== undefined && q.ts !== undefined && q.streamed) {
-      const axis = axisOf(id);
-      const m = axis.minuteOf(q.ts);
-      if (m >= 0 && m <= axis.total) mergePrice(minutes, m, q.last);
-    }
-    schedule();
-  };
+  const onQuote = () => { mergeQuote(); schedule(); };
 
   prefListeners.add(applyPrefs);
   applyPrefs();

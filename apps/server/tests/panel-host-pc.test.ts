@@ -124,19 +124,21 @@ test('和面板說話：一行一個，看不懂的跳過；樣子沒變不重�
   const done = serve({
     input, write: (line: string) => { lines.push(JSON.parse(line)); }, everyMs: 5,
     create: (emit: (event: unknown) => void) => ({
-      load: async () => {}, tick: async () => { ticks++; emit({ event: 'state', state: { paired: false } }); },
+      load: async () => {}, tick: async () => { ticks++; emit({ event: 'view', view: { paired: false } }); if (ticks < 3) emit({ event: 'page', page: null }); },
       run: async (name: string, args: unknown) => { if (name === 'slow') await new Promise<void>((resolve) => { finish = resolve; }); return { ok: true, result: args }; },
     }),
   }).then(() => { lines.push('done'); });
-  input.write('not json\n"text"\n{"cmd":"x"}\n{"id":1,"cmd":"echo","args":{"a":"中文"}}\n{"id":2,"cmd":"slow"}\n');
-  assert.ok(await until(() => lines.length === 2 && ticks > 3));
-  assert.deepEqual(lines, [{ event: 'state', state: { paired: false } }, { id: 1, ok: true, result: { a: '中文' } }]);
+  // Windows PowerShell 5.1 送來的第一行前面會多一個 BOM：照樣要回答。
+  input.write('\uFEFF{"id":3,"cmd":"echo","args":{"a":"第一句"}}\nnot json\n"text"\n{"cmd":"x"}\n{"id":1,"cmd":"echo","args":{"a":"中文"}}\n{"id":2,"cmd":"slow"}\n');
+  assert.ok(await until(() => lines.length === 5 && ticks > 3));
+  assert.deepEqual(lines.filter((one) => one.event), [{ event: 'view', view: { paired: false } }, { event: 'page', page: null }, { event: 'page', page: null }], '樣子沒變不重送，換頁每次都送');
+  assert.deepEqual(lines.filter((one) => one.id), [{ id: 3, ok: true, result: { a: '第一句' } }, { id: 1, ok: true, result: { a: '中文' } }]);
   input.end();
   await new Promise((resolve) => { setTimeout(resolve, 30); });
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 5);
   finish();
   await done;
-  assert.deepEqual(lines.slice(2), [{ id: 2, ok: true }, 'done']);
+  assert.deepEqual(lines.slice(5), [{ id: 2, ok: true }, 'done']);
 });
 
 test('連不到的主機：一句話說清楚，不帶網址', async () => {
@@ -172,17 +174,18 @@ test('Windows：真的經提高權限的視窗跑一次（路徑有中文、空�
   assert.equal((await no.elevate({ do: 'info' })).code, 'declined');
 });
 
-test('Windows：installer/istock-host.cmd 接上固定版本的 Node，問得到狀態，標準輸入結束就結束', windows, async (t) => {
+test('Windows：installer/istock-host.cmd 接上固定版本的 Node，送得出樣子、按得了鈕，標準輸入結束就結束', windows, async (t) => {
   const home = tempDir(t);
   const cmd = fileURLToPath(new URL('../../../installer/istock-host.cmd', import.meta.url));
   const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${cmd}" --service istock-no-such"`], { stdio: ['pipe', 'pipe', 'inherit'], windowsVerbatimArguments: true, env: { ...process.env, APPDATA: join(home, 'r'), LOCALAPPDATA: join(home, 'l') } });
   let out = '';
   child.stdout.on('data', (chunk) => { out += String(chunk); });
-  child.stdin.write('{"id":1,"cmd":"look"}\n{"id":2,"cmd":"connect","args":{"address":"x"}}\n');
+  child.stdin.write('{"id":1,"cmd":"look"}\n{"id":2,"cmd":"press","args":{"act":"connect","args":{"inputs":{"address":"x","code":"1"}}}}\n');
   assert.ok(await until(() => out.includes('"id":1') && out.includes('"id":2'), 60_000), out);
   const answers = out.trim().split(/\r?\n/).map((line) => JSON.parse(line) as any);
-  assert.deepEqual(answers.find((one) => one.id === 1).result, { paired: false, pc: 'missing' });
-  assert.equal(answers.find((one) => one.id === 2).code, 'bad-address');
+  assert.deepEqual(answers.filter((one) => one.event), [{ event: 'view', view: { paired: false } }]);
+  assert.equal(answers.find((one) => one.id === 1).ok, true);
+  assert.match(answers.find((one) => one.id === 2).result.note, /^網址不對/);
   child.stdin.end();
   assert.equal(await new Promise((resolve) => { child.on('close', resolve); }), 0);
 });
