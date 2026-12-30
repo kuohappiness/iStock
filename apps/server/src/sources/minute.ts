@@ -298,7 +298,8 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
 
     try {
       // 當天的（3.4）：收盤那一份快照裡有成交的每一檔。
-      if (day && settled(day)) {
+      // 今晚已經做完、停下來讓別的先做的：不再看一次（來源沒有的那幾檔才不會每晚多查一次）。
+      if (day && settled(day) && (manual || todayFor !== nightOf(report.startedAt))) {
         report.today.day = day;
         for (const { i } of ranked()) {
           const q = quickStop();

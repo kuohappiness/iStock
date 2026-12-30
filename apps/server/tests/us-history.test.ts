@@ -629,6 +629,14 @@ test('清單裡一直沒有指數或台指期：看了幾次就不再等，台�
   assert.ok(s.requests.some((r) => r.instrument === STOCK && r.end === '2026-12-18'));
 });
 
+test('來源沒有的那一檔，一個晚上只查一次：讓別的先做、再輪到補舊的時，不再看一次當天的', async (t) => {
+  const s = await jobsOf(t);
+  s.state.gone = 'TWSE:000085';
+  s.list.push(inst(s.state.gone));
+  await s.rounds();
+  assert.equal(s.requests.filter((r) => r.instrument === s.state.gone && r.start === '2026-12-17').length, 1);
+});
+
 test('指數那一次查失敗：別的先做，10 分鐘後補做指數當天的', async (t) => {
   const s = await jobsOf(t, ['futures-history']);
   s.state.failing = INDEX;
