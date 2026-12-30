@@ -372,9 +372,9 @@ test('1280 寬：壓成一行放在頂端一行裡，不蓋到 K 線的股價；
   const price = (await page.locator('[data-panel="kline"] .kl-title > .kl-last').boundingBox())!;
   assert.ok(card.y >= 0 && card.y + card.height <= price.y, `${JSON.stringify(card)}，股價 ${JSON.stringify(price)}`);
   // 股名很長、字又放大：先縮時間與股名，條件與現價整個看得到
-  await cards().first().locator('.at-name').evaluate((e) => { e.textContent = '很長很長的股名正2'; });
+  await cards().first().locator('.at-name').evaluate((e) => { e.textContent = 'SAMPLE 500 ETF TRUST UNITS SERIES 1 AB'; });
   await page.evaluate(() => { for (const [k, v] of [['--fs-lg', '23px'], ['--fs-base', '17px']]) document.documentElement.style.setProperty(k!, v!); });
-  for (const width of [1280, 1024, 720]) {
+  for (const width of [1536, 1280, 1024, 720]) {
     await page.setViewportSize({ width, height: 720 });
     const view = (await cards().first().locator('.at-view').boundingBox())!;
     for (const sel of ['.at-cond', '.at-now']) {

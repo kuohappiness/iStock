@@ -423,6 +423,9 @@ test('手機：App 開著時觸發，快捷列上方浮出提示（股票、條�
     await settled();
     assert.match(await toast.locator('.at-cond').textContent() ?? '', new RegExp(`漲到.*${escape(formatPrice(first.price, 2))}`));
     assert.match(await toast.locator('.at-sub').textContent() ?? '', new RegExp(`^\\d\\d:\\d\\d:\\d\\d 觸發 · 現價 ${escape(formatPrice(first.price, 2))}`));
+    // 名稱很長（美股的英文名）：省略名稱，條件整個看得到
+    await toast.locator('.at-name').evaluate((e) => { e.textContent = 'SAMPLE 500 ETF TRUST UNITS SERIES 1 AB'; });
+    assert.ok(await toast.locator('.at-cond').evaluate((e) => e.getBoundingClientRect().right <= e.parentElement!.getBoundingClientRect().right));
     // 手指往右滑 120 px：關閉
     const box = (await toast.boundingBox())!;
     const cdp = await phone.context.newCDPSession(p);

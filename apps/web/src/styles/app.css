@@ -422,8 +422,9 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .at-icon { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
 .at-text { flex: 1; min-width: 0; }
 .at-title { display: flex; gap: var(--space-md); align-items: baseline; white-space: nowrap; overflow: hidden; }
-.at-name { font-size: var(--fs-md); font-weight: var(--weight-strong); color: var(--text-strong); }
-.at-cond { font-size: var(--fs-md); color: var(--text); }
+/* 名稱太長（美股的英文名）時省略名稱，條件一定看得到 */
+.at-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-md); font-weight: var(--weight-strong); color: var(--text-strong); }
+.at-cond { flex: none; font-size: var(--fs-md); color: var(--text); }
 .at-sub { font-size: calc(var(--fs-sm) * 0.92); color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-hint { margin-left: var(--space-md); opacity: 0.7; }
 .at-view { min-height: 44px; padding: 0 var(--space-2xl); border: none; background: none; color: var(--accent); font-weight: var(--weight-strong); font-size: var(--fs-md); }
@@ -455,7 +456,7 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 @media (prefers-reduced-motion: reduce) { .alert-toast-desk { animation: none; } }
 .alert-toast-desk .at-icon { width: 30px; height: 30px; }
 .alert-toast-desk .at-name, .alert-toast-desk .at-cond { font-size: var(--fs-lg); }
-.alert-toast-desk .at-cond { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; }
+.alert-toast-desk .at-cond { color: var(--text-strong); }
 .alert-toast-desk .at-sub { font-size: var(--fs-base); }
 .alert-toast-desk .at-view { flex: none; min-height: 36px; border: 1px solid var(--accent); border-radius: var(--radius-md); }
 .alert-toast-desk .at-close { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: none; background: none; color: var(--text); }
