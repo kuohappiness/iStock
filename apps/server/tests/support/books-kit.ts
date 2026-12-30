@@ -1,6 +1,11 @@
 // 兩台之間搬帳務的測試共用的：收集過幾天的一台、備份鑰匙、打開一份看有哪幾天。內容全是假的券商（fake-accounting.ts）給的。
 import assert from 'node:assert/strict';
-import { openReadOnly } from '@istock/accounting';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { isSealed, openAccounting, openReadOnly } from '@istock/accounting';
+import { MIGRATIONS } from '../../../../packages/accounting/src/schema.ts';
+import { FILE_KEY } from '../../src/accounting/file-key.ts';
 import { pcFiles } from '../../src/admin/accounting-files.ts';
 import { at, collectKit } from './collect-kit.ts';
 
@@ -21,6 +26,23 @@ export async function confirmed(s: Books): Promise<void> {
   const { accept } = await s.confirming();
   await accept({ 'sinopac-S1': 1 });
   await s.idle();
+}
+/** 伺服器自己的帳務檔的鑰匙。 */
+export const ownKey = (s: Books) => Buffer.from(s.vault.get(FILE_KEY)!, 'base64');
+/** 直接改這台的帳務檔：使用者在畫面上寫的，那一段還沒有做。伺服器要沒開著它。 */
+export async function change(s: Books, fn: (db: DatabaseSync) => unknown): Promise<void> {
+  const { db, save } = await openAccounting(s.dbFile, { now: Date.now, key: isSealed(s.dbFile) ? ownKey(s) : undefined });
+  try { fn(db); save(); } finally { db.close(); }
+}
+/** 換成比現在新一版的格式：以後的版本做的檔。 */
+export async function makeNewer(file: string, key: Uint8Array = KEY): Promise<void> { // leak-ok: 型別，不是金鑰
+  (await openAccounting(file, { now: Date.now, key, migrations: [...MIGRATIONS, () => {}] })).db.close();
+}
+/** 資料夾裡每一份帳務檔都是加密的。 */
+export function allSealed(s: Books): void {
+  const dir = join(s.dataDir, 'accounting');
+  const files = existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && f.name.includes('.sqlite')) : [];
+  for (const f of files) assert.ok(isSealed(join(f.parentPath, f.name)), f.name);
 }
 export const pc = (s: Books) => pcFiles({ call: (name, args) => s.call(name, args) });
 /** 這一份加密的檔裡有哪幾天的餘額。 */

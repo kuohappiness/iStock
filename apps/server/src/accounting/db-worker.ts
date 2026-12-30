@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { AccountingFormatError, clearImportLeftovers, comparePrices, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, needsLots, openAccounting, openCopy, openReadOnly, parseExact, readHoldings, readProgress, rebuild, recordFetch, recordSymbol, SealError, summarize } from '@istock/accounting';
+import { AccountingFormatError, clearImportLeftovers, comparePrices, countWritten, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, lacking, needsLots, openAccounting, openCopy, openUpgraded, parseExact, readHoldings, readProgress, rebuild, recordFetch, recordSymbol, SealError, summarize } from '@istock/accounting';
 import type { Json } from '@istock/accounting';
 import type { Aside, DbCalls, DbInit, DbRequest, DbResponse, StoredFetch } from './db.ts';
 import { SEALED_MAX } from './files.ts';
@@ -63,12 +63,12 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
   },
   async import({ path: file, sure, own, key: theirs = own ? key : undefined }) {
     const old = kept();
-    const count = () => db.prepare('SELECT COUNT(*) AS n FROM fetch').get()!.n;
+    const count = () => Number(db.prepare('SELECT (SELECT COUNT(*) FROM fetch) + (SELECT COUNT(*) FROM symbol_fact) AS n').get()!.n) + countWritten(db);
     const before = count();
     let writing = false;
     try {
       const done = await importDatabase(db, file, { ...(key ? {} : { workDir: dirname(path) }), now: Date.now, sure, ...(theirs ? { key: theirs, ...(own ? {} : { maxBytes: SEALED_MAX }) } : {}), beforeWrite() {
-        if (firstFetch(db) !== undefined) {
+        if (firstFetch(db) !== undefined || countWritten(db)) {
           mkdirSync(backups, { recursive: true });
           const to = join(backups, `before-import-${Date.now()}.sqlite`);
           if (key) exportSealed(db, to, key); else exportDatabase(db, to);
@@ -86,7 +86,7 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
       }
       return { done };
     } catch (error) {
-      // 查詢沒有變多，就是整份退回去了：剛留的那一份是多的。變多了的（不該發生）兩份都留。
+      // 筆數沒有變多，就是整份退回去了：剛留的那一份是多的。變多了的（不該發生）兩份都留。
       const untouched = !db.isTransaction && count() === before;
       if (untouched) discard(kept().filter((name) => !old.includes(name)));
       if (error instanceof ImportError && error.code === 'unrelated') return { ask: error.accounts };
@@ -104,9 +104,9 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
     try {
       const now = openCopy(path, key ? { key } : {});
       try {
-        const have = now.prepare('SELECT 1 FROM fetch WHERE id = ?');
         const summary = summarize(now);
-        return { missing: source.prepare('SELECT id FROM fetch').all().filter((f) => !have.get(f.id!)).length, same: summarize(source).digest === summary.digest, summary };
+        const less = lacking(now, source);
+        return { missing: less.fetches.length + less.symbols + less.marks, same: summarize(source).digest === summary.digest, summary };
       } finally { now.close(); }
     } finally { source.close(); }
   },
@@ -114,11 +114,13 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
   aside: () => (existsSync(dirname(path)) ? readdirSync(dirname(path)) : []).filter((name) => ASIDE.test(name)).sort().map((file): Aside => {
     let other;
     try {
-      other = openReadOnly(join(dirname(path), file), undefined, key);
-      const known = db.prepare('SELECT 1 FROM fetch WHERE id = ?');
-      const more = other.prepare('SELECT id, trading_day AS day, fetched_at AS at FROM fetch').all().filter((f) => !known.get(f.id!));
-      return { file, fetches: more.length, days: [...new Set(more.map((f) => String(f.day ?? new Date(Number(f.at) / 1000 + 8 * 3_600_000).toISOString().slice(0, 10))))].sort() };
-    } catch (error) { return { file, fetches: 0, days: [], why: codeOf(error) }; } finally { other?.close(); }
+      // 可能是比較舊的格式：在記憶體裡升級了再比，那個檔不動。
+      other = openUpgraded(join(dirname(path), file), key ? { key } : {});
+      const day = other.prepare('SELECT trading_day AS day, fetched_at AS at FROM fetch WHERE id = ?');
+      const more = lacking(db, other);
+      const days = more.fetches.map((id) => day.get(id)!).map((f) => String(f.day ?? new Date(Number(f.at) / 1000 + 8 * 3_600_000).toISOString().slice(0, 10)));
+      return { file, fetches: more.fetches.length, days: [...new Set(days)].sort(), marks: more.marks };
+    } catch (error) { return { file, fetches: 0, days: [], marks: 0, why: codeOf(error) }; } finally { other?.close(); }
     // 壞掉收起來的本來就多半讀不了，不用說；讀得到的（當時只是硬碟一時讀不到）才列。
   }).filter((a) => !(a.why && a.file.includes('.damaged'))),
   close() { db.close(); },

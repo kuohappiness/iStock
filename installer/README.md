@@ -169,6 +169,39 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 **Tailscale 排程的結果改寫到別的地方（一次就好，2026-12-11 之前註冊的服務）**：之前的排程用 SYSTEM 寫進伺服器的資料夾，那個資料夾服務帳號改得動；新版改寫到只有系統管理員寫得進去的 `%ProgramData%\iStock\service\istock\tailscale`。一鍵更新之後（收盤後），開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`，跑完**馬上**在同一個視窗跑 `Restart-Service istock`（一鍵啟動在服務跑著時不會重開，不能用它代替）。沒重開的話約 3 分鐘後伺服器讀到的結果過期、停送行情，直到重開。**做完會看到**：一行「Tailscale 的排程改寫到 …\tailscale」；重開之後 `istock-admin doctor` 的「Tailscale 排程的結果不寫在伺服器的資料夾」是「通過」。沒補之前伺服器照常（照舊讀伺服器資料夾裡的結果），只是 `doctor` 那一項「沒通過」。補過之後要退回這之前的版本：舊版的伺服器不認得 `--serve-status-dir`、會起不來，先 `-Uninstall` 再用舊版重新註冊。
 
+**更新之後開不好，要退回更新前（Windows 電腦）**：Linux 主機會自己換回上一版；電腦不會，要照這裡做。先請 AI 看是哪裡壞了：多半等修好再點一次一鍵更新比較快，資料都還在。急著用舊的看盤才退回，AI 可以連到這台電腦陪你做，要按「系統管理員」的那個視窗只能你自己開。
+
+先知道這三件事：
+
+- 帳務檔換格式沒成功時，原本的檔沒有變，不用處理。換成功了，舊版的程式打不開新的帳務檔，也不會動它：看盤照常，只是帳務不收集。所以只想先看盤的話，做到第 3 步就好；要舊版也接著收集帳務，才做第 4 步。
+- 升級前的那一份在伺服器資料夾的 `accounting\backups`，檔名是 `accounting-format<第幾版>-<時間>-….sqlite`，不會自己刪掉。
+- 第 4 步不刪任何檔：新的那一份改名留著，之後合併回來。
+
+1. 一般的 PowerShell，切到 repo 的資料夾、照第 10 步第 3 點接好 Node，跑 `Stop-Service istock`。**做完會看到**：沒有錯誤；`(Get-Service istock).Status` 印出 `Stopped`。
+2. 換回更新前的程式：`git switch --detach 'main@{1}'`（`main@{1}` 是最近一次拉新版之前的那一版；這幾天更新過好幾次的，先用 `git reflog show main -10` 看是哪一個）。再跑 `pnpm install --frozen-lockfile`、`pnpm build:web`。**做完會看到**：`git log -1 --oneline` 是更新前的那一筆，後兩個指令沒有錯誤。
+3. 跑 `Start-Service istock`。**做完會看到**：`node apps/server/src/admin-cli.ts status --data-dir "C:\ProgramData\iStock\data\istock"` 說可以服務。帳務檔已經換過格式的話，`accounting-status`（後面一樣加 `--data-dir`）會說帳務檔打不開、停著；沒這樣說就不用做第 4 步。伺服器起不來、log 說 Node 的版本不對的：照上面〈服務改用 repo 固定版本的 Node〉第 2 點跑一次 `-Update`。
+4. 要讓舊版接著收集帳務才做：先再跑一次 `Stop-Service istock`，然後在系統管理員的 PowerShell 整段貼上（找不到升級前的那一份、或已經換過一次，它會停下、什麼都不動）：
+
+    ```powershell
+    & {
+      $ErrorActionPreference = 'Stop'
+      if ((Get-Service istock).Status -ne 'Stopped') { throw '先停掉伺服器：Stop-Service istock' }
+      $d = Join-Path $env:ProgramData 'iStock\data\istock\accounting'
+      $old = Get-ChildItem (Join-Path $d 'backups') -Filter 'accounting-format*.sqlite' | Sort-Object Name | Select-Object -Last 1
+      if (-not $old) { throw '找不到升級前的那一份，沒有動任何檔' }
+      if (Test-Path (Join-Path $d 'accounting.sqlite.replaced*')) { throw '已經換過一次了，沒有動任何檔：先問 AI' }
+      Copy-Item $old.FullName (Join-Path $d 'accounting.sqlite.restoring')
+      foreach ($part in '', '-wal', '-shm') { $f = Join-Path $d "accounting.sqlite$part"; if (Test-Path $f) { Rename-Item $f "accounting.sqlite.replaced$part" } }
+      Rename-Item (Join-Path $d 'accounting.sqlite.restoring') 'accounting.sqlite'
+      "換回來了：$($old.Name)"
+    }
+    ```
+
+    **做完會看到**：一行「換回來了：accounting-format…」。再跑 `Start-Service istock`，`accounting-status` 不再說打不開。
+5. 新版修好之後：`git switch main`，`Remove-Item .git\istock-update.json`（讓一鍵更新全部重做一次，不然它會以為已經是最新版），再點一鍵更新。做過第 4 步的，跑 `node apps/server/src/admin-cli.ts accounting-import --replaced --data-dir "C:\ProgramData\iStock\data\istock"`，把改名留著的那一份合併回來。**做完會看到**：「匯入好了」；`accounting-status` 不再提到 `accounting.sqlite.replaced`。
+
+第 4 步的那一段每次改程式都用虛構的帳務自動跑一次（換回、舊版打得開、更新回來合併）；整套還沒在真的電腦上走過。
+
 **從別的裝置遠端更新**：一樣跑 `pnpm istock-update`。沒有人在電腦前時（輸入不是鍵盤的視窗）它不問、不跳確認視窗：盤中要重開時不更新，確定現在要更新就加 `--yes`；你的帳號還沒有重開的權限時回報失敗，說要先補上面那一步。
 
 **做完會看到**：最後一行是「更新好了。」或「已經是最新版。」；手機、平板上開著的 App 切回來時，上方出現「有新版本，點一下更新」，點了就換新畫面。

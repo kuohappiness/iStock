@@ -137,7 +137,8 @@ export function createLocal({ service, folder, env = process.env, run = capture,
     /** 給使用者自己在 PowerShell 跑的那一行。 */
     adminLine: (command) => `& ${quote(process.execPath)} ${quote(ADMIN_CLI)} ${command} --data-dir ${quote(dataDir())}`,
     sealBooks: (file, key, signal) => books(['accounting-backup', file], key, signal),
-    checkBooks: (file, key, signal) => books(['accounting-check', file], key, signal),
+    /** after：上一份備份，核對時順便看它有的這一份是不是都有（lost 是少了幾筆）。 */
+    checkBooks: (file, key, after, signal) => books(['accounting-check', file, ...(after ? ['--after', after] : [])], key, signal),
     mergeBooks: (file, key, same, signal) => books(['accounting-import', file, ...(same?.length ? ['--same', same.join(',')] : [])], key, signal),
     /** 早就撤銷了、不在清單裡的也算做到：istock-admin 對這兩種回失敗。 */
     revoke: async (id) => {

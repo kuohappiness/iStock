@@ -203,6 +203,8 @@ function deriveAccount(ctx: Context): void {
     c.lots?.forEach((lot, index) => put('closed_lot', {
       realized_id: c.id, lot_no: index + 1, trade_id: isZero(lot.price) ? null : openTradeId(account, lot), open_day: lot.openDay, price: ctx.instruments.exact(instrument, lot.price), quantity: lot.quantity, cost: amount(lot.cost), fee: amount(lot.fee), tax: amount(lot.tax),
       interest: amount(lot.interest), borrow_fee: amount(lot.borrowFee), day_trade: flag(lot.openDay === c.closeDay), currency, order_no: lot.orderNo ?? null,
+      // 融資、融券不知道損益裡有沒有含：留空，寫 0 會被當成「沒有含」。
+      ex_dividend: reader.dividendInPnl(c.kind) ? amount(lot.exDividend) : null,
     }));
   }
 

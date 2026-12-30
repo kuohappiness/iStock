@@ -22,7 +22,7 @@ import type { AccountType } from './shape.ts';
 /** accounting-export 的結果。folder 是新建的那一層的名稱，不含使用者的路徑。 */
 export interface ExportStatus { folder: string; files: number }
 /** accounting-import 的結果。ask：要使用者先說是不是同一個帳戶（什麼都還沒動）。 */
-export type ImportStatus = { /** 主機直接做的：打開時發現帳務檔不見或壞了，改用了前一晚的。 */ restored?: OpenedAccounting['recovered'] } & ({ ask: (Unrelated & { type: AccountType })[] } | { fetches: number; rows: number; confirm: string[]; /** 別台傳來的：和來源比過的結果。 */ checked?: Checked });
+export type ImportStatus = { /** 主機直接做的：打開時發現帳務檔不見或壞了，改用了前一晚的。 */ restored?: OpenedAccounting['recovered'] } & ({ ask: (Unrelated & { type: AccountType })[] } | { fetches: number; rows: number; symbols: number; /** 加了幾筆使用者自己寫的。 */ marks: number; confirm: string[]; /** 別台傳來的：和來源比過的結果。 */ checked?: Checked });
 
 /** 匯入做不成的原因。只有這幾種確定什麼都沒加；別的（寫到一半出錯、執行緒死掉）不知道，留著要重新確認。 */
 const IMPORT_ERRORS: Readonly<Record<string, string>> = {
@@ -121,12 +121,14 @@ export function createTransfer(options: TransferOptions): Record<'accounting-exp
     const files = options.asides();
     if (!files.length) throw new AdminError('沒有換下來的帳務檔（讀不了的不算，看 accounting-status）');
     return options.reserve(async () => {
-      const sum = { fetches: 0, rows: 0, confirm: [] as string[] };
+      const sum = { fetches: 0, rows: 0, symbols: 0, marks: 0, confirm: [] as string[] };
       for (const file of files) {
         const got = await merge(join(dir, file), sure, true);
         if ('ask' in got) return got;
         sum.fetches += got.fetches;
         sum.rows += got.rows;
+        sum.symbols += got.symbols;
+        sum.marks += got.marks;
         sum.confirm = got.confirm;
       }
       return sum;
@@ -152,11 +154,12 @@ export function createTransfer(options: TransferOptions): Record<'accounting-exp
         throw error;
       }
       if ('ask' in got) { await undo(); return { ask: got.ask.map((u) => ({ ...u, type: typeOf(u.account) })) }; }
-      const { fetches, rows } = got.done;
+      const { fetches, rows, symbols, marks } = got.done;
+      // 只多了使用者自己寫的，帳戶沒有變：不用重新確認。
       if (!fetches || own) await undo();
       const confirm = await options.imported(db);
-      log.info('accounting.imported', { fetches, rows });
-      return { fetches, rows, confirm, ...(key ? { checked: await db.call('check', { path: file, key }) } : {}) };
+      log.info('accounting.imported', { fetches, rows, symbols, marks });
+      return { fetches, rows, symbols, marks, confirm, ...(key ? { checked: await db.call('check', { path: file, key }) } : {}) };
     }, '，不知道有沒有存進去。在確認以前可能不會收集：跑 accounting-status 看');
   };
 
