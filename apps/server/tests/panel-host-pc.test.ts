@@ -216,8 +216,9 @@ test('Windows：真的經提高權限的視窗跑一次（路徑有中文、空�
   const local = createLocal({ service: 'istock-ci', folder, env: { ProgramData: root } });
   const answer = await local.elevate({ do: 'info' });
   assert.deepEqual([answer.ok, answer.result?.pc?.groups, fs.readdirSync(folder)], [true, 1, []], JSON.stringify(answer));
-  // 沒有這個服務：停不下來，不做資料包。
-  assert.equal((await local.elevate({ do: 'give', file: join(folder, 'x.sqlite') })).code, 'not-stopped');
+  // 沒有這個服務：改不成手動啟動，不做資料包。
+  assert.equal((await local.elevate({ do: 'give', file: join(folder, 'x.sqlite') })).code, 'not-manual');
+  assert.equal(fs.existsSync(join(folder, 'x.sqlite')), false);
   // 按「否」、跑不起來：分得出來。
   const no = createLocal({ service: 'istock-ci', folder, env: { ProgramData: root }, run: async () => ({ code: 9, stdout: '' }) });
   assert.equal((await no.elevate({ do: 'info' })).code, 'declined');
