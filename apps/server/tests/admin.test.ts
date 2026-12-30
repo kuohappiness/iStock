@@ -384,12 +384,14 @@ test('R1-1 保護端點要等一下才失敗：那段時間通行碼的檔還沒
   let keyDuringSecure: boolean | undefined;
   let raw: Socket | undefined;
   let rawClosed = false;
-  const started = Date.now();
+  let connecting = 0;
   await assert.rejects(startServer(t, {
     dir,
     platform: {
       async secureEndpoint() {
         keyDuringSecure = existsSync(adminKeyFile(dir));
+        // 從這條連線開始算：之前在 Windows 要另開程式設資料夾的權限，機器慢時就要好幾秒。沒斷掉它的話，要等它自己逾時（連上後 HANDSHAKE_MS）才失敗。
+        connecting = Date.now();
         // 等的時候有一條連線進來、送了 hello（拿不到通行碼，過不了確認）。
         raw = connect(endpoint);
         raw.on('error', () => undefined);
@@ -403,7 +405,8 @@ test('R1-1 保護端點要等一下才失敗：那段時間通行碼的檔還沒
     },
   }), /沒有啟動（代碼 1）/);
   assert.equal(keyDuringSecure, false, '保護端點之前就寫了通行碼的檔');
-  assert.ok(Date.now() - started < HANDSHAKE_MS, '等到連線自己逾時才失敗');
+  const took = Date.now() - connecting;
+  assert.ok(took < HANDSHAKE_MS, `等到連線自己逾時才失敗（${took} 毫秒）`);
   assert.equal(existsSync(adminKeyFile(dir)), false, '通行碼的檔留著');
   await waitUntil(() => rawClosed, '那條連線沒被斷掉');
   // 名稱沒被佔住：同一個資料夾的伺服器照常啟動。
