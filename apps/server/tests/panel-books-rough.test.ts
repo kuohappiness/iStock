@@ -580,6 +580,8 @@ test('只多了一個標記：搬進主機、每天的備份都帶著；主機�
   await o.run('books-merge', { to: 'host', from: 'held' });
   assert.ok((await o.run('books-merge', { to: 'host', from: 'held', same: ['sinopac-S1'] })).result.done, o.state().books.todo?.error);
   await o.helper.tick();
+  // 換一個時間：和變少的那一份同一毫秒的話，分不出哪一份比較新。
+  o.clock.now += 1000;
   assert.ok((await o.run('back-up-books')).ok);
   const last = o.sealed().filter((one) => one.startsWith('host-')).sort((a, b) => Number(b.match(/(\d+)\.sealed$/)![1]) - Number(a.match(/(\d+)\.sealed$/)![1]))[0]!;
   assert.deepEqual([o.state().books.held.host, marked(o.sealedFile(last))], [0, ['TWSE:000011 long']]);
