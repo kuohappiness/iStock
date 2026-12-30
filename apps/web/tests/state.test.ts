@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localTextToMicros, localToMicros } from '@istock/sdk';
 import type { ConnectionState, Snapshot, Trade } from '@istock/sdk';
-import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, isLive, resetTape, startTape, TAPE_LIMIT, toQuote } from '../src/data/state.ts';
+import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, isLive, resetTape, startTape, TAPE_LIMIT, toQuote, tradedOf } from '../src/data/state.ts';
 
 const ID = 'SIM:A001';
 const at = (time: string, day = '2026-12-01') => {
@@ -320,4 +320,18 @@ test('有盤外時段的市場（美股）：盤外的成交只改最新價與�
   assert.deepEqual(day(), [590, 620, 610, 620, 610, 18]);
   applySnapshot(q, { type: 'snapshot', v: 0, source: 'core', ts: when('18:00:00'), instrument: US, tradingDay: '2026-12-02', referencePrice: 600, last: 588, regularLast: 621, open: 610, high: 621, low: 609, volume: 20 });
   assert.deepEqual(day(), [588, 621, 610, 621, 609, 20]);
+});
+
+test('算損益用的報價：開 App 先畫的那一份、接著先到的試撮都不算；真的成交、快照到了才算', () => {
+  const saved = () => ({ ...emptyQuote(ID), referencePrice: 10000, last: 10500, close: 10500, day: '2026-12-01', open: 10000, high: 10600, low: 9900, volume: 900, dataTs: at('10:30:00'), cached: true });
+  const q = saved();
+  assert.equal(tradedOf(q, 2), undefined);
+  applyTrade(q, trade(at('10:31:00'), 10800, { trial: true }));
+  assert.equal(tradedOf(q, 2), undefined, '不拿存著的參考價算');
+  applyTrade(q, trade(at('10:32:00'), 10700));
+  assert.deepEqual(tradedOf(q, 2), { tradingDay: '2026-12-01', priceDecimals: 2, last: 10700, referencePrice: 10000 });
+  const other = saved();
+  applyTrade(other, trade(at('10:31:00'), 10800, { trial: true }));
+  applySnapshot(other, snapshot(at('10:31:00'), 10200));
+  assert.equal(tradedOf(other, 2)?.last, 10200);
 });

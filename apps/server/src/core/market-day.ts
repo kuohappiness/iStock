@@ -72,6 +72,10 @@ type PreviousSnapshots = ReadonlyMap<InstrumentId, { tradingDay: TradingDay; vol
 
 /** 核心自己帶到新的一天的參考價（有盤外時段的市場，見 carry 與 earlyDays）寫的來源：不算來源給的，還是要問。 */
 const CARRIED = 'core';
+/** 看過公司行動的紀錄留幾天；更早的靠交易所的事件表。 */
+const ACTION_CHECK_DAYS = 5;
+
+export type ActionCheck = 'compared' | 'unsure';
 
 export type MarketState = 'normal' | 'closed' | 'unknown' | 'sourceDown';
 
@@ -204,6 +208,9 @@ export function createMarketDay(deps: MarketDayDeps) {
   let expected = 0;
   /** 這一次換日前記憶體裡的快照：清單換日時查不到、之後才查到時，看除權息用。 */
   let dayPrevious: PreviousSnapshots = new Map();
+  /** 最近幾天，用參考價看過有沒有公司行動的：compared 比過了（不一樣的已經存成事件），unsure 有參考價、前一天沒成交所以沒比。庫存的損益要看（../accounting/holdings.ts）。 */
+  const actionChecks = new Map<TradingDay, { compared: Set<InstrumentId>; unsure: Set<InstrumentId> }>();
+  let actionChecksRevision = 0;
   /** 當天每一檔的參考價與漲跌停（到價提醒用）。 */
   let dayOf = new Map<InstrumentId, InstrumentDay>();
   let marketSeen = false;
@@ -347,7 +354,7 @@ export function createMarketDay(deps: MarketDayDeps) {
       // 也可能是電腦的時鐘慢太多、真的開盤了：這一檔換日時當成沒在收，第一根等歷史 K。
       if (data.type === 'trade' && !missed.has(data.instrument)) {
         missed.add(data.instrument);
-        log?.warn('core.data-ahead', { instrument: data.instrument, seconds: Math.round((data.ts - deps.now()) / 1_000_000) });
+        log?.warn('core.data-ahead', { venue: deps.venue, seconds: Math.round((data.ts - deps.now()) / 1_000_000) });
       }
       return false;
     }
@@ -733,6 +740,7 @@ export function createMarketDay(deps: MarketDayDeps) {
       return fromDb.get(instrument);
     };
     const found: CorporateAction[] = [];
+    const checked = { compared: new Set<InstrumentId>(), unsure: new Set<InstrumentId>() };
     for (const d of days) {
       if (d.tradingDay !== day || !(d.referencePrice > 0) || kindOf(d.instrument)?.corporateActions === false) continue;
       const snapshot = previous.get(d.instrument);
@@ -746,14 +754,19 @@ export function createMarketDay(deps: MarketDayDeps) {
         // （docs/tasks/results/skeleton.md 第 21 項），變了不一定是除權息；真的事件由交易所的事件表補。
         prevClose = (await prevDayClose(d.instrument))?.close;
       }
+      (prevClose === undefined ? checked.unsure : checked.compared).add(d.instrument);
       if (prevClose === undefined || prevClose === d.referencePrice) continue;
       found.push({
         type: 'corporateAction', v: 0, instrument: d.instrument, source: 'core', ts: systemNow(),
         tradingDay: day, prevClose, referencePrice: d.referencePrice,
       });
     }
+    // 存好了才算看過。
+    if (found.length) await storage.saveCorporateActions(found);
+    actionChecks.set(day, checked);
+    for (const old of [...actionChecks.keys()].sort().slice(0, -ACTION_CHECK_DAYS)) actionChecks.delete(old);
+    actionChecksRevision++;
     if (!found.length) return;
-    await storage.saveCorporateActions(found);
     log?.info('core.corporate-actions', { tradingDay: day, count: found.length });
     if (tradingDay !== day) return;
     for (const action of found) bus.broadcast(`corporateAction|${action.instrument}`, { action });
@@ -1158,7 +1171,7 @@ export function createMarketDay(deps: MarketDayDeps) {
         // 重新連上之前送的那一次才回失敗：不算在重新連上之後的那幾次裡。
         if (outcome.ok || sentOn === connections) { done.tries++; done.failed = !outcome.ok; }
         // 換好了才看還缺不缺：最後一次補齊了的不算放棄。
-        if (done.tries >= AFTER_CLOSE_TRIES && (!outcome.ok || bars.pending(instrument))) log?.warn('core.backfill-gave-up', { instrument, tries: done.tries });
+        if (done.tries >= AFTER_CLOSE_TRIES && (!outcome.ok || bars.pending(instrument))) log?.warn('core.backfill-gave-up', { venue: deps.venue, tries: done.tries });
       }
       if (outcome.ok) {
         log?.info('core.backfilled', { minutes: replaced, intraday: !afterClose, early, complete: !early && !bars.pending(instrument) });
@@ -1168,16 +1181,16 @@ export function createMarketDay(deps: MarketDayDeps) {
         }
       } else if (outcome.reason === 'backfillUsed') {
         noIntraday.add(instrument);
-        log?.warn('core.backfill-skipped', { instrument, reason: outcome.reason, intraday: true });
+        log?.warn('core.backfill-skipped', { venue: deps.venue, reason: outcome.reason, intraday: true });
       } else if (afterClose && outcome.reason === 'budget') {
         // 收盤後今天的次數或流量用完了：今天不會再有（隔一個交易日帳才歸零），不再試，只記一行。缺口留著。
         afterClosed.set(instrument, { tries: AFTER_CLOSE_TRIES, failed: false, sent: AFTER_CLOSE_DAILY });
-        log?.warn('core.backfill-gave-up', { instrument, reason: outcome.reason, code: outcome.code });
+        log?.warn('core.backfill-gave-up', { venue: deps.venue, reason: outcome.reason, code: outcome.code });
       } else {
         if (outcome.reason === 'budget') noIntraday.add(instrument);
         if (early) bars.earlyFailed(instrument);
         retryLater();
-        log?.warn('core.backfill-skipped', { instrument, reason: outcome.reason, code: outcome.code, intraday: !afterClose });
+        log?.warn('core.backfill-skipped', { venue: deps.venue, reason: outcome.reason, code: outcome.code, intraday: !afterClose });
       }
     }).finally(() => { if (backfilling.get(instrument) === mine) backfilling.delete(instrument); });
   };
@@ -1357,6 +1370,12 @@ export function createMarketDay(deps: MarketDayDeps) {
     historyChanged() { history = (history ?? 0) + 1; deps.announce(); },
     get state() { return marketState; },
     instrumentDay: (id: InstrumentId) => dayOf.get(id),
+    /** 這一天用參考價看過這一檔有沒有公司行動沒：unsure 是前一天沒成交、沒辦法比；還沒看過是 undefined。 */
+    actionCheck: (id: InstrumentId, day: TradingDay): ActionCheck | undefined => {
+      const checked = actionChecks.get(day);
+      return checked?.compared.has(id) ? 'compared' : checked?.unsure.has(id) ? 'unsure' : undefined;
+    },
+    get actionChecksRevision() { return actionChecksRevision; },
     isContinuous,
     touchesExtended, extendedMinutes,
     /** 收到一筆今天的成交：有開盤的資料了（盤外的不算）。 */

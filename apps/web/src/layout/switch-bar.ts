@@ -4,6 +4,7 @@
 // 目前這一檔不在自選股裡、或自選股不到兩檔時整列藏起來。
 import { formatPct, neighbours, quoteChange, shownSymbol } from '@istock/sdk';
 import type { InstrumentId } from '@istock/sdk';
+import { hostOf } from '../data/center.ts';
 import type { HostDeps } from './host.ts';
 import type { SwitchTarget } from './swipe-back.ts';
 
@@ -14,7 +15,7 @@ import type { SwitchTarget } from './swipe-back.ts';
 export function switchTarget(deps: HostDeps): SwitchTarget {
   const { center, links } = deps;
   return {
-    neighbours: () => neighbours(center.watchlist.shownOrder(), links.current('A')),
+    neighbours: () => neighbours(hostOf(center).switchOrder().ids, links.current('A')),
     fillPeek: (peek, id) => {
       const q = center.quote(id as InstrumentId);
       const name = q?.name && q.name !== id ? q.name : shownSymbol(id as InstrumentId, center.info(id as InstrumentId));
@@ -72,7 +73,7 @@ export function createSwitchBar(deps: HostDeps): { element: HTMLElement; dispose
     s.b.setAttribute('aria-label', `${label} ${name}`);
   };
   const render = () => {
-    const nb = neighbours(center.watchlist.shownOrder(), links.current('A'));
+    const nb = neighbours(hostOf(center).switchOrder().ids, links.current('A'));
     bar.hidden = !nb;
     if (!nb) { target = {}; return; }
     target = { prev: nb.prev, next: nb.next };

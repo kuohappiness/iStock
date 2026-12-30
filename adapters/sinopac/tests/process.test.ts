@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { sha256 } from '../src/binary.ts';
 import type { ShioajiPin } from '../src/pins.ts';
 import { currentPlatform } from '../src/platform/index.ts';
-import { buildEnv, classifyLine, createShioajiProcess, harnessBootstrap, SHIOAJI_ARGS } from '../src/process.ts';
+import { buildEnv, classifyLine, createShioajiProcess, harnessBootstrap, LOG_FILTER, SHIOAJI_ARGS } from '../src/process.ts';
 import type { ShioajiProcessOptions, ShioajiState } from '../src/process.ts';
 
 const ENV_DUMP = fileURLToPath(new URL('./support/env-dump.ts', import.meta.url));
@@ -74,7 +74,7 @@ test('6-4 啟動參數與環境變數：--auth、--no-open、只聽 127.0.0.1 �
   const expected: Record<string, string> = {
     ...currentPlatform().baseEnv(join(s.dir, 'home')),
     SJ_API_KEY: KEY, SJ_SEC_KEY: SECRET, SJ_HTTP_ADDR: '127.0.0.1:18123', SJ_HTTP_AUTH: 'true', SJ_HTTP_CORS: 'false', SJ_PRODUCTION: 'false',
-    SJ_LOG_DIR: join(s.dir, 'logs'), SJ_HOME_PATH: join(s.dir, 'home'), SJ_AGENT_HARNESS: 'all', SJ_AGENT_HARNESS_BOOTSTRAP: 'one_shot_ipc', RUST_LOG: 'warn', SJ_DATASTORE_ENABLED: 'false',
+    SJ_LOG_DIR: join(s.dir, 'logs'), SJ_HOME_PATH: join(s.dir, 'home'), SJ_AGENT_HARNESS: 'all', SJ_AGENT_HARNESS_BOOTSTRAP: 'one_shot_ipc', RUST_LOG: LOG_FILTER, SJ_DATASTORE_ENABLED: 'false',
   };
   // Windows 的 Node（libuv）會從伺服器的環境補這幾個（不是祕密；會影響檔案位置與找程式的，baseEnv 自己給）：只看補的以外多出來的。
   const libuvAdds = process.platform === 'win32' ? ['LOGONSERVER', 'SYSTEMDRIVE', 'USERDOMAIN', 'USERNAME', 'WINDIR'] : [];
@@ -377,4 +377,13 @@ test('行情停了（docs/tasks/stale-feed.md 3.5）：recycle() 結束正在跑
   assert.equal(nearLimit.recycle(120 * MIN), false, '今天的重啟只剩 1 次');
   assert.equal(nearLimit.state.kind, 'running');
   void nearLimit.stop();
+});
+
+test('帳務 AC-3-4 shioaji 自己的 log 不記行情、歷史 K、帳務與它的 HTTP 那幾塊（訂不到時會寫出是哪一檔）；登入與連線的警告照留', () => {
+  // EnvFilter 的規則：寫得最長的那一條算數
+  const rules = LOG_FILTER.split(',').map((r) => r.split('=') as [string, string?]);
+  const levelOf = (target: string) => rules.filter(([prefix, level]) => level === undefined || target === prefix || target.startsWith(`${prefix}::`))
+    .map(([prefix, level]) => (level === undefined ? { length: 0, level: prefix } : { length: prefix.length, level })).sort((a, b) => b.length - a.length)[0]!.level;
+  for (const target of ['shioaji::api', 'shioaji::api::api_v1::stream', 'shioaji::api::api_v1::data::kbars', 'shioaji::api::api_v1::portf::positions', 'shioaji::server::http::stream', 'shioaji::server::http::data', 'shioaji::server::maintenance', 'shioaji::datastore::kbar_store']) assert.equal(levelOf(target), 'off', target);
+  for (const target of ['shioaji::api::api_v1::auth::token_login', 'shioaji::cli::server', 'shioaji::utils', 'hyper']) assert.equal(levelOf(target), 'warn', target);
 });

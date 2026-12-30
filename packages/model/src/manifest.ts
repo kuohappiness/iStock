@@ -24,6 +24,9 @@ export const PLAIN_PERMISSIONS = ['account.read', 'order.place', 'notify.push', 
 const PERMISSION = new RegExp(`^(?:${PLAIN_PERMISSIONS.map((p) => p.replace('.', '\\.')).join('|')}|network:[a-z0-9]+(?:[.-][a-z0-9]+)*|credentials:[A-Za-z][A-Za-z0-9_-]*)$`);
 const ACTIVATION = /^(?:startup|(?:panel|widget|group|layer|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
 
+/** 帳務的標準資料（核心格式 2.8）。 */
+const ACCOUNT_TYPES: ReadonlySet<string> = new Set(['position', 'balance']);
+
 /** 一個週期最多疊幾條線（docs/tasks/ma-lines.md 3.3）。 */
 export const MAX_LINES = 8;
 /** 預設的週期：分 K（1～240 分）、日週月，或 minute（全部的分 K）、*（其他沒寫到的）。 */
@@ -45,13 +48,14 @@ const panel = z.strictObject({
 });
 /**
  * 面板上留給別的模組放小元件的位置（自選股第 3 段）：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
- * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）；topBar 是外殼的頂端一行（大盤指數第 2 段的頂端加權，D-011），不跟著哪一檔換。
+ * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）；instrumentHolding 是這一檔持有多少（帳務第 3 段：手機在漲跌的右邊、電腦 K 線在備註那一行）；topBar 是外殼的頂端一行（大盤指數第 2 段的頂端加權，D-011），不跟著哪一檔換。
  */
-export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNote', 'topBar'] as const;
+export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNote', 'instrumentHolding', 'topBar'] as const;
 // 小元件（自選股第 3 段）：一個模組交給別的面板放的一小塊畫面（例如自選股的 ☆）。放的面板只留位置，不認得它的規則。
 const widget = z.strictObject({ id: localId, title, slot: z.enum(WIDGET_SLOTS) });
 // 自動群組（自選股第 5 段）：模組提供的唯讀群組（例如最近看過），內容由那個模組更新，自選股模組只顯示。
-const group = z.strictObject({ id: localId, title });
+// panel：選到這一組時由同一個模組的這個面板畫；private：別的模組看不到裡面有哪幾檔（docs/tasks/accounting.md 第 3 段）。兩個都選填，版本不變（核心格式 1.7）。
+const group = z.strictObject({ id: localId, title, panel: localId.optional(), private: z.boolean().optional() });
 // 圖層（畫線第 3 段）：模組畫在 K 線圖上的一層（例如畫線）。K 線圖只給圖面（SDK 的 ChartSurface），不認得圖層的內容。
 const layer = z.strictObject({ id: localId, title });
 const indicator = z.strictObject({
@@ -177,6 +181,14 @@ export const manifestSchema = z.strictObject({
   if (!isAdapter && network >= 0 && (m.requires ?? []).some((r) => r.mode === 'live')) {
     add(['permissions', network], '轉接器以外的模組不能同時要 network 權限與即時行情（requires 的 mode 是 live）');
   }
+  // 帳務（核心格式 2.8）：要拿就要寫明 account.read；拿得到的不能連外，提供群組時不能讓別的模組從群組看出持有哪幾檔。
+  const accountRead = (m.permissions ?? []).includes('account.read');
+  (m.requires ?? []).forEach((r, i) => { if (ACCOUNT_TYPES.has(r.type) && !accountRead) add(['requires', i], `要 ${r.type} 就要在 permissions 寫 account.read`); });
+  if (!isAdapter && accountRead && network >= 0) add(['permissions', network], '轉接器以外的模組不能同時要 network 與 account.read 權限');
+  m.provides.groups?.forEach((g, i) => {
+    if (accountRead && !g.private) add(['provides', 'groups', i, 'private'], '有 account.read 的模組提供的群組要寫 private: true');
+    if (g.panel !== undefined && !m.provides.panels?.some((p) => p.id === g.panel)) add(['provides', 'groups', i, 'panel'], `provides.panels 沒有 ${g.panel}（只能用自己的面板）`);
+  });
   const credentialNames = new Set((m.provides.adapter?.credentials ?? []).map((c) => c.name));
   (m.permissions ?? []).forEach((p, i) => {
     if (!p.startsWith('credentials:')) return;

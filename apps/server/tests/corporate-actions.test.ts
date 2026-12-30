@@ -86,9 +86,43 @@ test('前一天整天沒成交（冷門股）：參考價和更早的收盤不�
   assert.ok(adjusted > 0 && adjusted !== 100, '今天的參考價和更早的收盤不一樣');
   assert.equal(h.core.snapshots.get(quiet)?.referencePrice, adjusted);
   assert.deepEqual(await h.storage.loadCorporateActions(quiet), [], '前一天沒成交的不記');
+  // 庫存的損益要知道哪幾檔比過了、哪幾檔沒辦法比；沒看過的那一天是 undefined
+  assert.deepEqual([h.core.actionCheck('SIM:A001', EVENT_DAY), h.core.actionCheck(missed, EVENT_DAY), h.core.actionCheck(quiet, EVENT_DAY), h.core.actionCheck('SIM:A001', '2026-08-28')], ['compared', 'compared', 'unsure', undefined]);
   assert.deepEqual((await h.storage.loadCorporateActions('SIM:A001')).map((a) => [a.tradingDay, a.prevClose, a.referencePrice]), [[EVENT_DAY, 52800, 50800]], '前一天有成交的照記');
   assert.deepEqual((await h.storage.loadCorporateActions(missed)).map((a) => [a.tradingDay, a.prevClose, a.referencePrice]), [[EVENT_DAY, 100, missedRef]], '記憶體只有量是 0 的快照時看資料庫前一天的日 K');
   await h.stop();
+});
+
+test('庫存要看的「看過公司行動沒」：存好了才算；存不進去的那天不算看過；之後幾天還查得到', async (t) => {
+  let fail = true;
+  const h = await startHarness({
+    dir: tempDir(t), start: at('13:40:00', PREV_DAY), sim: SIM,
+    async beforeStart(storage) {
+      const save = storage.saveCorporateActions.bind(storage);
+      storage.saveCorporateActions = async (list) => { if (fail && list.length) throw new Error('disk'); return save(list); };
+    },
+  });
+  await h.advance(at('13:46:00', PREV_DAY), 5_000_000);
+  await h.waitFor(() => h.core.snapshots.get('SIM:A001')?.last === 52800);
+  const before = h.core.actionChecksRevision;
+  await h.advance(at('08:01:00', EVENT_DAY), 60_000_000);
+  await h.settle();
+  assert.equal(h.core.actionCheck('SIM:A001', EVENT_DAY), undefined);
+  assert.equal(h.core.actionChecksRevision, before);
+  fail = false;
+  await h.stop();
+
+  const good = await startHarness({ dir: tempDir(t), start: at('13:40:00', PREV_DAY), sim: SIM });
+  await good.advance(at('13:46:00', PREV_DAY), 5_000_000);
+  await good.waitFor(() => good.core.snapshots.get('SIM:A001')?.last === 52800);
+  const first = good.core.actionChecksRevision;
+  await good.advance(at('08:01:00', EVENT_DAY), 60_000_000);
+  await good.waitFor(() => good.core.actionCheck('SIM:A001', EVENT_DAY) === 'compared');
+  assert.ok(good.core.actionChecksRevision > first, '看過了要讓庫存重算');
+  await good.advance(at('08:01:00', '2026-09-01'), 300_000_000);
+  await good.waitFor(() => good.core.actionCheck('SIM:A001', '2026-09-01') !== undefined);
+  assert.equal(good.core.actionCheck('SIM:A001', EVENT_DAY), 'compared', '前一天的還留著');
+  await good.stop();
 });
 
 test('大盤指數第 1 段審查第 1 輪：指數不推除權息（參考價和前一天收盤對不上也不記，例如前一天最後一份快照沒刷新到）', async (t) => {

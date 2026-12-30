@@ -45,6 +45,8 @@ import { createAccountingProbe } from '../accounting/command.ts';
 import type { AccountingGate, AccountingProbe, AccountingProbeOptions } from '../accounting/command.ts';
 import { ACCOUNT_PREFIX, DATABASE_NAME } from '../accounting/accounts.ts';
 import { createAccountingCollector } from '../accounting/collector.ts';
+import { createHoldingsService } from '../accounting/holdings.ts';
+import { eventsSeen } from './exchange.ts';
 import type { AccountingCollector, CollectorServerOptions } from '../accounting/collector.ts';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
@@ -340,6 +342,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         instruments: () => host.core.instrumentList(), onUnlocked, ...options.accounting,
       });
       host.onStop(() => daily.close());
+      const holdings = createHoldingsService({ source: daily.holdings, core: host.core, storage: host.storage, events: () => eventsSeen(host.storage), days: options.tw?.days ?? marketDays('TWSE'), log: host.log });
+      host.holdings(holdings);
+      host.onStop(() => holdings.close());
       if (keyGate) {
         // 帳務查到一半變成不准：停下、登出。
         const watch = setInterval(() => { if (gate.holder && !accountingReady()) { void daily.halt(); void probe.halt(); } }, GATE_POLL_MS);

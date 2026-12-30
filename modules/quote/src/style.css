@@ -46,8 +46,12 @@
 .qt-note:empty { display: none; }
 .qt-note > .widget { display: block; }
 /* 手機：備註在價格框右邊，和價格框一樣高（自選股模組的 .wl-note-line-phone 畫細框） */
-.qt-phone .qt-note { flex: 1; min-width: 0; display: block; }
+.qt-phone .qt-note { flex: 1; min-width: 0; display: flex; flex-direction: column; align-self: stretch; }
 .qt-phone .qt-note > .widget { display: block; }
+/* instrumentHolding：這一檔持有多少，和左邊的漲跌同一行；小元件沒有東西時自己把那一塊 hidden，不佔高度 */
+.qt-holding { margin-top: auto; }
+.qt-holding > .widget { display: block; }
+.qt-holding > .widget[hidden] { display: none; }
 /* 盤外的那一行（美股）：接在正規盤的價格下面 */
 .qt-outside { display: flex; align-items: baseline; gap: var(--space-lg); margin: calc(-1 * var(--space-xs)) 0 var(--space-lg); }
 .qt-outside > :empty { display: none; }

@@ -6,7 +6,7 @@ import type { CorporateAction, Instrument, InstrumentId, Micros } from '@istock/
 import { localToMicros } from '@istock/sdk';
 import type { SiteClient } from './client.ts';
 import { BlockedError, NetworkError } from './client.ts';
-import type { OfficialRow, Report, Venue } from './parse.ts';
+import type { OfficialRow, Report, Venue, UnreadRow } from './parse.ts';
 import { FormatError, parsePrice, parseReport, REPORTS, requestFor } from './parse.ts';
 
 export const EXCHANGE_SOURCE = 'exchange';
@@ -24,6 +24,8 @@ export interface ReportOutcome {
 
 export interface FetchEventsResult {
   rows: OfficialRow[];
+  /** 價格看不懂而沒收的（抓成功的那幾張表）。 */
+  unread: UnreadRow[];
   reports: ReportOutcome[];
 }
 
@@ -45,18 +47,19 @@ export async function fetchOfficialEvents(client: SiteClient, options: { today: 
   const results = await Promise.all([...byVenue].map(async ([venue, list]) => {
     const outcomes: ReportOutcome[] = [];
     const rows: OfficialRow[] = [];
+    const unread: UnreadRow[] = [];
     let siteDown: ReportOutcome['result'] | undefined;
     for (const report of list) {
       if (siteDown) { outcomes.push({ report: report.id, result: siteDown, rows: 0, skipped: 0 }); continue; }
       const mine: OfficialRow[] = [];
-      let skipped = 0;
+      const skipped: UnreadRow[] = [];
       let result: ReportOutcome['result'] = 'ok';
       const from = options.from && options.from > report.earliest ? options.from : report.earliest;
       for (const [a, b] of yearChunks(from, options.today)) {
         try {
           const parsed = parseReport(report, await client.request(venue, requestFor(report, a, b)));
           mine.push(...parsed.rows);
-          skipped += parsed.skipped;
+          skipped.push(...parsed.skipped);
         } catch (error) {
           if (error instanceof FormatError) result = 'format';
           else if (error instanceof BlockedError) result = siteDown = 'blocked';
@@ -67,12 +70,13 @@ export async function fetchOfficialEvents(client: SiteClient, options: { today: 
       }
       if (result === 'ok') {
         rows.push(...mine);
-        outcomes.push({ report: report.id, result, rows: mine.length, skipped, through: options.today });
+        unread.push(...skipped);
+        outcomes.push({ report: report.id, result, rows: mine.length, skipped: skipped.length, through: options.today });
       } else outcomes.push({ report: report.id, result, rows: 0, skipped: 0 });
     }
-    return { outcomes, rows };
+    return { outcomes, rows, unread };
   }));
-  return { rows: results.flatMap((r) => r.rows), reports: results.flatMap((r) => r.outcomes) };
+  return { rows: results.flatMap((r) => r.rows), unread: results.flatMap((r) => r.unread), reports: results.flatMap((r) => r.outcomes) };
 }
 
 export interface ConvertResult {
@@ -81,6 +85,8 @@ export interface ConvertResult {
   unknownCodes: number;
   /** 價格不在那一檔的小數位數上。 */
   offTick: number;
+  /** 上面那幾列是哪一檔的哪一天：有公司行動，只是換不成事件。 */
+  unread: { instrument: InstrumentId; tradingDay: string }[];
   /** 同一檔同一天兩張表都有（例如 ETF 分割同時出現在兩張表）：留第一筆。 */
   duplicates: number;
 }
@@ -95,14 +101,14 @@ export function toCorporateActions(rows: readonly OfficialRow[], instruments: re
   const actions = new Map<InstrumentId, CorporateAction[]>();
   const seen = new Set<string>();
   let unknownCodes = 0;
-  let offTick = 0;
+  const unread: ConvertResult['unread'] = [];
   let duplicates = 0;
   for (const row of rows) {
     const inst = byCode.get(`${row.venue}:${row.code}`);
     if (!inst) { unknownCodes++; continue; }
     const prevClose = parsePrice(row.prevClose, inst.priceDecimals);
     const referencePrice = parsePrice(row.referencePrice, inst.priceDecimals);
-    if (prevClose === undefined || referencePrice === undefined) { offTick++; continue; }
+    if (prevClose === undefined || referencePrice === undefined) { unread.push({ instrument: inst.instrument, tradingDay: row.tradingDay }); continue; }
     const key = `${inst.instrument}|${row.tradingDay}`;
     if (seen.has(key)) { duplicates++; continue; }
     seen.add(key);
@@ -116,5 +122,5 @@ export function toCorporateActions(rows: readonly OfficialRow[], instruments: re
     actions.set(inst.instrument, list);
   }
   for (const list of actions.values()) list.sort((a, b) => (a.tradingDay < b.tradingDay ? -1 : a.tradingDay > b.tradingDay ? 1 : 0));
-  return { actions, unknownCodes, offTick, duplicates };
+  return { actions, unknownCodes, offTick: unread.length, unread, duplicates };
 }

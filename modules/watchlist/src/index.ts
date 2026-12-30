@@ -19,7 +19,7 @@
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
 import { createLateAsk, marketTag, missedText, nameAndCode, parseCodes, pasteSummary, shownName, shownSymbol, sideName, splitCodes, titleName } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
-import { createAutoBar, isAuto, shownGroups } from './auto.ts';
+import { canCopy, createAutoBar, createOwnPanel, isAuto, shownGroups } from './auto.ts';
 import { DESK_SPARK_W, deskHead, deskRow, updateDeskRow } from './desk.ts';
 import type { DeskRow } from './desk.ts';
 import { createDeskMenu } from './desk-menu.ts';
@@ -255,11 +255,13 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const keys = document.createElement('div');
   keys.className = 'wl-keys';
   keys.append(sortBar);
+  // 有自己面板的自動群組（例如庫存）：清單那一塊讓出來，主程式把那個面板放進 own（auto.ts 的 createOwnPanel）
+  const own = createOwnPanel((id, element) => context.mountGroup?.(id, element));
   const foot = document.createElement('div');
   foot.className = 'wl-foot';
   foot.append(message, toast.element, ...(phoneBars ? [phoneBars.bottom] : []));
   // 自動群組那一行放在表頭外面：手機不在編輯時表頭整個藏起來，這一行照樣看得到
-  root.append(head, autoBar.element, ...(phone ? [sortBar] : []), scroller, ...(phone ? [] : [keys]), foot);
+  root.append(head, autoBar.element, ...(phone ? [sortBar] : []), scroller, own.element, ...(phone ? [] : [keys]), foot);
   if (phone) root.append(hbar);
   /** 換到某一組（群組列、群組清單、電腦版的群組名稱都走這裡）。 */
   const showGroup = (id: string) => {
@@ -283,7 +285,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     edit: () => setEditing(true),
     done: () => setEditing(false),
     ...(context.search ? { search: context.search } : {}),
-    moving: () => [autoBar.element, sortBar, scroller],
+    moving: () => [autoBar.element, sortBar, scroller, own.element],
   }) : undefined;
   if (groupRow) root.prepend(groupRow.element);
 
@@ -460,7 +462,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 看的群組變成自動群組（別處換了、同步）：跳出來的那一排收起來
     if (rowsAuto) setQuick(false);
     root.classList.toggle('wl-auto', rowsAuto);
-    autoBar.render(rowsAuto ? group : undefined);
+    autoBar.render(canCopy(group) ? group : undefined);
+    root.classList.toggle('wl-own-on', own.show(group));
     // 自動群組不能選取（移除、移到都不行）
     if (rowsAuto && core.selection.size) core.clear();
     // 告訴主程式這個面板在看哪一組：只訂這一組、伺服器把它排在即時名額的前面（自選股第 2 段）
@@ -1114,10 +1117,11 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       const main = document.createElement('span');
       main.className = 'wl-sheet-main';
       main.append(name, summary);
-      summaries.push({ ids: g.items, el: summary });
+      // 不給看內容的群組（private，例如庫存）：不寫檔數與漲跌
+      if (!g.private) summaries.push({ ids: g.items, el: summary });
       const count = document.createElement('span');
       count.className = 'wl-sheet-count num';
-      count.textContent = String(g.items.length);
+      count.textContent = g.private ? '' : String(g.items.length);
       b.append(main, count);
       b.addEventListener('click', () => {
         sheet.close();
@@ -1220,6 +1224,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       picker.dispose();
       noteEditor.dispose();
       autoBar.dispose();
+      own.dispose();
       offSummary?.();
       clearTimeout(messageTimer);
       clearTimeout(preloadTimer);

@@ -881,3 +881,62 @@ test('伺服器說來源為什麼沒有啟動：連線狀態帶著原因的代�
   await h.reconnect('2026-12-22T10:00:02', '2026-12-22');
   assert.equal(h.center.connection().sourceBlocked, undefined);
 });
+
+test('AC-3-1 正在看庫存那一組：WatchlistAccess 的每一個方法都看不到裡面有哪幾檔；行情照訂、主程式照樣換得了上一檔下一檔；裝置要留哪幾檔也不含它', async (t) => {
+  const kept: InstrumentId[][] = [];
+  const h = await open(t, '2026-12-23T10:00:00', undefined, undefined, { boot: async () => undefined, saveBoot: async () => {}, get: async () => undefined, put: async () => {}, touch: async () => {}, evict: async (ids: Iterable<InstrumentId>) => { kept.push([...ids]); } });
+  const { center, sent } = h;
+  const { hostOf } = await import('../src/data/center.ts');
+  const secret = ['SIM:9191', 'SIM:9192'] as const;
+  await hostOf(center).autoGroups.start([{ module: 'test.held', id: 'held', title: '測試', panel: 'held', private: true }], async () => (ctx) => { ctx.setItems(secret); return { dispose() {} }; }, () => ({}) as never);
+  const id = 'auto:test.held/held';
+  const w = center.watchlist;
+  w.setCurrent(id);
+  const viewer = w.viewer();
+  viewer.show(id);
+  assert.match(JSON.stringify(sent), /"subscribe","purpose":"watchlist","instruments":\["SIM:9191","SIM:9192"\]/);
+  // 別的模組硬報一個順序也不算
+  w.setShownOrder(id, ['SIM:9191']);
+  const seen = JSON.stringify([w.groups(), w.autoGroups(), w.shownOrder(), w.current(), w.note('SIM:9191') ?? null, w.notRealtime(id) ?? null, w.alwaysOver() ?? null]);
+  assert.doesNotMatch(seen, /919[12]/);
+  assert.deepEqual(hostOf(center).switchOrder(), { ids: secret, secret: true });
+  assert.deepEqual(await w.addItems(id, ['SIM:9191']), { ok: false, reason: 'autoGroup' });
+  assert.match(JSON.stringify(sent.filter((m) => m.type === 'watchlist.viewing').at(-1)), /9191/, '即時名額照樣申請');
+  // 拿日 K 之後清快取：留哪幾檔的名單裡沒有它們
+  await center.series(TW, '1d', false);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(kept.length > 0);
+  assert.doesNotMatch(JSON.stringify(kept), /919[12]/);
+  // 模組拿到的就是整個資料中心：從它身上每一個看得到的東西都找不到
+  for (const name of [...Object.keys(center), ...Object.getOwnPropertyNames(Object.getPrototypeOf(center))]) assert.doesNotMatch(name, /autoGroups|switchOrder/);
+  viewer.dispose();
+});
+
+test('一般的自動群組：換上一檔、下一檔照畫面上的順序，不當成 private', async (t) => {
+  const { center } = await open(t, '2026-12-23T10:00:00');
+  const { hostOf } = await import('../src/data/center.ts');
+  await hostOf(center).autoGroups.start([{ module: 'test.recent', id: 'recent', title: '測試' }], async () => (ctx) => { ctx.setItems(['SIM:9191', 'SIM:9192']); return { dispose() {} }; }, () => ({}) as never);
+  const id = 'auto:test.recent/recent';
+  center.watchlist.setCurrent(id);
+  center.watchlist.setShownOrder(id, ['SIM:9192', 'SIM:9191']);
+  assert.deepEqual(hostOf(center).switchOrder(), { ids: ['SIM:9192', 'SIM:9191'], secret: false });
+});
+
+test('庫存：只交給第一個登記的，別的拿不走；算損益的報價用真的成交，不用試撮、今天還沒成交的只有參考價', async (t) => {
+  const s = await open(t, '2026-12-02 09:30:00');
+  const got: unknown[] = [];
+  const send = s.center.takeHoldings((state) => { got.push(state); });
+  assert.throws(() => s.center.takeHoldings(() => {}));
+  s.receive({ type: 'holdings', state: null });
+  assert.deepEqual(got, [null]);
+  send({ type: 'holdings.refresh' });
+  assert.equal(s.sent.at(-1)!.type, 'holdings.refresh');
+  assert.equal(s.center.tradedQuote('SIM:A009'), undefined);
+  s.push(snapshot(TW, '2026-12-02 09:29:00', '2026-12-02', 105));
+  assert.deepEqual(s.center.tradedQuote(TW), { tradingDay: '2026-12-02', priceDecimals: 0, last: 105, referencePrice: 100 });
+  s.push({ ...snapshot(TW, '2026-12-02 09:29:30', '2026-12-02', 105), trialPrice: 110 } as Snapshot);
+  assert.equal(s.center.quote(TW)?.last, 110);
+  assert.equal(s.center.tradedQuote(TW)?.last, 105);
+  s.push({ ...snapshot(TW, '2026-12-02 09:29:40', '2026-12-02'), last: 99 });
+  assert.equal(s.center.tradedQuote(TW)?.last, undefined, '有的來源沒成交時也給前一天的價格');
+});

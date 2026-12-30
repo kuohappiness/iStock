@@ -386,3 +386,21 @@ test('市場模組：伺服器與裝置都要用，不和別的東西放在一�
   assert.deepEqual(marketClashes([night(), { ...night(), id: 'other', venues: ['OTHER'], tickRules: [] }]), []);
   assert.deepEqual(marketClashes([night(), night()]), ['id 重複：night', '市場代碼重複：NITE', '升降單位的名稱重複：nite-point']);
 });
+
+test('AC-3-1 帳務的權限：要 position、balance 就要寫 account.read；拿得到的不能連外、提供的群組要寫 private；群組的面板只能用自己的', () => {
+  const position = { type: 'position', v: 0, mode: 'snapshot' };
+  for (const type of ['position', 'balance']) rejects('istock.kline-chart', (m) => { m.requires = [{ ...position, type }]; m.permissions = []; }, 'requires.0', /account\.read/);
+  // 歷史與快照本來可以連外，帳務一律不行
+  rejects('istock.indicator-macd', (m) => { m.permissions = ['network:example.com', 'account.read']; }, 'permissions.0', /account\.read/);
+  const withGroup = (m: any, group: object) => { m.requires = [position]; m.permissions = ['account.read']; m.provides.groups = [{ id: 'held', title: '測試', ...group }]; m.activation.push('group:held'); };
+  rejects('istock.kline-chart', (m) => withGroup(m, {}), 'provides.groups.0.private', /private/);
+  rejects('istock.kline-chart', (m) => withGroup(m, { private: true, panel: 'watchlist' }), 'provides.groups.0.panel', /自己的面板/);
+  const ok = byId('istock.kline-chart');
+  withGroup(ok, { private: true, panel: ok.provides.panels[0].id });
+  assert.deepEqual(checkManifest(ok), { ok: true, manifest: ok });
+  // 沒寫的（最近看過）和以前一樣
+  const plain = byId('istock.kline-chart');
+  plain.provides.groups = [{ id: 'recent', title: '測試' }];
+  plain.activation.push('group:recent');
+  assert.equal(checkManifest(plain).ok, true);
+});

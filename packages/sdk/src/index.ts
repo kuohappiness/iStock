@@ -4,7 +4,7 @@
 import type { IndicatorInfo } from './indicator.ts';
 import type { ChartSurface, LayerHost } from './surface.ts';
 import type { TodayHost, TodayScale } from './today.ts';
-import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, HoldingsState, HoldingTotal, HoldingValue, Instrument, InstrumentDay, InstrumentId, MarketData, MarketPhase, Micros, Position, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
 
 export * from '@istock/model';
 // 畫線的格式、交易分鐘軸、基準換算與幾何（@istock/model/drawing）：畫線模組只能引用 @istock/sdk，從這裡拿（畫線第 4 段）。
@@ -410,6 +410,10 @@ export interface WatchlistGroupView {
    * 只在 autoGroups() 裡，不在 groups() 裡；revision 一律是 0。
    */
   auto?: string;
+  /** 自動群組：選到這一組時，清單那一塊改由提供它的模組的這個面板畫（PanelContext.mountGroup）。 */
+  panel?: string;
+  /** 自動群組：裡面有哪幾檔不給別的模組看（例如庫存），items 一律是空的；不寫檔數與漲跌的摘要，也不能複製。 */
+  private?: true;
 }
 
 /**
@@ -471,7 +475,7 @@ export interface WatchlistAccess {
   notRealtime(groupId: string): number | undefined;
   /**
    * 自選股面板畫面上現在的順序（排序中時是排過的）：手機個股頁的換檔列照這個換上一檔、下一檔。
-   * 面板沒報過、或報的不是目前的群組時，是目前群組存的順序。
+   * 面板沒報過、或報的不是目前的群組時，是目前群組存的順序。目前是 private 的群組（例如庫存）時一律是空的。
    */
   shownOrder(): readonly InstrumentId[];
   /** 自選股面板把畫面上的順序告訴主程式（只改換檔的順序，不改群組存的順序、不叫 onChange）。 */
@@ -572,6 +576,29 @@ export interface PerfHooks {
 /** 使用者的輸入（效能紀錄用）：觸發切換的事件的時間與種類。 */
 export interface SwitchInput { timeStamp: number; kind: 'key' | 'pointer' | 'auto'; repeat: boolean }
 
+/** 一列庫存與它現在的損益（@istock/model 的 holdings.ts；價格一跳就重算）。 */
+export interface HoldingRow { position: Position; value: HoldingValue }
+/** 庫存現在的樣子。accounts 是空的：還沒有資料。 */
+export interface AccountView extends Omit<HoldingsState, 'positions'> {
+  rows: readonly HoldingRow[];
+  /** 合計：只加算得出來的、同一種幣別的；沒有庫存是 undefined。 */
+  total?: HoldingTotal;
+}
+/**
+ * 帳務（docs/tasks/accounting.md 第 3 段）：說明書的 permissions 寫了 account.read 的模組才有，沒寫的是 undefined。
+ * 內容只能放在記憶體與畫面：不寫進 log、裝置的儲存、設定。畫面上的股數、均價與金額要能一鍵遮住。
+ */
+export interface AccountAccess {
+  /** null：這台伺服器沒有帳務。 */
+  view(): AccountView | null;
+  /** 有新的、清掉了、價格變了（每個畫面最多一次）、「更新」的狀態變了。回傳取消登記的函式。 */
+  onChange(listener: () => void): () => void;
+  /** 按「更新」：請伺服器現在去查一次。結果與不能按的原因在 view() 的 refresh。 */
+  refresh(): void;
+  /** 收集正在跑、還排著的時候取消。 */
+  cancelRefresh(): void;
+}
+
 export interface PanelContext<Element = object> {
   readonly element: Element;
   readonly phase: () => MarketPhase | undefined;
@@ -581,6 +608,8 @@ export interface PanelContext<Element = object> {
   readonly perf: PerfHooks;
   /** 跟著人走的設定（每台裝置都一樣；只碰得到這個模組自己的；docs/tasks/ma-lines.md 3.8）。 */
   readonly settings: SettingsAccess;
+  /** 帳務；說明書沒寫 account.read 的模組沒有。 */
+  readonly account?: AccountAccess;
   /** 這個面板在哪個連動群組（null 是不連動）。 */
   readonly link: string | null;
   /** 掛在哪一種版面：phone 是手機的一次一頁（docs/plans/ui-design.md〈手機版〉），desktop 是電腦與 iPad 的多面板。 */
@@ -636,6 +665,11 @@ export interface PanelContext<Element = object> {
    * 不會收的版面、手機是 undefined。
    */
   readonly switcher?: PanelSwitcher;
+  /**
+   * 自選股讓出清單那一塊（element），主程式把這一組自己的面板（WatchlistGroupView.panel）放進去；自選股不認得是誰、畫什麼。
+   * 換到別的群組、關掉面板前叫 dispose。這一組沒有自己的面板、或不在了，是 undefined。
+   */
+  mountGroup?(groupId: string, element: Element): { dispose(): void } | undefined;
 }
 
 /** 版面告訴面板現在要不要自己換檔（PanelContext.switcher）。面板不認得版面為什麼收、收了哪一塊。 */
@@ -644,6 +678,13 @@ export interface PanelSwitcher {
   active(): boolean;
   /** 收起、打開時叫；回傳的函式取消。 */
   onChange(listener: () => void): () => void;
+  /**
+   * 現在這一檔換得了上一檔、下一檔嗎：在清單裡、清單有兩檔以上才行，不行是 undefined。順序是自選股清單畫面上的，頭尾接起來。
+   * 不讓別的模組知道內容的群組（private）只說換得了，不說第幾檔、共幾檔。
+   */
+  position(current: InstrumentId | undefined): { index?: number; total?: number } | undefined;
+  /** 換到下一檔（1）或上一檔（-1）；是哪一檔由主程式照按下去那一刻的清單決定。 */
+  step(current: InstrumentId | undefined, by: 1 | -1, input: SwitchInput): void;
 }
 
 /**
@@ -711,10 +752,10 @@ export interface PanelMenuItem {
 
 /**
  * 面板上留給小元件的位置：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
- * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）；topBar 是外殼的頂端一行（大盤指數第 2 段，不跟著哪一檔換，外殼不叫 setInstrument）。
+ * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）；instrumentHolding 是這一檔持有多少（帳務第 3 段：手機在漲跌的右邊、電腦 K 線在備註那一行）；topBar 是外殼的頂端一行（大盤指數第 2 段，不跟著哪一檔換，外殼不叫 setInstrument）。
  * 和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。
  */
-export type WidgetSlot = 'instrumentActions' | 'instrumentNote' | 'topBar';
+export type WidgetSlot = 'instrumentActions' | 'instrumentNote' | 'instrumentHolding' | 'topBar';
 
 /** 面板放好的那幾個小元件。 */
 export interface WidgetHost {
@@ -728,6 +769,8 @@ export interface WidgetContext<Element = object> {
   readonly data: DeviceData;
   readonly watchlist: WatchlistAccess;
   readonly alerts: AlertAccess;
+  /** 帳務；說明書沒寫 account.read 的模組沒有。 */
+  readonly account?: AccountAccess;
   readonly layout: 'phone' | 'desktop';
   /** 打開這一檔的個股頁（連動群組 A；手機換到個股頁）。只有外殼的位置（topBar）給，面板裡的小元件是 undefined。 */
   readonly open?: (instrument: InstrumentId, input: SwitchInput) => void;
@@ -754,8 +797,12 @@ export interface GroupContext {
   readonly data: DeviceData;
   /** 這個模組自己的跟著人走的設定（例如最近看過的清單存在這裡，每台裝置都一樣）。 */
   readonly settings: SettingsAccess;
+  /** 帳務；說明書沒寫 account.read 的模組沒有。 */
+  readonly account?: AccountAccess;
   /** 換成這幾檔（整份換掉，照要顯示的順序）。重複的只留第一個；最多 500 檔（一個群組的上限），多的不列。 */
   setItems(items: readonly InstrumentId[]): void;
+  /** 這一組現在要不要出現在自選股裡（預設要）：例如沒有帳務資料的伺服器不出現「庫存」。 */
+  setShown(shown: boolean): void;
 }
 
 /** 一個自動群組的提供者。 */

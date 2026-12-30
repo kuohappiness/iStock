@@ -67,6 +67,8 @@ export interface TransferOptions {
   nowMs(): number;
   /** 和收集、探針排隊，打開資料庫做一件事。 */
   withDb<T>(what: string, fn: (db: AccountingDb) => Promise<T>): Promise<T>;
+  /** 好幾次 withDb 當成一件事：中間不讓別的插進來。 */
+  reserve<T>(fn: () => Promise<T>): Promise<T>;
   /** 匯入之後：重讀進度，回要重新確認的代稱。 */
   imported(db: AccountingDb): Promise<string[]>;
 }
@@ -118,15 +120,17 @@ export function createTransfer(options: TransferOptions): Record<'accounting-exp
   const importAsides = async (sure: unknown): Promise<ImportStatus> => {
     const files = options.asides();
     if (!files.length) throw new AdminError('沒有換下來的帳務檔（讀不了的不算，看 accounting-status）');
-    const sum = { fetches: 0, rows: 0, confirm: [] as string[] };
-    for (const file of files) {
-      const got = await merge(join(dir, file), sure, true);
-      if ('ask' in got) return got;
-      sum.fetches += got.fetches;
-      sum.rows += got.rows;
-      sum.confirm = got.confirm;
-    }
-    return sum;
+    return options.reserve(async () => {
+      const sum = { fetches: 0, rows: 0, confirm: [] as string[] };
+      for (const file of files) {
+        const got = await merge(join(dir, file), sure, true);
+        if ('ask' in got) return got;
+        sum.fetches += got.fetches;
+        sum.rows += got.rows;
+        sum.confirm = got.confirm;
+      }
+      return sum;
+    });
   };
   const importFrom = async (from: unknown, sure: unknown, key?: Bytes): Promise<ImportStatus> => {
     if (typeof from !== 'string' || !isAbsolute(from)) throw new AdminError('要給檔的完整路徑');

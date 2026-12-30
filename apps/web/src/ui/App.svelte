@@ -9,6 +9,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ConnectionState } from '@istock/sdk';
+  import type { AccountHub } from '../data/account.ts';
   import type { DataCenter } from '../data/center.ts';
   import type { Links } from '../links.ts';
   import type { PerfRecorder } from '../perf/recorder.ts';
@@ -36,7 +37,7 @@
   import Settings from './Settings.svelte';
   import About from './About.svelte';
 
-  let { center, recorder, links, phone, nav }: { center: DataCenter; recorder: PerfRecorder; links: Links; phone: boolean; nav: BoardNav } = $props();
+  let { center, accountFor, recorder, links, phone, nav }: { center: DataCenter; accountFor: AccountHub['accountFor']; recorder: PerfRecorder; links: Links; phone: boolean; nav: BoardNav } = $props();
   let state: ConnectionState = $state({ device: 'connecting', source: null, market: null });
   let route = $state(location.hash || '#/');
   let board: HTMLDivElement;
@@ -88,7 +89,7 @@
     // 離開看盤的頁面：等著刪除的群組現在送（第一批 3b）
     const onHash = () => { route = location.hash || '#/'; if (route !== '#/') center.flushGroupDeletes(); };
     window.addEventListener('hashchange', onHash);
-    const deps = { center, links, recorder };
+    const deps = { center, accountFor, links, recorder };
     // 代號搜尋（第一批 3a）：選了就切那個連動群組（手機只有 A）；在別的頁面選的，先回看盤。
     const active = trackActiveLink(board);
     const linkNow = () => (phone ? 'A' : active.get());
@@ -148,7 +149,7 @@
       if (want === !!topWidgets) return;
       if (topWidgets) { topWidgets.dispose(); topWidgets = undefined; return; }
       topWidgets = mountWidgets('topBar', topSlot!, {
-        data: center, watchlist: center.watchlist, alerts: center.alerts, layout: 'desktop',
+        data: center, watchlist: center.watchlist, alerts: center.alerts, accountFor, layout: 'desktop',
         open: (id, input) => {
           if ((location.hash || '#/') !== '#/') location.hash = '#/';
           links.select('A', id, input);

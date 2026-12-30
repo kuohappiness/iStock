@@ -20,7 +20,8 @@ import { expectedFields, num, wrongFields } from './shape.ts';
 import type { AccountType, Kind, Row } from './shape.ts';
 
 /** 為什麼停下來。 */
-export type StopReason = 'cancelled' | 'limited' | 'ended' | 'timeout' | 'marketDropped';
+/** refresh：插在收集裡查的「更新」逾時或被限流，這一支不能再用了；不是收集自己的失敗。 */
+export type StopReason = 'cancelled' | 'limited' | 'ended' | 'timeout' | 'marketDropped' | 'refresh';
 export class Stop extends Error {
   readonly reason: StopReason;
   /** 券商那邊一直沒回（不是程序自己結束）：下一次很可能卡在同一個地方。 */
@@ -64,6 +65,8 @@ export interface CollectorOptions {
   firstId(): Promise<string | undefined>;
   /** 上一次卡住的「代稱/哪一種」：這次明細倒過來查，卡住的那一筆才不會一直擋著後面的。 */
   stalled: ReadonlySet<string>;
+  /** 每查一份清單以前叫一次：使用者按的「更新」在這裡插隊（collector.ts）。 */
+  between?: (() => Promise<void>) | undefined;
 }
 
 const backfillKey = (alias: string) => `${alias}/backfill`;
@@ -123,6 +126,7 @@ export function createCollect(options: CollectorOptions) {
    * 庫存的明細每一筆都查；已實現的只查資料庫裡還沒齊的那幾筆。
    */
   const collect = async (account: Account, what: keyof typeof PATHS, wanted: Wanted): Promise<Collected> => {
+    await options.between?.();
     const { path, kind, one, lots: detail } = PATHS[what];
     const { type, alias } = account;
     const selector = { ...account.selector };
@@ -190,6 +194,15 @@ export function createCollect(options: CollectorOptions) {
 
   return {
     out,
+    /** 按「更新」：只查庫存清單，記成 manual。不碰上面 out 裡收集的成功、失敗與卡住的紀錄。 */
+    async holdings({ alias, type, selector }: Account): Promise<{ ok: true } | { ok: false; error: string }> {
+      const { path } = PATHS.positions;
+      const list = await ask(path, { ...selector, unit: 'Share' }, false);
+      if (list.ok) await options.onCodes(list.rows.flatMap((r) => (typeof r.code === 'string' ? [r.code] : [])));
+      const fetch: StoredFetch = { source: SOURCE, account: alias, accountType: TYPES[type], purpose: 'manual', clientVersion: SHIOAJI_VERSION, unit: 'Share', query: 'positions', fetchedAt: Math.round(list.at * 1000), ...(list.ok ? { text: list.text } : { error: list.error }) };
+      const { stored } = await db.call('save', { list: fetch, lots: [], identities, id: await options.firstId() });
+      return !list.ok ? { ok: false, error: list.error } : stored === 'rejected' ? { ok: false, error: 'identity' } : { ok: true };
+    },
     /** 這一段該查的：缺的那幾種，與要再查一次的可疑。 */
     async daily(slot: Slot, account: Account, due: readonly DueKind[], ranges: readonly { from: string; to: string }[], usDay: string | undefined, recheck: readonly Recheck[]): Promise<void> {
       const purpose = (): Purpose => (dayOf(now()) === slot.day ? 'daily' : 'late');
@@ -286,7 +299,7 @@ export async function runBackfill(o: BackfillOptions): Promise<BackfillResult> {
   const ask = async (account: Account, month: string, query: () => ReturnType<Collect['backfill']>): Promise<Awaited<ReturnType<Collect['backfill']>> & { stopped?: StopReason }> => {
     try { return await query(); } catch (error) {
       if (!(error instanceof Stop) || error.reason === 'cancelled') throw error;
-      failed.push({ alias: account.alias, month, error: error.reason });
+      if (error.reason !== 'refresh') failed.push({ alias: account.alias, month, error: error.reason });
       return { ok: false, rows: 0, stopped: error.reason };
     }
   };

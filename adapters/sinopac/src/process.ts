@@ -76,6 +76,13 @@ export interface ShioajiEnvOptions {
   platformEnv: Readonly<Record<string, string>>;
 }
 
+/**
+ * 子程序自己的 log 記哪些：只留警告以上；行情、歷史 K、帳務與它的 HTTP 那幾塊整個關掉，只留登入、連線與啟動的。
+ * 那幾塊訂不到、查不到時會寫出是哪一檔，而庫存那幾檔也是這樣訂的：寫了代號就等於寫了持有哪幾檔（docs/tasks/accounting.md AC-3-4）。
+ * 1.8.1 用假金鑰實際跑過（2026-12-30）：照模組分開寫的有效，畫面與 log 檔都照這個，登入失敗那幾行還在（classifyLine 靠它）。
+ */
+export const LOG_FILTER = 'warn,shioaji::api=off,shioaji::api::api_v1::auth=warn,shioaji::api::session=warn,shioaji::api::token_pool=warn,shioaji::server=off,shioaji::datastore=off';
+
 /** 子程序的環境變數：就是這幾個，不繼承伺服器的（6-4）。 */
 export function buildEnv(options: ShioajiEnvOptions): Record<string, string> {
   if (!Number.isInteger(options.port) || options.port <= 0 || options.port > 65_535 || options.port === DEFAULT_PORT) {
@@ -96,7 +103,7 @@ export function buildEnv(options: ShioajiEnvOptions): Record<string, string> {
     SJ_AGENT_HARNESS: 'all',
     SJ_AGENT_HARNESS_BOOTSTRAP: 'one_shot_ipc',
     // 只留警告以上：SJ_HTTP_LOG=false 從 1.7.2 起沒有作用，info 的 log 一天可以長到約 100 MB（待握手時驗）。
-    RUST_LOG: 'warn',
+    RUST_LOG: LOG_FILTER,
     // 關掉它自己的 K 線暫存（預設開著）：每查一檔一天就在工作資料夾的 .shioaji-data 多一個小檔、從不清掉，全市場 1 分 K 收了兩週就有
     // 34.7 萬個（docs/tasks/kbar-cache.md）。iStock 查到的自己存在 market.sqlite，不讀那一份。只認 false、off、0；其他的字都算開著。
     SJ_DATASTORE_ENABLED: 'false',

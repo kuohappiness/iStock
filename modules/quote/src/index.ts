@@ -37,6 +37,8 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   last.setAttribute('data-testid', 'quote-last');
   const changeBox = phone ? el('div', 'qt-change', priceBox) : priceRow;
   if (phone) priceRow.append(noteRow);
+  // 手機：漲跌那一行的右邊再留一行（instrumentHolding，這一檔持有多少），在備註下面；電腦的在 K 線的標題列
+  const holdingWidgets = phone ? context.widgets('instrumentHolding', el('div', 'qt-holding', noteRow)) : undefined;
   const diff = el('span', 'qt-diff num', changeBox);
   const pct = el('span', 'qt-pct num', changeBox);
   // 盤外的那一行（美股的夜盤、盤前、盤後）：哪一段、盤外的價格、漲跌與幅度，都沒開時最後寫休市；上面是正規盤的。要寫的時候才放進來，沒有盤外的市場和以前一樣
@@ -143,6 +145,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       current = id;
       widgets.setInstrument(id);
       noteWidgets.setInstrument(id);
+      holdingWidgets?.setInstrument(id);
       unwatch();
       unwatch = context.data.watch([id], () => render());
       pendingPerf = true;
@@ -151,6 +154,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     dispose() {
       widgets.dispose();
       noteWidgets.dispose();
+      holdingWidgets?.dispose();
       beforeLast.dispose();
       unwatch();
       cancelAnimationFrame(frame);

@@ -309,7 +309,14 @@ test('退回上一版時換下來的帳務檔：狀態寫出有哪幾天是現�
   copyFileSync(join(s.dataDir, 'older'), s.dbFile);
   await s.restart();
   await text(s);
+  // 每一份之間都有人按「更新」：不插進來，兩份都合併
+  const seen: unknown[] = [];
+  let pressing = false;
+  s.holdings().onChange(() => { if (pressing) return; pressing = true; s.holdings().refresh(); seen.push(s.holdings().view()!.refresh.state); pressing = false; });
+  const logins = s.children.length;
   const got = await s.call<ImportStatus>('accounting-import', { replaced: true });
+  assert.deepEqual([[...new Set(seen.slice(0, -1))], s.children.length], [['idle'], logins]);
+  await s.idle();
   assert.ok(!('ask' in got) && got.fetches > 0);
   assert.deepEqual([got.confirm, s.query(DAYS)], [[], ['2026-12-28', '2026-12-29', '2026-12-30']]);
   assert.doesNotMatch(importedLines(got).join('\n'), /accounting-confirm/);

@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { AccountingFormatError, clearImportLeftovers, comparePrices, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, needsLots, openAccounting, openCopy, openReadOnly, parseExact, readProgress, rebuild, recordFetch, recordSymbol, SealError, summarize } from '@istock/accounting';
+import { AccountingFormatError, clearImportLeftovers, comparePrices, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, needsLots, openAccounting, openCopy, openReadOnly, parseExact, readHoldings, readProgress, rebuild, recordFetch, recordSymbol, SealError, summarize } from '@istock/accounting';
 import type { Json } from '@istock/accounting';
 import type { Aside, DbCalls, DbInit, DbRequest, DbResponse, StoredFetch } from './db.ts';
 import { SEALED_MAX } from './files.ts';
@@ -55,6 +55,7 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
   needsLots: ({ source, account, text }) => needsLots(db, source, account, JSON.parse(text) as Record<string, unknown>[], rebuilt),
   rebuild() { rebuilt = rebuild(db); saved(undefined); },
   progress: () => ({ accounts: readProgress(db, rebuilt), first: firstFetch(db) }),
+  holdings: () => readHoldings(db),
   prices: () => comparePrices(db),
   export({ dir, csv }) {
     exportDatabase(db, join(dir, 'accounting.sqlite'));

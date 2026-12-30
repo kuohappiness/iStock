@@ -7,7 +7,7 @@
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
 import { addDays, currentRolls, encodeBars, kindRules, localParts, levelBar, localToMicros, MICROS_PER_MINUTE, missedText, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, provisionalInfo, rollTable, serverListed, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
-  Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, ContinuousRoll, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, MarketDayInfo, Micros,
+  DeviceMessage, HoldingQuote, HoldingsState, Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, ContinuousRoll, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, MarketDayInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleListener, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   GroupLive, WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
 } from '@istock/sdk';
@@ -29,7 +29,7 @@ import type { SearchIndex } from '../search.ts';
 import { BOOT_VERSION, bootIds, bootQuote, parseBoot } from './boot.ts';
 import type { BootState } from './boot.ts';
 import { buildSeries, buildSeriesWithWarmup, dailyFetchPlan, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming } from './series.ts';
-import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inMainHours, isLive, refreshingSince, resetTape, startTape, toQuote } from './state.ts';
+import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inMainHours, isLive, refreshingSince, resetTape, startTape, toQuote, tradedOf } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
 /** 自選股的指令送出去了、💡 10 秒沒等到回應。 */
@@ -95,7 +95,12 @@ interface KeptFromRemoval { restore(): void }
 /** 一批等著的移除（或移到）：started 是已經開始送了（排在前一批後面、還沒開始的不算）。 */
 interface RemovalBatch { groupId: string; instruments: Set<InstrumentId>; moveTo?: string; started?: boolean; cancelled?: boolean }
 
+/** 只給主程式的：私人群組裡有哪幾檔。模組拿到的 data 就是整個 DataCenter，所以不掛在它上面（docs/tasks/accounting.md 第 3 段 3a 第 9 點）。 */
+export interface HostOnly { autoGroups: AutoGroups; switchOrder(): { ids: readonly InstrumentId[]; secret: boolean } }
+export let hostOf: (center: DataCenter) => HostOnly;
+
 export class DataCenter implements DeviceData {
+  static { hostOf = (center) => ({ autoGroups: center.#autoGroups, switchOrder: () => center.#switchOrder() }); }
   readonly clock = new ClockEstimate(() => performance.now(), () => Date.now() * 1000);
   readonly #options: CenterOptions;
   readonly #connection: Connection;
@@ -189,6 +194,7 @@ export class DataCenter implements DeviceData {
   readonly #minuteGen = new Map<InstrumentId, number>();
   readonly #staleListeners = new Set<StaleListener>();
   readonly #watchers = new Set<{ ids: ReadonlySet<InstrumentId>; fn: (changed: ReadonlySet<InstrumentId>) => void }>();
+  #onHoldings: ((state: HoldingsState | null) => void) | undefined;
   readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
   readonly #barListeners = new Map<InstrumentId, Set<(bar: Bar) => void>>();
   readonly #actionListeners = new Map<InstrumentId, Set<() => void>>();
@@ -197,7 +203,7 @@ export class DataCenter implements DeviceData {
   readonly #drawingListeners = new Set<DrawingChannelEvents>();
   #drawingChannel: DrawingChannel | undefined;
   /** 自動群組（自選股第 5 段）：模組提供的唯讀群組；內容變了照自選股變了處理（重訂正在看的、叫 onChange）。 */
-  readonly autoGroups = new AutoGroups(() => this.#watchlistChanged());
+  readonly #autoGroups = new AutoGroups(() => this.#watchlistChanged());
   /** 看過一檔（停 VIEWED_DWELL_MS 以上）的訂閱者與還在等的計時。 */
   readonly #viewedListeners = new Set<(id: InstrumentId) => void>();
   readonly #viewedTimers = new Map<InstrumentId, ReturnType<typeof setTimeout>>();
@@ -843,6 +849,7 @@ export class DataCenter implements DeviceData {
           void this.#reloadSnapshots().catch(() => undefined);
         }
         return;
+      case 'holdings': this.#onHoldings?.(m.state); return;
       case 'instrument': this.#addInstrument(m.instrument); return;
       case 'corporateAction': void this.#addAction(m.action); return;
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
@@ -1065,7 +1072,7 @@ export class DataCenter implements DeviceData {
     if (document.visibilityState === 'hidden') return [];
     const ids = new Set([...this.#viewers.values()].filter((v) => v.visible).map((v) => v.group));
     const out = new Set<InstrumentId>();
-    for (const g of this.autoGroups.views()) if (ids.has(g.id)) for (const id of g.items) out.add(id);
+    for (const g of this.#autoGroups.full()) if (ids.has(g.id)) for (const id of g.items) out.add(id);
     return [...out].slice(0, WATCHLIST_STREAM_LIMIT);
   }
 
@@ -1088,7 +1095,7 @@ export class DataCenter implements DeviceData {
     const wanted: InstrumentId[] = [];
     const seen = new Set<InstrumentId>();
     // 自動群組（第 5 段）一樣訂（即時名額由上面 watchlist.viewing 的 instruments 申請）
-    for (const g of [...this.#watchlist.groups, ...this.autoGroups.views()]) {
+    for (const g of [...this.#watchlist.groups, ...this.#autoGroups.full()]) {
       if (!shownGroups.has(g.id)) continue;
       for (const id of g.items) if (!seen.has(id)) { seen.add(id); wanted.push(id); }
     }
@@ -1118,7 +1125,8 @@ export class DataCenter implements DeviceData {
   // ---- 自選股 ----
 
   #watchlistChanged(): void {
-    this.#watchlistIds = new Set([...this.#watchlist.groups, ...this.autoGroups.views()].flatMap((g) => g.items));
+    // private 的（庫存）不算：這一份決定裝置的快取留哪幾檔，留下來就看得出持有什麼（docs/tasks/accounting.md 第 3 段 3b 第 6 點）
+    this.#watchlistIds = new Set([...this.#watchlist.groups, ...this.#autoGroups.views()].flatMap((g) => g.items));
     this.#syncWatchlistStreams();
     // 一個訂閱的丟錯不擋其他的（第 5 輪查核）
     for (const fn of this.#watchlistListeners) {
@@ -1253,6 +1261,13 @@ export class DataCenter implements DeviceData {
   /** 等著刪除的群組、移除的股票現在就送（離開看盤的頁面、切到背景、關掉分頁時）。 */
   flushGroupDeletes(): void { this.#pendingDeletes.flushAll(); this.#pendingRemovals.flushAll(); }
 
+  /** 換上一檔、下一檔用的順序（主程式從 hostOf 拿）：和 shownOrder 一樣，private 的群組照提供者給的順序。secret 是那一種。 */
+  #switchOrder(): { ids: readonly InstrumentId[]; secret: boolean } {
+    const group = this.watchlist.current();
+    const own = this.#autoGroups.full().find((g) => g.id === group && g.private);
+    return own ? { ids: own.items, secret: true } : { ids: this.watchlist.shownOrder(), secret: false };
+  }
+
   readonly watchlist: WatchlistAccess = {
     groups: (): WatchlistGroupView[] => this.#watchlist.groups
       .filter((g) => !this.#pendingDeletes.hidden(g.id))
@@ -1260,13 +1275,13 @@ export class DataCenter implements DeviceData {
         const hidden = this.#hiddenItems(g.id);
         return { id: g.id, name: g.name, revision: g.revision, live: g.live ?? 'auto', items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items, removing: hidden.size ? g.items.filter((id) => hidden.has(id)) : [] };
       }),
-    autoGroups: () => this.autoGroups.views(),
+    autoGroups: () => this.#autoGroups.views(),
     groupsRevision: () => this.#watchlist.groupsRevision,
     onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
     current: () => {
       const visible = this.watchlist.groups();
       // 自動群組也算（第 5 段：☆ 看到目前是自動群組時直接打開群組清單）
-      return visible.some((g) => g.id === this.#currentGroup) || this.autoGroups.has(this.#currentGroup) ? this.#currentGroup : visible[0]?.id;
+      return visible.some((g) => g.id === this.#currentGroup) || this.#autoGroups.has(this.#currentGroup) ? this.#currentGroup : visible[0]?.id;
     },
     setCurrent: (groupId) => { this.#currentGroup = groupId; },
     viewer: () => {
@@ -1317,10 +1332,11 @@ export class DataCenter implements DeviceData {
     },
     shownOrder: () => {
       const group = this.watchlist.current();
+      if (this.#autoGroups.full().some((g) => g.id === group && g.private)) return [];
       if (this.#shown && this.#shown.groupId === group) return this.#shown.ids;
-      return [...this.watchlist.groups(), ...this.autoGroups.views()].find((g) => g.id === group)?.items ?? [];
+      return [...this.watchlist.groups(), ...this.#autoGroups.views()].find((g) => g.id === group)?.items ?? [];
     },
-    setShownOrder: (groupId, ids) => { this.#shown = { groupId, ids: [...ids] }; },
+    setShownOrder: (groupId, ids) => { if (!this.#autoGroups.full().some((g) => g.id === groupId && g.private)) this.#shown = { groupId, ids: [...ids] }; },
     add: async (groupId, text) => {
       // 自動群組唯讀（第 5 段）：不送
       if (isAutoGroupId(groupId)) return { ok: false, reason: 'autoGroup' };
@@ -1461,6 +1477,15 @@ export class DataCenter implements DeviceData {
     const live = !q.cached && isLive(this.#state, { instrument: id, subscribed: subscribed || (outside !== undefined && realtime === true), dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now });
     return toQuote(q, this.info(id), live, subscribed, realtime, outside);
   }
+
+  /** 庫存交給帳務的入口（account.ts）：這裡不留。只能登記一次，模組拿到這個資料中心也搶不走。 */
+  takeHoldings(listener: (state: HoldingsState | null) => void): (message: DeviceMessage) => boolean {
+    if (this.#onHoldings) throw new Error('庫存已經有人收了');
+    this.#onHoldings = listener;
+    return (message) => this.#connection.send(message);
+  }
+
+  tradedQuote(id: InstrumentId): HoldingQuote | undefined { const q = this.#quotes.get(id); return q && tradedOf(q, this.info(id)?.priceDecimals ?? 2); }
 
   book(id: InstrumentId): Book | undefined { return this.#quotes.get(id)?.book; }
 
@@ -1779,7 +1804,7 @@ export class DataCenter implements DeviceData {
   stop(): void {
     this.#stopped = true;
     this.#disarmViewed();
-    this.autoGroups.dispose();
+    this.#autoGroups.dispose();
     this.#connection.stop();
   }
 }

@@ -1,6 +1,7 @@
 // 第 4 段 4a 第 4 點：WebSocket 的第 0 版協定。先後順序、送不出去（測試控制的背壓）、補拿與 reset、上限、自選股、ping。
 // 對真的伺服器用真的連線測；時鐘與計時器是手動的。
 import { test } from 'node:test';
+import type { HoldingsState } from '@istock/model';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { at, request, startServer, until, waitUntil, wsConnect } from './server-harness.ts';
@@ -876,4 +877,33 @@ test('到價提醒（第一批 4b）接上伺服器：兩台裝置、一台的�
   const timing = s.core.alerts.timings()[0]!;
   assert.equal(timing.devices.filter((d) => d.respondedAt !== undefined).length, 1, '送到的那一台有時間');
   ws.close();
+});
+
+test('庫存：連上時送一份（沒有的是 null，先清畫面），變了送給每一台；按「更新」、取消交給伺服器；撤銷的那台馬上斷線，之後的收不到（AC-3-7）', async (t) => {
+  const calls: string[] = [];
+  let push: (state: HoldingsState | null) => void = () => {};
+  const empty: HoldingsState = { accounts: [], positions: [], notCovered: [], collecting: true, refresh: { state: 'idle', last: null, blocked: null } };
+  const s = await startServer(t, { server: { commands: (host) => {
+    host.holdings({ state: () => empty, onChange: (fn) => { push = fn; }, refresh: () => { calls.push('refresh'); }, cancel: () => { calls.push('cancel'); }, close() {} });
+    return {};
+  } } });
+  const [a, b] = [await s.pair(), await s.pair()];
+  const [first, second] = [await connected(s, a.cookie), await connected(s, b.cookie)];
+  const states = (ws: WsClient) => ws.messages.filter((m) => m.type === 'holdings').map((m) => m.state);
+  await waitUntil(() => states(first).length === 1 && states(second).length === 1, '連上時各送一份');
+  assert.deepEqual(states(first), [empty]);
+  first.send({ type: 'holdings.refresh' });
+  first.send({ type: 'holdings.cancel' });
+  await waitUntil(() => calls.length === 2, '伺服器收到');
+  assert.deepEqual(calls, ['refresh', 'cancel']);
+  await s.devices.revoke(a.deviceId);
+  push(null);
+  await first.waitClosed('撤銷的那台斷線');
+  await waitUntil(() => states(second).length === 2, '沒撤銷的照收');
+  assert.deepEqual([states(first).length, states(second)[1]], [1, null]);
+  // 沒有接帳務的伺服器：也送，重新連上的裝置才會清掉
+  const plain = await startServer(t);
+  const ws = await connected(plain, (await plain.pair()).cookie);
+  await waitUntil(() => states(ws).length === 1, '沒有帳務的');
+  assert.deepEqual(states(ws), [null]);
 });

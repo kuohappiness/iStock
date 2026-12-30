@@ -243,7 +243,8 @@ test('收盤後每日流量用完：沒補到的那幾檔各記一行、今天�
   const skipped = () => events.filter((e) => e.event === 'core.backfill-skipped');
   await h.waitFor(() => gaveUp().length === 2 && h.adapterCalls.some((c) => c.kind === 'history'));
   assert.equal(h.adapterCalls.filter((c) => c.kind === 'history').length, 1, '只查了 1 次');
-  assert.deepEqual(gaveUp().map((e) => e.fields?.instrument).sort(), ids.filter((id) => h.core.bars.pending(id)).sort(), '沒補到的那幾檔各一行，帶是哪一檔');
+  assert.deepEqual(gaveUp().map((e) => e.fields?.venue), ['SIM', 'SIM'], '沒補到的那幾檔各一行，只寫市場（寫了代號就等於寫了持有哪幾檔，帳務 AC-3-4）');
+  assert.equal(ids.filter((id) => h.core.bars.pending(id)).length, 2);
   assert.equal(gaveUp().length, 2);
   const before = skipped().length;
   await h.advance(at('15:10:00'), 10_000_000);

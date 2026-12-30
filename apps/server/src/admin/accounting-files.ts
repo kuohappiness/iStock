@@ -85,6 +85,7 @@ export function hostFiles(dataDir: string, platform: Platform, now = Date.now) {
             restored = db.recovered;
             try { return await fn(db); } finally { await db.close(); }
           },
+          reserve: (fn) => fn(),
           // 要重新確認哪幾個帳戶，伺服器開的時候自己看得出來。
           imported: async () => [],
         });

@@ -26,6 +26,7 @@ import { createDeviceRegistry } from './net/devices.ts';
 import type { DeviceRegistry } from './net/devices.ts';
 import { createFunnelGuard } from './net/funnel.ts';
 import type { FunnelGuard, FunnelReason } from './net/funnel.ts';
+import type { HoldingsService } from './accounting/holdings.ts';
 import { createDeviceServer } from './net/http.ts';
 import type { DeviceServer } from './net/http.ts';
 import { createPushService } from './net/push.ts';
@@ -116,6 +117,8 @@ export interface CommandHost {
   /** 儲存（歷史資料的來源寫日 K 與事件）。 */
   storage: Storage;
   dataDir: string;
+  /** 庫存的服務（accounting/holdings.ts）：配對過的裝置連上時送、變了就推。 */
+  holdings(service: HoldingsService): void;
   /** 伺服器關機時、核心停下之前要做的（例如結束背景的子程序）。 */
   onStop(fn: () => Promise<void> | void): void;
   /** 伺服器關機時、核心停下（來源停了、資料庫關了）之後、log 關掉之前要做的（例如向來源登出）。 */
@@ -358,6 +361,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
 
   /** 關機時、核心停下之前要做的（另外加的指令登記的）。 */
   const stopHooks: (() => Promise<void> | void)[] = [];
+  let holdings: HoldingsService | undefined;
   /** 關機時、核心停下之後要做的。 */
   const stoppedHooks: (() => Promise<void> | void)[] = [];
   /** 這次啟動之後發過的配對碼（doctor 掃 log 用；只在記憶體）。 */
@@ -515,7 +519,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       return { dropped: n };
     }),
   };
-  for (const [name, fn] of Object.entries(options.commands?.({ core, vault: () => vault!, log, connections: () => http?.sessions().length ?? 0, storage, dataDir: options.dataDir, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } }) ?? {})) {
+  for (const [name, fn] of Object.entries(options.commands?.({ core, vault: () => vault!, log, connections: () => http?.sessions().length ?? 0, storage, dataDir: options.dataDir, holdings: (service) => { holdings = service; }, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } }) ?? {})) {
     if (name in commands) throw new Error(`管理指令的名稱重複：${name}`);
     // 要用保管處的指令：打不開時一開始就說原因，不叫人去存一把現在存不了的金鑰，也不讓人登入到最後才失敗。
     commands[name] = NEEDS_VAULT.has(name) ? (args) => {
@@ -613,6 +617,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     marketNow: () => options.clock.now(),
     webRoot: options.webRoot,
     hostSupportEnds: options.hostSupportEnds,
+    holdings: () => holdings,
     rolls: async (id) => {
       // 看代碼的市場，不看商品清單：剛開機、清單還沒有期貨時 K 棒照樣給，裝置要知道這裡有換月
       const { venue } = parseInstrumentId(id);
@@ -674,6 +679,10 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   // 畫的線改了（任何一台）：推給所有連著的裝置，改的那一台也收到（照每條線的版本判斷新舊；docs/tasks/drawing.md 第 2 段）。
   core.drawings.onChange((change) => {
     for (const session of deviceServer.sessions()) session.sendControl({ type: 'drawing.change', change });
+  });
+  // 庫存變了、「更新」的狀態變了：整份送給每一台。
+  holdings?.onChange((state) => {
+    for (const session of deviceServer.sessions()) session.sendControl({ type: 'holdings', state });
   });
   // 到價提醒（第一批 4a）：設定改了、多了紀錄，推給所有連著的裝置；觸發的推播送給每一台訂了推播的裝置，任何一台送到就是已送。
   core.alerts.onChange((change) => {

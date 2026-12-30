@@ -224,7 +224,7 @@ Codex 或 Gemini 的剩餘額度低於 30% 時，先停掉那一家的工作（�
 | 通用流程說的 | 在這個 repo 是 |
 |---|---|
 | 規則檔與核心規格 | `AGENTS.md`、`CLAUDE.md`、`docs/workflow.md`、`docs/agents/` 的兩份、這一份、`docs/plans/core-formats.md`、`docs/decisions/` |
-| 高風險範圍 | [quality.md〈高風險範圍〉](../agents/quality.md#高風險範圍)的六類 |
+| 高風險範圍 | [quality.md〈高風險範圍〉](../agents/quality.md#高風險範圍)列的每一類 |
 | 檢查工具、自動流程、AI 的技能檔 | 檢查與發佈用的 `tools/`、`.githooks/`、`.claude/`、`.github/` |
 | 合併的實際做法 | [quality.md〈送審與合併〉](../agents/quality.md#送審與合併) |
 | 防外流讀稿 | [`leak-read` skill](../../.claude/skills/leak-read/SKILL.md) |

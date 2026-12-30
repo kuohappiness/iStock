@@ -322,7 +322,8 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 
 - 帳務只在帳戶本人自己安裝的那一份裡流動（[D-003](../decisions/D-003.md)），不和其他使用者分享，不寫進 log。
 - 標準格式裡沒有真的帳號。帳戶用 `accountRef` 代表，是安裝時自己取的代稱（例如 `acct-1`）；代稱對到真帳號的表只存在本機的加密保管處。這樣帳務資料就算出現在錯誤訊息裡，也不會洩漏帳號。
-- 只有說明書寫了 `account.read` 權限、使用者也同意的模組拿得到（第 4 節）。
+- 只有說明書寫了 `account.read` 權限、使用者也同意的模組拿得到（第 4 節）。內建的模組不另外問：在伺服器上設定帳務金鑰就算同意，沒設定就沒有資料。
+- 裝置上的核心把帳務另外交給模組（SDK 的 `context.account`，每個模組各給一份），不從一般的資料入口走：沒寫 `account.read` 的模組拿不到那一份。隨價格跳動的損益由核心算好（`packages/model/src/holdings.ts`），模組拿現成的結果。
 - 下單、委託、成交回報的格式這次不寫：下單放到最後做（藍圖第 3 節），到時候和 `order.place` 權限一起訂。
 
 庫存 `position`：
@@ -330,12 +331,21 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
 |---|---|---|---|---|---|
 | `accountRef` | 文字 | 是 | 帳戶的代稱 | 本機的對照表 | 本機的對照表 |
-| `instrument` | 文字 | 是 | 商品代碼 | `code` | 待查 |
-| `kind` | 列舉 | 是 | `cash` 現股、`margin` 融資、`short` 融券 | `cond`：`Cash`、`MarginTrading`、`ShortSelling` | 待查 |
+| `instrument` | 文字 | 是 | 商品代碼；找不到是哪個市場的是空的（`null`），只列代號與股數、不算損益 | `code` | 待查 |
+| `kind` | 列舉 | 是 | `cash` 現股、`margin` 融資、`short` 融券、`sblShort` 借券賣出 | `cond`：`Cash`、`MarginTrading`、`ShortSelling`、`SBLShort` | 待查 |
 | `quantity` | 股 | 是 | 目前的庫存，一律是正數，方向看 `kind` | `quantity`（查詢時指定 `Unit.Share` 就是股） | 待查 |
 | `avgPrice` | 價格 | 是 | 平均成本 | `price` | 待查 |
-| `prevQuantity` | 股 | 否 | 昨天的庫存 | `yd_quantity` | 待查 |
+| `prevQuantity` | 股 | 否 | `day` 的前一個交易日收盤後有多少，算「今天」用的；那天沒存到就沒有 | 自己每天存的（不用券商的 `yd_quantity`：它晚上就換日） | 自己每天存的 |
 | `unrealizedPnl` | 元 | 否 | 來源算的未實現損益；盤中即時的損益由核心用快照另外算 | `pnl` | 待查 |
+| `lastPrice` | 價格 | 否 | 來源算 `unrealizedPnl` 時用的現價，盤中的從這裡往後加減 | `last_price` | 待查 |
+| `side` | 列舉 | 否 | `long` 多、`short` 空；沒寫照 `kind` | 照 `direction` | 待查 |
+| `currency`、`multiplier` | 文字、數字 | 否 | 幣別與乘數；沒寫是新台幣、1 | 自己照帳戶的種類給 | 待查 |
+| `symbol`、`name`、`priceDecimals` | 文字、文字、整數 | 否 | 券商的代號與股名；價格的小數位數。均價的小數比成交價多，所以這裡的價格有自己的位數，不照 1.2 用那一檔的 | `code`、自己的對照表、6 位 | 待查 |
+| `day` | 文字 | 否 | 下面兩個照哪一個交易日判斷的；報價是別天的就先不算損益 | 自己算的 | 自己算的 |
+| `blocked` | 列舉 | 否 | 這一列現在為什麼不能算損益：`corporateAction` 查詢之後有除權息、分割、減資這類，還沒重查；`actionsUnknown` 還沒看過有沒有；`venue` 找不到市場；`price` 沒有現價 | 自己算的 | 自己算的 |
+| `dayBlocked` | 真假 | 否 | `day` 那一天有公司行動或還沒看過：「今天」不算 | 自己算的 | 自己算的 |
+
+伺服器給裝置時不是一列一則，是整份的狀態（6.6 的 `holdings`），所以列裡不重複帶 1.6 的 `type`、`v`、`source`、`ts`：查詢的時間在每個帳戶上，一次查詢的每一列都一樣。
 
 餘額 `balance`：
 
@@ -594,12 +604,12 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | `provides` 的項目 | 內容 |
 |---|---|
 | `panels` | 畫面模組的面板：`id`、`title`、`tab`（選填，疊在分頁裡時標籤上的短名字，最多 6 個字；沒寫用 `title`）、`linkable`（會不會跟著連動群組切換個股，原則 7）、`devices`（適合 `desktop`、`tablet`、`phone` 哪些）、`hideFor`（選填，選到這幾種商品時版面不顯示這個面板，種類照 `Instrument.kind`；例如五檔、分價、逐筆寫 `["index"]`，[D-011](../decisions/D-011.md)） |
-| `widgets` | 小元件：模組交給別的面板放的一小塊畫面（例如自選股的 ☆）：`id`、`title`、`slot`（放在哪個位置：`instrumentActions` 是個股的標題列，`instrumentNote` 是個股的標題下面一整行，例如自選股的備註；`topBar` 是外殼的頂端一行，不跟著哪一檔換，例如頂端的加權，外殼另外給打開個股頁的 `open` 與一直收即時成交的 `keepLive`）。放的面板只叫 SDK 的 `widgets(slot, element)` 留位置、換股票時告訴它，不認得小元件的規則（[自選股的規格 3.1](../tasks/watchlist-editing.md#31-誰負責什麼)）；進入點匯出 `widgets` |
+| `widgets` | 小元件：模組交給別的面板放的一小塊畫面（例如自選股的 ☆）：`id`、`title`、`slot`（放在哪個位置：`instrumentActions` 是個股的標題列，`instrumentNote` 是個股的標題下面一整行，例如自選股的備註；`instrumentHolding` 是這一檔持有多少，手機在漲跌的右邊、電腦 K 線在備註那一行，沒有東西時小元件把自己那一塊藏起來；`topBar` 是外殼的頂端一行，不跟著哪一檔換，例如頂端的加權，外殼另外給打開個股頁的 `open` 與一直收即時成交的 `keepLive`）。放的面板只叫 SDK 的 `widgets(slot, element)` 留位置、換股票時告訴它，不認得小元件的規則（[自選股的規格 3.1](../tasks/watchlist-editing.md#31-誰負責什麼)）；進入點匯出 `widgets` |
 | `indicators` | 指標（原則 3，純計算）：`id`、`title`、`input`（通常是 `bar`）、`params`（每個參數的 `id`、`type`、`default`、`min`、`max`）、`outputs`（每條輸出的 `id`、`title`、建議的畫法 `plot`：`line`、`histogram`、`band`、`marker`，畫在哪裡 `place`：`overlay` 疊在主圖、`pane` 另開副圖）、`warmup`（要先有幾根 K 棒才算得出來，寫成參數的算式）；選填的 `short`（疊在 K 線上時的簡稱，例如 `MA`，圖上接參數寫成 `MA20`）與 `defaults`（每個週期預設疊哪幾條：`{ "intervals": ["1d"], "lines": [{ "period": 5 }] }`，週期寫 `1d`、`5m`，或 `minute` 全部的分 K、`*` 其他沒寫到的；一項最多 8 條，見[均線模組的規格](../tasks/ma-lines.md#32-說明書加的欄位)）。副圖的範圍、參考線與顏色怎麼變還沒有欄位，指標包開工時照 [D-019](../decisions/D-019.md) 補 |
 | `conditions` | 條件，選股掃描與到價提醒共用（原則 3）：`id`、`title`、`input`、`params`，輸出真假 |
 | `commands` | 指令：`id`、`title`、預設快捷鍵 `keys`（可省略） |
 | `settings` | 設定項：`id`、`type`、`default`、`title`、`scope`（`device` 每台裝置各自，例如版面；`user` 跟著使用者在裝置間同步，例如顏色） |
-| `groups` | 自動群組：模組提供、內容由它自己更新的唯讀自選股群組（例如最近看過）：`id`、`title`；自選股模組只顯示（[自選股的規格](../tasks/watchlist-editing.md)第 5 段）。`runsOn` 要有 `device`，`activation` 要有 `group:<id>`，進入點匯出 `groups` |
+| `groups` | 自動群組：模組提供、內容由它自己更新的唯讀自選股群組（例如最近看過）：`id`、`title`；自選股模組只顯示（[自選股的規格](../tasks/watchlist-editing.md)第 5 段）。選填 `panel`：選到這一組時，清單那一塊改由同一個模組的這個面板畫；選填 `private`：自選股與其他模組只拿得到名稱，拿不到裡面有哪幾檔，有 `account.read` 的模組一定要寫（[帳務第 3 段](../tasks/accounting.md#第-3-段庫存畫面與隱私模式)）。`runsOn` 要有 `device`，`activation` 要有 `group:<id>`，進入點匯出 `groups` |
 | `layers` | K 線圖面上的圖層（例如畫線）：`id`、`title`。每張 K 線圖打開時，核心叫進入點匯出的 `layers.<id>`（建立提供者的函式），傳進那張圖的圖面（SDK 的 `ChartSurface`：登記圖層、時間與價格換成螢幕座標、資料變了與畫面變了的通知）。`runsOn` 要有 `device`，`activation` 要有 `layer:<id>`（[畫線施工第 3 段](../tasks/drawing.md#第-3-段k-線圖面)） |
 | `themes` | 外觀主題：`id`、`title`、`scheme`（`dark` 或 `light`）、`tokens`（樣式變數 → 值，要給齊所有顏色；能設哪些見 `packages/model/src/theme.ts`）。主題只有資料、沒有程式：只提供主題的模組 `runsOn` 寫 `device`、`entry` 寫空的 `{}`，不用進入點（[第一批第 5 段](../tasks/first-release-batch1.md#第-5-段套用挑好的設計樣式自訂)） |
 | `markets` | 市場規則（4.1）：時區、交易時段、換日、休市日、交易單位、升降單位、K 棒的切法。和主題一樣只有資料、沒有程式：只提供市場的模組 `runsOn` 寫 `["device", "server"]`、`activation` 寫 `["startup"]`、`entry` 寫空的 `{}` |
@@ -623,7 +633,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 
 | 權限 | 可以做什麼 | 怎麼給 |
 |---|---|---|
-| `account.read` | 讀自己的帳務（2.8） | 第一次啟用時問使用者 |
+| `account.read` | 讀自己的帳務（2.8）；`requires` 有 `position`、`balance` 的一定要寫 | 第一次啟用時問使用者；內建的不問，設定帳務金鑰就算同意 |
 | `order.place` | 下單 | 預設關閉，使用者在設定裡打開才給；每一筆都由核心跳出確認，模組不能略過，也不能代按 |
 | `notify.push` | 送推播到使用者的裝置 | 第一次啟用時問使用者 |
 | `network:<網域>` | 模組自己連外，只准連列出來的網域（例如轉接器連券商、FinLab 模組連 FinLab） | 第一次啟用時列出網域問使用者 |
@@ -631,6 +641,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | `storage.device` | 在裝置上存資料（例如日 K 的快取） | 不問，設定頁看得到用量 |
 
 - 💡 同時能連外又能拿即時行情的模組，等於有能力把行情轉給別人，違反證交所的轉接規定（藍圖第 5 節）。草案先規定：轉接器以外的模組，`network` 權限和 `requires` 裡的即時行情不能同時要；真的需要時再談。
+- 💡 帳務一樣：轉接器以外的模組，`network` 和 `account.read` 不能同時要，不然等於有能力把帳務送出去。
 - 指標拿到的 K 棒由核心先換成實際價格（小數），輸出也是小數：指標本來就是近似值；整數規則是給成交、五檔、K 棒這些數字必須對得起來的資料用的。
 - K 線圖要疊哪些指標由使用者在面板裡選，核心把指標的輸出交給它；K 線圖的說明書不必列出每個指標，模組之間也不直接呼叫（原則 6）。
 - [D-004](../decisions/D-004.md) 另外定了：伺服器端的模組只收 repo 裡審過的（第 6 點）；模組只能引用 `packages/sdk`，互相引用由檢查擋下（第 8 點）；畫面模組的介面不綁框架，主程式給一塊畫面、模組自己畫（第 3 點）。
@@ -860,6 +871,7 @@ MACD（運算模組）的例子：
     - **用途 `alert`**：到價提醒用的訂閱由伺服器自己持有，不屬於任何裝置，沒人在看也訂著、只訂成交（[第一批第 4 段](../tasks/first-release-batch1.md#第-4-段到價提醒)）；裝置送不了這種用途。
     - **使用者的資料**：裝置送 `watchlist.command`、`alert.command`、`setting.put`，帶自己編的 `opId`；伺服器回 `watchlist.result`、`alert.result`、`setting.result`（成功，或被擋的原因），並對所有連著的裝置推 `watchlist.change`、`alert.change`、`setting.change`。會被另一台蓋掉的指令帶 `revision`（看到的版本），版本不對就擋下、回 `staleRevision`，裝置自己再拿一次最新的（自選股用 `GET /api/watchlist`）；刪掉群組（`deleteGroup`）也要帶（[第一批 3b](../tasks/first-release-batch1.md#3b-自選股多群組)）。
     - **畫的線**：裝置送 `drawing.command`（`create`、`update` 送整條線，`delete`、`restore` 送編號），伺服器回 `drawing.result`、對所有連著的裝置推 `drawing.change`。線不帶看到的版本：同一條兩台同時改，後到伺服器的算數；每條線的 `revision` 由伺服器加，裝置照它判斷推播與整份的新舊。同一個 `opId` 重送不做兩次：成功過的回那條線現在的樣子（之後別台改過、刪掉的都算進去），被拒絕過的照原本的拒絕回。全部的線用 `GET /api/drawings` 拿，最近 30 天刪掉的用 `GET /api/drawings/deleted`（[畫線第 2 段](../tasks/drawing.md#第-2-段伺服器存線與同步)）。
+    - **庫存**：伺服器送 `holdings`，帶整份的 `state`，連上時一次、之後變了就送，整份換掉；`null` 是沒有帳務，裝置清掉畫面。只走 WebSocket，沒有 HTTP 的路徑。`state` 裡是 `accounts`（帳戶的代稱、數字是幾點查的，與之後查到空的、看不懂的時間）、`positions`（2.8 的 `position`，一列一個部位）、`notCovered`（有哪幾種帳戶沒算進來：`futures`、`foreign`）、`collecting`（每天的收集開著沒）、選填的 `problem`（`database` 是伺服器打不開帳務資料庫，不能當成沒有庫存）、`refresh`（按「更新」的狀態、上次的結果、現在為什麼不能按）。裝置送 `holdings.refresh`、`holdings.cancel`（按「更新」、取消排著的），不回結果，看下一則 `holdings`。
     - **其他**：`watchlist.viewing`（這條連線正在看哪幾組，排即時名額用）與 `watchlist.live`（每組有幾檔不是即時）、`alert.event`（觸發的提醒）、`alert.received`（手機收到推播的時間）、`alert.mode`、`market.state`、`tradingDay`、`corporateAction`、`source`、`ping`、`pong`、`error`。
 - 加一種訊息或一個選填的欄位，協定版本不變：裝置略過認不得的；伺服器收到認不得的回 `error`（`badMessage`），所以新的裝置訊息要等伺服器先更新。改意思、刪掉、改名，照 1.7 升版本。
 
