@@ -190,7 +190,7 @@ export function inkOn(tone: Rgba, back: Rgba, percent: number, inks: readonly [R
 
 export const REASONS: Readonly<Record<Reason, string>> = {
   lotsMissing: '券商的明細不齊', closeCost: '平倉的費用對不起來', noPrice: '沒有收盤價', badDay: '日期對不上交易日', feeMissing: '買進沒有手續費', dividendUnknown: '有除權息、金額拿不到',
-  dividendInPnl: '不知道券商的損益含多少股利', shortDividend: '融券遇到除權息', rightsIssue: '現金增資，股數待確認', ratioUnknown: '減資或分割的比例拿不到', priceBasis: '分不出是分割前還是分割後的價格', stockDividend: '配股的股數對不上',
+  dividendInPnl: '不知道券商的損益含多少股利', shortDividend: '融券遇到除權息', rightsIssue: '現金增資，股數待確認', ratioUnknown: '減資或分割的比例拿不到', priceBasis: '分不出是分割前還是分割後的價格', stockDividend: '配股的股數對不上', eventUnknown: '除權息或分割還沒查齊，或股數對不上',
 };
 /** 一段一列。key 不看 id（重算過 id 會換）：展開著的那一段，新的一份回來還找得到。 */
 export interface TradeRow {

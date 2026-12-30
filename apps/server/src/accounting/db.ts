@@ -23,6 +23,8 @@ export interface DbCalls {
   progress: { args: undefined; result: { accounts: AccountProgress[]; first: string | undefined } };
   /** 每個帳戶現在的庫存（證券帳戶的）。 */
   holdings: { args: undefined; result: CurrentHoldings };
+  /** 交易分析要的（@istock/accounting 的 TradingFacts），寫成 JSON 的位元組：直接交給算的那個執行緒，不在主執行緒拆開。 */
+  facts: { args: { accounts: string[] }; result: ArrayBuffer };
   prices: { args: undefined; result: { same: number; near: number; other: number } };
   /** 匯出到剛建好的空資料夾：完整的副本，csv 時再加每個檢視表一個 CSV。回寫了哪幾個檔。 */
   export: { args: { dir: string; csv: boolean }; result: string[] };

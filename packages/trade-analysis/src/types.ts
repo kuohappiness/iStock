@@ -109,6 +109,8 @@ export interface AnalysisInput {
   positionDays?: readonly PositionDay[];
   bars: ReadonlyMap<string, readonly Bar[]>;
   events: readonly ShareEvent[];
+  /** 哪一檔的哪一段日子（含頭尾）還沒查到有沒有公司行動：那段時間抱著的標待確認，不當成沒有。比 through 晚的，只在股數和存下的庫存對不上時才標。 */
+  unknown?: readonly { instrument: string; from: string; to: string }[];
   received?: readonly Received[];
   /** 含息的大盤。 */
   index: readonly { day: string; value: number }[];
@@ -149,6 +151,7 @@ export type Reason =
   | 'shortDividend' // 融券、借券遇到除權息
   | 'rightsIssue' // 現金增資除權
   | 'ratioUnknown' // 換發率或退還的股款拿不到
+  | 'eventUnknown' // 抱著的期間有幾天還沒查到有沒有公司行動
   | 'priceBasis' // 分不出券商給的是換發前還是換發後的價格
   | 'stockDividend'; // 配股的股數對不上，或太久沒進帳戶
 

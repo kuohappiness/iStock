@@ -6,18 +6,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createAdminChannel } from '../src/admin/channel.ts';
+import { AdminError, createAdminChannel } from '../src/admin/channel.ts';
+import type { AdminCommand } from '../src/admin/channel.ts';
+import type { AnalysisStatus } from '../src/analysis/status.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { at, collectKit } from './support/collect-kit.ts';
 
 const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
 
-async function setup(t: Parameters<typeof collectKit>[0], over: Parameters<typeof collectKit>[1] = {}) {
+async function setup(t: Parameters<typeof collectKit>[0], over: Parameters<typeof collectKit>[1] = {}, more: Record<string, AdminCommand> = {}) {
   const s = await collectKit(t, over);
   let channel: ReturnType<typeof createAdminChannel> | undefined;
   const listen = async () => {
     await channel?.close();
-    channel = createAdminChannel({ dataDir: s.dataDir, platform: currentPlatform(), commands: s.commands() });
+    channel = createAdminChannel({ dataDir: s.dataDir, platform: currentPlatform(), commands: { ...s.commands(), ...more } });
     await channel.listen();
   };
   await listen();
@@ -106,4 +108,26 @@ test('accounting-export、accounting-import：印個數，不印路徑、代號�
   assert.match(got.out, /^匯入好了：加了 \d+ 次查詢、\d+ 筆原始紀錄[^]*在確認以前不會收集：跑 accounting-confirm，確認 sinopac-S1 是哪個帳戶/);
   assert.match((await s.cli(['accounting-import', file])).out, /^檔裡的現在都已經有了/);
   for (const secret of ['7654321', '8801', dir]) assert.ok(!`${got.out}${got.err}`.includes(secret), secret);
+});
+
+test('analysis-status：印算到哪天、哪幾種算不出來與要看的個數；沒算成、多寫參數的說得出來', async (t) => {
+  let answer: () => AnalysisStatus = () => ({
+    state: 'ok', sources: { prices: '2026-12-28', actions: '2026-12-25', positions: '2026-12-29', realized: null }, through: '2026-12-25', since: '2024-01-02', counts: { realized: 12, openLots: 3, instruments: 4, closed: 9, open: 2 },
+    coarse: [{ reason: 'dividendUnknown', items: 2, unknown: 1, instruments: 1, from: '2024', to: '2026' }, { reason: 'noPrice', items: 1, unknown: 0, instruments: 1, from: '2025', to: '2025' }, { reason: 'eventUnknown', items: 1, unknown: 1, instruments: 1 }],
+    checks: { quantity: 1, jumps: 2, unsplit: 3, unmatchedReceived: 4, totals: false, plansUnknown: 5, suggestLong: 6 }, cost: { seconds: 0.4, readSeconds: 0.3, memoryMB: 30, pauseMs: 2 },
+  });
+  const { cli } = await setup(t, {}, { 'analysis-status': () => answer() });
+  const got = await cli(['analysis-status']);
+  assert.deepEqual([got.code, got.out.trimEnd().split('\n')], [0, [
+    '算到 2026-12-25，從 2024-01-02 起', '日 K 更新到 2026-12-28｜公司行動更新到 2026-12-25', '帳務的庫存查到 2026-12-29｜已實現查到 （還沒查齊）', '帳務：平倉 12 筆、還沒賣的 3 批、4 檔｜不算標成長期持有的：算得出勝負的 9 段、還抱著 2 段',
+    '算不出每天部位、只有總數的：', '  抱著的期間有除權息，每股多少還不知道：2 項（1 檔，2024～2026 年；其中 1 項還不知道賺賠）', '  沒有收盤價（或找不到是哪個市場）：1 項（1 檔，2025 年）', '  除權息、減資或分割還沒查齊，或股數和庫存對不上：1 項（1 檔；其中 1 項還不知道賺賠）',
+    '每天加起來和總數不一樣：算法有錯，回報給 AI', '推出來的股數和存下的庫存不一樣：1 檔', '沒有公司行動、一天卻漲跌太多：2 次', '賣出的費用拆不出稅與手續費：3 筆', '你填的實收對不到是哪一次股利：4 筆',
+    '分不出券商的手續費打過折了沒：5 份折扣', '抱超過一年、沒賣過，可以標成長期持有的：6 檔', '花了 0.4 秒（讀帳務 0.3 秒）｜記憶體最多多 30 MB｜行情最久停頓 2 毫秒',
+  ]]);
+  answer = () => ({ state: 'noAccounts', sources: { prices: null, actions: null } });
+  assert.match((await cli(['analysis-status'])).out, /^還沒算：還沒有證券帳戶的帳務：先照 accounting-status 收集\n日 K 更新到 （還沒抓過）/);
+  answer = () => { throw new AdminError('沒有算成（timeout）'); };
+  const failed = await cli(['analysis-status']);
+  assert.deepEqual([failed.code, failed.err.includes('沒有算成（timeout）')], [1, true]);
+  assert.equal((await cli(['analysis-status', 'x'])).code, 2);
 });

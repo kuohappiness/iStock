@@ -30,6 +30,8 @@ import type { TiingoCheck } from './sources/tiingo-check.ts';
 import { tiingoCheckLines, tiingoStatusLines } from './sources/tiingo-report.ts';
 import { createContainerDeployment, currentPlatform } from './platform/index.ts';
 import type { Platform } from './platform/index.ts';
+import { analysisLines } from './analysis/status.ts';
+import type { AnalysisStatus } from './analysis/status.ts';
 import { checkAdminDataDir } from './storage/data-dir.ts';
 import type { FrameStats, PerfGroup } from '@istock/model';
 
@@ -114,6 +116,7 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
                        重裝或搬家時，把匯出的那一份合併進來（不蓋掉現在的）；之後要先跑 accounting-confirm 才會再收集
   accounting-import --replaced
                        退回上一版時換下來的那一份（accounting-status 會說有沒有）合併回來
+  analysis-status      用現在的帳務與行情算一次交易分析：算到哪一天、幾項算不出每天的部位與是哪一種原因、花多久（不印代號與金額）
 兩台之間搬帳務、備份（檔都用備份的鑰匙加密；鑰匙存在這個 Windows 帳號，伺服器不留）：
   accounting-backup-key [--restore]
                        產生備份的鑰匙，印出復原碼（收進密碼管理程式；電腦重裝之後，沒有它就打不開舊備份）。
@@ -275,7 +278,7 @@ async function main(): Promise<number> {
       if (rest.length !== 1 || !['test', '1', '2', '3', 'result'].includes(rest[0]!)) { console.error(USAGE); return 2; }
       request = { cmd: command, args: rest[0] === 'result' ? { action: 'status' } : { action: 'start', run: rest[0] } };
       break;
-    case 'accounting-status': case 'accounting-backfill': case 'accounting-confirm': case 'accounting-delete':
+    case 'analysis-status': case 'accounting-status': case 'accounting-backfill': case 'accounting-confirm': case 'accounting-delete':
       if (rest.length) { console.error(USAGE); return 2; }
       request = { cmd: command };
       break;
@@ -368,6 +371,7 @@ async function main(): Promise<number> {
     }
     if (command === 'accounting-export') { console.log(exportLines(await client.call(command, request.args) as ExportStatus).join('\n')); return 0; }
     if (command === 'accounting-import') return await accountingImport(client, request.args ?? {});
+    if (command === 'analysis-status') { console.log(analysisLines(await client.call(command) as AnalysisStatus).join('\n')); return 0; }
     if (command.startsWith('accounting-')) {
       const status = await client.call(request.cmd, request.args) as CollectStatus;
       // 控制面板看這台有沒有帳務、要不要確認帳戶用的。

@@ -19,6 +19,15 @@ export function taxRate(kind: TaxClass, day: string, dayTrade: boolean): number 
   return TAX[kind].find((r) => (!r.dayTrade || dayTrade) && (r.from === undefined || day >= r.from) && (r.to === undefined || day <= r.to))!.rate;
 }
 
+/**
+ * 台股的代號是哪一種（交易所的編碼習慣）；分不出來的、稅率沒有核對過的（權證、存託憑證、ETN、可轉債、外幣計價的債券 ETF）是 undefined，不拆。
+ * 槓桿、反向的債券 ETF 不免稅，代號最後是 L、R，照一般的 ETF 算。
+ */
+export function taxClassOf(symbol: string): TaxClass | undefined {
+  if (/^00\d{2,4}[A-Z]?$/.test(symbol)) return symbol.endsWith('B') ? 'bondEtf' : symbol.endsWith('D') ? 'activeBondEtf' : symbol.endsWith('C') ? undefined : 'etf';
+  return /^[1-9]\d{3}[A-Z]?$/.test(symbol) && !symbol.startsWith('91') ? 'stock' : undefined;
+}
+
 /** 去尾數；先去掉小數運算多出來的一點點，剛好是整數的才不會少 1。 */
 export const floor = (n: number): number => Math.floor(n + 1e-8);
 const rawFee = (amount: number, discount = 1): number => floor(amount * LIST_RATE * discount);

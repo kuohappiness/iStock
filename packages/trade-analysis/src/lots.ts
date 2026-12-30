@@ -61,6 +61,9 @@ export function quantityAt(lot: Lot, at: number): number {
 }
 export const heldAt = (lot: Lot, at: number): boolean => lot.open <= at && (lot.close === null || lot.close > at);
 
+/** 那天收盤後在帳戶裡的股數：還沒進帳戶的配股不算。 */
+export const inAccount = (lots: readonly Lot[], at: number): number => lots.reduce((n, l) => n + (l.reason !== 'badDay' && l.credited !== null && l.credited <= at && heldAt(l, at) ? quantityAt(l, at) : 0), 0);
+
 /** 現股當沖的平倉費用最多多少才合理：和帳務的倒推用同一個上限。 */
 const dayTradeLimit = (amount: number): number => amount * 0.005 + 50;
 
@@ -156,6 +159,12 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   const lumps: Lump[] = [];
   let unsplit = 0;
 
+  const unknown = Map.groupBy(input.unknown ?? [], (u) => u.instrument);
+  /** 在 after 那天收盤抱著、抱到 until 那天，中間有沒有還沒查到的日子。 */
+  const unseen = (instrument: string, after: number, until: number): boolean => after < until && (unknown.get(instrument) ?? []).some((u) => u.from <= cal.days[until]! && u.to > cal.days[after]!);
+  /** 股數是算到的那天以後的，而且中間還沒查到：和存下的庫存對過才算數。 */
+  const later = new Set<Lot>();
+
   const make = (of: Pick<Realized, 'account' | 'instrument' | 'kind' | 'direction'>, raw: Raw, end: number, sale: { id: string; at: number; price: number; pnl: number; cost: number; split: { tax: number; fee: number; rebate: number } | null; share: number } | null): Lot => {
     const inst = m.of(of.instrument);
     const open = cal.at(raw.openDay);
@@ -207,6 +216,8 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     }
     // 券商說有除權息、我們的表卻沒有那一次：拿掉就少一筆錢，留著又不知道是哪天。
     if (closed && raw.dividendInPnl && !crossing.some((e) => e.cash !== 0 || e.stock !== 0)) lot.reason ??= 'dividendUnknown';
+    if (unseen(of.instrument, lot.open, Math.min(end, last))) lot.reason ??= 'eventUnknown';
+    if (unseen(of.instrument, Math.max(open, last), end)) later.add(lot);
     return lot;
   };
 
@@ -240,6 +251,13 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   }
 
   addStockDividends(lots, m, options);
+  if (later.size && input.positionDays) {
+    const stored = new Map(input.positionDays.filter((p) => p.day === cal.days[last]).map((p) => [`${p.account}|${p.instrument}|${p.kind}`, p.quantity]));
+    for (const [key, group] of Map.groupBy(lots, (l) => `${l.account}|${l.instrument}|${l.kind}`)) {
+      if (!group.some((l) => later.has(l)) || Math.abs(inAccount(group, last) - (stored.get(key) ?? 0)) < 1) continue;
+      for (const l of group) if (heldAt(l, last)) l.reason ??= 'eventUnknown';
+    }
+  }
   const unmatchedReceived = addCashDividends(lots, lumps, m, input.received ?? []);
   return { lots, lumps, fees, unsplit, unmatchedReceived };
 }

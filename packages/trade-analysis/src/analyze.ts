@@ -4,7 +4,7 @@ import { afterPath, afterSales, episodeOf, incompleteUnits, stopLoss, winStats }
 import type { AfterPath, AfterSale, Episode, StopLoss, WinStats } from './episodes.ts';
 import { LIST_RATE, taxRate } from './fees.ts';
 import type { Plan } from './fees.ts';
-import { buildLots, closeCost, openCost, quantityAt, realizedPnl, heldAt } from './lots.ts';
+import { buildLots, closeCost, inAccount, openCost, quantityAt, realizedPnl, heldAt } from './lots.ts';
 import type { Lot, Lots } from './lots.ts';
 import { calendarDays, market } from './market.ts';
 import type { Market } from './market.ts';
@@ -491,12 +491,12 @@ export function analyze(input: AnalysisInput): Analysis {
 
 function checks(input: AnalysisInput, m: Market, built: Lots, units: readonly Unit[], options: Options): Checks {
   const quantity = new Map<string, Checks['quantity'][number]>();
-  const byKey = Map.groupBy(built.lots.filter((l) => l.reason !== 'badDay'), (l) => `${l.account}|${l.instrument}|${l.kind}`);
+  const byKey = Map.groupBy(built.lots, (l) => `${l.account}|${l.instrument}|${l.kind}`);
   for (const p of [...input.positionDays ?? []].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))) {
     const at = m.cal.at(p.day);
     if (at < 0 || at > m.last) continue;
     const key = `${p.account}|${p.instrument}|${p.kind}`;
-    const actual = add((byKey.get(key) ?? []).map((l) => (l.credited !== null && l.credited <= at && heldAt(l, at) ? quantityAt(l, at) : 0)));
+    const actual = inAccount(byKey.get(key) ?? [], at);
     // 換發率換回去可能差不到一股。
     if (Math.abs(actual - p.quantity) < 1) continue;
     const seen = quantity.get(key);

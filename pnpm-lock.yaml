@@ -251,6 +251,9 @@ importers:
       '@istock/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
+      '@istock/trade-analysis':
+        specifier: workspace:*
+        version: link:../../packages/trade-analysis
 
   apps/web:
     dependencies:

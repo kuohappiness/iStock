@@ -11,6 +11,8 @@ export type { Rebuilt } from './derive.ts';
 export type { Clue } from './clues.ts';
 export { HOLDING_PRICE_DECIMALS, readHoldings } from './holdings.ts';
 export type { AccountHoldings, CurrentHoldings, Holding, HoldingItem } from './holdings.ts';
+export { readTradingFacts } from './analysis.ts';
+export type { TradingFacts } from './analysis.ts';
 export { comparePrices, firstFetch, needsLots, readProgress } from './progress.ts';
 export type { AccountProgress } from './progress.ts';
 export { sinopacKind } from './sinopac.ts';

@@ -8,7 +8,7 @@
 // - exchange-audit：查「我們有、官方沒有」的事件（P6）：只回各類的筆數，不回代號。資料庫只有服務讀得到，所以在伺服器這一端算。
 import { backfillDaily, createSiteClient, EXCHANGE_SOURCE, fetchOfficialEvents, REPORTS, toCorporateActions } from '@istock/adapter-twse-tpex';
 import type { DailyCounts, DailyProgress, SiteClient, SiteClientOptions } from '@istock/adapter-twse-tpex';
-import { addDays, localParts, localToMicros } from '@istock/sdk';
+import { addDays, localParts, localToMicros, weekday } from '@istock/sdk';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
 import type { Storage } from '../storage/storage.ts';
@@ -62,15 +62,42 @@ export interface EventsSeen {
   /** 表上有、沒存成事件的：價格看不懂的那一天，或抓的時候清單裡還沒有這一檔（最早那天起）。 */
   missed(instrument: string, day: string): boolean;
 }
+/** 表上有、沒存成事件的：價格看不懂的（哪一檔 → 哪幾天）、抓的時候清單裡還沒有的（哪一檔 → 最早那天，之後的也不一定都有）。 */
+export interface EventsMissing { unread: Record<string, string[]>; unknown: Record<string, string> }
+const readSetting = async <T extends object>(storage: Pick<Storage, 'getSetting'>, key: string): Promise<Partial<T>> => {
+  try { return JSON.parse((await storage.getSetting(key)) ?? '{}') as Partial<T> ?? {}; } catch { return {}; /* 當成還沒抓過 */ }
+};
+export async function eventsMissing(storage: Pick<Storage, 'getSetting'>): Promise<EventsMissing> {
+  const [unread, unknown] = await Promise.all([readSetting<EventsMissing['unread']>(storage, UNREAD_SETTING), readSetting<EventsMissing['unknown']>(storage, UNKNOWN_SETTING)]);
+  return { unread: unread as EventsMissing['unread'], unknown: unknown as EventsMissing['unknown'] };
+}
 export async function eventsSeen(storage: Pick<Storage, 'getSetting'>): Promise<EventsSeen> {
-  const read = async <T extends object>(key: string): Promise<Partial<T>> => {
-    try { return JSON.parse((await storage.getSetting(key)) ?? '{}') as Partial<T> ?? {}; } catch { return {}; /* 當成還沒抓過 */ }
-  };
-  const [{ eventsThrough: day, eventsAt }, unread, unknown] = await Promise.all([read<SyncStatus>(STATUS_SETTING), read<Record<string, string[]>>(UNREAD_SETTING), read<Record<string, string>>(UNKNOWN_SETTING)]);
+  const [{ eventsThrough: day, eventsAt }, { unread, unknown }] = await Promise.all([readSetting<SyncStatus>(storage, STATUS_SETTING), eventsMissing(storage)]);
   return {
     through: !day ? undefined : eventsAt !== undefined && eventsAt >= localToMicros('TWSE', day, PUBLISHED_HOUR) ? day : addDays(day, -1),
     missed: (id, d) => unread[id]?.includes(d) === true || (unknown[id] !== undefined && unknown[id] <= d),
   };
+}
+
+/** 往回看幾個平日有沒有漏抓的：補齊是從最新的往回抓，中途停了會留下洞。 */
+const GAP_WEEKDAYS = 30;
+/** 官方的日 K 抓到哪一天（含）：兩個市場都有、而且最近沒有漏抓的那天；還沒抓過是 undefined。 */
+export async function dailyThrough(storage: Pick<Storage, 'getSetting'>): Promise<string | undefined> {
+  try {
+    const { done } = await readSetting<DailyProgress>(storage, PROGRESS_SETTING);
+    const last = [done?.TWSE, done?.TPEX].map((list) => {
+      const days = new Set(list);
+      const newest = [...days].sort().at(-1);
+      let through = newest;
+      for (let day = newest, n = 0; day !== undefined && n < GAP_WEEKDAYS; day = addDays(day, -1)) {
+        if ([0, 6].includes(weekday(day))) continue;
+        n++;
+        if (!days.has(day)) through = addDays(day, -1);
+      }
+      return through;
+    });
+    return last[0] === undefined || last[1] === undefined ? undefined : last.sort()[0];
+  } catch { return undefined; /* 當成還沒抓過 */ }
 }
 
 export function exchangeCommands(host: CommandHost, options: ExchangeServerOptions = {}): Record<string, AdminCommand> {

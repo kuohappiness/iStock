@@ -3,7 +3,7 @@
 export { analyze, throughDay } from './analyze.ts';
 export type { Analysis, Checks, Coarse, Costs, DividendRow, LongRow, Month, Period, Report, Totals } from './analyze.ts';
 export type { AfterPath, AfterSale, Episode, StopLoss, WinStats } from './episodes.ts';
-export { taxRate } from './fees.ts';
+export { taxClassOf, taxRate } from './fees.ts';
 export type { Basis, Plan } from './fees.ts';
 export type { Trip } from './trips.ts';
 export { DEFAULTS } from './types.ts';
