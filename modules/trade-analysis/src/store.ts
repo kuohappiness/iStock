@@ -6,7 +6,7 @@ export interface Answer<K extends AnalysisKind> { value?: AnalysisQueries[K]['va
 interface Entry { kind: AnalysisKind; ask: unknown; revision: string | null; value?: unknown; fresh: boolean; error?: AnalysisQueryReject; asking: boolean }
 
 const KEEP: ReadonlySet<AnalysisKind> = new Set(['report', 'priceChart', 'stopLoss']);
-/** 沒用到的留幾個：一直換期間與月份時不會越積越多。 */
+/** 一共留幾個：一直換期間與月份時不會越積越多。這一次重畫用到的不丟（停損試算一次就要十幾份），不然會一直重問。 */
 const LIMIT = 24;
 
 export function createStore(analysis: AnalysisAccess, changed: () => void) {
@@ -61,7 +61,7 @@ export function createStore(analysis: AnalysisAccess, changed: () => void) {
       else e = { kind, ask: asking, revision: null, fresh: false, asking: false };
       entries.set(key, e);
       used.add(e);
-      for (const [old, x] of entries) { if (entries.size <= LIMIT) break; if (x !== e && !x.asking) entries.delete(old); }
+      for (const [old, x] of entries) { if (entries.size <= LIMIT) break; if (!used.has(x) && !x.asking) entries.delete(old); }
       if (!e.fresh && !e.error) ask(e);
       return { fresh: e.fresh, ...(e.value === undefined ? {} : { value: e.value as AnalysisQueries[K]['value'] }), ...(e.error ? { error: e.error } : {}) };
     },

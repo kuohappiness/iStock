@@ -4,6 +4,7 @@ import type { Period, Words } from './core.ts';
 import type { Store } from './store.ts';
 import type { TermName } from './terms.ts';
 import type { Tips } from './tip.ts';
+import type { FeeForm } from './views/fees.ts';
 
 /** 使用者在這一頁選過的；離開就忘了，不存。 */
 export interface Picked {
@@ -20,6 +21,14 @@ export interface Picked {
   month: string | undefined;
   allContributions: boolean;
   trades: { filter: 'all' | 'win' | 'loss' | 'open'; sort: string; ascending: boolean; count: number; open: string | undefined };
+  /** 加減碼看哪一段（帳戶、代號、進場日；不看 id，重算過 id 會換）。 */
+  episode: string | undefined;
+  /** 停損試算停在幾 %。 */
+  stop: number;
+  /** 持股時間軸列出全部的檔。 */
+  allRows: boolean;
+  /** 正在看手續費折扣；form 是填到一半的那一份。 */
+  fees: { form?: FeeForm } | undefined;
   /** 長期持有的圖看哪一檔。 */
   long: InstrumentId | undefined;
   /** 正在存、存不進去：一次一件；正在存的那一件要等到回答，換到別處也不清掉。 */
