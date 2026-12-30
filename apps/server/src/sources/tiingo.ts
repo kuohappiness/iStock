@@ -140,13 +140,15 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
   };
   const isDue = (id: InstrumentId, at: Micros, day: TradingDay): boolean => {
     const entry = entries[id];
-    return !entry || (!(entry.retryAt! > at) && !(entry.checked! >= day));
+    // 電腦的時鐘跳到未來又調回來時，記著未來時間的不算（checked 比 day 晚、retryAt 超過一天）
+    return !entry || (!(entry.retryAt! > at && entry.retryAt! <= at + DAY) && entry.checked !== day);
   };
 
   const used = (at: Micros) => {
     const month = new Date((at - MONTH_DAYS * DAY) / 1000).toISOString().slice(0, 10);
-    ledger.hits = ledger.hits.filter((t) => t > at - DAY);
-    ledger.symbols = Object.fromEntries(Object.entries(ledger.symbols).filter(([, t]) => t > at - MONTH_DAYS * DAY));
+    // 時鐘跳過的：未來的當成現在的，一樣會過期
+    ledger.hits = ledger.hits.map((t) => Math.min(t, at)).filter((t) => t > at - DAY);
+    ledger.symbols = Object.fromEntries(Object.entries(ledger.symbols).map(([id, t]) => [id, Math.min(t, at)] as const).filter(([, t]) => t > at - MONTH_DAYS * DAY));
     ledger.bytes = Object.fromEntries(Object.entries(ledger.bytes).filter(([d]) => d >= month));
     return { hour: ledger.hits.filter((t) => t > at - HOUR).length, day: ledger.hits.length, symbols: Object.keys(ledger.symbols).length, bytes: Object.values(ledger.bytes).reduce((a, b) => a + b, 0) };
   };

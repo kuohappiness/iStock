@@ -276,6 +276,14 @@ test('額度：每小時的快用完就等，正在看的先；24 小時、31 �
   assert.equal((await s.round('2026-12-18T10:02:00')).length, 45);
 });
 
+test('電腦的時鐘跳到未來又調回來：記下的時間不會讓它永遠不查', async (t) => {
+  const s = await setup(t, { at: '2031-06-02T12:00:00', last: '2026-12-16', list: Array.from({ length: 50 }, (_, i) => `US:Q${10 + i}`) });
+  assert.equal((await s.round()).length, 45);
+  assert.equal((await s.round('2026-12-17T12:00:00')).length, 0, '當成剛剛用的');
+  assert.equal((await s.round('2026-12-17T13:00:01')).length, 45);
+  assert.equal((await s.round('2026-12-17T14:00:02')).length, 5);
+});
+
 test('關機：正在問的馬上放掉，不當成失敗', async (t) => {
   const s = await setup(t);
   s.site.hold = new Promise(() => {});
