@@ -110,6 +110,8 @@ export interface AlertMarket {
   openAt?(since: Micros): Micros | undefined;
   /** 主要市場以外、在跑的市場：各看各的交易日與時段。 */
   others?: readonly AlertSessions[];
+  /** 這一檔的市場有沒有在跑（沒寫就是都有）。關掉的市場留著的提醒收不到行情，不算漏看，不補查、不通知。 */
+  runs?(instrument: InstrumentId): boolean;
   /** 這一筆成交是不是盤外的（照來源標的與那個市場的行事曆）；沒有盤外時段的市場都不是。 */
   outside?(trade: Trade): boolean;
 }
@@ -406,7 +408,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     phase: () => market.phase?.(), openAt: (since) => market.openAt?.(since),
   });
   const tracks: readonly OutageTrack[] = [mainTrack, ...others.map(outageTrack)];
-  const trackOf = (id: InstrumentId) => tracks.find((t) => t !== mainTrack && t.owns(id)) ?? mainTrack;
+  /** 沒在跑的市場留著的提醒：不在 tracks 裡，不記中斷、不補查。 */
+  const idleTrack = outageTrack({ id: '', owns: () => false, tradingDay: () => undefined, phase: () => undefined, openAt: () => undefined });
+  const trackOf = (id: InstrumentId) => tracks.find((t) => t !== mainTrack && t.owns(id)) ?? (market.runs?.(id) === false ? idleTrack : mainTrack);
   const outageLog: OutageState[] = [];
   let lastTickAt: Micros | undefined;
   /** 中斷到第幾次、最近一次是哪一次 tick 開始的（startOutage）。 */
