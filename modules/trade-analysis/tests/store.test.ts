@@ -120,11 +120,38 @@ test('伺服器說沒有了：全部清掉。關掉這一頁：不再聽、晚�
   assert.equal(k.changes(), before);
 });
 
-test('一直換期間：記憶體裡只留最近的二十幾份', async () => {
+test('一直換期間：記憶體裡只留最近的二十幾份；一次畫就用到很多份的不丟，不然會一直重問', async () => {
   const k = kit();
-  for (let i = 0; i < 40; i++) { k.store.get('report', { selection: 'all', from: `2026-01-${i}` as never }); await k.answer(i); }
-  k.store.get('report', { selection: 'all', from: '2026-01-39' as never });
+  const get = (i: number) => k.store.get('report', { selection: 'all', from: `2026-01-${i}` as never });
+  for (let i = 0; i < 40; i++) { k.store.begin(); get(i); await k.answer(i); }
+  k.store.begin();
+  get(39);
   assert.equal(k.waiting.length, 0, '最近的還在');
-  k.store.get('report', { selection: 'all', from: '2026-01-0' as never });
+  k.store.begin();
+  get(0);
   assert.equal(k.waiting.length, 1, '最早的丟掉了');
+  await k.answer(0);
+  k.store.begin();
+  for (let i = 100; i < 140; i++) get(i);
+  for (let i = 100; i < 140; i++) await k.answer(i);
+  k.store.begin();
+  for (let i = 100; i < 140; i++) assert.equal(get(i).fresh, true);
+  assert.equal(k.waiting.length, 0);
+});
+
+test('排隊的時候換到別處、換了新的一份：還沒送出去的不送；回來要用時再問', async () => {
+  const k = kit();
+  k.store.begin();
+  for (const limit of [0.03, 0.04, 0.05]) k.store.get('stopLoss', { limit });
+  k.store.begin();
+  k.store.get('episode', { id: 7 });
+  await k.answer('3%');
+  assert.deepEqual(k.waiting.map((w) => w.kind), ['episode'], '沒有先問完 4%、5%');
+  k.store.get('paths', { ids: [7] });
+  k.revise('r2');
+  await k.answer('舊的一段');
+  assert.deepEqual(k.waiting, [], '舊的 id 不拿去問新的一份');
+  k.store.begin();
+  k.store.get('stopLoss', { limit: 0.04 });
+  assert.deepEqual(k.waiting.map((w) => w.ask), [{ limit: 0.04 }]);
 });

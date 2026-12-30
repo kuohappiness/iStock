@@ -3,10 +3,10 @@
 import type { AnalysisAccess, AnalysisKind, AnalysisQueries, AnalysisQueryReject } from '@istock/sdk';
 
 export interface Answer<K extends AnalysisKind> { value?: AnalysisQueries[K]['value']; /** 是不是現在這一份的。 */ fresh: boolean; error?: AnalysisQueryReject }
-interface Entry { kind: AnalysisKind; ask: unknown; revision: string | null; value?: unknown; fresh: boolean; error?: AnalysisQueryReject; asking: boolean }
+interface Entry { key: string; kind: AnalysisKind; ask: unknown; revision: string | null; value?: unknown; fresh: boolean; error?: AnalysisQueryReject; asking: boolean }
 
 const KEEP: ReadonlySet<AnalysisKind> = new Set(['report', 'priceChart', 'stopLoss']);
-/** 沒用到的留幾個：一直換期間與月份時不會越積越多。 */
+/** 一共留幾個：一直換期間與月份時不會越積越多。剛畫過的不丟（停損試算一次就要十幾份），不然會一直重問。 */
 const LIMIT = 24;
 
 export function createStore(analysis: AnalysisAccess, changed: () => void) {
@@ -16,11 +16,14 @@ export function createStore(analysis: AnalysisAccess, changed: () => void) {
   /** 這一次重畫用到的。 */
   let used = new Set<Entry>();
   let disposed = false;
+  const live = (e: Entry): boolean => entries.get(e.key) === e;
 
   const pump = async (): Promise<void> => {
     if (busy) return;
     busy = true;
     for (let e = queue.shift(); e && !disposed; e = queue.shift()) {
+      // 排隊的時候已經換到別處、或換了新的一份（段的 id 不能再用）：不問了，要用的時候 get 會再排
+      if (!used.has(e) || !live(e)) { e.asking = false; continue; }
       const revision = analysis.state()?.revision ?? null;
       const reply = await analysis.query(e.kind, e.ask as never);
       if (disposed) return;
@@ -58,15 +61,17 @@ export function createStore(analysis: AnalysisAccess, changed: () => void) {
       const key = `${kind}|${JSON.stringify(asking)}`;
       let e = entries.get(key);
       if (e) entries.delete(key);
-      else e = { kind, ask: asking, revision: null, fresh: false, asking: false };
+      else e = { key, kind, ask: asking, revision: null, fresh: false, asking: false };
       entries.set(key, e);
       used.add(e);
-      for (const [old, x] of entries) { if (entries.size <= LIMIT) break; if (x !== e && !x.asking) entries.delete(old); }
       if (!e.fresh && !e.error) ask(e);
       return { fresh: e.fresh, ...(e.value === undefined ? {} : { value: e.value as AnalysisQueries[K]['value'] }), ...(e.error ? { error: e.error } : {}) };
     },
-    /** 重畫以前叫：重新記這一次用到哪幾份。 */
-    begin(): void { used = new Set(); },
+    /** 重畫以前叫：上一次沒用到的，多的丟掉；重新記這一次用到哪幾份。 */
+    begin(): void {
+      for (const [key, e] of entries) { if (entries.size <= LIMIT) break; if (!used.has(e) && !e.asking) entries.delete(key); }
+      used = new Set();
+    },
     /** 這一次畫的裡面，有沒有換了新的卻沒查成、還拿舊的在畫的。 */
     old(): boolean { return [...used].some((e) => e.error !== undefined && e.value !== undefined); },
     /** 再試一次：沒查成的全部重問。 */

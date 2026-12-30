@@ -28,7 +28,9 @@ export const choices = <T extends string>(label: string, items: readonly { id: T
   h('div', { class: 'ta-choices', role: 'group', 'aria-label': label }, ...items.map((x) => link(`${label}-${x.id}`, x.title, () => pick(x.id), { 'aria-pressed': String(x.id === picked), 'data-term': x.term, disabled: x.disabled })));
 
 /** 有正負的數字：賺是漲的顏色、賠是跌的；遮住時不上色。 */
-export const gain = (n: number, text: string, masked = false): HTMLElement => h('span', { class: masked ? 'ta-masked' : toneOf(n) }, text);
+export const gain = (n: number, text: string, masked = false): HTMLElement => h('span', { class: masked ? 'ta-masked' : shownTone(n, text) }, text);
+/** 寫出來是 0 的（0.0%）不上色，和它的正負號一致。 */
+export const shownTone = (n: number, text: string): string => (/^[+-]/.test(text) ? toneOf(n) : '');
 export const amount = (text: string, masked: boolean): HTMLElement => h('span', { class: masked ? 'ta-masked' : undefined }, text);
 /** 可能沒有答案的數字。 */
 export const value = (x: Shown, cls = ''): HTMLElement => h('b', { class: x.missing ? 'ta-none' : cls }, x.text);
