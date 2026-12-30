@@ -180,6 +180,17 @@ test('AC-2-3 明細寫的是融資、清單寫的是現股：也算對不上，�
   assert.deepEqual((await s.status()).accounts[0]!.clues.filter((c) => c.what === 'realized_lots'), []);
 });
 
+test('AC-2-7 明細的價格看不懂：狀態寫是沒寫還是負的、有沒有寫成本，不印金額', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  s.fake.closed = [[s.fake.closed[0]![0], [{ ...s.fake.closed[0]![1][0], price: -7654.5, cost: 1234 }]]];
+  await s.on();
+  await s.tick();
+  const text = statusLines(await s.status()).join('\n');
+  assert.match(text, /平倉的明細（看不懂 price）1：現股 1、明細的價格是負的 1、有寫成本 1、整份都是 1/);
+  assert.doesNotMatch(text, /7654|1234/);
+});
+
 test('AC-2-3 明細一直是別種東西：補明細時再查一次；兩次都一樣就不再查，狀態寫是哪一種情況', async (t) => {
   const s = await collectKit(t);
   s.fake.accounts = s.fake.accounts.filter(only('S'));
@@ -193,7 +204,7 @@ test('AC-2-3 明細一直是別種東西：補明細時再查一次；兩次都�
   const details = () => s.asked().filter((a) => a.what === 'profit_loss_detail').length;
   const text = async () => statusLines(await s.status()).join('\n');
   assert.equal(details(), 4, '收集時兩輪，補明細時再兩輪');
-  assert.match(await text(), /平倉的明細（明細是別種東西）1：清單寫現股、明細寫融資 1、整份都不同 1、股數一樣 1、查過兩次以上 1/);
+  assert.match(await text(), /平倉的明細（明細是別種東西）1：清單寫現股、明細寫融資 1、整份都是 1、股數一樣 1、查過兩次以上 1/);
   await s.until('2026-12-28T23:59');
   s.clock.now = at('2026-12-29T20:00');
   await s.tick();

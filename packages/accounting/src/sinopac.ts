@@ -79,6 +79,9 @@ export const sinopac: SourceReader = {
   closeCostLimit: { normal: { perTenThousand: 100, plus: 100 }, dayTrade: { perTenThousand: 50, plus: 50 } },
   // 賣出是手續費（打折後約 0.03%～0.1425%）加證交稅 0.3%（ETF 0.1%、現股當沖減半、債券類免稅）；買回只有手續費。
   usualCloseCost: (direction, dayTrade) => (direction === 'short' ? { from: 0, to: 15, plus: 20 } : dayTrade ? { from: 2, to: 30, plus: 20 } : { from: 2, to: 45, plus: 20 }),
+  // 官方沒寫；融資與融券還不確定，不猜。
+  dividendInPnl: (kind) => kind === 'cash',
+  sameThing: (listed, detail) => listed === 'short' && detail === 'margin',
   // 💡 台股的編碼習慣：00 開頭是 ETF；6 碼的 03～08 開頭是上市權證，7 開頭是上櫃權證；5 碼數字是可轉債；4 碼數字是一般股票。
   symbolShape: (symbol) => (/^00/.test(symbol) ? 'symbol_etf' : /^(0[3-8]|7\d)[0-9A-Z]{4}$/i.test(symbol) ? 'symbol_warrant' : /^\d{4}$/.test(symbol) ? 'symbol_stock' : /^\d{5}$/.test(symbol) ? 'symbol_bond' : 'symbol_other'),
   dayAt: (at) => new Date(at / 1000 + TAIPEI).toISOString().slice(0, 10),
@@ -110,5 +113,15 @@ export const sinopac: SourceReader = {
       exDividend: optional(row, 'ex_dividend_amt'),
     };
   }),
+  priceTrouble: (rows) => {
+    const shapes = rows.flatMap((row) => {
+      const price = toDecimal(row.price);
+      if (price && price.n >= 0n) return [];
+      const cost = toDecimal(row.cost);
+      const kind = sinopacKind(row.cond);
+      return [[...(kind ? [`kind_${kind}`] : []), price ? 'price_negative' : 'price_empty', !cost ? 'cost_empty' : cost.n > 0n ? 'cost_given' : 'cost_not_positive']];
+    });
+    return shapes.length ? [...new Set(shapes.flat()), shapes.length === rows.length ? 'all_lots' : 'some_lots'] : [];
+  },
   stable: (row: FetchRow) => JSON.stringify(Object.entries(row).filter(([key]) => !VOLATILE.has(key)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
 };

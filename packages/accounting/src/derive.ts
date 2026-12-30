@@ -189,8 +189,8 @@ function deriveAccount(ctx: Context): void {
   for (const [day, state] of [...coveredDays].sort(([a], [b]) => compare(a, b))) put('covered_day', { account, what: 'realized', day, state: state.state, late: 0, fetch_id: state.fetch });
   for (const c of closings) {
     const instrument = instrumentOf(c.symbol, c.closeDay);
-    const cost = c.lots ? closeCost(c, c.lots, reader.closeCostLimit) : undefined;
-    if (cost && 'problem' in cost) ctx.clue('close_cost', cost.problem, costClues(c, c.lots!, cost.value, reader.usualCloseCost(c.direction, c.kind === 'cash' && c.lots!.every((lot) => lot.openDay === c.closeDay))));
+    const cost = c.lots ? closeCost(c, c.lots, reader.closeCostLimit, reader.dividendInPnl(c.kind)) : undefined;
+    if (cost && 'problem' in cost) ctx.clue('close_cost', cost.problem, costClues(c, c.lots!, cost.value, reader.usualCloseCost(c.direction, c.kind === 'cash' && c.lots!.every((lot) => lot.openDay === c.closeDay)), reader.dividendInPnl(c.kind)));
     if (c.clues) ctx.clue('realized_lots', c.problem!, c.clues);
     // 掛錯的，再查一次就會好；兩次都一樣，才是券商就這樣給。
     if (c.clues && !c.final) ctx.again(c.closeDay.slice(0, 7)); else if (c.clues) ctx.settle(c.id);
@@ -367,7 +367,7 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
   /** 平倉的內容 → 哪一次清單 → 序號 → 明細（比較晚的蓋掉比較早的；不對的不蓋掉對的）。 */
   const details = new Map<string, Map<string, Map<number, LotRow[] | string>>>();
   /** 同一筆平倉的明細查過幾次；不是同一種東西的，最後一次長什麼樣子。 */
-  const asked = new Map<string, { times: number; text?: string; repeated?: boolean; clues?: (times: number) => string[] }>();
+  const asked = new Map<string, { times: number; text?: string; repeated?: boolean; clues?: (times: number) => string[]; /** 當成清單寫的那一種讀，也說得通的批。 */ listed?: LotRow[] | undefined; /** 看不懂價格的是哪一種情況。 */ trouble?: string[] }>();
   for (const f of own) {
     if (f.query !== 'realized_lots') continue;
     const parent = parentRows(f.parent_fetch!)?.[f.parent_seq!];
@@ -380,14 +380,21 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
       if (f.unit !== 'Share') throw new Unreadable('unit');
       const read = reader.realizedLots(rowsOf(f));
       lots = matchLots(parent.row, read);
+      tried.listed = undefined;
       const text = JSON.stringify(rowsOf(f).map((r) => reader.stable(r)));
       tried.repeated = text === tried.text;
       tried.text = text;
-      if (lots === 'other_item') tried.clues = (times) => strangerClues(parent.row, read, parentRows(f.parent_fetch!)!.map((p) => p.row), times);
+      if (lots === 'other_item') {
+        const list = parentRows(f.parent_fetch!)!.map((p) => p.row);
+        const listed = asListed(parent.row, read, list, reader);
+        tried.listed = listed.lots;
+        tried.clues = (times) => strangerClues(parent.row, read, list, times, listed.clue);
+      }
       if (typeof lots !== 'string' && lots.some((lot) => lot.openDay > parent.row.closeDay)) lots = 'open_day';
     } catch (error) {
       if (!(error instanceof Unreadable)) throw error;
       lots = `unreadable_${error.code}`;
+      if (error.code === 'price') tried.trouble = reader.priceTrouble(rowsOf(f));
     }
     let lists = details.get(parent.key);
     if (!lists) details.set(parent.key, lists = new Map());
@@ -406,8 +413,11 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
       let best: Map<number, LotRow[] | string> = new Map();
       for (const list of details.get(key)?.values() ?? []) if (good(list) >= good(best)) best = list;
       same.forEach((row, i) => {
-        const lots = best.get(i + 1);
-        const tried = lots === 'other_item' ? asked.get(`${key}|${i + 1}`) : undefined;
+        const found = best.get(i + 1);
+        const again = found === 'other_item' ? asked.get(`${key}|${i + 1}`) : undefined;
+        const lots = again?.repeated ? again.listed ?? found : found;
+        const tried = lots === found ? again : undefined;
+        if (lots === 'unreadable_price') ctx.clue('realized_lots', lots, asked.get(`${key}|${i + 1}`)?.trouble ?? []);
         closings.push({
           ...row, id: id('realized', ctx.account, key, i + 1), lots: Array.isArray(lots) ? lots : undefined, problem: Array.isArray(lots) ? undefined : lots ?? 'missing',
           clues: tried?.clues?.(tried.times), final: tried && (tried.repeated === true || tried.times >= MAX_ASKED),
@@ -418,8 +428,29 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
   return { closings, coveredDays };
 }
 
-/** 平倉時的手續費與稅，一格合計：毛利 − 損益 − 明細寫的手續費、稅、利息、借券費。 */
-function closeCost(c: Closing, lots: readonly LotRow[], limit: SourceReader['closeCostLimit']): { value: Decimal } | { problem: string; value: Decimal | undefined } {
+/**
+ * 明細的種類和清單不同，但可能只是券商的兩種寫法：同一檔、股數相同、不會是同一次清單的另一筆，
+ * 而且當成清單寫的那一種倒推，稅費落在平常的範圍（掛錯的價格不同，多半湊不出來）。照明細寫的那一種也說得通時分不出是哪一種，不採用。說得通就回傳改成清單那一種的批；clue 是哪一關沒過（clues.ts 的代碼）。
+ */
+function asListed(parent: RealizedRow, read: readonly LotRow[], list: readonly RealizedRow[], reader: SourceReader): { lots?: LotRow[]; clue?: string } {
+  const kept = read.filter((lot) => lot.quantity > 0);
+  if (kept.some((lot) => lot.symbol !== parent.symbol || lot.openDay > parent.closeDay || !reader.sameThing(parent.kind, lot.kind))) return {};
+  if (kept.reduce((n, lot) => n + lot.quantity, 0) !== parent.quantity) return {};
+  if (list.some((row) => row.symbol === parent.symbol && row.quantity === parent.quantity && reader.sameThing(parent.kind, row.kind))) return {};
+  const costOf = (as: RealizedRow, lots: readonly LotRow[]) => {
+    const { to, plus } = reader.usualCloseCost(as.direction, false);
+    const usual = { perTenThousand: to, plus };
+    return closeCost(as, lots, { normal: usual, dayTrade: usual }, reader.dividendInPnl(as.kind));
+  };
+  const lots = kept.map((lot) => ({ ...lot, kind: parent.kind, direction: parent.direction }));
+  const [{ kind, direction }] = kept as [LotRow];
+  const cost = costOf(parent, lots);
+  if ('problem' in cost) return { clue: `listed_${cost.problem}` };
+  return 'problem' in costOf({ ...parent, kind, direction }, kept) ? { lots, clue: 'fits_as_listed' } : { clue: 'fits_both_ways' };
+}
+
+/** 平倉時的手續費與稅，一格合計：毛利 − 損益 − 明細寫的手續費、稅、利息、借券費；損益含除權息的（dividendInPnl）再加回除權息。 */
+function closeCost(c: RealizedRow, lots: readonly LotRow[], limit: SourceReader['closeCostLimit'], dividendInPnl: boolean): { value: Decimal } | { problem: string; value: Decimal | undefined } {
   const opened = sum(lots.map((lot) => times(lot.price, lot.quantity)));
   const closed = times(c.price, c.quantity);
   const gross = c.direction === 'long' ? subtract(closed, opened) : subtract(opened, closed);
@@ -430,7 +461,8 @@ function closeCost(c: Closing, lots: readonly LotRow[], limit: SourceReader['clo
     if (needed.includes(undefined)) return { problem: 'fee_missing', value: undefined };
     known = [lot.fee, lot.tax, lot.interest, lot.borrowFee].reduce<Decimal>((total, part) => (part ? add(total, part) : total), known);
   }
-  const value = subtract(subtract(gross, c.pnl), known);
+  const dividend = lots.reduce<Decimal>((total, lot) => (lot.exDividend ? add(total, lot.exDividend) : total), ZERO);
+  const value = add(subtract(subtract(gross, c.pnl), known), dividendInPnl ? dividend : ZERO);
   // 整筆都是現股當沖的，也可能是先賣後買：券商的已實現沒有方向，毛利會正負相反。照先買後賣算不合理、反過來合理的，兩邊都不寫。
   const dayTrade = c.kind === 'cash' && lots.every((lot) => lot.openDay === c.closeDay);
   const { perTenThousand, plus } = dayTrade ? limit.dayTrade : limit.normal;
@@ -438,8 +470,8 @@ function closeCost(c: Closing, lots: readonly LotRow[], limit: SourceReader['clo
   const sensible = (cost: Decimal) => !isNegative(cost) && !greater(cost, most);
   if (dayTrade && !sensible(value) && sensible(subtract(value, times(gross, 2)))) return { problem: 'direction_unknown', value };
   if (isNegative(value)) return { problem: 'negative', value };
-  // 除權息的補償有沒有算進損益，官方沒寫。
-  if (lots.some((lot) => lot.exDividend && !isZero(lot.exDividend))) return { problem: 'ex_dividend', value };
+  // 不知道除權息有沒有算進損益的，不猜。
+  if (!dividendInPnl && lots.some((lot) => lot.exDividend && !isZero(lot.exDividend))) return { problem: 'ex_dividend', value };
   if (greater(value, most)) return { problem: 'too_big', value };
   return { value };
 }
