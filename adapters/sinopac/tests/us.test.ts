@@ -186,9 +186,10 @@ test('參考價：配息日還是前一個交易日的收盤，分割用來源�
   assert.equal(usReference(info(600, '2026-11-25'), undefined, days(), '2026-11-27')?.final, true);
 });
 
-test('商品資料：名稱用短名、沒有就用全名或代號；ETF 分開；一股一個單位', () => {
+test('商品資料：名稱用短名，沒有、或短名就是代號時用全名，都沒有才是代號；ETF 分開；一股一個單位', () => {
   const read = (more: object) => { const i = toUsInstrument({ code: 'SPY', exchange: 'NYSE', ...more }, ID, 1, []); return [i.name, i.kind, i.lotSize, i.priceDecimals, i.tickRule, i.currency, i.symbol, i.venue]; };
   assert.deepEqual(read({ short_name: 'FAKE ETF', name: 'Fake Fund Trust', instrument_type: 'ETF' }), ['FAKE ETF', 'etf', 1, 4, 'us-stock', 'USD', 'SPY', 'US']);
   assert.deepEqual(read({ short_name: null, name: 'Fake Fund Trust', instrument_type: 'CS' }).slice(0, 2), ['Fake Fund Trust', 'stock']);
+  assert.equal(read({ short_name: 'SPY', name: 'Fake Fund Trust' })[0], 'Fake Fund Trust');
   assert.deepEqual(read({}).slice(0, 2), ['SPY', 'stock']);
 });
