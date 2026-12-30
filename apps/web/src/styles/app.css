@@ -50,6 +50,11 @@ input::placeholder { color: var(--muted); }
 .brand-mark .bm-side { stroke: var(--accent); }
 .brand-mark .bm-mid { stroke: var(--text-strong); }
 .brand-mark .bm-dot { fill: var(--accent); stroke: none; }
+/* 整頁的入口（看盤｜交易分析）：純文字，現在這一頁用重點色 */
+.dt-pages { display: flex; flex: none; gap: var(--space-xl); }
+.dt-pages a { color: var(--muted); text-decoration: none; white-space: nowrap; }
+.dt-pages a[aria-current="page"] { color: var(--accent); }
+@media (hover: hover) { .dt-pages a:not([aria-current]):hover { color: var(--text); } }
 /* 放頂端指數的那一格：窄的時候模組照這一格的寬少畫一些（container），還是放不下就切掉，不壓到搜尋框 */
 .dt-index { flex: 1; min-width: 0; overflow: hidden; container: top-index / inline-size; }
 /* 切掉超出的部分也會切掉往外畫的焦點框：這一格裡的往內畫（第 2 輪建議 1） */
@@ -83,6 +88,7 @@ input::placeholder { color: var(--muted); }
 .edit-hint { margin-right: auto; color: var(--muted); }
 .board { flex: 1; min-height: 0; position: relative; }
 .board[hidden] { display: none; }
+.full-page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 /* 只給螢幕閱讀器念的（例如上方「提醒 N」出現時）。 */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dock-panel, .panel-body { height: 100%; width: 100%; overflow: hidden; }

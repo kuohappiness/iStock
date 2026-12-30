@@ -1,7 +1,7 @@
 // 模組的收集與載入（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：打包時收集每個模組的說明書（manifest.json，一起打進主程式），
 // 程式照 activation 用 import() 載入：面板在使用者打開它時、運算模組在第一次用到時。沒打開的面板不下載、也不執行（5-12）。
 // 模組的樣式（src/style.css，有的話）跟著程式一起載入；模組的程式本身不引用 CSS（Node 的說明書檢查要載得了進入點）。
-import type { GroupProviderFactory, IndicatorFunction, IndicatorInfo, LayerFactory, PanelFactory, WidgetFactory, WidgetSlot } from '@istock/sdk';
+import type { GroupProviderFactory, IndicatorFunction, IndicatorInfo, LayerFactory, PageFactory, PanelFactory, WidgetFactory, WidgetSlot } from '@istock/sdk';
 import { collectThemes } from './appearance.ts';
 import { accountReaders } from './data/account.ts';
 import type { ThemeDef } from './appearance.ts';
@@ -14,6 +14,7 @@ interface ManifestJson {
   permissions?: string[];
   provides: {
     panels?: { id: string; title: string; tab?: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[]; hideFor?: string[] }[];
+    pages?: { id: string; title: string; devices: ('desktop' | 'tablet' | 'phone')[]; hidden?: boolean }[];
     widgets?: { id: string; title: string; slot: WidgetSlot }[];
     groups?: { id: string; title: string; panel?: string; private?: boolean }[];
     layers?: { id: string; title: string }[];
@@ -55,6 +56,12 @@ export interface WidgetType { id: string; title: string; slot: WidgetSlot; modul
 
 export const widgetTypes: readonly WidgetType[] = modules.flatMap(({ manifest }) =>
   manifest.runsOn.includes('device') ? (manifest.provides.widgets ?? []).map((w) => ({ ...w, module: manifest.id })) : []);
+
+/** 整頁（交易分析第 4 段）：和看盤並排的一頁；頂端一行照這裡列入口（ui/App.svelte），內容由 layout/page.ts 放。 */
+export interface PageType { id: string; title: string; devices: readonly string[]; hidden?: boolean; module: string }
+
+export const pageTypes: readonly PageType[] = modules.flatMap(({ manifest }) =>
+  manifest.runsOn.includes('device') ? (manifest.provides.pages ?? []).map((p) => ({ ...p, module: manifest.id })) : []);
 
 /** 自動群組（自選股第 5 段）：模組提供的唯讀群組；主程式開 App 時照這裡建好提供者（apps/web/src/data/auto-groups.ts）。 */
 export interface GroupType { id: string; title: string; module: string; panel?: string; private?: boolean }
@@ -106,6 +113,15 @@ export async function loadPanel(panelId: string): Promise<PanelFactory<HTMLEleme
   const exports = await load(m);
   const factory = (exports.panels as Record<string, PanelFactory<HTMLElement>> | undefined)?.[panelId];
   if (!factory) throw new Error(`${m.manifest.id} 沒有匯出 ${panelId}`);
+  return factory;
+}
+
+export async function loadPage(page: PageType): Promise<PageFactory<HTMLElement>> {
+  const m = modules.find((x) => x.manifest.id === page.module && x.manifest.activation.includes(`page:${page.id}`));
+  if (!m) throw new Error(`${page.module} 的說明書沒有 page:${page.id}`);
+  const exports = await load(m);
+  const factory = (exports.pages as Record<string, PageFactory<HTMLElement>> | undefined)?.[page.id];
+  if (typeof factory !== 'function') throw new Error(`${m.manifest.id} 沒有匯出 ${page.id}（要是函式）`);
   return factory;
 }
 

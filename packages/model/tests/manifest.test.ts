@@ -116,6 +116,25 @@ test('小元件（自選股第 3 段）：位置要認得、載入時機對得�
   assert.deepEqual(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, widgets: { star: fn } }), []);
 });
 
+test('整頁（交易分析第 4 段）：載入時機對得上、裝置至少一種、只跑在裝置上；進入點要匯出 pages，而且是函式', () => {
+  const withPage = (m: any) => { m.provides.pages = [{ id: 'my-page', title: '整頁', devices: ['desktop'], hidden: true }]; m.activation.push('page:my-page'); };
+  const ok = byId('istock.kline-chart');
+  withPage(ok);
+  const result = checkManifest(ok);
+  assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+  rejects('istock.kline-chart', (m) => { withPage(m); m.activation.pop(); }, 'provides.pages.0.id', /page:my-page/);
+  rejects('istock.kline-chart', (m) => { withPage(m); m.activation.push('page:other'); }, 'activation.2', /沒有 other/);
+  rejects('istock.kline-chart', (m) => { withPage(m); m.provides.pages[0].devices = []; }, 'provides.pages.0.devices');
+  rejects('istock.kline-chart', (m) => { withPage(m); m.provides.pages.push(m.provides.pages[0]); }, 'provides.pages.1.id', /重複/);
+  rejects('istock.indicator-macd', (m) => { m.runsOn = ['server']; delete m.entry.device; withPage(m); }, 'runsOn', /整頁/);
+  const manifest = (result as { manifest: Manifest }).manifest;
+  const fn = () => undefined;
+  const rest = { panels: { kline: fn }, commands: { 'next-interval': fn } };
+  assert.match(checkEntryExports(manifest, 'device', rest)[0]!.message, /少匯出 pages\.my-page/);
+  assert.match(checkEntryExports(manifest, 'device', { ...rest, pages: { 'my-page': {} } })[0]!.message, /要是函式/);
+  assert.deepEqual(checkEntryExports(manifest, 'device', { ...rest, pages: { 'my-page': fn } }), []);
+});
+
 test('自動群組（自選股第 5 段）：載入時機對得上、只跑在裝置上；進入點要匯出 groups', () => {
   const withRecent = (m: any) => { m.provides.groups = [{ id: 'recent', title: '最近看過' }]; m.activation.push('group:recent'); };
   const ok = byId('istock.kline-chart');

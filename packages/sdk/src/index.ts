@@ -4,7 +4,7 @@
 import type { IndicatorInfo } from './indicator.ts';
 import type { ChartSurface, LayerHost } from './surface.ts';
 import type { TodayHost, TodayScale } from './today.ts';
-import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, ContinuousRoll, CorporateAction, DailyHistory, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, HoldingsState, HoldingTotal, HoldingValue, Instrument, InstrumentDay, InstrumentId, MarketData, MarketPhase, Micros, Position, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, AnalysisCommand, AnalysisCommandResult, AnalysisKind, AnalysisQueries, AnalysisReply, AnalysisState, Bar, Book, ContinuousRoll, CorporateAction, DailyHistory, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, HoldingsState, HoldingTotal, HoldingValue, Instrument, InstrumentDay, InstrumentId, MarketData, MarketPhase, Micros, Position, Snapshot, Trade, TradingDay, Venue } from '@istock/model';
 
 export * from '@istock/model';
 // 畫線的格式、交易分鐘軸、基準換算與幾何（@istock/model/drawing）：畫線模組只能引用 @istock/sdk，從這裡拿（畫線第 4 段）。
@@ -602,6 +602,20 @@ export interface AccountAccess {
   cancelRefresh(): void;
   /** 金額現在要不要遮住（外殼的眼睛圖示，整台裝置一個開關）。模組只能看，不能打開。股數、均價、市值、損益金額一律用 amounts.ts 的 amountText 寫成字。 */
   readonly privacy: PrivacyAccess;
+  /** 交易分析（docs/tasks/trade-analysis.md 3.10）。 */
+  readonly analysis: AnalysisAccess;
+}
+/** 伺服器算好的交易分析；規矩和庫存一樣，查到的結果也只能放在記憶體。 */
+export interface AnalysisAccess {
+  /** null：這台伺服器沒有帳務、還沒有這個功能，或還沒連上過。斷線時留著上次的。 */
+  state(): AnalysisState | null;
+  /** 算好新的一份、正在算、清掉了。回傳取消登記的函式。revision 換了，手上的結果就是舊的：重查，段的 id 也不能再用。
+   * 上次沒查成的，每次通知都再查一次：斷線再接回來，revision 可能一樣。 */
+  onChange(listener: () => void): () => void;
+  /** 照現在這一份查；斷線、還沒算好、這台伺服器沒有這個功能時馬上回，最多等 1 分鐘。 */
+  query<K extends AnalysisKind>(kind: K, ask: AnalysisQueries[K]['ask']): Promise<AnalysisReply<K>>;
+  /** 存標記、實收的股利、手續費折扣。伺服器可能要排隊，會等很久；斷線時不留著等，回 disconnected。數字不能是 NaN、無限大（回 badCommand）。 */
+  command(command: AnalysisCommand): Promise<AnalysisCommandResult>;
 }
 /** 隱私模式（docs/tasks/accounting.md 第 3 段 3b 第 4 點）。 */
 export interface PrivacyAccess {
@@ -838,6 +852,19 @@ export interface Panel {
 }
 
 export type PanelFactory<Element = object> = (context: PanelContext<Element>) => Panel;
+
+/** 主程式給一整頁的（說明書的 provides.pages；網址 #/page/<id>）。離開那一頁就關掉，看盤那一頁一直留著。 */
+export interface PageContext<Element = object> {
+  readonly element: Element;
+  readonly data: DeviceData;
+  /** 跟著人走的設定（只碰得到這個模組自己的）；帳務的內容不能放進來。 */
+  readonly settings: SettingsAccess;
+  /** 帳務；說明書沒寫 account.read 的模組沒有。 */
+  readonly account?: AccountAccess;
+  readonly layout: 'phone' | 'desktop';
+}
+export interface Page { dispose(): void }
+export type PageFactory<Element = object> = (context: PageContext<Element>) => Page;
 
 /**
  * 跟著人走的設定：存在伺服器上，同一台伺服器配對的每台裝置都一樣，改了推給其他連著的裝置。名稱是 1～64 個英數字、. _ -；

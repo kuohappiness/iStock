@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { COLOR_TOKENS, contrast, contrastProblems, parseColor, THEME_TOKENS, TOKEN_DEFAULTS, tokenValueOk, UP_DOWN_PAIRS } from '@istock/sdk';
+import { contrast, contrastProblems, parseColor, REQUIRED_COLORS, THEME_TOKENS, TOKEN_DEFAULTS, tokenValueOk, UP_DOWN_PAIRS } from '@istock/sdk';
 import type { ThemeToken } from '@istock/sdk';
 import { collectThemes, computeTokens, DEFAULT_APPEARANCE, DEFAULT_DARK, DEFAULT_LIGHT, joinColor, parseAppearance, pickTheme, splitColor, storedToken } from '../src/appearance.ts';
 import type { Appearance } from '../src/appearance.ts';
@@ -38,7 +38,7 @@ test('內建主題（沉穩、標準）的深色、淺色：每一組字 × 底�
 
 test('漲跌對調之後一樣過 4.5:1；每一組字與底在對比的清單裡都量得到（讀不懂的值不會被當成通過）', () => {
   for (const t of builtIn()) assert.deepEqual(contrastProblems(computeTokens(t, look({ swap: true }))), [], t.id);
-  for (const t of builtIn()) for (const c of COLOR_TOKENS) assert.ok(parseColor(t.tokens[c]!), `${t.id} ${c} 讀得懂`);
+  for (const t of builtIn()) for (const c of REQUIRED_COLORS) assert.ok(parseColor(t.tokens[c]!), `${t.id} ${c} 讀得懂`);
 });
 
 test('tokens.css 的預設 = 內建的深色主題的顏色 + TOKEN_DEFAULTS；宣告的變數就是 THEME_TOKENS 加上兩個不給主題改的', () => {
@@ -53,6 +53,22 @@ test('tokens.css 的預設 = 內建的深色主題的顏色 + TOKEN_DEFAULTS；�
   const light = new Map([...lightBlock.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
   assert.deepEqual(Object.fromEntries(light), builtIn()[1]!.tokens);
   assert.match(lightBlock, /color-scheme:\s*light;/);
+});
+
+test('AC-T-15 交易分析的三個顏色是選填：主題沒寫照收，用重點色、次要文字、第一條均線；三條線和面板底色至少 3:1，低了會列出來', () => {
+  for (const t of builtIn()) {
+    assert.ok(!Object.keys(t.tokens).some((k) => k.startsWith('--analysis-')), `${t.id} 沒有寫`);
+    const values = computeTokens(t, look());
+    assert.deepEqual([values['--analysis-own'], values['--analysis-market'], values['--analysis-dividend']], [values['--accent'], values['--muted'], values['--chart-ma']]);
+    // 3 到 4.5 之間的線可以、一樣深的字不行
+    const same = { ...values, '--analysis-own': values['--panel'] };
+    assert.deepEqual(contrastProblems(same).map((p) => [p.pair.text, p.pair.back, p.pair.line, p.ratio]), [['--analysis-own', '--panel', true, 1]]);
+  }
+  const grey = { '--panel': '#ffffff', '--text': '#808080', '--analysis-own': '#808080' };
+  assert.deepEqual(contrastProblems(grey).map((p) => p.pair.text), ['--text']);
+  // 自訂的顏色存得住；對調漲跌不影響這三個
+  const mine = parseAppearance(JSON.stringify(look({ colors: { [DEFAULT_DARK]: { '--analysis-own': '#112233' } }, swap: true }))).value;
+  assert.equal(computeTokens(builtIn()[0]!, mine)['--analysis-own'], '#112233');
 });
 
 test('模組提供的主題：多一個模組就多一套（核心不用改）；壞的值丟掉、缺顏色的整套不收、伺服器的模組不算', () => {

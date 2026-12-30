@@ -57,6 +57,10 @@
   --chart-ma-6: #7fd8cf;
   --chart-ma-7: #92979c;
   --chart-ma-8: #c0bdfb;
+  /* 交易分析：選填，主題沒給時跟著這三個（packages/model/src/theme.ts 的 TOKEN_DEFAULTS） */
+  --analysis-own: var(--accent);
+  --analysis-market: var(--muted);
+  --analysis-dividend: var(--chart-ma);
   --draw-1: #7fd8cf;
   --draw-2: #ece8dd;
   --draw-3: #f4b1b8;

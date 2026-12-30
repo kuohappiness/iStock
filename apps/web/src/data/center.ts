@@ -21,6 +21,7 @@ import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
 import { Coalesced } from './coalesce.ts';
 import { takeReceipts } from './receipts.ts';
+import type { AnalysisMessage } from './analysis.ts';
 import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
 import { drawingDatabaseName } from './cache-names.ts';
 import type { Cache } from './idb.ts';
@@ -197,6 +198,7 @@ export class DataCenter implements DeviceData {
   readonly #staleListeners = new Set<StaleListener>();
   readonly #watchers = new Set<{ ids: ReadonlySet<InstrumentId>; fn: (changed: ReadonlySet<InstrumentId>) => void }>();
   #onHoldings: ((state: HoldingsState | null) => void) | undefined;
+  #onAnalysis: ((message: AnalysisMessage) => void) | undefined;
   readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
   readonly #barListeners = new Map<InstrumentId, Set<(bar: Bar) => void>>();
   readonly #actionListeners = new Map<InstrumentId, Set<() => void>>();
@@ -852,6 +854,7 @@ export class DataCenter implements DeviceData {
         }
         return;
       case 'holdings': this.#onHoldings?.(m.state); return;
+      case 'analysis': case 'analysis.reply': case 'analysis.result': this.#onAnalysis?.(m); return;
       case 'instrument': this.#addInstrument(m.instrument); return;
       case 'corporateAction': void this.#addAction(m.action); return;
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
@@ -1488,6 +1491,13 @@ export class DataCenter implements DeviceData {
     return (message) => this.#connection.send(message);
   }
 
+  /** 交易分析也一樣：交給帳務的入口，只能登記一次。 */
+  takeAnalysis(listener: (message: AnalysisMessage) => void): (message: DeviceMessage) => boolean {
+    if (this.#onAnalysis) throw new Error('交易分析已經有人收了');
+    this.#onAnalysis = listener;
+    return (message) => this.#connection.send(message);
+  }
+
   tradedQuote(id: InstrumentId): HoldingQuote | undefined { const q = this.#quotes.get(id); return q && tradedOf(q, this.info(id)?.priceDecimals ?? 2); }
 
   book(id: InstrumentId): Book | undefined { return this.#quotes.get(id)?.book; }
@@ -1546,7 +1556,8 @@ export class DataCenter implements DeviceData {
     this.#drawingChannel = {
       storageName: deviceId ? drawingDatabaseName(deviceId) : undefined,
       get open() { return center.#connection.open; },
-      send: (message) => this.#connection.send(message),
+      // 每個模組都拿得到這個入口：只放行畫線的，別的（例如交易分析的查詢與設定）不從這裡送
+      send: (message) => message.type === 'drawing.command' && this.#connection.send(message),
       fetchAll: () => api.drawings(),
       fetchDeleted: () => api.deletedDrawings(),
       listen: (events) => {

@@ -348,6 +348,12 @@ importers:
 
   modules/theme-pro: {}
 
+  modules/trade-analysis:
+    dependencies:
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   modules/trades:
     dependencies:
       '@istock/sdk':
@@ -364,6 +370,9 @@ importers:
 
   packages/model:
     dependencies:
+      '@istock/trade-analysis':
+        specifier: workspace:*
+        version: link:../trade-analysis
       zod:
         specifier: 4.6.7
         version: 4.6.7

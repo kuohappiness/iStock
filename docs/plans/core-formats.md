@@ -612,8 +612,9 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | `commands` | 指令：`id`、`title`、預設快捷鍵 `keys`（可省略） |
 | `settings` | 設定項：`id`、`type`、`default`、`title`、`scope`（`device` 每台裝置各自，例如版面；`user` 跟著使用者在裝置間同步，例如顏色） |
 | `groups` | 自動群組：模組提供、內容由它自己更新的唯讀自選股群組（例如最近看過）：`id`、`title`；自選股模組只顯示（[自選股的規格](../tasks/watchlist-editing.md)第 5 段）。選填 `panel`：選到這一組時，清單那一塊改由同一個模組的這個面板畫；選填 `private`：自選股與其他模組只拿得到名稱，拿不到裡面有哪幾檔，有 `account.read` 的模組一定要寫（[帳務第 3 段](../tasks/accounting.md#第-3-段庫存畫面與隱私模式)）。`runsOn` 要有 `device`，`activation` 要有 `group:<id>`，進入點匯出 `groups` |
+| `pages` | 整頁：和看盤並排的一頁（例如交易分析），網址是 `#/page/<id>`，頂端一行照這裡列入口：`id`、`title`、`devices`（同 `panels`；沒寫的那種畫面不列）、`hidden`（選填，還沒做完：不列入口）。有 `account.read` 的模組，沒有帳務時也不列。離開那一頁就關掉，看盤那一頁一直留著。`runsOn` 要有 `device`，`activation` 要有 `page:<id>`，進入點匯出 `pages`（建立整頁的函式，SDK 的 `PageFactory`；[交易分析第 4 段](../tasks/trade-analysis.md#第-4-段畫面一獲利風險長期持有)） |
 | `layers` | K 線圖面上的圖層（例如畫線）：`id`、`title`。每張 K 線圖打開時，核心叫進入點匯出的 `layers.<id>`（建立提供者的函式），傳進那張圖的圖面（SDK 的 `ChartSurface`：登記圖層、時間與價格換成螢幕座標、資料變了與畫面變了的通知）。`runsOn` 要有 `device`，`activation` 要有 `layer:<id>`（[畫線施工第 3 段](../tasks/drawing.md#第-3-段k-線圖面)） |
-| `themes` | 外觀主題：`id`、`title`、`scheme`（`dark` 或 `light`）、`tokens`（樣式變數 → 值，要給齊所有顏色；能設哪些見 `packages/model/src/theme.ts`）。主題只有資料、沒有程式：只提供主題的模組 `runsOn` 寫 `device`、`entry` 寫空的 `{}`，不用進入點（[第一批第 5 段](../tasks/first-release-batch1.md#第-5-段套用挑好的設計樣式自訂)） |
+| `themes` | 外觀主題：`id`、`title`、`scheme`（`dark` 或 `light`）、`tokens`（樣式變數 → 值，要給齊必填的顏色；能設哪些見 `packages/model/src/theme.ts`。交易分析的三個顏色是選填，沒給的用重點色、次要文字與第一條均線）。主題只有資料、沒有程式：只提供主題的模組 `runsOn` 寫 `device`、`entry` 寫空的 `{}`，不用進入點（[第一批第 5 段](../tasks/first-release-batch1.md#第-5-段套用挑好的設計樣式自訂)） |
 | `markets` | 市場規則（4.1）：時區、交易時段、換日、休市日、交易單位、升降單位、K 棒的切法。和主題一樣只有資料、沒有程式：只提供市場的模組 `runsOn` 寫 `["device", "server"]`、`activation` 寫 `["startup"]`、`entry` 寫空的 `{}` |
 | `dataTypes` | 新的資料類型（2.9）：`type`、`v`、欄位說明的連結 |
 | `adapter` | 轉接器的能力宣告（第 3 節） |
@@ -623,6 +624,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | 寫法 | 什麼時候載入 |
 |---|---|
 | `panel:<面板 id>` | 使用者打開這個面板時 |
+| `page:<整頁 id>` | 使用者打開那一頁時（`provides.pages` 的每一頁都要寫） |
 | `widget:<小元件 id>` | 打開一個留了這個位置的面板時 |
 | `group:<群組 id>` | 開 App 時（每一組的提供者一開始就建好；`provides.groups` 的每一組都要寫） |
 | `layer:<圖層 id>` | 打開一張 K 線圖時（每張圖各建一個提供者；`provides.layers` 的每一層都要寫） |
@@ -874,6 +876,7 @@ MACD（運算模組）的例子：
     - **使用者的資料**：裝置送 `watchlist.command`、`alert.command`、`setting.put`，帶自己編的 `opId`；伺服器回 `watchlist.result`、`alert.result`、`setting.result`（成功，或被擋的原因），並對所有連著的裝置推 `watchlist.change`、`alert.change`、`setting.change`。會被另一台蓋掉的指令帶 `revision`（看到的版本），版本不對就擋下、回 `staleRevision`，裝置自己再拿一次最新的（自選股用 `GET /api/watchlist`）；刪掉群組（`deleteGroup`）也要帶（[第一批 3b](../tasks/first-release-batch1.md#3b-自選股多群組)）。
     - **畫的線**：裝置送 `drawing.command`（`create`、`update` 送整條線，`delete`、`restore` 送編號），伺服器回 `drawing.result`、對所有連著的裝置推 `drawing.change`。線不帶看到的版本：同一條兩台同時改，後到伺服器的算數；每條線的 `revision` 由伺服器加，裝置照它判斷推播與整份的新舊。同一個 `opId` 重送不做兩次：成功過的回那條線現在的樣子（之後別台改過、刪掉的都算進去），被拒絕過的照原本的拒絕回。全部的線用 `GET /api/drawings` 拿，最近 30 天刪掉的用 `GET /api/drawings/deleted`（[畫線第 2 段](../tasks/drawing.md#第-2-段伺服器存線與同步)）。
     - **庫存**：伺服器送 `holdings`，帶整份的 `state`，連上時一次、之後變了就送，整份換掉；`null` 是沒有帳務，裝置清掉畫面。只走 WebSocket，沒有 HTTP 的路徑。`state` 裡是 `accounts`（帳戶的代稱、數字是幾點查的，與之後查到空的、看不懂的時間）、`positions`（2.8 的 `position`，一列一個部位）、選填的 `closed`（今天賣光的：前一個交易日收盤後還有、今天開盤以後查到沒有了；只有 `accountRef`、`instrument`、`kind`、`side`、`day`、`prevQuantity`、`prevDay`，意思同 2.8；不是庫存，不算進清單與合計）、`notCovered`（有哪幾種帳戶沒算進來：`futures`、`foreign`）、`collecting`（每天的收集開著沒）、選填的 `problem`（`database` 是伺服器打不開帳務資料庫，不能當成沒有庫存）、`refresh`（按「更新」的狀態、上次的結果、現在為什麼不能按）。裝置送 `holdings.refresh`、`holdings.cancel`（按「更新」、取消排著的），不回結果，看下一則 `holdings`。
+    - **交易分析**：伺服器送 `analysis`（算好的是哪一份、算到哪一天），連上時一次、之後變了就送；`null` 是沒有帳務，裝置連查過的結果一起清掉。裝置送 `analysis.query`（帶自己編的 `id` 與看到的 `revision`），伺服器只對那一台回 `analysis.reply`；送 `analysis.command`（帶 `opId`；標記、實收的股利、手續費折扣），回 `analysis.result`。只走 WebSocket，沒有 HTTP 的路徑（[交易分析 3.10](../tasks/trade-analysis.md#310-畫面和伺服器之間)）。
     - **其他**：`watchlist.viewing`（這條連線正在看哪幾組，排即時名額用）與 `watchlist.live`（每組有幾檔不是即時）、`alert.event`（觸發的提醒）、`alert.received`（手機收到推播的時間）、`alert.mode`、`market.state`、`tradingDay`、`corporateAction`、`source`、`ping`、`pong`、`error`。
 - 加一種訊息或一個選填的欄位，協定版本不變：裝置略過認不得的；伺服器收到認不得的回 `error`（`badMessage`），所以新的裝置訊息要等伺服器先更新。改意思、刪掉、改名，照 1.7 升版本。
 
