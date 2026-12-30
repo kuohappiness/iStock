@@ -1,0 +1,31 @@
+// 兩台之間搬帳務的測試共用的：收集過幾天的一台、備份鑰匙、打開一份看有哪幾天。內容全是假的券商（fake-accounting.ts）給的。
+import assert from 'node:assert/strict';
+import { openReadOnly } from '@istock/accounting';
+import { pcFiles } from '../../src/admin/accounting-files.ts';
+import { at, collectKit } from './collect-kit.ts';
+
+export type Books = Awaited<ReturnType<typeof collectKit>>;
+/** 電腦的備份鑰匙。 */
+export const KEY = Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 41 + 7) % 256));
+export const KEY_TEXT = KEY.toString('base64');
+
+/** 只有證券帳戶，再收集這幾天。 */
+export async function collected(s: Books, ...days: string[]): Promise<Books> {
+  s.fake.accounts = s.fake.accounts.filter((a) => a.account_type === 'S');
+  await s.on();
+  for (const day of days) { s.clock.now = at(`${day}T20:00`); await s.tick(); }
+  return s;
+}
+/** 確認過代稱對到哪個帳戶，才會接著收集。 */
+export async function confirmed(s: Books): Promise<void> {
+  const { accept } = await s.confirming();
+  await accept({ 'sinopac-S1': 1 });
+  await s.idle();
+}
+export const pc = (s: Books) => pcFiles({ call: (name, args) => s.call(name, args) });
+/** 這一份加密的檔裡有哪幾天的餘額。 */
+export function daysIn(file: string, key: Uint8Array = KEY): string[] { // leak-ok: 型別，不是金鑰
+  const db = openReadOnly(file, undefined, Buffer.from(key));
+  try { return db.prepare("SELECT DISTINCT trading_day AS day FROM fetch WHERE query = 'balance' AND status = 'ok' ORDER BY 1").all().map((row) => String(row.day)); } finally { db.close(); }
+}
+export const noKey = (text: string, what: string) => { for (const form of [KEY_TEXT, KEY.toString('hex')]) assert.ok(!text.includes(form), `${what}裡沒有鑰匙`); };

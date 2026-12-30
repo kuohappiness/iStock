@@ -6,6 +6,7 @@ import { isDay } from '../host-facts.ts';
 import { ActionError } from './action-error.ts';
 import type { Ask } from './ask-server.ts';
 import type { HostDevices } from './devices.ts';
+import type { HostAccounting } from './host-accounting.ts';
 import type { HostData } from './host-data.ts';
 import type { InUse } from './in-use.ts';
 import type { PanelKeys } from './panel-keys.ts';
@@ -44,6 +45,10 @@ export const SECRET_NAMES: readonly string[] = ['sinopac.api-key', 'sinopac.secr
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const isFlag = (value: unknown) => typeof value === 'boolean';
+/** 32 個位元組的 base64。 */
+const isKey = (value: unknown) => isText(value) && /^[A-Za-z0-9+/]{43}=$/.test(value);
+/** 帳戶的代稱（accounting/accounts.ts）；會放進子程序的命令列。 */
+const isAliases = (value: unknown) => Array.isArray(value) && value.length <= 20 && value.every((one) => isText(one) && /^[a-z]+-[A-Z]\d{1,3}$/.test(one));
 const isId = (value: unknown) => isText(value) && /^[0-9a-f]{1,64}$/.test(value);
 
 export interface PanelActionOptions {
@@ -58,13 +63,14 @@ export interface PanelActionOptions {
   ask: <T>(work: (ask: Ask) => Promise<T>) => Promise<T>;
   files: ReturnType<typeof sharedFiles>;
   userData: Pick<HostData, 'info' | 'send' | 'take' | 'keep'>;
+  accounting: Pick<HostAccounting, 'send' | 'done' | 'take' | 'merge'>;
   setSupportEnds(day: string | null): void;
   /** 關上：不准再用真的券商金鑰。 */
   closeKeys(): KeyGateState;
   keys: Pick<PanelKeys, 'list' | 'revoke'>;
 }
 
-export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, files, userData, setSupportEnds, closeKeys, keys }: PanelActionOptions): PanelActions {
+export function panelActions({ status, power, inUse, updater, marketOpen, devices, pairDevice, ask, files, userData, accounting, setSupportEnds, closeKeys, keys }: PanelActionOptions): PanelActions {
   return {
     status: { title: '狀態', quiet: true, run: () => status() },
     start: { title: '開始', run: () => power.start() },
@@ -96,6 +102,12 @@ export function panelActions({ status, power, inUse, updater, marketOpen, device
     import: { title: '放進使用者資料包', file: true, run: (_, body, allowed) => userData.take(body, false, allowed) },
     'import-discard': { title: '放進使用者資料包，放棄蓋掉的改動', file: true, run: (_, body, allowed) => userData.take(body, true, allowed) },
     'use-this-data': { title: '用這一台的資料，放棄另一台比較新的改動', run: () => userData.keep() },
+
+    // 帳務檔（host-accounting.ts）：都是用電腦的備份鑰匙加密的，鑰匙每次帶來、用完就丟。合併時伺服器要停著；先送檔再叫合併，要問是不是同一個帳戶時不用重送。
+    'accounting-backup': { title: '拿帳務的備份', args: { key: isKey }, run: ({ key }) => accounting.send(key as string) },
+    'accounting-backup-done': { title: '帳務的備份電腦核對過了', run: () => accounting.done() },
+    'accounting-put': { title: '收帳務的檔', file: true, run: (_, body) => accounting.take(body) },
+    'accounting-merge': { title: '把收到的帳務合併進來', args: { key: isKey, same: isAliases }, run: ({ key, same }, _, allowed) => accounting.merge(key as string, same as string[], allowed) },
 
     logs: { title: '列出 log', quiet: true, run: () => files.logs() },
     log: { title: '拿 log', args: { name: isText }, run: ({ name }) => files.log(name as string) },

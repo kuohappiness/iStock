@@ -13,7 +13,7 @@ import { isDay, readSupportEnds, saveSupportEnds, supportEndsSoon } from '../src
 import { ActionError } from '../src/platform/linux/manager/action-error.ts';
 import { createHostDevices } from '../src/platform/linux/manager/devices.ts';
 import { createInUse, IN_USE_MS } from '../src/platform/linux/manager/in-use.ts';
-import { panelActions, SECRET_NAMES } from '../src/platform/linux/manager/panel-actions.ts';
+import { panelActions, SECRET_NAMES, SendFile } from '../src/platform/linux/manager/panel-actions.ts';
 import type { PanelActionOptions } from '../src/platform/linux/manager/panel-actions.ts';
 import { createPanelKeys, PANELS_MAX } from '../src/platform/linux/manager/panel-keys.ts';
 import { listenPanel, WRONG_MAX, WRONG_WINDOW_MS } from '../src/platform/linux/manager/panel-server.ts';
@@ -28,6 +28,7 @@ const linux = { skip: process.platform === 'linux' ? false : '只在 Linux 跑',
 const HOST = 'example-host.example.ts.net'; // leak-ok: 自編的測試主機名稱
 const FAKE = 'fake-credential-3a-Qm4Zt8Vx1Kp6'; // leak-ok: 自編的假金鑰
 const WRONG_KEY = 'A'.repeat(43);
+const BOOK_KEY = Buffer.alloc(32, 7).toString('base64'); // leak-ok: 自編的備份鑰匙
 const REFUSED = '主機現在還不收金鑰';
 
 /** 還開著這個資料夾裡的哪些檔。 */
@@ -76,13 +77,17 @@ async function panel(t: TestContext, change: Partial<PanelActionOptions> = {}, n
       return { generation: 3 };
     },
   };
+  const accounting: PanelActionOptions['accounting'] = {
+    send: async (key) => { did.push(`books ${key.length}`); await slow.now; const path = join(app, 'books'); fs.writeFileSync(path, '帳'); const fd = fs.openSync(path, 'r'); return new SendFile(fd, 3); },
+    done: async () => { did.push('books done'); }, take: async (body) => { for await (const _ of body) { /* 收完 */ } did.push('books put'); }, merge: async (key, same) => { did.push(`books merge ${key.length} ${same.join()}`); return { fetches: 1 }; },
+  };
   const off = async () => { throw new ActionError('server-off', '伺服器沒有開著'); };
   const server = await listenPanel({
     socketDir: sockets, serveStatusDir: serve, keys, log: say, tick: () => clock.tick, ...(bodyMs ? { bodyMs } : {}),
     actions: panelActions({
       status: () => ({ server: 'off' }), power, inUse, updater: { refusal: () => undefined, update: async (anytime) => { did.push(`update ${anytime}`); return { to: null }; } }, marketOpen: async () => false,
       devices: createHostDevices({ dataDir: data, stopped: () => true, ask: off }), pairDevice: off, ask: off,
-      files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); }, closeKeys: () => { did.push('close'); return { kind: 'closed' }; }, keys, ...change,
+      files: sharedFiles(data), userData, accounting, setSupportEnds: (day) => { saveSupportEnds(data, day); }, closeKeys: () => { did.push('close'); return { kind: 'closed' }; }, keys, ...change,
     }),
   });
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -308,7 +313,7 @@ test('能做的事就是列出來的這些：別的名稱、多的少的內容�
   const { key } = await p.pair();
   const actions = panelActions({} as PanelActionOptions);
   assert.deepEqual(Object.keys(actions).sort(), [
-    'devices', 'export', 'import', 'import-discard', 'in-use', 'kbar', 'kbars', 'keys-close', 'log', 'logs', 'pair-device', 'panels', 'revoke-device', 'revoke-panel', 'set-secret', 'standby', 'start', 'status', 'stop', 'support-ends', 'update', 'use-this-data', 'user-data',
+    'accounting-backup', 'accounting-backup-done', 'accounting-merge', 'accounting-put', 'devices', 'export', 'import', 'import-discard', 'in-use', 'kbar', 'kbars', 'keys-close', 'log', 'logs', 'pair-device', 'panels', 'revoke-device', 'revoke-panel', 'set-secret', 'standby', 'start', 'status', 'stop', 'support-ends', 'update', 'use-this-data', 'user-data',
   ]);
   for (const name of ['none', 'exec', 'get-secret', 'restore', 'userdata', 'allow-keys', 'keys', 'toString', '__proto__', 'constructor', 'status/', 'status?x=1', '../status', 'STATUS', '']) {
     const { status, body } = await p.send(`/${name}`, {}, { key });
@@ -317,6 +322,8 @@ test('能做的事就是列出來的這些：別的名稱、多的少的內容�
   const wrong: [string, unknown][] = [
     ['start', { force: true }], ['keys-close', { allow: true }], ['in-use', {}], ['in-use', { using: 'yes', generation: 0 }], ['in-use', { using: true }], ['in-use', { using: true, generation: -1 }], ['in-use', { using: true, generation: 1.5 }], ['in-use', { using: true, generation: 1_000_001 }], ['update', {}], ['update', { anytime: 1 }], ['revoke-device', { id: '../x' }], ['revoke-device', { id: ['ab'] }], ['revoke-panel', { id: 'all' }],
     ['set-secret', { name: 'web-push.private', value: 'x' }], ['set-secret', { name: SECRET_NAMES[0], value: 1 }], ['set-secret', { name: SECRET_NAMES[0] }], ['support-ends', { day: '2030-02-30' }], ['log', { name: null }],
+    ...['x', `${'A'.repeat(42)}=`, `${'A'.repeat(44)}`, `${'A'.repeat(42)}\n=`, 5].map((key): [string, unknown] => ['accounting-backup', { key }]), ['accounting-merge', { key: BOOK_KEY }],
+    ...['sinopac-S1', ['--help'], ['a,b'], ['sinopac-S1 x'], [1], Array(21).fill('sinopac-S1')].map((same): [string, unknown] => ['accounting-merge', { key: BOOK_KEY, same }]),
     ['in-use', JSON.parse('{"__proto__":true}')],
   ];
   for (const [name, args] of wrong) assert.deepEqual((({ status, body }) => [status, body.code])(await p.send(`/${name}`, args, { key })), [400, 'bad-args'], `${name} ${JSON.stringify(args)}`);
@@ -505,6 +512,27 @@ test('放資料包進來：整個檔原封不動交過去，不是檔的不收�
   go();
   assert.equal(await queued, 'cut');
   assert.deepEqual(p.still, [true, true, false]);
+});
+
+test('帳務：鑰匙不進記錄；做檔的時候面板被撤銷就不送，檔也關掉', linux, async (t) => {
+  const p = await panel(t);
+  const [a, b] = [await p.pair(), await p.pair()];
+  const file = { 'Content-Type': 'application/octet-stream' };
+  assert.equal((await p.send('/accounting-backup', { key: BOOK_KEY }, { key: a.key })).raw.toString(), '帳');
+  assert.deepEqual((await p.send('/accounting-backup-done', {}, { key: a.key })).body, { ok: true, result: null });
+  assert.deepEqual((await p.send('/accounting-put', undefined, { key: a.key, headers: file, raw: 'x' })).body, { ok: true, result: null });
+  assert.deepEqual((await p.send('/accounting-merge', { key: BOOK_KEY, same: ['sinopac-S1', 'sinopac-F2'] }, { key: a.key })).body, { ok: true, result: { fetches: 1 } });
+  assert.deepEqual(p.did, ['books 44', 'books done', 'books put', 'books merge 44 sinopac-S1,sinopac-F2']);
+  let go = () => { /* 還沒開始等 */ };
+  p.slow.now = new Promise((resolve) => { go = resolve; });
+  const asked = p.send('/accounting-backup', { key: BOOK_KEY }, { key: b.key });
+  assert.ok(await until(() => p.did.length === 5));
+  p.keys.revoke(b.id);
+  go();
+  const { status, raw } = await asked;
+  assert.deepEqual([status, raw.toString()], [401, '{"ok":false}']);
+  assert.ok(await until(() => leftOpen(p.app).length === 0), '檔案有關掉');
+  assert.ok(!p.log.join('\n').includes(BOOK_KEY));
 });
 
 test('慢慢送的：一般的內容過了時限就切斷，沒有鑰匙的也一樣；整個檔慢一點沒關係；回答很慢不算', linux, async (t) => {
