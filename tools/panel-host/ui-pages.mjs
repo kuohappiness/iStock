@@ -61,12 +61,16 @@ export const pages = {
   disconnect: ({ s }) => (s.holder === 'pc' && !s.trial
     ? pages.confirm('中斷和主機的連接', ['現在最新的資料在這台電腦，主機在待命。先換回主機再中斷，不然主機不會自己開，也拿不到這裡改過的東西。', '之後這裡只管這台電腦。'], ...(s.host ? [go('先換回主機', 'hand-back')] : []), alt('還是要中斷', 'disconnect'))
     : pages.confirm('中斷和主機的連接', ['之後這裡只管這台電腦，也不會再備份主機的資料。主機照原本的樣子，手機不受影響。'], go('中斷連接', 'disconnect'))),
-  untold: ({ told, id, revoking }) => ({ title: '已經中斷連接', blocks: [
+  untold: ({ told, id, revoking, line }) => ({ title: '已經中斷連接', blocks: [
     ...(told ? [] : [
       { kind: 'card', tone: 'gold', title: '主機那邊還認得這台電腦', text: '剛才連不到主機，沒有撤銷到。到主機的終端機輸入下面這一行。' },
       { kind: 'code', text: `./istock revoke-panel ${id}` },
     ]),
     ...(revoking ? [{ kind: 'card', tone: 'red', title: `主機上還有 ${revoking} 台弄丟的裝置沒撤銷`, text: '這裡不會再補做：再連回同一台主機，或到主機的終端機撤銷。' }] : []),
+    ...(line ? [
+      { kind: 'card', tone: 'gold', title: '這台電腦現在不會上傳 K 棒', text: '把 K 棒放在私人 repo 的話：開這台電腦的伺服器，再打開 PowerShell 貼上下面這一行，之後就由它上傳。沒有放的不用做。' },
+      { kind: 'code', text: line },
+    ] : []),
     go('好', 'close'),
   ] }),
 

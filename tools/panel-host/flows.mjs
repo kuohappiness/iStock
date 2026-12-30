@@ -215,6 +215,8 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     step('ask-host');
     const asked = await ask();
     let file;
+    /** 主機連得到，但從來沒有資料。 */
+    let empty = false;
     if (asked.ok) {
       if (isTrial(asked.result)) return TRIAL;
       if (others(asked.result)) return OTHERS;
@@ -230,6 +232,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
       const pulled = await pull(choice === 'pc');
       if (!pulled.ok && pulled.code !== 'no-data') return back(pulled);
       file = pulled.ok ? pulled.result.file : undefined;
+      empty = !pulled.ok;
     } else {
       const latest = backups.latest();
       // 主機可能只是連不到、其實還開著：兩份同時登入券商會互相踢掉。
@@ -257,7 +260,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     }
     undo = undefined;
     const { generation } = done.result;
-    store.save({ pcGeneration: generation, pcCounts: true, unsure: undefined, newest: max(store.data.newest, generation) });
+    store.save({ pcGeneration: generation, pcCounts: true, unsure: undefined, newest: max(store.data.newest, generation), ...(empty && !done.result.standby ? { uploads: true } : {}) });
     if (done.result.revoked) revoked(known.revoke);
     if (asked.ok) await sayUse(true);
     // 已經換過來了：備份沒放好也不能說成沒換成。

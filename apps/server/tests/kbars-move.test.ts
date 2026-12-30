@@ -4,7 +4,7 @@
 // - kbars-restore：拿回來的和原本那一台一樣，接著出更新檔；停在哪裡都能再跑一次接著做；做完之前不匯出、不上傳；內容不對的不收。
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Bar, Instrument } from '@istock/sdk';
@@ -209,6 +209,13 @@ test('kbars-restore：股票清單還沒拿到、repo 是空的、清單看不�
   assert.equal((await next.settle()).restore.state, 'unfinished');
   hub.hooks.download = (name) => (name.startsWith('kbars-') ? (async function* full() { throw Object.assign(new Error('x'), { code: 'ENOSPC' }); })() : undefined);
   assert.match((await next.run('kbars-restore', { repo: REPO })).job.error!, /空間滿了/);
+  // 寫資料庫時滿了：用 SQLite 自己說的話。
+  const full = () => { const db = new DatabaseSync(':memory:'); try { db.exec('PRAGMA max_page_count = 2; CREATE TABLE a (b); INSERT INTO a VALUES (zeroblob(100000))'); } finally { db.close(); } };
+  delete hub.hooks.download;
+  const write = next.storage.importDailyBars;
+  next.storage.importDailyBars = async () => { full(); throw new Error('沒有滿'); };
+  assert.match((await next.run('kbars-restore', { repo: REPO })).job.error!, /空間滿了/);
+  next.storage.importDailyBars = write;
   // 是備援的時候不換 repo，也不能把「還沒拿完」弄丟。
   await next.commands['kbars-standby']!({ on: true });
   await assert.rejects(async () => next.commands['kbars-publish']!({ repo: 'owner0000/other' }), /主機的備援/);
@@ -266,6 +273,34 @@ test('kbars-restore 之後重出：檔裡有、商品清單沒有的（下市的
   assert.deepEqual(await minuteDirty(old.storage), ['2026-12']);
   await old.run('kbars-minute-export');
   assert.deepEqual(symbols(old.dir), ['TPEX:000088 2026-12-01 2 2000', ...['01', '02', '03'].map((day) => `TWSE:000077 2026-12-${day} 2 2000`)]);
+  // 原本那一台資料庫裡也有它：下市之後重出，內容不變，不會重複。
+  old.instruments.pop();
+  const kept = symbols(old.dir);
+  const same = await old.run('kbars-minute-export', { month: '2026-12' });
+  assert.deepEqual([same.job.result.minute.unchanged, same.job.result.minute.failed, symbols(old.dir)], [1, undefined, kept]);
+
+  // 舊檔不見了、是垃圾、只有 K 的表壞了：放在 repo 的先不重出，說怎麼拿回來；別的月份照出。拿回來就好了。
+  const file = join(next.dir, 'kbars', 'kbars-1m-2026-12.sqlite');
+  await next.storage.importDailyBars([daily(A, '2026-11-30')]);
+  await next.storage.importMinuteBars(minutes('2026-11-30'));
+  // 上面原本那一台又傳過：先接上它的。
+  assert.equal((await next.run('kbars-restore')).job.error, undefined);
+  const want = symbols(next.dir);
+  for (const spoil of [() => { unlinkSync(file); }, () => { writeFileSync(file, 'x'.repeat(5000)); }, () => { const db = new DatabaseSync(file); db.exec('DROP TABLE bar_1m'); db.close(); }]) {
+    spoil();
+    await markMinuteDirty(next.storage, ['2026-11']);
+    const before = hub.files()['kbars-1m-2026-12.sqlite'];
+    const bad = await next.run('kbars-minute-export', { month: '2026-12' });
+    assert.match(bad.job.result.minute.failed, /2026-12 的 1 分 K 檔不見了或壞了.*kbars-restore/);
+    assert.deepEqual(bad.manifest!.minute!.files.map((f) => f.month), ['2026-11', '2026-12']);
+    assert.deepEqual([hub.files()['kbars-1m-2026-12.sqlite'], await minuteDirty(next.storage)], [before, ['2026-12']]);
+    assert.equal((await next.run('kbars-restore')).job.error, undefined);
+    assert.deepEqual(symbols(next.dir), want);
+  }
+  // 沒有放在 repo 的：照舊用資料庫重出。
+  await next.storage.setSetting('kbars.repo', undefined);
+  writeFileSync(file, 'x');
+  assert.equal((await next.run('kbars-minute-export', { month: '2026-12' })).job.result.minute.failed, undefined);
 });
 
 test('repo 上的清單：傳到一半的不算，換名換到一半的認得', async (t) => {

@@ -33,7 +33,7 @@ import type { FrameStats, PerfGroup } from '@istock/model';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** 可以加 --json 印原始結果的指令。 */
-const JSON_COMMANDS = new Set(['perf', 'pair', 'devices', 'revoke']);
+const JSON_COMMANDS = new Set(['perf', 'pair', 'devices', 'revoke', 'kbars-standby']);
 
 interface PerfUpload { device: string; frameMs: number; switches: number; frames: FrameStats | null; summary: PerfGroup[] }
 
@@ -368,7 +368,7 @@ async function main(): Promise<number> {
     const result = await client.call(request.cmd, request.args);
     // Linux 的終端機用的就是伺服器的帳號，一定讀得到：保管處的權限由伺服器那邊查。
     if (command === 'check-source') return printChecks([...(result as Check[]), ...(platform.name === 'windows' ? unreadable(checked.dir) : [])]);
-    // --json：給程式讀（控制面板的「裝置」頁用 pair、devices、revoke）。
+    // --json：給程式讀（控制面板的「裝置」頁用 pair、devices、revoke，換機器時用 kbars-standby）。
     if (parsed.values.json && JSON_COMMANDS.has(command)) console.log(JSON.stringify(result));
     else print(command, result);
     return command === 'doctor' && Array.isArray(result) ? doctorExit(result as DoctorCheck[]) : 0;

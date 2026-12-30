@@ -3,10 +3,10 @@
 //   info  看這台電腦的資料（有 file 的話連資料包一起看）
 //   take  放 file 進來、開伺服器；沒放成時兩邊各有什麼一起回（keep 也回這台電腦的：出錯時可能已經放好了）。有 left 時先把這台電腦原本的存成 left，存不下就不放
 //   keep  用這台電腦自己的（比 newest 新一代）、開伺服器
-//   give  停伺服器、做一個資料包存成 file；standby 是這台電腦之前就記過是備援
+//   give  停伺服器、做一個資料包存成 file
 //   start 開伺服器
 // take、keep、give 之前都把服務改成手動啟動：電腦重開時自己開起來的話，會和主機同時登入券商。
-// take、keep、give 都記下「這台電腦是主機的備援」：之後 K 棒由主機匯出與上傳（storage/standby.ts）。
+// take、keep、give 都記下「這台電腦是主機的備援」：之後 K 棒由主機匯出與上傳（storage/standby.ts）；回的 standby 是之前就記過了。
 // 開之前都先撤銷 revoke 裡的裝置：弄丟的手機不能趁剛開的那幾秒連上。
 import { spawnSync } from 'node:child_process';
 import { realpathSync, writeFileSync } from 'node:fs';
@@ -53,13 +53,13 @@ export async function perform(job, { power = control, now = Date.now(), platform
           if (error instanceof UserDataError && ['both-changed', 'old-generation'].includes(error.code)) return { ...no(error.code, error.message), ...both() };
           throw error;
         }
-        await markStandby(dataDir, now);
-        return { ok: true, result: { generation, left, ...await start() } };
+        const standby = await markStandby(dataDir, now);
+        return { ok: true, result: { generation, left, standby, ...await start() } };
       }
       case 'keep': {
         const generation = await keepOwnUserData(dataDir, job.newest, now);
-        await markStandby(dataDir, now);
-        return { ok: true, result: { generation, ...await start() } };
+        const standby = await markStandby(dataDir, now);
+        return { ok: true, result: { generation, standby, ...await start() } };
       }
       case 'give': {
         if (!power('Stop', job.service)) return no('not-stopped', '這台電腦的伺服器停不下來');

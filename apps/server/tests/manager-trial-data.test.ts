@@ -44,7 +44,7 @@ async function host(t: TestContext, ids: string[] = ['SIM:A001', 'SIM:A002'], mi
 }
 const CLEARED = ['logs', 'update-backups', 'vault.json'];
 
-test('模擬換成真的：全是試跑的就自己清掉，試跑的摘要另外留著；保管處、面板的配對、log 不動；之後照常開', async (t) => {
+test('模擬換成真的：全是試跑的就自己清掉，試跑的摘要另外留著；保管處、面板的配對、log 不動；之後照常開', linux, async (t) => {
   // 舊版沒有記過的，與記過的。
   for (const remembered of [false, true]) {
     const h = await host(t);
@@ -68,14 +68,14 @@ test('模擬換成真的：全是試跑的就自己清掉，試跑的摘要另�
   }
 });
 
-test('存著的清單是空的，只有 K 棒看得出是試跑的，一樣清', async (t) => {
+test('存著的清單是空的，只有 K 棒看得出是試跑的，一樣清', linux, async (t) => {
   const h = await host(t);
   sql(h.data, 'market.sqlite', 'DELETE FROM instrument_cache');
   assert.equal(h.settle('sinopac'), undefined);
   assert.deepEqual(h.files(), CLEARED);
 });
 
-test('換來源之後新版沒開好、換回上一版：還原的是試跑的自選股就再清一次，行情與真的自選股不動', async (t) => {
+test('換來源之後新版沒開好、換回上一版：還原的是試跑的自選股就再清一次，行情與真的自選股不動', linux, async (t) => {
   const h = await host(t, ['TWSE:000077'], ['SIM:A001']);
   fs.writeFileSync(join(h.app, 'data-source.json'), '{"source":"sinopac"}');
   const files = h.main();
@@ -94,7 +94,7 @@ test('換來源之後新版沒開好、換回上一版：還原的是試跑的�
   }
 });
 
-test('記號與行情檔都不在、只剩試跑的自選股：一樣清；行情是真的就不清', async (t) => {
+test('記號與行情檔都不在、只剩試跑的自選股：一樣清；行情是真的就不清', linux, async (t) => {
   const h = await host(t, [], ['SIM:A001']);
   assert.equal(h.settle('sinopac'), undefined);
   assert.deepEqual([h.main(), h.marker()], [CLEARED, { source: 'sinopac' }]);
@@ -104,7 +104,7 @@ test('記號與行情檔都不在、只剩試跑的自選股：一樣清；行�
   assert.deepEqual([real.main(), real.marker()], [kept, { source: 'sinopac' }]);
 });
 
-test('清掉之後每天的摘要從頭記：手上的那一份也清掉，不會又寫回去', async (t) => {
+test('清掉之後每天的摘要從頭記：手上的那一份也清掉，不會又寫回去', linux, async (t) => {
   const h = await host(t);
   const file = join(h.app, 'diary.ndjson');
   let at = Date.parse('2026-03-02T10:00:00+08:00');
@@ -119,7 +119,7 @@ test('清掉之後每天的摘要從頭記：手上的那一份也清掉，不�
   assert.equal(createDiary(file, () => at).summary().length, 1);
 });
 
-test('有一項不是試跑的就不清、不開，說原因與下一步；什麼都沒動', async (t) => {
+test('有一項不是試跑的就不清、不開，說原因與下一步；什麼都沒動', linux, async (t) => {
   const cases: [string, RegExp, (h: Awaited<ReturnType<typeof host>>) => void][] = [
     ['行情檔裡有真的', /行情檔裡有不是模擬的/, (h) => { sql(h.data, 'market.sqlite', "UPDATE bar SET instrument = 'TWSE:000077' WHERE instrument = 'SIM:A002'"); }],
     ['排在 SIM 前面的市場', /行情檔裡有不是模擬的/, (h) => { sql(h.data, 'market.sqlite', "UPDATE bar SET instrument = 'NYSE:X' WHERE instrument = 'SIM:A002'"); }],
@@ -146,7 +146,7 @@ test('有一項不是試跑的就不清、不開，說原因與下一步；什�
   }
 });
 
-test('真的換成模擬：不開、不動；本來就是真的、或還沒有資料的照常開', async (t) => {
+test('真的換成模擬：不開、不動；本來就是真的、或還沒有資料的照常開', linux, async (t) => {
   const real = await host(t, ['TWSE:000077', 'TPEX:000088']);
   assert.match(real.settle('sim')!, /不能拿來跑模擬行情.*改回 sinopac/);
   assert.equal(real.marker(), undefined);
@@ -164,7 +164,7 @@ test('真的換成模擬：不開、不動；本來就是真的、或還沒有�
   }
 });
 
-test('清到一半斷電：重開接著清完才開，用不到清了一半的資料；記不下來就不開', async (t) => {
+test('清到一半斷電：重開接著清完才開，用不到清了一半的資料；記不下來就不開', linux, async (t) => {
   // 停在每一步：記好「正在清」、刪了一個、刪了兩個、全刪了還沒改記號。
   for (const gone of [[], ['market.sqlite'], ['market.sqlite', 'userdata.sqlite'], ['market.sqlite', 'userdata.sqlite', 'backups', 'update-backups']]) {
     for (const source of ['sinopac', 'sim'] as const) {
@@ -193,7 +193,7 @@ test('清到一半斷電：重開接著清完才開，用不到清了一半的�
   assert.ok(h.files().includes('market.sqlite'), '記號記不下來就還沒開始清');
 });
 
-test('真的伺服器跑過模擬行情的資料夾認得出全是試跑的', async (t) => {
+test('真的伺服器跑過模擬行情的資料夾認得出全是試跑的', linux, async (t) => {
   const s = await startServer(t);
   await waitUntil(async () => fs.existsSync(join(s.dir, 'market.sqlite')) && tables(s.dir).instrument_cache! > 0, '存好商品清單', 20_000);
   await s.stop('test');

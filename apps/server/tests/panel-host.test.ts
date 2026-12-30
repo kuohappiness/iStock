@@ -342,7 +342,51 @@ test('和主機換過的電腦記成備援（K 棒由主機匯出與上傳），
   const q = await office(t);
   await group(q.laptop, '這台電腦的');
   assert.equal((await q.run('take-over')).ok, true);
-  assert.deepEqual([q.pc.jobs, isStandby(q.laptop)], [['keep'], true]);
+  assert.deepEqual([q.pc.jobs, isStandby(q.laptop)], [['keep'], false], '主機從來沒有資料：K 棒照舊由這台電腦做');
+  assert.equal((await q.run('hand-back')).ok, true);
+  assert.equal((await q.run('take-over')).ok, true);
+  assert.equal(isStandby(q.laptop), true);
+
+  // 主機其實放好了，只是沒收到回答、之後也連不到；或面板在記下來之前被關掉：換成過了，再接手就是備援。
+  for (const cut of [false, true]) {
+    const v = await office(t);
+    await group(v.laptop, '這台電腦的');
+    await v.power.standby();
+    let saved = '';
+    v.net.before = (name) => { if (name === 'import') { saved = fs.readFileSync(v.file, 'utf8'); if (!cut) v.net.mode = 'import'; } else if (saved && !cut) v.net.mode = 'down'; };
+    assert.equal((await v.run('hand-back')).ok, cut);
+    v.net.before = undefined;
+    v.net.mode = 'up';
+    if (cut) { fs.writeFileSync(v.file, saved); assert.equal(JSON.parse(saved).uploads, true); }
+    const { helper, store } = cut ? await v.open() : v;
+    await helper.tick();
+    assert.equal(store.data.uploads, false);
+    if (!cut) assert.equal((await helper.run('start-host')).ok, true);
+    assert.equal((await helper.run('take-over')).ok, true);
+    assert.equal(isStandby(v.laptop), true);
+  }
+
+  // 本來就是備援的，接上一台還沒有資料的主機、又接回來：還是備援。
+  const x = await office(t);
+  await group(x.laptop, '這台電腦的');
+  assert.equal((await perform({ do: 'keep', newest: 0, service: 'istock', dataDir: x.laptop }, { power: () => true })).ok, true);
+  assert.equal((await x.run('take-over')).ok, true);
+  assert.equal(isStandby(x.laptop), true);
+  x.pc.deafAdmin = true;
+  assert.equal((await x.run('disconnect')).result.line, undefined, '沒有欠著的不提');
+
+  // 沒換成就不連了：電腦開著就讓它照舊上傳，做不到的給那一行指令。
+  for (const deaf of [false, true]) {
+    const w = await office(t);
+    await group(w.laptop, '這台電腦的');
+    w.pc.state = 'running';
+    w.pc.instead = unanswered(w);
+    w.pc.deafAdmin = true;
+    assert.equal((await w.run('hand-back')).code, 'no-answer');
+    w.pc.deafAdmin = deaf;
+    const { line } = (await w.run('disconnect')).result;
+    assert.deepEqual([isStandby(w.laptop), line?.includes('kbars-standby off')], [deaf, deaf || undefined]);
+  }
 });
 
 test('換的時候把電腦的服務改成手動啟動：重開機時自己開起來會和主機同時登入券商；改不成就不換', linux, async (t) => {

@@ -126,6 +126,8 @@ export function openStore({ file, protection = dpapi }) {
     /** 主機說它是第幾代、聽過第幾代。試跑的不算數：那不是使用者的資料。 */
     heard({ generation, newest }, trial) {
       const next = trial ? { trial } : { trial, hostGeneration: isGeneration(generation) ? generation : data.hostGeneration, newest: Math.max(data.newest, ...[generation, newest].filter(isGeneration)) };
+      // 主機的比這台電腦給過它的新：換成過了，K 棒由主機做。試跑的沒有世代。
+      if (data.pcCounts && next.hostGeneration > data.pcGeneration) next.uploads = false;
       if (Object.keys(next).some((name) => next[name] !== data[name])) note(next);
     },
     /** 鑰匙加密好了才一次存：做不成時上一台的都還在。 */

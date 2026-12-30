@@ -52,7 +52,7 @@ export async function fetchFile({ file, folder, already, open: source, stopping,
     stop.abort();
     await out.close();
   }
-  if (bytes !== file.bytes || hash.digest('hex') !== file.sha256) { removeFile(part); throw new PublishError(`${file.name} 的內容和清單對不上：不收。可能是原本那一台傳到一半就停了：在那一台跑 istock-admin kbars-publish 傳完，再來一次`); }
+  if (bytes !== file.bytes || hash.digest('hex') !== file.sha256) { removeFile(part); throw new PublishError(`${file.name} 的內容和清單對不上：不收。可能是原本那一台傳到一半就停了：在那一台傳完再來一次（安裝說明第 17-3 步）`); }
   renameSync(part, target);
   return target;
 }

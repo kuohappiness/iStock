@@ -92,10 +92,14 @@ export function selectForPack(bars: readonly Bar[], actions: readonly CorporateA
   return { bars: official, actions: kept.sort((x, y) => (x.tradingDay < y.tradingDay ? -1 : 1)) };
 }
 
+/** 空間滿了：檔案系統說的，或 SQLite 說的（SQLITE_FULL；從背景執行緒傳回來只剩文字）。 */
+const isFull = (error: unknown) => (error as { code?: unknown }).code === 'ENOSPC' || (error instanceof Error && error.message === 'database or disk is full');
 const yieldNow = () => new Promise<void>((r) => setImmediate(r));
 
 /** 給使用者看的錯誤（訊息裡沒有路徑）；其他的只回錯誤的種類。 */
 class KbarsError extends Error {}
+/** 上一次出的 1 分 K 檔不見了或壞了。 */
+class OldFileError extends Error {}
 
 export interface KbarsOptions {
   /** 微秒。 */
@@ -210,7 +214,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     job = { what, startedAt: now() };
     const j = job;
     current = fn().then((result) => { j.result = result; }, (error: unknown) => {
-      j.error = isOurError(error) ? (error as Error).message : (error as { code?: unknown }).code === 'ENOSPC' ? '空間滿了：清出空間再跑一次' : error instanceof Error ? error.name : 'unknown';
+      j.error = isOurError(error) ? (error as Error).message : isFull(error) ? '空間滿了：清出空間再跑一次' : error instanceof Error ? error.name : 'unknown';
       host.log.warn('kbars.failed', { what, kind: error instanceof Error ? error.name : 'unknown' });
     }).finally(() => { running = false; });
     return 'started';
@@ -383,24 +387,23 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
   };
 
   /**
-   * 上一次出的那個月的檔裡有、今天的商品清單沒有的（下市的）：照舊放進去，重出時不會默默少掉。讀不到舊檔就算了。
+   * 上一次出的那個月的檔裡有、今天的商品清單沒有的（下市的）：照舊放進去，重出時不會默默少掉。
    * 檔是從私人 repo 拿回來的話，資料庫裡沒有它們的 K（匯入時略過），從舊檔照抄（carried）。
    */
-  const delisted = (previous: MinuteFile | undefined, list: readonly Instrument[]): Instrument[] => {
-    if (!previous || !existsSync(join(dir, previous.name))) return [];
+  const delisted = (previous: MinuteFile, list: readonly Instrument[]): Instrument[] => {
     const have = new Set(list.map((i) => i.instrument as string));
+    return readOld(previous, (db) => (db.prepare('SELECT instrument, venue, symbol, name, kind, price_decimals FROM instrument').all() as Record<string, string | number>[])
+      .filter((r) => !have.has(String(r.instrument)) && VENUES.has(String(r.venue)))
+      .map((r) => ({ type: 'instrument', v: 0, ts: 0, instrument: String(r.instrument), venue: String(r.venue), symbol: String(r.symbol), name: String(r.name), kind: String(r.kind), priceDecimals: Number(r.price_decimals) }) as unknown as Instrument));
+  };
+  const carried = (previous: MinuteFile, inst: Instrument): Bar[] => readOld(previous, (db) => fileMinuteBars(db, inst));
+  /** 讀完就關：Windows 上開著的檔不能換掉。不見了、讀不懂丟 OldFileError。 */
+  const readOld = <R>(previous: MinuteFile, read: (db: DatabaseSync) => R): R => {
     let db: DatabaseSync | undefined;
     try {
       db = new DatabaseSync(join(dir, previous.name), { readOnly: true });
-      return (db.prepare('SELECT instrument, venue, symbol, name, kind, price_decimals FROM instrument').all() as Record<string, string | number>[])
-        .filter((r) => !have.has(String(r.instrument)) && VENUES.has(String(r.venue)))
-        .map((r) => ({ type: 'instrument', v: 0, ts: 0, instrument: String(r.instrument), venue: String(r.venue), symbol: String(r.symbol), name: String(r.name), kind: String(r.kind), priceDecimals: Number(r.price_decimals) }) as unknown as Instrument);
-    } catch { return []; } finally { try { db?.close(); } catch { /* 已經關了 */ } }
-  };
-
-  const carried = (previous: MinuteFile, inst: Instrument): Bar[] => {
-    const db = new DatabaseSync(join(dir, previous.name), { readOnly: true });
-    try { return fileMinuteBars(db, inst); } finally { db.close(); }
+      return read(db);
+    } catch { throw new OldFileError(previous.month); } finally { try { db?.close(); } catch { /* 沒開成 */ } }
   };
 
   /** 交易所最後補完的時間（exchange.status 的 lastSuccessAt；沒有是 0）。 */
@@ -448,6 +451,9 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     cleanStaleExports();
     const waiting: string[] = [];
     const list = instruments();
+    /** 有放在私人 repo：舊檔壞了拿得回來，先不重出。不然下市的那幾檔會從這裡和 repo 一起不見。 */
+    const fetchable = (await host.storage.getSetting(REPO_SETTING)) !== undefined;
+    const broken: string[] = [];
     const done: string[] = [];
     let exported = 0;
     let unchanged = 0;
@@ -456,11 +462,16 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       const manifest = loadManifest();
       const files = manifest.minute?.files ?? [];
       const previous = files.find((f) => f.month === month);
-      const gone = delisted(previous, list);
-      const r = await exportMinuteMonth({
+      const write = (gone: readonly Instrument[]) => exportMinuteMonth({
         storage: host.storage, instruments: [...list, ...gone], carried: (inst) => (gone.includes(inst) ? carried(previous!, inst) : []), dir, month, now: now(), previous, stopping: () => stopping,
         progress: (d, total) => { job!.done = d; job!.total = total; },
       });
+      let r: Awaited<ReturnType<typeof write>>;
+      try { r = await write(previous ? delisted(previous, list) : []); } catch (error) {
+        if (!(error instanceof OldFileError)) throw error;
+        if (fetchable) { broken.push(month); waiting.push(month); continue; }
+        r = await write([]);
+      }
       pending += r.pending;
       if (r.pending) waiting.push(month); else done.push(month);
       if (r.unchanged) { unchanged++; continue; }
@@ -476,6 +487,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const still = before.at === syncedAt ? before.months.filter((m) => !months.includes(m)) : [];
     const nowWaiting = [...new Set([...still, ...waiting])].sort();
     await host.storage.setSetting(MINUTE_PENDING, nowWaiting.length ? JSON.stringify({ at: syncedAt, months: nowWaiting }) : undefined);
+    if (broken.length) throw new KbarsError(`${broken.join('、')} 的 1 分 K 檔不見了或壞了，先不重出：跑 istock-admin kbars-restore 從私人 repo 拿回來`);
     return { months: months.length, exported, unchanged, pending, ...(old.length ? { pruned: old.length } : {}) };
   };
 
