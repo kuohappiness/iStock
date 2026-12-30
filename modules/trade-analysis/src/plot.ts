@@ -1,6 +1,8 @@
 // 勝率、習慣、成本三頁的圖共用的底：兩個數值軸、格線、提示。時間當橫軸的線圖在 chart.ts。
 import { ticks } from './core.ts';
 import { COLOR, h, s, swatch } from './dom.ts';
+import { COMPACT, onLeave } from './chart.ts';
+import { textWidth } from './shape.ts';
 import type { Tips } from './tip.ts';
 
 /** 一次最多畫幾個圓、幾條線：再多也看不清楚，只會變慢；合計與平均照全部的算，畫面要寫出來。 */
@@ -23,11 +25,15 @@ export interface PlotOptions {
   summary: string;
 }
 export function plot(o: PlotOptions): Plot {
-  const [left, right, top, bottom] = [o.left ?? 56, o.width - (o.right ?? 8), o.top ?? 10, o.height - (o.bottom ?? 26)];
+  const [right, top, bottom] = [o.width - (o.right ?? 8), o.top ?? 10, o.height - (o.bottom ?? 26)];
+  const levels = ticks(o.y[0], o.y[1], Math.max(3, Math.round((bottom - top) / 50)));
+  // 軸的字多長就留多寬；寬的圖至少留 left
+  const text = o.axis ? Math.ceil(Math.max(...levels.map((v) => textWidth(o.axis!(v))))) + 8 : 0;
+  const left = o.width < COMPACT && o.axis ? text : Math.max(text, o.left ?? 56);
   const x = (v: number): number => left + (v - o.x[0]) / (o.x[1] - o.x[0] || 1) * (right - left);
   const y = (v: number): number => top + (o.y[1] - v) / (o.y[1] - o.y[0] || 1) * (bottom - top);
   const svg = s('svg', { class: 'ta-chart', width: o.width, height: o.height, role: 'img', 'aria-label': o.summary });
-  for (const v of ticks(o.y[0], o.y[1], Math.max(3, Math.round((bottom - top) / 50)))) {
+  for (const v of levels) {
     svg.append(s('line', { class: v === 0 ? 'ta-axis' : 'ta-grid', x1: left, x2: right, y1: y(v), y2: y(v) }));
     if (o.axis) svg.append(s('text', { x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, o.axis(v)));
   }
@@ -53,14 +59,16 @@ export const dot = (x: number, y: number, r: number, color: string): SVGCircleEl
 export const tone = (n: number): string => (n > 0 ? COLOR.up : n < 0 ? COLOR.down : COLOR.market);
 export const row = (name: string, text: string, color?: string): HTMLElement => h('div', { class: 'ta-point-row' }, color !== undefined && swatch(color, 'dot'), name, h('b', {}, text));
 
-/** 滑鼠在圖上：pick 回傳要寫的幾行，沒有就收起來。 */
+/** 滑鼠或手指在圖上：pick 回傳要寫的幾行，沒有就收起來。 */
 export function hover(svg: SVGSVGElement, tips: Tips, pick: (x: number, y: number) => readonly (Node | string)[] | null): void {
-  svg.addEventListener('pointermove', (e) => {
+  const over = (e: PointerEvent) => {
     const box = svg.getBoundingClientRect();
     const rows = pick(e.clientX - box.left, e.clientY - box.top);
-    tips.chart(rows ? { x: e.clientX, y: e.clientY, rows } : null);
-  });
-  svg.addEventListener('pointerleave', () => tips.chart(null));
+    tips.chart(rows ? { x: e.clientX, y: e.clientY, rows, from: svg } : null);
+  };
+  svg.addEventListener('pointerdown', over);
+  svg.addEventListener('pointermove', over);
+  onLeave(svg, () => tips.chart(null));
 }
 /** 離滑鼠最近的那一個，太遠的不算。 */
 export function nearest<T extends { x: number; y: number }>(points: readonly T[], x: number, y: number, reach = 24): T | undefined {

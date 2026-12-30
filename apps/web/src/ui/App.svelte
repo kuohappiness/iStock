@@ -97,7 +97,9 @@
     clock = `${day} ${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
   };
   /** 底部快捷列哪一格是目前的頁面：效能紀錄、關於是從設定頁進去的，算在設定。 */
-  const tab = $derived(route === '#/' ? (phonePage === 'alerts' ? 'alerts' : 'list') : 'settings');
+  const tab = $derived(route === '#/' ? (phonePage === 'alerts' ? 'alerts' : 'list') : page ? `page-${page.id}` : 'settings');
+  /** 手機的整頁讀帳務時，遮住金額的眼睛放右上角；那一格的寬度寫在 --page-corner，模組自己讓開（packages/sdk 的 PageContext）。 */
+  const pageEye = (slot: HTMLElement) => { const e = createEye(privacy, 'privacy-eye-phone'); slot.append(e.element); return { destroy: () => e.dispose() }; };
 
   onMount(() => {
     state = center.connection();
@@ -318,7 +320,11 @@
   {:else if route === '#/about'}
     <About />
   {:else if page}
-    {#key page.id}<main class="full-page" data-page={page.id} use:fullPage={page}></main>{/key}
+    {@const withEye = phone && hasAccount && readsAccount(page.module)}
+    <div class="page-frame" class:page-corner={withEye}>
+      {#key page.id}<main class="full-page" data-page={page.id} use:fullPage={page}></main>{/key}
+      {#if withEye}<span class="page-eye" use:pageEye></span>{/if}
+    </div>
   {/if}
   {#if phone}
   <!-- 五格一樣大：圖示加一行小字；目前的頁面只把那一格換成重點色，不加底色塊。 -->
@@ -331,6 +337,12 @@
       <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20.5h18" /><path d="M3.5 16l5-5.5 4 3.5 7.5-8" /></svg>
       <span class="tab-label">大盤</span>
     </button>
+    {#each pages as p (p.id)}
+      <a class="tab" data-tab={`page-${p.id}`} href={pageHash(p)} aria-current={page === p ? 'page' : undefined} aria-label={p.title}>
+        <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20.5h18M7 20.5v-8M12 20.5V5M17 20.5V9.5" /></svg>
+        <span class="tab-label">{p.tab ?? p.title}</span>
+      </a>
+    {/each}
     <button type="button" class="tab" data-tab="alerts" aria-current={tab === 'alerts' ? 'page' : undefined} onclick={openAlerts} aria-label={unseen > 0 ? `到價提醒，${unseen} 則還沒看過` : '到價提醒'}>
       <span class="tab-icon-wrap">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z" /><path d="M10 21a2 2 0 0 0 4 0" /></svg>

@@ -855,6 +855,7 @@ export type PanelFactory<Element = object> = (context: PanelContext<Element>) =>
 
 /** 主程式給一整頁的（說明書的 provides.pages；網址 #/page/<id>）。離開那一頁就關掉，看盤那一頁一直留著。 */
 export interface PageContext<Element = object> {
+  /** 手機讀帳務的頁，外殼把遮住金額的眼睛放在右上角：最上面 44 px 高的一行，右邊讓開樣式變數 --page-corner（沒有眼睛時沒有這個變數）。 */
   readonly element: Element;
   readonly data: DeviceData;
   /** 跟著人走的設定（只碰得到這個模組自己的）；帳務的內容不能放進來。 */

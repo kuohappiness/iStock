@@ -60,8 +60,8 @@ const group = z.strictObject({ id: localId, title, panel: localId.optional(), pr
 // 圖層（畫線第 3 段）：模組畫在 K 線圖上的一層（例如畫線）。K 線圖只給圖面（SDK 的 ChartSurface），不認得圖層的內容。
 const layer = z.strictObject({ id: localId, title });
 // 整頁（交易分析第 4 段）：外殼的一整頁，和看盤那一頁並排，網址是 #/page/<id>。頂端一行照這裡列出入口；hidden 是還沒做完、先不列。
-// devices 只寫 desktop 的，iPad 直放與手機不列。要讀帳務的（account.read）沒有帳務時也不列。
-const page = z.strictObject({ id: localId, title, devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1), hidden: z.boolean().optional() });
+// devices 只寫 desktop 的，iPad 直放與手機不列。手機的入口在底部快捷列，一格放不下長的名稱，寫 tab（選填，版本不變）。要讀帳務的（account.read）沒有帳務時也不列。
+const page = z.strictObject({ id: localId, title, devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1), tab: z.string().min(1).max(4).optional(), hidden: z.boolean().optional() });
 const indicator = z.strictObject({
   id: localId, title, input: z.string().min(1), params: z.array(param),
   outputs: z.array(z.strictObject({ id: localId, title, plot: z.enum(['line', 'histogram', 'band', 'marker']), place: z.enum(['overlay', 'pane']) })).min(1),

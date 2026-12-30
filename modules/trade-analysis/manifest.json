@@ -12,7 +12,7 @@
   ],
   "provides": {
     "pages": [
-      { "id": "trade-analysis", "title": "交易分析", "devices": ["desktop"], "hidden": true }
+      { "id": "trade-analysis", "title": "交易分析", "tab": "分析", "devices": ["desktop", "tablet", "phone"], "hidden": true }
     ]
   },
   "permissions": ["account.read"],
