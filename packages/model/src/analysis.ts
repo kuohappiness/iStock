@@ -1,4 +1,4 @@
-// 交易分析：裝置與伺服器之間送什麼（docs/tasks/trade-analysis.md 3.10、docs/plans/core-formats.md 6.6）。型別之外只有一個上限。
+// 交易分析：裝置與伺服器之間送什麼（docs/tasks/trade-analysis.md 3.10、docs/plans/core-formats.md 6.6）。型別之外只有兩個上限。
 // - 數字的樣子一律用 packages/trade-analysis 的，這裡只轉出型別、不另外抄一份；哪一個查詢回什麼，只看 AnalysisQueries。
 // - 只走 WebSocket，和庫存一樣：沒有 HTTP 的路徑（瀏覽器會留快取）。裝置只放在記憶體；兩邊的 log 都不寫查了什麼。
 // - 沒有答案的數字用 Figure 說為什麼；NaN、無限大不能送（JSON 會變成 null）。金額四捨五入到分，比率到小數第 6 位。
@@ -38,10 +38,15 @@ export interface AnalysisReport {
   /** 每一段的中途加減碼在 episode 那個查詢，這裡只有合計。 */
   report: Omit<Report, 'episodes'> & { episodes: Omit<Report['episodes'], 'list'> & { list: EpisodeRow[] } };
   /**
-   * 期間裡抱著過的每一段，照 selection：長期持有的、還沒賣光的、只有總數的也在（list 沒有它們）。持股時間軸與交易明細用。
-   * close 是 null：還抱著，pnl 與 rate 算到期間的最後一天。reason 不是 null：排不出每天的部位，rate 沒有，pnl 可能不知道。
+   * 期間裡抱著過、episodes.list 沒有的那幾段，照 selection：長期持有的、還抱著的、排不出每天部位的、零頭。
+   * 和 list 合起來就是持股時間軸與交易明細要的，不重複列。明細不齊、連哪天買的都不知道的不在這裡，看 totals.coarse.items。
    */
   spans: AnalysisSpan[];
+  /**
+   * list 與 spans 合起來最多 ANALYSIS_MAX_EPISODES 段：再多，一則會大到把連線撐斷。多的只留最近結束的（還抱著的算最近），
+   * 這裡寫少列幾段，畫面要寫出來；合計照全部的算。
+   */
+  omitted: number;
   /** 和 report.curve.days 同一排：那天比之前的最高點低多少（0 或負的）；還沒有買進的部位以前是 null。 */
   drawdown: (number | null)[];
   checks: Checks;
@@ -57,10 +62,16 @@ export interface AnalysisSpan {
   direction: 'long' | 'short' | 'both';
   dayTrade: boolean;
   mark: Mark;
-  open: TradingDay;
+  /** 只剩零頭（3.3）的那幾股。 */
+  dust: boolean;
+  /** 不在交易日曆上的是 null。 */
+  open: TradingDay | null;
+  /** 期間的最後一天還抱著的是 null，就算之後賣光了（和 report.episodes.open 算法一樣）。 */
   close: TradingDay | null;
+  /** 整段的：從買進那天算到 close，還抱著的算到期間的最後一天；期間以前就買的也從買進算起，和 list 一樣。不知道的是 null。 */
   pnl: number | null;
   rate: number | null;
+  /** 不是 null：排不出每天的部位，rate 是 null。 */
   reason: Reason | null;
 }
 export type EpisodeRow = Omit<Report['episodes']['list'][number], 'trips'>;
@@ -93,6 +104,8 @@ export interface AnalysisQueries {
 }
 /** paths 一次最多問幾段。伺服器一條連線排不下太大的一則（會把連線撐斷，報價跟著斷）。 */
 export const ANALYSIS_MAX_PATHS = 1000;
+/** 一份報表最多列幾段。 */
+export const ANALYSIS_MAX_EPISODES = 8000;
 export type AnalysisKind = keyof AnalysisQueries;
 export type AnalysisQuery = { [K in AnalysisKind]: { kind: K } & AnalysisQueries[K]['ask'] }[AnalysisKind];
 
@@ -107,6 +120,7 @@ export type AnalysisReply<K extends AnalysisKind = AnalysisKind> = { ok: true; v
 
 /**
  * 使用者自己寫的三種設定（3.7）。後到伺服器的算數，不帶看到的版本；存好就重算，新的一份從 analysis 推給每一台。
+ * 存好先送帶著新設定的 analysis（computing 是 true、revision 不變），再回 ok：不然使用者接著存第二次，會用舊的折扣蓋掉剛存的。
  * 晚上收集時資料庫在用，要排隊，回答可能等很久：畫面寫「存檔中」。斷線時不知道存了沒有；三種都是整個蓋掉，連上後再送一次結果一樣。
  */
 export type AnalysisCommand =

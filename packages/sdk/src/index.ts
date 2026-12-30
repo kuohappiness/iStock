@@ -607,9 +607,10 @@ export interface AccountAccess {
 }
 /** 伺服器算好的交易分析；規矩和庫存一樣，查到的結果也只能放在記憶體。 */
 export interface AnalysisAccess {
-  /** null：這台伺服器沒有帳務、還沒有這個功能，或還沒連上過。 */
+  /** null：這台伺服器沒有帳務、還沒有這個功能，或還沒連上過。斷線時留著上次的。 */
   state(): AnalysisState | null;
-  /** 算好新的一份、正在算、清掉了。回傳取消登記的函式。revision 換了，手上的結果就是舊的：重查，段的 id 也不能再用。 */
+  /** 算好新的一份、正在算、清掉了。回傳取消登記的函式。revision 換了，手上的結果就是舊的：重查，段的 id 也不能再用。
+   * 上次沒查成的，每次通知都再查一次：斷線再接回來，revision 可能一樣。 */
   onChange(listener: () => void): () => void;
   /** 照現在這一份查；斷線、還沒算好、這台伺服器沒有這個功能時馬上回，最多等 1 分鐘。 */
   query<K extends AnalysisKind>(kind: K, ask: AnalysisQueries[K]['ask']): Promise<AnalysisReply<K>>;
