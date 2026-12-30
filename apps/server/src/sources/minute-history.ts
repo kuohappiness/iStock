@@ -363,8 +363,9 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
                 report.stopped = control.stop === 'empty' ? 'sourceEmpty' : control.stop;
                 return;
               }
-              // 停牌很久、來源已經不留那天的（往後也一直回空）也是空的：這一輪別檔查得到，來源就是好的，算到了最早。
-              if (!control.days.length && !(progress.empties && anyData)) { report.stopped = 'sourceEmpty'; return; }
+              // 停牌很久、來源已經不留它有資料的那天：往後好幾個晚上都回空，而且這一輪別檔查得到（來源是好的），才算到了最早。
+              const stoppedLong = (progress.empties ?? 0) >= 2 && progress.through! < addDays(newest, -spec.chunkDays);
+              if (!control.days.length && !(stoppedLong && anyData)) { report.stopped = 'sourceEmpty'; return; }
             }
             progress.earliest = progress.cursor!;
             host.log.info(`${spec.name}.earliest`, { earliest: progress.earliest });
