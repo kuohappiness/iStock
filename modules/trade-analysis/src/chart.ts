@@ -44,7 +44,7 @@ export interface LineOptions {
 
 const RIGHT = 124;
 const LEFT = 56;
-/** 比這窄的（手機）兩邊照字的長度留。 */
+/** 比這窄的（手機）兩邊剛好照字的長度留，寬的至少留 LEFT、RIGHT。 */
 export const COMPACT = 500;
 
 /** 滑鼠移開、手指開始捲動時收起來；手指放開的留著看，點別的地方才收（tip.ts）。 */
@@ -68,8 +68,8 @@ export function lineChart(o: LineOptions): SVGSVGElement {
   const levels = ticks(low, high, Math.max(3, Math.round((bottom - top) / 60)));
   const small = o.width < COMPACT;
   const endings = o.series.flatMap((line) => { const v = line.label ? line.values.findLast((n) => n !== null) : undefined; return v === undefined || v === null ? [] : [textWidth(`${line.name} ${o.text(v)}`)]; });
-  const right = o.width - (o.series.some((x) => x.label) ? small ? Math.ceil(Math.max(0, ...endings)) + 12 : RIGHT : 8);
-  const left = o.axis === null ? 8 : small ? Math.ceil(Math.max(...levels.map((v) => textWidth((o.axis ?? o.text)(v))))) + 8 : LEFT;
+  const right = o.width - (o.series.some((x) => x.label) ? Math.max(small ? 0 : RIGHT, Math.ceil(Math.max(0, ...endings)) + (small ? 12 : 16)) : 8);
+  const left = o.axis === null ? 8 : Math.max(small ? 0 : LEFT, Math.ceil(Math.max(...levels.map((v) => textWidth((o.axis ?? o.text)(v))))) + 8);
   const x = (i: number): number => left + (n > 1 ? i / (n - 1) : 0.5) * (right - left);
   const y = (v: number): number => top + (high - v) / (high - low) * (bottom - top);
 

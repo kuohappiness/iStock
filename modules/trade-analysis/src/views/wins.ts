@@ -5,7 +5,7 @@ import type { Shown } from '../core.ts';
 import { COLOR, gain, h, s, swatch, table, term, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
 import { dayLimit, rateBins } from '../figures.ts';
-import { sheet, textWidth } from '../shape.ts';
+import { roomFor, sheet, textWidth } from '../shape.ts';
 import { story } from './story.ts';
 import { crowded, episodeRows, none, onlyTrades } from './rows.ts';
 import { dot, DRAWN, hover, nearest, note, padded, plot, tone } from '../plot.ts';
@@ -138,7 +138,7 @@ function tryStop(env: Env, list: readonly { n: number; v: Stop }[]): Node {
   const before = list[0]!.v.before;
   const totals = [before.pnl, ...list.map((x) => x.v.after.pnl)];
   const phone = env.shape === 'phone';
-  const p = plot({ width: env.width, height: env.tall(300), x: [LIMITS[0]!, LIMITS.at(-1)!], y: padded(Math.min(0, ...totals), Math.max(0, ...totals), 0.1), axis: masked ? null : words.gain, left: masked ? 24 : 92, right: phone ? 20 : 110, bottom: 48, top: 24, summary: '停損試算：不同的停損幅度下的合計損益' });
+  const p = plot({ width: env.width, height: env.tall(300), x: [LIMITS[0]!, LIMITS.at(-1)!], y: padded(Math.min(0, ...totals), Math.max(0, ...totals), 0.1), axis: masked ? null : words.gain, left: masked ? 24 : 92, right: phone ? Math.max(20, Math.ceil(textWidth('-20%') / 2)) : roomFor(110, ['實際的做法'], 16), bottom: 48, top: 24, summary: '停損試算：不同的停損幅度下的合計損益' });
   const { svg, x, y } = p;
   svg.append(s('line', { class: 'ta-real', x1: p.left, x2: p.right, y1: y(before.pnl), y2: y(before.pnl) }), phone ? note(p.right, y(before.pnl) - 7, '實際的做法', 'end', 'ta-strong ta-halo') : note(p.right + 10, y(before.pnl) + 4, '實際的做法', 'start', 'ta-strong'),
     s('path', { class: 'ta-line', style: `stroke:${COLOR.own};stroke-width:2.5`, d: `M${list.map((c) => `${x(c.n).toFixed(1)} ${y(c.v.after.pnl).toFixed(1)}`).join('L')}` }), ...list.map((c) => dot(x(c.n), y(c.v.after.pnl), 3.5, COLOR.own)));
@@ -152,12 +152,13 @@ function tryStop(env: Env, list: readonly { n: number; v: Stop }[]): Node {
   // 拉桿疊在橫軸上；拉的時候只改這一塊，不整頁重畫，不然拉到一半會斷掉
   const slider = h('input', { type: 'range', class: 'ta-slider', min: LIMITS[0], max: LIMITS.at(-1), step: 1, 'aria-label': '賠超過幾 % 就賣', 'data-key': 'stop', style: `left:${p.left - thumb / 2}px;width:${p.right - p.left + thumb}px` });
   const under = h('div', {});
+  const side = textWidth('賠超過 20% 就賣') / 2;
   const show = (n: number) => {
     const { v } = list.find((c) => c.n === n)!;
     for (const a of ['x1', 'x2']) rule.setAttribute(a, String(x(n)));
     mark.setAttribute('cx', String(x(n)));
     mark.setAttribute('cy', String(y(v.after.pnl)));
-    title.setAttribute('x', String(Math.min(p.right - 50, Math.max(p.left + 50, x(n)))));
+    title.setAttribute('x', String(Math.min(p.right - side, Math.max(p.left + side, x(n)))));
     title.textContent = `賠超過 ${n}% 就賣`;
     slider.setAttribute('aria-valuetext', `賠超過 ${n}% 就賣`);
     const cells = (name: string, o: Stop['before']): Node[] => {

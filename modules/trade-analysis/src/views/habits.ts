@@ -3,7 +3,7 @@ import type { EpisodeRow, Figure, InstrumentId, Rgba } from '@istock/sdk';
 import { longDay, pct, plain, REASONS, share, shown, timeTicks, toneOf } from '../core.ts';
 import { COLOR, gain, h, shownTone, link, s, swatch, table, term, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
-import { sheet } from '../shape.ts';
+import { roomFor, sheet, textWidth } from '../shape.ts';
 import { HOLDS, holds, lanes, meanLine, quantile, swarm, swings } from '../figures.ts';
 import { bold, dot, DRAWN, hover, LINES, nearest, note, padded, plot, row, thin, tone } from '../plot.ts';
 import type { Plot } from '../plot.ts';
@@ -37,14 +37,18 @@ export function limits(lines: readonly (readonly number[])[], means: readonly { 
 }
 type Mean = { line: readonly number[]; name: string; color: string };
 /** 手機：線尾放不下名字，寫在圖的上面。 */
-const legend = (env: Env, list: readonly Mean[]): Node | undefined => (env.shape !== 'phone' ? undefined : h('div', { class: 'ta-key' }, ...list.flatMap((m) => (m.line.length ? [h('span', {}, swatch(m.color, m.name === '大盤' ? 'dash' : 'line'), `${m.name} ${pct(m.line.at(-1)!)}`)] : []))));
+const legend = (env: Env, list: readonly Mean[]): Node | undefined => (env.shape !== 'phone' ? undefined : h('div', { class: 'ta-key' }, ...list.flatMap((m) => (m.line.length ? [h('span', {}, swatch(m.color, m.name === '大盤' ? 'dash' : 'line'), end(m))] : []))));
+const end = (m: Mean): string => `${m.name} ${pct(m.line.at(-1)!)}`;
+const ends = (list: readonly Mean[]): string[] => list.filter((m) => m.line.length).map(end);
+/** 手機：最右邊的刻度置中，右邊留它的一半。 */
+const half = (text: string): number => Math.max(16, Math.ceil(textWidth(text) / 2));
 /** 兩條（或三條）粗線的名字寫在線尾，疊在一起時往下推開。 */
 function names(p: Plot, list: readonly Mean[], text: boolean): void {
   let used = -Infinity;
   for (const x of list.filter((l) => l.line.length).map((l) => ({ ...l, cx: p.x(l.line.length - 1), cy: p.y(l.line.at(-1)!) })).sort((a, b) => a.cy - b.cy)) {
     used = Math.max(x.cy + 4, used + 18);
     p.svg.append(dot(x.cx, x.cy, 5, x.color));
-    if (text) p.svg.append(note(x.cx + 11, used, `${x.name} ${pct(x.line.at(-1)!)}`, 'start', 'ta-strong ta-halo'));
+    if (text) p.svg.append(note(x.cx + 11, used, end(x), 'start', 'ta-strong ta-halo'));
   }
 }
 const recent = (list: readonly EpisodeRow[]): EpisodeRow[] => [...list].sort((a, b) => (a.close < b.close ? 1 : -1));
@@ -64,7 +68,7 @@ const efficiency: View = {
     const cut = (lines: readonly number[][]) => lines.map((l) => l.slice(0, last + 1));
     const [win, loss] = [cut(of(list.filter((e) => e.pnl > 0))), cut(of(list.filter((e) => e.pnl < 0)))];
     const means = [{ line: meanLine(win), name: '獲利平均', color: COLOR.up }, { line: meanLine(loss), name: '虧損平均', color: COLOR.down }];
-    const p = plot({ width: env.width, height: env.tall(340), x: [0, last], y: limits(cut(all), means), axis: rateAxis, right: env.shape === 'phone' ? 16 : 130, summary: `進出場效率：${all.length} 段從進場起每天的賺賠` });
+    const p = plot({ width: env.width, height: env.tall(340), x: [0, last], y: limits(cut(all), means), axis: rateAxis, right: env.shape === 'phone' ? half(`${last} 天`) : roomFor(130, ends(means), 16), summary: `進出場效率：${all.length} 段從進場起每天的賺賠` });
     const some = cut(of(list.slice(0, LINES).filter((e) => e.pnl > 0)));
     const other = cut(of(list.slice(0, LINES).filter((e) => e.pnl < 0)));
     const faint = Math.max(0.12, 0.4 - list.length / 1000);
@@ -215,7 +219,7 @@ const after: View = {
       { line: meanLine(full.filter((f) => f.market.length > DAYS_AFTER).map((f) => f.market)), name: '大盤', color: COLOR.market },
       { line: meanLine(of(true).map((f) => f.own)), name: '賺錢賣的', color: COLOR.up }, { line: meanLine(of(false).map((f) => f.own)), name: '賠錢賣的', color: COLOR.down },
     ];
-    const p = plot({ width: env.width, height: env.tall(300), x: [0, DAYS_AFTER], y: limits(full.map((f) => f.own), means), axis: rateAxis, right: phone ? 16 : 150, summary: `賣出後走勢：${full.length} 段賣光之後 60 個交易日的漲跌` });
+    const p = plot({ width: env.width, height: env.tall(300), x: [0, DAYS_AFTER], y: limits(full.map((f) => f.own), means), axis: rateAxis, right: phone ? half(`${DAYS_AFTER} 天`) : roomFor(150, ends(means), 16), summary: `賣出後走勢：${full.length} 段賣光之後 60 個交易日的漲跌` });
     // full 照賣光的日子由近到遠排
     const drawn = full.slice(0, LINES);
     const faint = Math.max(0.1, 0.3 - full.length / 1500);

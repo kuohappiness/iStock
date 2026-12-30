@@ -12,14 +12,16 @@ const BASIS: readonly { id: Basis; title: string }[] = [{ id: 'auto', title: '�
 /** 正在填的那一份：from 是原本的開始日（新加的是 undefined），填到一半的字留在這裡，整頁重畫也不會不見。 */
 export interface FeeForm { account: string; old: string | undefined; discount: string; minFee: string; from: string; basis: Basis }
 
-type Ctx = Pick<Env, 'picked' | 'command' | 'render'> & { state: AnalysisState; /** 自動判斷的結果；報表還沒拿到時沒有。 */ plans: AnalysisReport['checks']['plans'] | undefined };
+type Ctx = Pick<Env, 'picked' | 'command' | 'render' | 'shape'> & { state: AnalysisState; /** 自動判斷的結果；報表還沒拿到時沒有。 */ plans: AnalysisReport['checks']['plans'] | undefined };
+
+const leave = ({ picked, render }: Ctx): void => { picked.fees = undefined; settle(picked); render(); focusKey(document, 'fees'); };
 
 export function drawFees(c: Ctx): Node[] {
   const { state, picked, render } = c;
   const seen = new Map<string, number>();
   const many = (broker: string) => state.accounts.filter((a) => a.broker === broker).length > 1;
   return [
-    h('div', { class: 'ta-back' }, link('fees-back', '← 回到交易分析', () => { picked.fees = undefined; settle(picked); render(); focusKey(document, 'fees'); })),
+    h('div', { class: 'ta-back' }, link('fees-back', '← 回到交易分析', () => leave(c))),
     h('section', { class: 'ta-fees' },
       h('h2', {}, term('手續費折扣')),
       h('p', { class: 'ta-unit' }, '每家券商填一份，這一頁就照折扣算，折讓一律算在成交當天。沒填的照券商的數字。庫存面板不受影響。'),
@@ -82,7 +84,7 @@ function fields(c: Ctx, form: FeeForm, plans: readonly FeePlan[], store: (next: 
     if (form.from < '1990-01-01' || Number(form.from.slice(0, 4)) > Number((c.state.through ?? form.from).slice(0, 4)) + 1) { say('從哪天起算的年份不對'); return; }
     const others = plans.filter((p) => p.from !== form.old);
     if (others.some((p) => p.from === form.from)) { say(`${longDay(form.from)} 起已經有一份了`); return; }
-    void store([...others, { discount, minFee, from: form.from as FeePlan['from'], basis: form.basis }].sort((a, b) => (a.from < b.from ? -1 : 1))).then((ok) => { if (ok && picked.fees?.form === form) close(); });
+    void store([...others, { discount, minFee, from: form.from as FeePlan['from'], basis: form.basis }].sort((a, b) => (a.from < b.from ? -1 : 1))).then((ok) => { if (!ok || picked.fees?.form !== form) return; if (c.shape === 'phone') leave(c); else close(); });
   };
   const input = (name: 'discount' | 'minFee' | 'from', label: string, type = 'text'): HTMLInputElement => {
     const e = h('input', { type, inputmode: type === 'text' ? 'decimal' : undefined, class: 'ta-input', id: `ta-${name}`, 'aria-label': label, 'data-key': `${name}-${id}`, readonly: wait });

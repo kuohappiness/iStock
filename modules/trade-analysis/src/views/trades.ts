@@ -6,6 +6,7 @@ import { amount, choices, COLOR, focusKey, gain, h, link, swatch, table, term } 
 import type { Env, Picked, View } from '../env.ts';
 import type { TermName } from '../terms.ts';
 import { busy, save, savingLine, settle } from './save.ts';
+import { sheet, textScale } from '../shape.ts';
 import { story } from './story.ts';
 import { waiting } from './wait.ts';
 
@@ -30,12 +31,13 @@ export const trades: View = {
       return [h('div', { class: 'ta-order' }, h('span', {}, `${rows.length} 段`), select), h('div', { class: 'ta-deals' }, ...rows.slice(0, pick.count).map((r) => deal(env, r))), more];
     }
     const max = Math.max(...rows.map((r) => Math.abs(r.rate ?? 0)));
-    const head = h('tr', {}, ...HEADS.map((c) => {
+    const skip = tooMany(env);
+    const head = h('tr', {}, ...HEADS.filter((c) => !skip.has(c.id)).map((c) => {
       const on = pick.sort === c.id;
       const b = link(`sort-${c.id}`, `${c.text}${on ? pick.ascending ? ' ↑' : ' ↓' : ''}`, () => { env.picked.trades = { ...pick, sort: c.id, ascending: on ? !pick.ascending : c.id === 'name' }; env.render(); }, { 'data-term': c.term });
       return h('th', { scope: 'col', 'aria-sort': on ? pick.ascending ? 'ascending' : 'descending' : undefined }, b);
     }));
-    const body = h('tbody', {}, ...rows.slice(0, pick.count).flatMap((r) => (r.key === pick.open ? [line(env, r, max), h('tr', { class: 'ta-detail' }, h('td', { colspan: HEADS.length }, detail(env, r)))] : [line(env, r, max)])));
+    const body = h('tbody', {}, ...rows.slice(0, pick.count).flatMap((r) => (r.key === pick.open ? [line(env, r, max, skip), h('tr', { class: 'ta-detail' }, h('td', { colspan: HEADS.length - skip.size }, detail(env, r)))] : [line(env, r, max, skip)])));
     return [
       h('table', { class: 'ta-table ta-trades' }, h('thead', {}, head), body),
       more,
@@ -83,7 +85,12 @@ export function tradePage(env: Env, r: TradeRow, back: Node): Node[] {
   ];
 }
 
-function line(env: Env, r: TradeRow, max: number): Node {
+/** iPad 直放、字級調大時放不下八欄：先拿掉算得出來的「持有」，再拿掉打開看得到的「手續費與稅」。 */
+function tooMany(env: Env): ReadonlySet<TradeSort> {
+  const room = env.shape === 'tall' ? env.width / textScale() : Infinity;
+  return new Set(room < 570 ? ['days', 'costs'] : room < 680 ? ['days'] : []);
+}
+function line(env: Env, r: TradeRow, max: number, skip: ReadonlySet<TradeSort>): Node {
   const { words, picked } = env;
   const masked = words.masked();
   const open = picked.trades.open === r.key;
@@ -93,9 +100,9 @@ function line(env: Env, r: TradeRow, max: number): Node {
     h('td', {}, link(`trade-${r.key}`, env.name(r.instrument), () => {}, { 'aria-expanded': String(open) }), ...r.tags.map((t) => h('small', {}, t))),
     h('td', {}, r.open === null ? none.cloneNode(true) : longDay(r.open)),
     h('td', {}, r.close === null ? h('span', { class: 'ta-none' }, '持有中') : longDay(r.close)),
-    h('td', {}, r.days === null ? none.cloneNode(true) : r.days === 0 ? '當天' : `${r.days} 天`),
+    !skip.has('days') && h('td', {}, r.days === null ? none.cloneNode(true) : r.days === 0 ? '當天' : `${r.days} 天`),
     h('td', {}, r.invested === null ? none.cloneNode(true) : amount(words.money(r.invested), masked)),
-    h('td', {}, r.costs === null ? none.cloneNode(true) : amount(words.money(r.costs), masked)),
+    !skip.has('costs') && h('td', {}, r.costs === null ? none.cloneNode(true) : amount(words.money(r.costs), masked)),
     h('td', {}, r.pnl === null ? h('span', { class: 'ta-none' }, '還不知道') : gain(r.pnl, words.gain(r.pnl), masked)),
     h('td', { class: 'ta-rate' }, ...(r.rate === null ? [h('span', { class: 'ta-none' }, r.reason ? REASONS[r.reason] : '—')] : [rateBar(r.rate, max), h('span', { class: toneOf(r.rate) }, pct(r.rate))])));
   row.addEventListener('click', (e) => { if (!(e.target instanceof Element && e.target.closest('[data-term]'))) toggle(); });
@@ -118,11 +125,18 @@ function detail(env: Env, r: TradeRow): Node {
   const masked = words.masked();
   const other = d.trades.some((t) => t.other !== 0);
   const cell = (text: string) => amount(text, masked);
+  const tax = h('span', {}, '稅', h('em', {}, term('推算')));
+  const each = d.trades.map((t) => ({
+    what: `${phone ? longDay(t.day).slice(2) : longDay(t.day)}　${t.side === 'buy' ? '買進' : '賣出'}`, quantity: cell(words.quantity(t.quantity)), price: cell(words.price(t.price)), fee: cell(words.money(t.fee)),
+    tax: t.tax ? cell(words.money(t.tax)) : '', rest: t.other ? cell(words.money(t.other)) : '',
+  }));
+  // 手機放不下六欄：有「其他」的，一筆寫成一塊，價格在右上角
+  const lots = phone && other
+    ? sheet(env.shape, ['買賣', '股數', '手續費', tax, '其他', '價格'], each.map((t) => [t.what, t.quantity, t.fee, t.tax || '—', t.rest || '—', h('span', {}, h('small', {}, '價格　'), t.price)]), '', true)
+    : table(['買賣', '股數', '價格', '手續費', tax, ...(other ? ['其他'] : [])], each.map((t) => [t.what, t.quantity, t.price, t.fee, t.tax, ...(other ? [t.rest] : [])]), 'ta-tight');
   return h('div', { class: 'ta-two' },
     h('div', {},
-      table(['買賣', '股數', '價格', '手續費', h('span', {}, '稅', h('em', {}, term('推算'))), ...(other ? ['其他'] : [])], d.trades.map((t) => [
-        `${phone ? longDay(t.day).slice(2) : longDay(t.day)}　${t.side === 'buy' ? '買進' : '賣出'}`, cell(words.quantity(t.quantity)), cell(words.price(t.price)), cell(words.money(t.fee)), t.tax ? cell(words.money(t.tax)) : '', ...(other ? [t.other ? cell(words.money(t.other)) : ''] : []),
-      ]), 'ta-tight'),
+      lots,
       d.changes.length ? table(['股數自己變的', '股數', '退還的錢'], d.changes.map((c) => [longDay(c.day), cell(words.quantity(c.quantity)), c.refund ? cell(words.money(c.refund)) : '']), '') : undefined,
       d.changes.length > 0 && h('p', { class: 'ta-unit' }, '分割、減資或配過股：上面照當時的股數與價格寫。')),
     h('div', {},

@@ -227,7 +227,7 @@
 .ta[data-shape="phone"] .ta-two > div + div { margin-top: 18px; }
 .ta[data-shape="phone"] .ta-choices { gap: 0 18px; }
 .ta[data-shape="phone"] .ta-top > .ta-choices { gap: 0; }
-.ta[data-shape="phone"] .ta-bar-row { grid-template-columns: minmax(64px, 96px) minmax(0, 1fr) auto; gap: 10px; }
+.ta[data-shape="phone"] .ta-bar-row { grid-template-columns: minmax(5em, 7.4em) minmax(0, 1fr) auto; gap: 10px; }
 .ta[data-shape="phone"] .ta-bar-row > :last-child { min-width: 66px; }
 .ta[data-shape="phone"] .ta-one-side .ta-bar-row > :last-child { min-width: 36px; }
 .ta[data-shape="phone"] .ta-pick { width: 100%; max-width: none; margin: 0; }
@@ -251,6 +251,8 @@
 
 .ta-order { display: flex; justify-content: flex-end; align-items: center; gap: 12px; color: var(--muted); font-size: var(--fs-sm); }
 .ta-order > .ta-period { color: var(--muted); font-size: var(--fs-sm); }
+/* 觸控的選單一律 16px，理由和 app.css 的一樣：iPhone 點了比較小的字會放大整頁 */
+@media (pointer: coarse) { .ta .ta-period { font-size: var(--fs-touch-input); } }
 .ta-deal { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; box-sizing: border-box; width: 100%; padding: 8px 0; border: none; border-top: 1px solid var(--line-soft); border-radius: 0; background: none; color: var(--text); font: inherit; text-align: left; }
 .ta-deal > :nth-child(even) { text-align: right; }
 .ta-deal-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

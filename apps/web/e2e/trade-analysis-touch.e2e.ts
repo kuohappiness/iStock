@@ -29,10 +29,13 @@ const scroll = (page: Page, top: number) => page.locator('.ta').evaluate((e, y) 
 const at = (page: Page) => page.locator('.ta').evaluate((e) => Math.round(e.scrollTop));
 const quiet = (page: Page) => until(() => page.locator('.ta').innerText(), (t) => !t.includes('正在拿資料'), '拿好資料');
 const tap = (page: Page, name: string) => button(page, name).tap();
+/** 等畫面畫過幾次：捲動、換大小之後，瀏覽器要到下一次畫才通知頁面。 */
+const frames = (page: Page) => page.evaluate(() => new Promise<void>((done) => { let n = 4; const next = () => (n-- ? requestAnimationFrame(next) : done()); next(); }));
 /** 從頭捲到底，每一張圖都畫出來。 */
 async function down(page: Page): Promise<void> {
   for (let y = 0; ; y += 600) {
     await scroll(page, y);
+    await frames(page);
     await quiet(page);
     if (await page.locator('.ta').evaluate((e) => e.scrollTop + e.clientHeight >= e.scrollHeight - 1)) break;
   }
@@ -85,7 +88,8 @@ test('AC-T-18 手機：五頁與長期持有從頭捲到底，沒有東西跑到
   const { page, errors } = phone;
   assert.equal(await page.locator('.tabbar [data-tab^="page-"]').count(), 0, '入口還沒開');
   assert.equal(await page.locator('.ta-body').getByRole('group', { name: '圖' }).count(), 0, '不用切換圖');
-  await walk(page, async (name) => { assert.deepEqual(await outside(page), [], name); });
+  const small = () => page.locator('.ta select').evaluateAll((list) => list.filter((e) => parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => e.getAttribute('aria-label')));
+  await walk(page, async (name) => { assert.deepEqual(await outside(page), [], name); assert.deepEqual(await small(), [], 'iPhone 點了小於 16px 的選單會放大整頁'); });
   await page.setViewportSize({ width: 360, height: 640 });
   await page.locator('.ta-period').first().selectOption('all');
   await walk(page, async (name) => { assert.deepEqual(await outside(page), [], `${name}，360 寬、全部期間`); });
@@ -117,11 +121,19 @@ test('AC-T-18 iPad：直放往下排、沒有東西跑到畫面外；轉成橫�
   await tap(page, '風險');
   // 寬度沒變、只變矮變高（分割畫面）也要換
   await page.setViewportSize({ width: 1000, height: 700 });
-  await page.evaluate(() => new Promise<void>((done) => { let n = 6; const next = () => (n-- ? requestAnimationFrame(next) : done()); next(); }));
+  await frames(page);
   await quiet(page);
   assert.equal(await page.locator('.ta-section').count(), 0);
   await page.setViewportSize({ width: 1000, height: 1300 });
   await until(() => page.locator('.ta-section').count(), (n) => n === 3, '換回直放');
+  // 橫放的分割畫面：窄，但是高度也不夠
+  for (const [width, shape] of [[1194, 'wide'], [795, 'tall'], [595, 'phone'], [375, 'phone'], [795, 'tall']] as const) {
+    await page.setViewportSize({ width, height: 790 });
+    await frames(page);
+    await until(() => page.locator('.ta').getAttribute('data-shape'), (s) => s === shape, `${width} 寬的排法`);
+    await quiet(page);
+    assert.deepEqual(await outside(page), [], `${width}×790`);
+  }
   assert.deepEqual(errors, []);
 });
 
@@ -271,9 +283,19 @@ test('手機的交易明細：點一段開整頁，有價格圖與每一筆；�
   await quiet(page);
   assert.equal(await at(page), 0, '從最上面看起');
   assert.equal(await total(page), signed(best.pnl));
+  const four = await page.locator('.ta-hero .ta-facts > div').evaluateAll((list) => list.map((e) => [e.querySelector('span')!.textContent, e.querySelector('b')!.textContent]));
+  const cash = (n: number) => Math.round(n).toLocaleString('en-US');
+  assert.deepEqual(four, [['報酬率', `${best.rate > 0 ? '+' : '-'}${Math.abs(best.rate * 100).toFixed(1)}%`], ['持有', best.calendarDays ? `${best.calendarDays} 天` : '當天'], ['最多投入', cash(best.invested)], ['手續費與稅', cash(best.costs)]]);
   await page.locator('.ta-chart').first().waitFor();
   const d = fake.episode(best.id)!;
-  assert.equal(await page.locator('.ta-two .ta-table').first().locator('tbody tr').count(), d.trades.length);
+  assert.ok(d.trades.some((t) => t.other !== 0), '這一段有「其他」的費用：一筆寫成一塊');
+  const cards = await page.locator('.ta-two .ta-card').allInnerTexts();
+  assert.equal(cards.length, d.trades.length);
+  cards.forEach((text, i) => {
+    const t = d.trades[i]!;
+    const said = text.replace(/\s+/g, ' ');
+    for (const [name, n] of [['股數', t.quantity], ['手續費', t.fee], ['稅推算', t.tax], ['其他', t.other]] as const) assert.ok(said.replaceAll(' ', '').includes(`${name}${n ? cash(n) : '—'}`), `第 ${i + 1} 筆的${name} ${n}：${said}`);
+  });
   assert.deepEqual(await outside(page), []);
   await page.getByRole('button', { name: '回到交易明細' }).tap();
   await page.locator('.ta-deals').waitFor();
@@ -290,6 +312,9 @@ test('手機的手續費折扣：打得開、裝得下，存好、回得來', as
   const count = fake.commands.length;
   await tap(page, '存');
   await until(async () => fake.commands.length, (n) => n === count + 1, '送出');
+  // 存好就回到原來的地方
+  await page.locator('.ta-hero').waitFor();
+  await tap(page, '手續費折扣');
   await tap(page, '← 回到交易分析');
   await page.locator('.ta-hero').waitFor();
 });
@@ -340,4 +365,91 @@ test('手機的每月損益：月份直排、年份橫排，一次四年，最�
   assert.equal(await button(page, '‹ 更早的年份').count(), 0);
   await tap(page, '比較近的年份 ›');
   assert.deepEqual((await grid()).years, now.years);
+});
+
+test('整體字級調到 130%：手機與 iPad 直放一樣裝得下，圖上的字不會被切掉', async () => {
+  for (const screen of [PHONE, IPAD, { ...IPAD, viewport: { width: 744, height: 1133 } }]) {
+    const { page } = await open(screen);
+    await page.evaluate(() => { const now = JSON.parse(localStorage.getItem('istock.appearance') ?? '{"ver":2}') as object; localStorage.setItem('istock.appearance', JSON.stringify({ ...now, scale: 1.3 })); });
+    await page.reload();
+    await page.locator('.ta-hero').waitFor();
+    assert.equal(await page.locator('.ta').evaluate((e) => getComputedStyle(e).fontSize), '17px');
+    await walk(page, async (name) => { assert.deepEqual(await outside(page), [], `${name}，${screen.viewport.width} 寬`); });
+    if (screen !== PHONE) continue;
+    await tap(page, '獲利');
+    await down(page);
+    await page.locator('.ta-deal').first().tap();
+    await page.locator('.ta-top-name').waitFor();
+    await quiet(page);
+    assert.deepEqual(await outside(page), [], '打開的一段');
+  }
+});
+
+/** 每一張表：第一欄的名字 → 欄名 → 內容。直橫對調的、收成一塊一塊的都照原來的意思讀；收成一塊時右上角的那一欄沒寫欄名。 */
+const tables = (page: Page) => page.locator('.ta').evaluate((root) => {
+  const say = (e: Node | undefined) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const out: Record<string, Record<string, string>> = {};
+  const put = (where: string, row: string, head: string, text: string) => { (out[`${where}｜${row}`] ??= {})[head] = text; };
+  for (const e of root.querySelectorAll('.ta-table:not(.ta-trades), .ta-cards')) {
+    const where = e.closest<HTMLElement>('[data-section]')?.dataset.section ?? '長期持有';
+    if (e.classList.contains('ta-cards')) {
+      for (const card of e.querySelectorAll('.ta-card')) {
+        const [name, last] = [...card.querySelector('.ta-card-top')!.childNodes];
+        for (const x of card.querySelectorAll('.ta-card-more > span')) { const head = say(x.querySelector('small')!); put(where, say(name), head, say(x).slice(head.length).trim()); }
+        put(where, say(name), '右上角', say(last));
+      }
+      continue;
+    }
+    const heads = [...e.querySelectorAll('thead th')].map((x) => say(x));
+    for (const tr of e.querySelectorAll('tbody tr')) {
+      const cells = [...tr.children].map((x) => say(x));
+      cells.slice(1).forEach((text, i) => { if (e.classList.contains('ta-turned')) put(where, heads[i + 1]!, cells[0]!, text); else put(where, cells[0]!, heads[i + 1]!, text); });
+    }
+  }
+  return out;
+});
+
+test('手機把表直橫對調、收成一塊一塊：每一個數字還是對到原來的名稱，和 iPad 一樣', async () => {
+  const read = async (screen: typeof PHONE) => {
+    const { page } = await open(screen);
+    const out: Record<string, Record<string, string>> = {};
+    await walk(page, async () => { Object.assign(out, await tables(page)); });
+    return { page, out };
+  };
+  const [small, large] = [await read(PHONE), await read(IPAD)];
+  assert.ok(await small.page.locator('.ta-section').count() > 0);
+  const bad: string[] = [];
+  let count = 0;
+  for (const [row, cells] of Object.entries(large.out)) {
+    const mine = small.out[row];
+    // 這一頁手機的寫法本來就不一樣（天數的簡寫）
+    if (row.startsWith('after｜')) continue;
+    if (!mine) { if (!row.startsWith('holds｜')) bad.push(`手機沒有「${row}」`); continue; }
+    const last = Object.keys(cells).at(-1)!;
+    for (const [head, text] of Object.entries(cells)) { count++; const got = mine[head] ?? (head === last ? mine.右上角 : undefined); if (got !== text) bad.push(`${row}：${head} 是 ${text}，手機寫 ${got}`); }
+  }
+  assert.deepEqual(bad, []);
+  assert.ok(count > 60, `比了 ${count} 個`);
+  // 持有天數分布的表只有手機有：段數、合計損益和圖上的一樣
+  const { list } = phone.fake.report({ kind: 'report', selection: 'all', from: `${phone.fake.state.through!.slice(0, 4)}-01-01`, to: `${phone.fake.state.through!.slice(0, 4)}-12-31` } as never).report.episodes;
+  const holds = Object.entries(small.out).filter(([row]) => row.startsWith('holds｜')).map(([, x]) => x);
+  assert.equal(holds.reduce((n, x) => n + Number(x.段數!.replace(' 段', '')), 0), list.length);
+});
+
+test('手機：有一塊沒有拿到，按「再試一次」就好；一打開就點圖，提示寫在手指上面', async () => {
+  const { page, fake } = await open(PHONE);
+  await quiet(page);
+  const chart = (await page.locator('.ta-chart').first().boundingBox())!;
+  await page.touchscreen.tap(chart.x + 150, chart.y + 90);
+  await page.locator('.ta-point').waitFor();
+  const box = (await page.locator('.ta-point').boundingBox())!;
+  assert.ok(box.y + box.height < chart.y + 90, `提示 ${box.y}～${box.y + box.height}，手指 ${chart.y + 90}`);
+  await tap(page, '勝率');
+  await quiet(page);
+  fake.failNext = { ok: false, code: 'busy' };
+  await page.locator('[data-section="stop"]').evaluate((e) => e.scrollIntoView());
+  await button(page, '再試一次').waitFor();
+  await tap(page, '再試一次');
+  await until(() => button(page, '再試一次').count(), (n) => n === 0, '重問就好了');
+  await page.locator('.ta-slider').waitFor();
 });

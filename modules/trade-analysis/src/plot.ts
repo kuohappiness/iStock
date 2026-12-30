@@ -27,8 +27,9 @@ export interface PlotOptions {
 export function plot(o: PlotOptions): Plot {
   const [right, top, bottom] = [o.width - (o.right ?? 8), o.top ?? 10, o.height - (o.bottom ?? 26)];
   const levels = ticks(o.y[0], o.y[1], Math.max(3, Math.round((bottom - top) / 50)));
-  // 手機：軸的字多長就留多寬
-  const left = o.width < COMPACT && o.axis ? Math.ceil(Math.max(...levels.map((v) => textWidth(o.axis!(v))))) + 8 : o.left ?? 56;
+  // 軸的字多長就留多寬；寬的圖至少留 left
+  const text = o.axis ? Math.ceil(Math.max(...levels.map((v) => textWidth(o.axis!(v))))) + 8 : 0;
+  const left = o.width < COMPACT && o.axis ? text : Math.max(text, o.left ?? 56);
   const x = (v: number): number => left + (v - o.x[0]) / (o.x[1] - o.x[0] || 1) * (right - left);
   const y = (v: number): number => top + (o.y[1] - v) / (o.y[1] - o.y[0] || 1) * (bottom - top);
   const svg = s('svg', { class: 'ta-chart', width: o.width, height: o.height, role: 'img', 'aria-label': o.summary });

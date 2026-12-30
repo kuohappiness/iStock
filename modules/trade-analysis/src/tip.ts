@@ -80,8 +80,9 @@ export function createTips(root: HTMLElement, yours: (name: TermName) => string 
   let waiting: ReturnType<typeof setTimeout> | undefined;
   let pressed: { x: number; y: number } | undefined;
   const cancel = () => { clearTimeout(waiting); waiting = undefined; };
+  // 比圖自己的 pointerdown 早知道是手指：提示要寫在手指上面
+  on('pointerdown', (e) => { touched = (e as PointerEvent).pointerType !== 'mouse'; }, { capture: true });
   on('pointerdown', (e) => {
-    touched = (e as PointerEvent).pointerType !== 'mouse';
     const t = target(e);
     cancel();
     // 手指點過的提示會留著，點別的地方才收

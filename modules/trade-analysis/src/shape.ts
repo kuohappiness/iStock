@@ -10,8 +10,14 @@ export function shapeOf(layout: 'phone' | 'desktop', width: number, height: numb
 /** 圖可以畫多寬：扣掉左右的留白，和 style.css 的 .ta-body 一樣。 */
 export const roomOf = (shape: Shape, width: number): number => (shape === 'phone' ? Math.max(280, Math.floor(width - 32)) : shape === 'tall' ? Math.floor(width - 56) : Math.max(844, Math.floor(width - 56)));
 
-/** 圖上的字大約多寬（px）：手機上兩邊要留多少，看字有多長。 */
-export const textWidth = (text: string): number => [...text].reduce((n, c) => n + (c > '~' ? 13.5 : c === '%' ? 12 : c === ',' || c === '.' || c === ' ' ? 4.5 : 8.2), 0);
+/** 設定頁的整體字級，1 是原本的大小；每次重畫以前設一次。 */
+let scale = 1;
+export const textScale = (): number => scale;
+export const setTextScale = (n: number): void => { scale = n > 0 ? n : 1; };
+/** 圖上的字大約多寬（px）：兩邊要留多少，看字有多長。 */
+export const textWidth = (text: string): number => scale * [...text].reduce((n, c) => n + (c > '~' ? 13.5 : c === '%' ? 12 : c === ',' || c === '.' || c === ' ' ? 4.5 : 8.2), 0);
+/** 圖的右邊留多寬：至少 least，字比較長就留到裝得下（gap 是字前後的空）。 */
+export const roomFor = (least: number, texts: readonly string[], gap: number): number => Math.max(least, ...texts.map((t) => Math.ceil(textWidth(t)) + gap));
 
 /**
  * 表：手機放不下很多欄。四欄以內照排；列很少的直橫對調（一列變一欄）；其他的一列變一塊，第一欄與最後一欄在上面，中間的寫在下面。

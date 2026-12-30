@@ -8,7 +8,7 @@ import type { Period } from './core.ts';
 import { choices, focusKey, gain, h, keepFocus, link, table, term, value } from './dom.ts';
 import type { Env, Fact, Picked, Tab } from './env.ts';
 import { createSections, place } from './sections.ts';
-import { roomOf, shapeOf } from './shape.ts';
+import { roomOf, setTextScale, shapeOf } from './shape.ts';
 import type { Shape } from './shape.ts';
 import { createStore } from './store.ts';
 import { TERMS } from './terms.ts';
@@ -75,8 +75,9 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     // 遮住金額、換了別的：說明與提示馬上收起來；只是伺服器回了一份，正在看的留著
     if (epoch !== painted) tips.hide();
     painted = epoch;
-    shape = shapeOf(context.layout, body.clientWidth, root.clientHeight);
+    shape = shapeOf(context.layout, root.clientWidth, root.clientHeight);
     root.dataset.shape = shape;
+    setTextScale(Number.parseFloat(getComputedStyle(root).getPropertyValue('--fs-base')) / 13);
     try {
       redraw(() => {
         const at = root.scrollTop;
@@ -117,7 +118,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     if (!state?.revision) { current = undefined; picked.receiving = undefined; }
     if (!state) picked.fees = undefined;
     if (state === null) return [message('還沒有交易分析', '這台伺服器沒有帳務，或還沒更新到有這個功能的版本。')];
-    const fees = (report?: AnalysisReport) => drawFees({ picked, command: (c) => analysis.command(c), render, state, plans: report?.checks.plans });
+    const fees = (report?: AnalysisReport) => drawFees({ picked, command: (c) => analysis.command(c), render, state, shape, plans: report?.checks.plans });
     // 還沒算好也看得到折扣，填到一半的不會因為重算不見
     if (state.revision === null && picked.fees) return fees();
     if (state.revision === null) return [state.problem ? message('算不出來', state.problem === 'database' ? '伺服器打不開帳務資料庫，要到伺服器那邊看。' : '伺服器算的時候出錯了，要到伺服器那邊看。') : message('正在算', '第一次要把全部的交易算一遍，算好會自己出現。')];
@@ -135,7 +136,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const env: Env = {
       now: now.value, fresh: now.fresh, before: earlier?.value, beforeMissing: earlier && !earlier.value ? { ...(earlier.error ? { error: earlier.error } : {}) } : undefined, period, periods, picked, words,
       name: (id) => now.value!.names[id as InstrumentId] ?? id.slice(id.indexOf(':') + 1), store, command: (c) => analysis.command(c), tips, tones: tones(),
-      width: roomOf(shape, body.clientWidth), shape, tall: (n) => (shape === 'phone' ? Math.round(n * 0.76) : n), render,
+      width: roomOf(shape, root.clientWidth), shape, tall: (n) => (shape === 'phone' ? Math.round(n * 0.76) : n), render,
       openTrade: (key) => {
         if (shape !== 'phone') { openTrade(env, key); return; }
         if (key !== undefined) listAt = root.scrollTop;
@@ -281,9 +282,8 @@ export function createPage(context: PageContext<HTMLElement>): Page {
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
   let width = 0;
   // 高度也看：iPad 轉方向時寬度可能一樣（分割畫面）
-  const size = new ResizeObserver(() => { if (Math.abs(body.clientWidth - width) > 1 || shapeOf(context.layout, body.clientWidth, root.clientHeight) !== shape) { width = body.clientWidth; all(); } });
+  const size = new ResizeObserver(() => { if (Math.abs(root.clientWidth - width) > 1 || shapeOf(context.layout, root.clientWidth, root.clientHeight) !== shape) { width = root.clientWidth; all(); } });
   size.observe(root);
-  size.observe(body);
   root.addEventListener('scroll', stick, { passive: true });
   const page: Page = {
     dispose() {
@@ -301,7 +301,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     },
   };
   render();
-  width = body.clientWidth;
+  width = root.clientWidth;
   return page;
 }
 const only = (list: readonly (Node | undefined | false)[]): Node[] => list.filter((x): x is Node => !!x);
