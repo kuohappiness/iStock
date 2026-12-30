@@ -348,6 +348,12 @@ importers:
 
   modules/theme-pro: {}
 
+  modules/trade-analysis:
+    dependencies:
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   modules/trades:
     dependencies:
       '@istock/sdk':

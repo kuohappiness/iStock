@@ -12,6 +12,7 @@ import type { HoldingQuote, HoldingsState } from '@istock/sdk';
 import { addDesktopPanel, addToWatchlist, at, DESKTOP, launchBrowser, pairedPage, startServer, symbols, tabLocator } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 import { holdings, HOLDINGS_SERVER, position, sold } from './holdings-kit.ts';
+import { everything, near, stored, until, where } from './scan.ts';
 
 interface Tab { context: BrowserContext; page: Page; errors: string[] }
 let server: E2EServer;
@@ -34,40 +35,12 @@ const held = () => [
 ];
 const give = (state: HoldingsState | null) => server.admin('test.holdings', { state });
 
-async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: string, ms = 10_000): Promise<T> {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const v = await read();
-    if (ok(v)) return v;
-    if (Date.now() > deadline) throw new Error(`${ms / 1000} 秒內等不到${what}（現在：${JSON.stringify(v)}）`);
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-/** 找一個數字或代號：前後還有數字的是別的數字（例如時間），不算。沒有是 -1。 */
-const where = (text: string, x: string) => text.search(new RegExp(`(?<!\\d)${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`));
-/** 找到的地方前後寫了什麼（庫存是自編的，印出來沒關係）。 */
-const near = (text: string, x: string) => JSON.stringify(text.slice(Math.max(0, where(text, x) - 80), where(text, x) + 80));
 const deskGroup = (page: Page, name: string) => page.locator('[data-panel="watchlist"] .wl-tabs').getByRole('tab', { name, exact: true });
 async function phoneGroup(page: Page, name: string): Promise<void> {
   await page.locator('.wl-grow-name').tap();
   await page.locator('dialog.wl-sheet button').filter({ hasText: name }).tap();
   await page.locator('dialog.wl-sheet').waitFor({ state: 'hidden' });
 }
-/** 畫面上找得到的每一個字：文字、每一個屬性（無障礙標籤、title、data-*、style）、輸入框的值、分頁的標題、畫在圖上的字。 */
-const everything = (page: Page): Promise<string> => page.evaluate(() => {
-  const out: string[] = [document.title, ...((window as unknown as { __drawn?: Set<string> }).__drawn ?? [])];
-  const walk = (root: Document | ShadowRoot) => {
-    for (const el of root.querySelectorAll('*')) {
-      if (el.tagName === 'STYLE' || el.tagName === 'SCRIPT') continue;
-      for (const a of el.attributes) out.push(a.value);
-      for (const n of el.childNodes) if (n.nodeType === 3) out.push(n.nodeValue ?? '');
-      if ('value' in el) out.push(String((el as HTMLInputElement).value));
-      if (el.shadowRoot) walk(el.shadowRoot);
-    }
-  };
-  walk(document);
-  return out.join('\n');
-});
 /** 圖上的字記下來（每次掃描前清掉、等一下重畫）。 */
 const recordCanvas = (page: Page) => page.addInitScript(() => {
   const w = window as unknown as { __drawn: Set<string> };
@@ -109,7 +82,7 @@ const watchContexts = async (context: BrowserContext) => {
 const listening = (page: Page) => page.evaluate(() => (globalThis as unknown as { __listening: number }).__listening);
 const got = (page: Page): Promise<string[]> => page.evaluate(() => [...new Set((globalThis as unknown as { __got?: string[] }).__got ?? [])]);
 
-interface Manifest { id: string; permissions?: string[]; provides: Partial<Record<'panels' | 'widgets' | 'groups' | 'layers', { id: string }[]>> }
+interface Manifest { id: string; permissions?: string[]; provides: Partial<Record<'panels' | 'widgets' | 'groups' | 'layers' | 'pages', { id: string }[]>> }
 const MODULES = fileURLToPath(new URL('../../../modules/', import.meta.url));
 const manifests = readdirSync(MODULES).filter((d) => existsSync(`${MODULES}${d}/manifest.json`)).map((d) => JSON.parse(readFileSync(`${MODULES}${d}/manifest.json`, 'utf8')) as Manifest);
 
@@ -516,26 +489,6 @@ test('AC-3-2 滑過庫存的每一列之後，裝置上找不到股數、均價�
   await visibility(page, 'hidden');
   await visibility(page, 'visible');
   await page.waitForTimeout(2500);
-  const stored = (p: Page) => p.evaluate(async () => {
-    const out: string[] = [];
-    for (const [k, v] of Object.entries(localStorage)) out.push(k, v);
-    for (const [k, v] of Object.entries(sessionStorage)) out.push(k, v);
-    for (const { name } of await indexedDB.databases()) {
-      const db = await new Promise<IDBDatabase>((ok, no) => { const r = indexedDB.open(name!); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
-      for (const store of db.objectStoreNames) {
-        const s = db.transaction(store).objectStore(store);
-        const all = (r: IDBRequest) => new Promise<unknown>((ok) => { r.onsuccess = () => ok(r.result); });
-        const [keys, values] = await Promise.all([all(s.getAllKeys()), all(s.getAll())]);
-        out.push(store, JSON.stringify(keys), JSON.stringify(values, (_k, v: unknown) => (v instanceof ArrayBuffer ? new TextDecoder('latin1').decode(v) : ArrayBuffer.isView(v) ? new TextDecoder('latin1').decode(v) : v)));
-      }
-      db.close();
-    }
-    for (const name of await caches.keys()) for (const request of await (await caches.open(name)).keys()) {
-      out.push(request.url);
-      if (!/\.(js|css|html|png|svg|ico|woff2?)$|\/$/.test(request.url)) out.push(await (await caches.match(request))!.text());
-    }
-    return out.join('\n');
-  });
   for (const [name, p] of [['電腦', page], ['手機', phone.page]] as const) {
     const text = await stored(p);
     assert.ok(text.includes('A001'), `${name}：看過的那一檔找得到（掃描沒壞）`);
@@ -558,12 +511,15 @@ test('AC-3-4 伺服器印出來的字、log 檔與瀏覽器的主控台裡沒有
 
 /** AC-3-3 掃過的：說明書有 account.read 的每一個模組的每一個面板、小元件、自動群組。多了一個就要在下面打開它、加進來。 */
 const SCANNED = ['groups:holdings', 'panels:holdings', 'widgets:holding'];
+/** 整頁的不在看盤那一頁打開：在自己的測試裡掃（trade-analysis.e2e.ts 的 AC-T-13）。 */
+const SCANNED_PAGES = ['trade-analysis'];
 
-test('AC-3-3 遮著時，每一個有帳務的面板與小元件都找不到股數、均價、市值與損益金額（電腦、手機）；AC-3-1 只有庫存那個模組拿得到帳務', async () => {
+test('AC-3-3 遮著時，每一個有帳務的面板與小元件都找不到股數、均價、市值與損益金額（電腦、手機）；AC-3-1 看盤那一頁只有庫存那個模組拿得到帳務', async () => {
   const kinds = ['groups', 'panels', 'widgets', 'layers'] as const;
   const provided = (m: Manifest) => kinds.flatMap((k) => (m.provides[k] ?? []).map((x) => `${k}:${x.id}`));
   const readers = manifests.filter((m) => m.permissions?.includes('account.read'));
   assert.deepEqual(readers.flatMap(provided).sort(), SCANNED, '有 account.read 的模組多了東西：在這個測試裡打開它、掃過再加進 SCANNED');
+  assert.deepEqual(readers.flatMap((m) => (m.provides.pages ?? []).map((x) => x.id)).sort(), SCANNED_PAGES, '讀帳務的整頁多了：照 trade-analysis.e2e.ts 的 AC-T-13 掃過再加進 SCANNED_PAGES');
 
   const opened = new Set<string>();
   await server.pause();
