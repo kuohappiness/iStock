@@ -352,7 +352,11 @@ export function createUsMarket({ client, days, now, note, failure }: UsMarketOpt
       const out: CatalogEntry[] = [];
       for (let page = 1; page <= MAX_PAGES; page++) {
         const got = await client.get<{ contracts: { code: string; exchange: string }[]; total: number }>('/api/v1/data/contracts', { security_type: 'STK', region: REGION, page, page_size: PAGE });
-        if (!got.ok) return failure(got);
+        if (!got.ok) {
+          const failed = failure(got);
+          // 和商品資料一樣：清單超過限制只是晚一點才搜得到新的，不停掉當天的查詢（catalog.ts 隔 5 分鐘以上才再問）。
+          return failed.error.code === 'rateLimited' ? fail('disconnected', 'contract list rate limited') : failed;
+        }
         const list = got.value?.contracts;
         if (!Array.isArray(list)) { note([{ code: 'us.catalog-shape', message: '' }]); return fail('disconnected', 'contract list is not a list'); }
         for (const c of list) {

@@ -68,6 +68,9 @@ test('清單：一頁一頁讀完；不合代號規則的跳過；空的當成�
   assert.equal(s.warned('us.catalog-skipped'), 1);
   s.us.codes = [];
   assert.equal(code(await s.adapter.catalog('US')), 'disconnected');
+  s.us.status = { contracts: 429 };
+  assert.equal(code(await s.adapter.catalog('US')), 'disconnected', '抓清單超過限制：晚一點再問，不停掉台股當天的查詢');
+  s.us.status = {};
   assert.equal(code(await s.adapter.catalog('TWSE')), 'notSupported');
 });
 
