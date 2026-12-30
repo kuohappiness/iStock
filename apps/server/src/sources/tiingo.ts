@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createTiingoClient, differs, parsePrices, TIINGO_SOURCE, TiingoError } from '@istock/adapter-tiingo';
 import type { FailureKind, FetchLike } from '@istock/adapter-tiingo';
 import { addDays, localParts, localToMicros, marketOf, parseInstrumentId } from '@istock/sdk';
-import type { DailyHistory, DailyNote, InstrumentId, MarketDays, Micros, TradingDay } from '@istock/sdk';
+import type { CorporateAction, DailyHistory, DailyNote, InstrumentId, MarketDays, Micros, TradingDay } from '@istock/sdk';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
 import { tiingoCheck } from './tiingo-check.ts';
@@ -83,6 +83,8 @@ export interface TiingoStatus {
   used: { hour: number; day: number; symbols: number; bytes: number; total: number };
 }
 
+const eventText = (a: CorporateAction) => [a.tradingDay, a.source, a.kind, a.prevClose, a.referencePrice].join();
+
 interface Ledger {
   /** 24 小時內每一次請求的時間。 */
   hits: Micros[];
@@ -118,7 +120,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
   let paused: { until: Micros; why: 'limited' | 'network'; times: number } | undefined;
   let failsInRow = 0;
   /** 上一輪結束時每一檔沒有多年日 K 的原因。 */
-  let toldNotes: string | undefined;
+  let toldNotes = new Map<InstrumentId, DailyNote | undefined>();
   /** 來源說不對的那一把：換了新的就馬上再試，不然隔一天（只放在記憶體）。 */
   let refused: { key: string; until: Micros } | undefined;
 
@@ -167,7 +169,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     return watchedUs(host).filter((id) => isDue(id, at, day)).sort((a, b) => rank(a) - rank(b));
   };
 
-  /** 查一檔、存起來；回有沒有新的東西。 */
+  /** 查一檔、存起來；回日 K 或事件有沒有變（每天都往前多要，沒變的不用叫裝置重拿）。 */
   const fetchOne = async (id: InstrumentId, secret: string): Promise<boolean> => {
     const at = now();
     const day = target(at);
@@ -194,14 +196,21 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     const bars = parsed.bars.filter((b) => b.tradingDay <= day);
     const actions = parsed.actions.filter((a) => a.tradingDay <= day);
     if (full && !bars.length) throw new TiingoError('notFound');
+    let changed = false;
     if (bars.length) {
       const old = (await host.storage.readBars({ instrument: id, interval: '1d', from: bars[0]!.start, to: bars.at(-1)!.start + 1 })).bars;
+      const had = new Map(old.map((b) => [b.tradingDay, b]));
+      changed = bars.some((b) => { const o = had.get(b.tradingDay); return o?.source !== TIINGO_SOURCE || (['open', 'high', 'low', 'close', 'volume'] as const).some((k) => o[k] !== b[k]); });
       const theirs = new Map(bars.map((b) => [b.tradingDay, b.close]));
       const both = old.filter((b) => b.source !== TIINGO_SOURCE && theirs.has(b.tradingDay));
       const closes = entry.closes ?? { days: 0, off: 0 };
       entry.closes = { days: closes.days + both.length, off: closes.off + both.filter((b) => differs(b.close, theirs.get(b.tradingDay)!)).length };
       for (let i = 0; i < bars.length; i += IMPORT_CHUNK) await host.storage.importDailyBars(bars.slice(i, i + IMPORT_CHUNK));
-      if (actions.length) await host.storage.importCorporateActions(actions);
+      if (actions.length) {
+        const known = new Set((await host.storage.loadCorporateActions(id)).map(eventText));
+        changed ||= actions.some((a) => !known.has(eventText(a)));
+        await host.storage.importCorporateActions(actions);
+      }
       entry.through = bars.at(-1)!.tradingDay;
       if (theirs.has(days.previous(entry.through))) delete entry.gap; else entry.gap = true;
     }
@@ -212,7 +221,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
       delete entry.tries;
       entries[id] = { ...entry, checked: day };
     } else entries[id] = { ...entry, tries, retryAt: at + RETRY };
-    return bars.length > 0;
+    return changed;
   };
 
   const failedOn = (id: InstrumentId, error: unknown, secret: string) => {
@@ -256,8 +265,9 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
       }
     } finally {
       // 原因變了（存了金鑰、額度又有了）也叫裝置重拿，圖上才不會一直寫舊的
-      const notes = JSON.stringify(watchedUs(host).filter((id) => !entries[id]?.through).map((id) => [id, noteOf(id) ?? '']).sort());
-      if (unsent || (toldNotes !== undefined && notes !== toldNotes)) send();
+      // 只比上一輪也在的那幾檔：多看一檔不用叫（它打開時本來就會拿）
+      const notes = new Map(watchedUs(host).filter((id) => !entries[id]?.through).map((id) => [id, noteOf(id)]));
+      if (unsent || [...notes].some(([id, note]) => toldNotes.has(id) && toldNotes.get(id) !== note)) send();
       toldNotes = notes;
       if (done) host.log.info('tiingo.round', { requests: done });
     }

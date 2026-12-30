@@ -196,6 +196,33 @@ test('沒有多年日 K 的原因變了：叫裝置重拿；沒變不叫', async
   assert.deepEqual([await s.note(A), s.sent.length], ['notFound', 2]);
 });
 
+test('沒有新的東西、只是多看一檔：不叫裝置重拿；更正了日 K 或配息才叫', async (t) => {
+  const rows = [row('2026-12-14', 100), row('2026-12-15', 99, { divCash: 1 })];
+  const s = await setup(t, { answer: ({ symbol }) => (symbol === 'AAA' ? rows : 404) });
+  await s.round();
+  assert.equal(s.sent.length, 1);
+  await s.round('2026-12-17T13:00:01');
+  await s.round('2026-12-17T14:00:02');
+  assert.deepEqual([s.asks.length, s.sent.length], [3, 1], '還沒有 12-16 的，重試兩次');
+  rows[1] = row('2026-12-15', 99, { divCash: 1.5 });
+  await s.round('2026-12-18T10:00:00');
+  assert.equal(s.sent.length, 2, '配息更正');
+  rows[1] = row('2026-12-15', 99, { divCash: 1.5, volume: 7 });
+  await s.round('2026-12-18T11:00:01');
+  assert.equal(s.sent.length, 3, '量更正');
+  s.list.push({ instrument: B } as Instrument);
+  await s.round('2026-12-18T11:00:15');
+  s.secrets[TIINGO_KEY] = undefined;
+  s.list.push({ instrument: C } as Instrument);
+  await s.round('2026-12-18T11:00:30');
+  assert.equal(s.sent.length, 4, 'BBB 的原因變了');
+  s.list.push({ instrument: 'US:DDD' } as Instrument);
+  await s.round('2026-12-18T11:00:45');
+  s.list.length = 2;
+  await s.round('2026-12-18T11:01:00');
+  assert.equal(s.sent.length, 4);
+});
+
 test('來源說額度用完：全部停一小時，再一次加倍；過了接著做', async (t) => {
   const s = await setup(t, { answer: () => 429 });
   assert.equal((await s.round()).length, 1);
