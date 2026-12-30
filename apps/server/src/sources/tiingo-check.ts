@@ -33,7 +33,7 @@ export interface TiingoCheck {
 export async function tiingoCheck(storage: Pick<Storage, 'readBars' | 'loadCorporateActions'>, days: MarketDays, asked: unknown, entry: (id: InstrumentId) => TiingoEntry | undefined, last: TradingDay): Promise<TiingoCheck> {
   const id = asked === undefined ? 'US:SPY' : `US:${String(asked)}`;
   if (!isValidInstrument(id)) throw new AdminError('代號看不懂：寫美股的代號，例如 SPY');
-  const daily = (await storage.readBars({ instrument: id, interval: '1d', from: 0, to: Number.MAX_SAFE_INTEGER })).bars;
+  const daily = (await storage.readBars({ instrument: id, interval: '1d', from: Number.MIN_SAFE_INTEGER, to: Number.MAX_SAFE_INTEGER })).bars;
   const tiingo = new Map(daily.filter((b) => b.source === TIINGO_SOURCE).map((b) => [b.tradingDay, b.close]));
   const own = [...tiingo.keys()];
   const actions = (await storage.loadCorporateActions(id)).filter((a) => a.source === TIINGO_SOURCE);

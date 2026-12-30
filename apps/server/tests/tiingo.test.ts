@@ -223,6 +223,17 @@ test('沒有新的東西、只是多看一檔：不叫裝置重拿；更正了�
   assert.equal(s.sent.length, 4);
 });
 
+test('價格和永豐合的一樣，換成 Tiingo 的也要叫裝置重拿（補到哪一天變了）；來源回空的不叫', async (t) => {
+  let rows = [row('2026-12-15')];
+  const s = await setup(t, { answer: () => rows });
+  await s.storage.importDailyBars([{ ...bar(A, '2026-12-15', 1_000_000), high: 1_010_000, low: 990_000, volume: 1000 }]);
+  await s.round();
+  assert.equal(s.sent.length, 1);
+  rows = [];
+  assert.equal((await s.round('2026-12-17T13:00:01')).length, 1);
+  assert.equal(s.sent.length, 1);
+});
+
 test('來源說額度用完：全部停一小時，再一次加倍；過了接著做', async (t) => {
   const s = await setup(t, { answer: () => 429 });
   assert.equal((await s.round()).length, 1);
@@ -377,6 +388,13 @@ test('log、存下來的進度與帳、指令的結果裡都沒有金鑰、價�
   assert.doesNotMatch(text, new RegExp(KEY));
   assert.doesNotMatch(text, /98765|987654321/);
   assert.ok(!s.logs.join().includes('AAA'), 'log 沒有代號');
+});
+
+test('核對一檔：1970 年以前的也算', async (t) => {
+  const s = await setup(t, { answer: () => [row('1962-01-02'), row('2026-12-16')] });
+  await s.round();
+  const { daily } = await s.check({ instrument: 'AAA' });
+  assert.deepEqual([daily.from, daily.bars], ['1962-01-02', 2]);
 });
 
 test('核對一檔：缺的交易日、正規盤的 1 分 K 重合的收盤、四個時段的來源；補過之後短碼會變', async (t) => {
