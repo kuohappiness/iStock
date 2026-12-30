@@ -573,7 +573,10 @@ test('備份帳務：成功、變少、沒做成都說；太久沒備份、變�
 test('換過來、換回的帳務：先說會不會跟著；沒合成的說原因、可以再按，不說核對過；要問帳戶的一個一個列', async () => {
   const PC = { pc: 'running', holder: 'pc', host: STANDBY };
   const ahead = async (act, more, state) => words((await fakeUi(withBooks(more, state)).press(act)).page);
-  assert.match(await ahead('take-over', {}), /帳務也會一起合併/);
+  assert.match(await ahead('take-over', {}), /帳務也會一起合併.*大約 1 到 3 分鐘/s);
+  assert.match(await ahead('ask-hand-back', {}, PC), /大約 1 到 3 分鐘/);
+  for (const more of [{ code: false }, { pc: false }]) assert.match(await ahead('ask-hand-back', more, PC), /大約 1 分鐘/);
+  assert.match(fakeUi(withBooks({ todo: { to: 'host', code: 'no-code', error: 'x' } })).view().tabs.host.blocks[0].text, /影響，帳務都在/);
   assert.match(await ahead('ask-hand-back', { code: false }, PC), /帳務不會跟著換/);
   assert.doesNotMatch(await ahead('take-over', { host: false }), /帳務/, '主機沒有帳務就不提');
   assert.doesNotMatch(await ahead('ask-hand-back', { pc: false }, PC), /帳務/);
@@ -623,8 +626,8 @@ test('換過來、換回的帳務：先說會不會跟著；沒合成的說原�
   assert.equal((await old.press('open', { page: 'books-ask' })).page.blocks.find((block) => block.kind === 'go').args.from, 'held');
   // 不要合併了：卡片收得掉；不知道有沒有做到一半的，說可能不會再收集。
   const no3 = fakeUi(withBooks({ todo: { ...ask, code: 'interrupted' } }));
-  assert.match(no3.view().tabs.host.blocks[0].text, /合好之前，主機可能不會再收集帳務/);
-  assert.doesNotMatch(one.view().tabs.host.blocks[0].text, /不會再收集/);
+  assert.match(no3.view().tabs.host.blocks[0].text, /合好前，主機可能不會收集帳務/);
+  assert.doesNotMatch(one.view().tabs.host.blocks[0].text, /不會收集/);
   const skips = (blocks) => blocks.filter((block) => block.act === 'books-skip').map((block) => block.args);
   assert.deepEqual([skips(page.blocks), skips((await no3.press('ask-books', { to: 'host' })).page.blocks), skips((await no3.press('ask-books', { to: 'host', from: 'held' })).page.blocks), skips((await no3.press('ask-books', { to: 'pc' })).page.blocks)], [[{ to: 'host' }], [{ to: 'host' }], [], []]);
   for (const [from, said] of [[undefined, /下次換過去時會再試一次/], ['held', /以前的備份都還在/]]) {

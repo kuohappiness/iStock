@@ -146,7 +146,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     const where = WHO[side];
     if (todo?.to === side) {
       const next = todo.code === 'no-code' ? button('收好復原碼', 'open', { page: 'books-code' }) : todo.code === 'ask' ? button('看一下', 'open', { page: 'books-ask' }) : button('再試一次', 'ask-books', { to: side, ...(todo.from ? { from: todo.from } : {}) });
-      out.push(card('gold', `帳務還沒合進${where}`, `${todo.error}。\n${restoredSaid(side, todo.restored)}看盤不受影響，兩邊的帳務都在。${CUT.has(todo.code) ? `\n合好之前，${where}可能不會再收集帳務。` : ''}`, next));
+      out.push(card('gold', `帳務還沒合進${where}`, `${todo.error}。\n${restoredSaid(side, todo.restored)}看盤不受影響，${todo.code === 'no-code' ? '' : '兩邊的'}帳務都在。${CUT.has(todo.code) ? `\n合好前，${where}可能不會收集帳務。` : ''}`, next));
     }
     if (confirm[side]) out.push(card('gold', `${where}的帳務要先確認帳戶`, '確認之前，不會再收集帳務。', button('怎麼做', 'open', { page: 'books-confirm', side })));
     if (held[side]) out.push(card('red', `${where}的帳務變少了`, '可能是改用了比較舊的檔。以前的備份都還留著。', button('處理', 'open', { page: 'books-held', side })));
@@ -209,6 +209,9 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
   /** 帳務會不會跟著換：還沒收好復原碼的話先說。 */
   const booksAhead = (s, has) => (!s.books || !has ? [] : s.books.code ? ['帳務也會一起合併過去，兩邊的都留著。'] : [card('gold', '帳務不會跟著換', '還沒收好復原碼。先收好，帳務才會一起合併。', button('收好復原碼', 'open', { page: 'books-code' }))]);
 
+  /** 帳務也要合併時會久一點。 */
+  const minutes = (has) => (has && state().books.code ? '1 到 3' : '1');
+
   /** 換過來、換回做完：成功說手機要開哪一台，沒成功說原因；兩邊都改過就給他選。 */
   const finish = (name, side, answer, args) => {
     if (answer.ok) {
@@ -269,10 +272,10 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     'take-over': async () => {
       await run('look');
       if (!state().host) return flow('take-over', 'pc');
-      return { page: pages.confirm('換到這台電腦', ['主機會先停下來待命，自選股、畫線、提醒和設定一起帶過來。', ...booksAhead(state(), state().books?.host), '手機和平板要改開這台電腦的網址。', '大約 1 分鐘，這段時間會斷線。Windows 跳出確認視窗時按「是」。'], go('換到這台電腦', 'take-over-now')) };
+      return { page: pages.confirm('換到這台電腦', ['主機會先停下來待命，自選股、畫線、提醒和設定一起帶過來。', ...booksAhead(state(), state().books?.host), '手機和平板要改開這台電腦的網址。', `大約 ${minutes(state().books?.host)} 分鐘，這段時間會斷線。Windows 跳出確認視窗時按「是」。`], go('換到這台電腦', 'take-over-now')) };
     },
     'take-over-now': ({ choice, checks, sure }) => flow('take-over', 'pc', { choice, sure: sure === true || checks?.sure === true }),
-    'ask-hand-back': async () => ({ page: pages.confirm('換回主機', ['這台電腦會先關掉，資料一起放回主機，主機再開始。', ...booksAhead(state(), state().books?.pc), '手機和平板改回開主機的網址。', '大約 1 分鐘，這段時間會斷線。Windows 跳出確認視窗時按「是」。'], go('換回主機', 'hand-back')) }),
+    'ask-hand-back': async () => ({ page: pages.confirm('換回主機', ['這台電腦會先關掉，資料一起放回主機，主機再開始。', ...booksAhead(state(), state().books?.pc), '手機和平板改回開主機的網址。', `大約 ${minutes(state().books?.pc)} 分鐘，這段時間會斷線。Windows 跳出確認視窗時按「是」。`], go('換回主機', 'hand-back')) }),
     'hand-back': ({ choice }) => flow('hand-back', 'host', { choice }),
     compare: async () => {
       const answer = await run('compare');

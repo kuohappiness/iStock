@@ -40,7 +40,7 @@ test('每一種畫面都在 Windows PowerShell 畫得出來', windowsOnly, async
         if (list) assert.ok(out.includes('|devices=2|code=K7MP 4QRW|'), `${name}：${out}`);
         const bytes = readFileSync(png);
         assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG');
-        if (Number(id) >= 30 || id === '27') console.log(`SHOT ${id} ${bytes.toString('base64')}`);
+        if (['36', '37', '41', '55'].includes(id)) console.log(`SHOT ${id} ${bytes.toString('base64')}`);
         assert.ok(bytes.length > 5000, `${name} 只有 ${bytes.length} 位元組`);
       }
     };
