@@ -2,7 +2,7 @@
 // 回應都是自編的，欄位照官方文件與 Python 套件附的範例（client.ts、parse.ts 的開頭）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { adjustDailyBars, localToMicros } from '@istock/sdk';
+import { addDays, adjustDailyBars, localToMicros } from '@istock/sdk';
 import type { FailureKind, FetchLike } from '../src/index.ts';
 import { createTiingoClient, MAX_BYTES, parsePrices, tickerOf, TiingoError, USER_AGENT } from '../src/index.ts';
 
@@ -88,6 +88,15 @@ test('日 K：照日期排、價格 4 位小數、時間是美東那天的零點
   }
   assert.deepEqual(parsePrices('US:AAA', []).bars, []);
   for (const body of [{ detail: 'x' }, null, [null], [{ close: 1 }], [row('2026-1-5', 10)]]) assert.throws(() => parsePrices('US:AAA', body), (e: unknown) => e instanceof TiingoError && e.kind === 'format');
+});
+
+test('每個交易日的開始與收盤時間照美東的時差，換日光節約時間的前後都對；三十年的不用一列查一次', () => {
+  const list: string[] = [];
+  for (let d = '1962-01-02'; d < '2027-01-01'; d = addDays(d, 1)) if (![0, 6].includes(new Date(d).getUTCDay())) list.push(d);
+  const { bars } = parsePrices('US:AAA', list.map((d) => row(d, 10)));
+  assert.equal(bars.length, list.length);
+  // 一年挑換時間的那幾個月，全部的日子都比
+  for (const b of bars) if (['03', '04', '10', '11'].includes(b.tradingDay.slice(5, 7)) || b.tradingDay.endsWith('-15')) assert.deepEqual([b.start, b.ts], [localToMicros('US', b.tradingDay), localToMicros('US', b.tradingDay, 16)], b.tradingDay);
 });
 
 test('配息與分割：參考價＝（前收 − 配息）÷ 分割倍數；還原後那一天沒有跳空，和 Tiingo 的還原價一樣', () => {
