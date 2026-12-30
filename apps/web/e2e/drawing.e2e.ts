@@ -579,6 +579,8 @@ test('畫線工具預設收著：只露出鉛筆，線照畫但點不到、拖�
     const pen = tools(page).locator('.dr-pen');
     const trend = tools(page).locator('.dr-tool[data-tool="trend"]');
     assert.equal(await pen.isVisible(), true, '收著：看得到鉛筆');
+    const small = (await tools(page).boundingBox())!;
+    assert.ok(small.width <= 24 && small.height <= 24, `收著：小小一顆（${small.width}×${small.height}）`);
     assert.equal(await pen.getAttribute('aria-pressed'), 'false');
     assert.equal(await trend.isVisible(), false, '收著：看不到畫線工具');
     assert.equal(await tools(page).locator('.dr-hide-all').isVisible(), false, '收著：看不到下半的按鈕');

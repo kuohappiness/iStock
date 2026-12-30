@@ -33,9 +33,18 @@ export interface Position {
   day: TradingDay | null;
   /** 「今天」用的：day 的前一個交易日收盤後有多少；那天沒存到是 null。 */
   prevQuantity: number | null;
+  /** 那是哪一天：伺服器的行事曆有使用者標的臨時休市，裝置沒有。 */
+  prevDay?: TradingDay;
   /** day 那一天有公司行動，或還沒看過有沒有：「今天」一律算不出來（分不出股數有沒有變）。 */
   dayBlocked: boolean;
   blocked: HoldingBlock | null;
+}
+
+/** day 的前一個交易日收盤後還有、day 開盤以後查到已經沒有了的（賣光、回補完）。只給個股那一行寫「目前 0 股」；不是庫存，不進清單與合計。 */
+export interface ClosedPosition extends Pick<Position, 'accountRef' | 'kind' | 'side' | 'prevDay'> {
+  instrument: InstrumentId;
+  day: TradingDay;
+  prevQuantity: number;
 }
 
 export interface HoldingAccount {
@@ -50,6 +59,8 @@ export interface HoldingAccount {
 export interface HoldingsState {
   accounts: HoldingAccount[];
   positions: Position[];
+  /** 今天賣光的；沒有就不送。 */
+  closed?: ClosedPosition[];
   /** 還沒算進來的帳戶是哪幾種。 */
   notCovered: ('futures' | 'foreign')[];
   /** 每天的收集打開了沒。 */

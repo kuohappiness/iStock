@@ -1,6 +1,6 @@
 // 庫存面板寫什麼（docs/tasks/accounting.md 第 3 段 3b 第 2、3 點）：把帳務的樣子（AccountView）換成要寫的字與順序。純計算、不碰 DOM。
 // 這裡的字都沒有股數與金額：那些只由 SDK 的 amountText 寫（panel.ts、widget.ts），遮住時才不會漏。
-import { change, localParts } from '@istock/sdk';
+import { change, localParts, marketDays, parseInstrumentId } from '@istock/sdk';
 import type { AccountView, HoldingBlock, HoldingKind, HoldingRow, InstrumentId, Micros, Position, Quote, RefreshReason } from '@istock/sdk';
 
 /** 台北時間：帳務的時間都是台灣的券商給的。 */
@@ -101,13 +101,22 @@ const stocks = (rows: readonly HoldingRow[]) => new Set(rows.map((r) => stockOf(
 /** 這一列沒算進合計。 */
 export const excluded = (row: HoldingRow, view: AccountView): boolean => row.value.blocked !== null || row.position.currency !== view.total?.currency;
 
+/** 上一次「更新」沒查成的原因；之後又查到了就不算。 */
+function failedOf(view: AccountView): RefreshReason | undefined {
+  const { last } = view.refresh;
+  const times = view.accounts.flatMap((a) => (a.at === null ? [] : [a.at]));
+  return last && !last.ok && !(times.length > 0 && Math.min(...times) > last.at) ? last.reason ?? 'failed' : undefined;
+}
+/** 沒在查的時候，「更新」那顆按鈕。 */
+const askAgain = (view: AccountView, online: boolean): Action => ({ label: failedOf(view) ? '再試一次' : '更新', does: view.refresh.blocked || !online ? null : 'refresh' });
+
 export function summarize(view: AccountView, now: Micros, online: boolean): Summary {
   const times = view.accounts.flatMap((a) => (a.at === null ? [] : [a.at]));
   // 不只一個帳戶時寫最舊的那一個：不讓人以為全部都是新的
   const oldest = times.length ? Math.min(...times) : undefined;
   const since = oldest === undefined ? undefined : whenText(oldest, now);
-  const { state, last, blocked } = view.refresh;
-  const failed = last && !last.ok && !(oldest !== undefined && oldest > last.at) ? last.reason ?? 'failed' : undefined;
+  const { state, blocked } = view.refresh;
+  const failed = failedOf(view);
 
   const line = state === 'running' ? { text: since ? `正在向券商重查，先看${since} 的` : '正在向券商查', warn: false }
     : state === 'queued' ? { text: `正在收集，可能要等幾分鐘${since ? `，先看${since} 的` : ''}`, warn: false }
@@ -116,7 +125,7 @@ export function summarize(view: AccountView, now: Micros, online: boolean): Summ
   const after = state === 'idle' && !failed && since ? ' 的庫存' : '';
   const action: Action = state === 'running' ? { label: '查詢中', does: null }
     : state === 'queued' ? { label: '取消', does: 'cancel' }
-      : { label: failed ? '再試一次' : '更新', does: blocked || !online ? null : 'refresh' };
+      : askAgain(view, online);
 
   const notes: Summary['notes'] = [];
   const out = stocks(view.rows.filter((r) => excluded(r, view)));
@@ -163,23 +172,90 @@ export function weights(view: AccountView, quote: (id: InstrumentId) => Quote | 
   return all > 0 ? [...sum].map(([id, x]) => ({ id, name: x.name, share: x.market / all, pct: x.pct })).sort((a, b) => b.share - a.share || (a.id < b.id ? -1 : 1)) : [];
 }
 
-/** 個股頁那一行：這一檔的每一列。一列就寫股數與均價；好幾列（融資與現股、不同帳戶）不合併股數與均價，寫幾筆與加起來的損益。 */
+/**
+ * 個股頁那一行：這一檔前一個交易日收盤後與現在各有多少。好幾列（現股與融資、不同帳戶）的股數加總，均價不合併；
+ * 多空都有的不加，只寫幾筆。這裡的字沒有股數與金額，股數由畫面用 amountText 寫。
+ */
 export interface Holding {
-  one: Position | undefined; count: number; tags: Tag[];
+  /** 只有一列時才有均價。 */
+  one: Position | undefined;
+  /** 現在有幾列；今天賣光的是 0。 */
+  count: number;
+  tags: Tag[];
+  /** 多空都有：下面的股數都沒有。 */
+  mixed: boolean;
+  /** 前一個交易日收盤後的股數，那天沒存到是 undefined；label 是「昨」，資料的交易日不是今天的（週末、半夜）寫日期。 */
+  before: { label: string; quantity: number | undefined };
+  /** 現在的股數與單位。 */
+  now: number; unit: string;
+  /**
+   * 「現在」是什麼時候查的。note 是只有幾個帳戶沒含那一天的交易、或有帳戶從沒查成過；hint 是滑鼠停上去的全文。
+   * due 是該重查了：開盤以後還沒查過，或開盤前、前一個交易日收盤後也沒查過；label 是少了哪一天的。
+   */
+  asOf: { time: string; note: string; hint: string; due: boolean; label: string };
   /** 損益；有一列算不出來就沒有，why 是原因。 */
   unrealized: number | undefined; ratio: number | undefined; why: string;
 }
-export function holdingOf(view: AccountView | null, id: InstrumentId | undefined): Holding | undefined {
+/** 個股頁那一行的「更新」：該重查時才有。action 沒有是現在不能查（text 或 title 寫出來）；剛查過一分鐘內的按鈕還在、只是變淡。 */
+export interface LineRefresh { text: string; warn: boolean; title: string; action: Action | undefined }
+export function lineRefresh(view: AccountView, asOf: Holding['asOf'], online: boolean): LineRefresh {
+  const none = { text: '', warn: false, title: '', action: undefined };
+  const { state, blocked } = view.refresh;
+  if (!asOf.due) return none;
+  if (state === 'running') return { ...none, action: { label: '查詢中', does: null } };
+  if (state === 'queued') return { ...none, title: '正在收集，可能要等幾分鐘', action: { label: '排隊中', does: null } };
+  if (!online || (blocked && blocked.reason !== 'recent')) return { ...none, text: asOf.note ? '' : `未含${asOf.label}`, title: online && blocked ? blockedText(blocked) : '連上伺服器以後才能更新' };
+  const failed = failedOf(view);
+  return failed && failed !== 'cancelled' ? { text: FAILED[failed], warn: true, title: '', action: askAgain(view, online) } : { ...none, action: askAgain(view, online) };
+}
+
+const shortDay = (day: string) => day.split('-').slice(1).map(Number).join('/');
+export function holdingOf(view: AccountView | null, id: InstrumentId | undefined, now: Micros): Holding | undefined {
   const rows = view?.rows.filter((r) => r.position.instrument === id) ?? [];
-  if (id === undefined || !view || !rows.length) return undefined;
+  const closed = view?.closed?.filter((c) => c.instrument === id) ?? [];
+  const all = [...rows.map((r) => r.position), ...closed];
+  if (id === undefined || !view || !all.length) return undefined;
   const one = rows.length === 1 ? rows[0]!.position : undefined;
+  const short = all[0]!.side === 'short';
+  const mixed = all.some((p) => (p.side === 'short') !== short);
+
+  const { day } = all[0]!;
+  const market = marketDays(parseInstrumentId(id).venue);
+  const today = parts(now).day;
+  const current = day === null || day === today;
+  const prevDay = day === null ? undefined : all[0]!.prevDay ?? market.previous(day);
+  const beforeLabel = current || !prevDay ? '昨' : shortDay(prevDay);
+  const before = all.some((p) => p.prevQuantity === null) ? undefined : all.reduce((n, p) => n + p.prevQuantity!, 0);
+  const quantity = rows.reduce((n, r) => n + r.position.quantity, 0);
+
+  // 不只一個帳戶時看最舊的那一個：有一個還沒重查、從沒查成過，就要寫出來
+  const times = view.accounts.flatMap((a) => (a.at === null ? [] : [a.at]));
+  const [oldest, newest] = [Math.min(...times), Math.max(...times)];
+  // 開盤以後要今天查的；開盤前今天還沒有交易，前一個交易日收盤後查過的就夠了
+  const opened = day === null ? -Infinity : market.regular(day)[0]!.start;
+  const early = now < opened;
+  const since = day === null ? Infinity : early ? market.regular(prevDay!).at(-1)!.end : opened;
+  const label = early ? shortDay(prevDay!) : current ? '今天' : shortDay(day!);
+  const never = view.accounts.some((a) => a.at === null);
+  const due = never || oldest < since;
+  const at = parts(oldest);
+  const time = at.day === today ? at.clock : whenText(oldest, now);
+  const note = never || (due && newest >= since) ? '有帳戶未更新' : '';
+  const asOf = { time, note, due, label, hint: !due ? '' : early ? `${label} 收盤後還沒重查` : `不含${label}的交易` };
+
   const bad = rows.find((r) => r.value.blocked)?.value.blocked;
+  const unsure = view.accounts.some((a) => a.emptyAt !== null && all.some((p) => p.accountRef === a.accountRef));
   const sum = (f: (r: HoldingRow) => number | undefined) => rows.reduce((n, r) => n + (f(r) ?? 0), 0);
   const cost = sum((r) => r.value.cost);
-  const unrealized = bad ? undefined : sum((r) => r.value.unrealized);
+  const unrealized = bad || !rows.length ? undefined : sum((r) => r.value.unrealized);
   return {
-    one, count: rows.length, tags: one ? tagsOf(one, view) : [],
-    unrealized, ratio: unrealized !== undefined && cost > 0 ? unrealized / cost : undefined, why: bad ? BLOCKED[bad][0] : '',
+    one, count: rows.length, mixed,
+    tags: one ? tagsOf(one, view) : [...(short && !mixed ? [{ text: '空方', short: '空' }] : []), ...(rows.length > 1 && !mixed ? [{ text: `${rows.length} 筆` }] : [])],
+    before: { label: beforeLabel, quantity: mixed ? undefined : before },
+    now: quantity, unit: one && one.multiplier !== 1 ? '口' : '股',
+    asOf,
+    unrealized, ratio: unrealized !== undefined && cost > 0 ? unrealized / cost : undefined,
+    why: unsure ? '查到空的，還沒確認' : bad ? BLOCKED[bad][0] : mixed ? '多空都有，股數不合計' : '',
   };
 }
 

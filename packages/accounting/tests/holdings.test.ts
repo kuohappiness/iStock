@@ -17,7 +17,7 @@ test('每天收集的與按「更新」的，看哪個新；按「更新」的�
   assert.deepEqual(short(db), [at('2026-03-04'), ['9101 1000'], undefined]);
   manual(db, '2026-03-05', '10:00', [position({ quantity: 400 }), position({ id: 1, code: '9102' })]);
   assert.deepEqual(short(db), [at('2026-03-05', '10:00'), ['9101 400', '9102 1000'], undefined]);
-  assert.deepEqual(read(db).days, [{ day: '2026-03-04', items: [{ symbol: '9101', kind: 'cash', direction: 'long', quantity: 1000 }] }]);
+  assert.deepEqual(read(db).days, [{ day: '2026-03-04', items: [{ symbol: '9101', kind: 'cash', direction: 'long', quantity: 1000, venue: undefined }] }]);
   daily(db, '2026-03-05', [position({ quantity: 600 })]);
   rebuild(db);
   const before = [dumpRaw(db), dumpDerived(db)];
@@ -78,6 +78,16 @@ test('同一檔分成好幾筆的合成一列，均價與現價照股數平均�
     ['9101', 'margin', 'long', 1000, 49_123_400, 51_000_000, 1000, 'TWSE'],
     ['9102', 'short', 'short', 1000, 50_000_000, undefined, -200, undefined],
   ]);
+});
+
+test('AC-3-12 存到的那幾天，每一檔帶著是哪個市場：之後賣光了，畫面還認得是哪一檔', async () => {
+  const db = await open();
+  recordSymbol(db, { source: 'sinopac', symbol: '9101', venue: 'TPEX', name: '虛構一', currency: 'TWD', priceDecimals: 2, quantityDecimals: 0, multiplier: 1, observedDay: '2026-03-01', observedAt: at('2026-03-01') });
+  daily(db, '2026-03-04', [position(), position({ id: 1, code: '9102' })]);
+  manual(db, '2026-03-05', '10:00', [position({ code: '9103' })]);
+  const h = read(db);
+  assert.deepEqual(h.holdings.map((x) => x.symbol), ['9103']);
+  assert.deepEqual(h.days[0]!.items.map((i) => [i.symbol, i.venue]), [['9101', 'TPEX'], ['9102', undefined]]);
 });
 
 test('期貨與複委託的帳戶只說有哪幾種，不列庫存', async () => {
