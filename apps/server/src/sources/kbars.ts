@@ -781,11 +781,13 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       return { result: 'ok', sync: started };
     },
     'kbars-status': async () => {
+      // 先記下有沒有在跑，再讀結果：讀的途中剛好跑完的話，這次還說在跑，不會說跑完了卻給舊的結果。
+      const [wasRunning, lastJob] = [running, job];
       const mirror = await loadMirrorState();
       const restored = await host.storage.getSetting(RESTORED_SETTING);
       const dest = await host.storage.getSetting(MIRROR_SETTING);
       return {
-        running, job: job ?? null, standby: (await host.storage.getSetting(STANDBY_SETTING)) !== undefined, restore: (await loadRestore()) ? { state: 'unfinished' } : restored ? { state: 'done', ...JSON.parse(restored) as object } : { state: 'never' },
+        running: wasRunning, job: lastJob ?? null, standby: (await host.storage.getSetting(STANDBY_SETTING)) !== undefined, restore: (await loadRestore()) ? { state: 'unfinished' } : restored ? { state: 'done', ...JSON.parse(restored) as object } : { state: 'never' },
         publish: { repo: (await host.storage.getSetting(REPO_SETTING)) ?? null, token: host.vault().get(TOKEN_NAME) !== undefined, files: (JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]).length },
         mirror: { set: !!dest, files: dest ? Object.keys(mirror.files).length : 0, last: mirror.last ?? null },
         minuteDirty: await minuteDirty(host.storage),

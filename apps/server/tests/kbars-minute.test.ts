@@ -56,7 +56,7 @@ async function server(t: TestContext, clock: { now: number }, publishFetch?: Pub
     }
     throw new Error('沒跑完');
   };
-  return { dir, storage, commands, settle, minuteBusy, list };
+  return { dir, storage, commands, settle, minuteBusy, list, busy: kb.busy };
 }
 
 interface MinuteEntry { name: string; month: string; sha256: string; bars: number; instruments: number; excludedDays: number; through: string }
@@ -359,6 +359,26 @@ test('同步時一個檔失敗：其他的照做，manifest 與舊檔先不動�
   assert.equal((JSON.parse(readFileSync(join(mirror, 'manifest.json'), 'utf8')) as { minute?: unknown }).minute, undefined, 'manifest 先不換（還是只有日 K 的那一份）');
   assert.ok(readdirSync(mirror).some((n) => n.startsWith('kbars-full-')), '其他的檔照做');
   assert.equal(readdirSync(mirror).filter((n) => n.endsWith('.tmp')).length, 0, '暫存檔清掉');
+});
+
+test('讀狀態的途中剛好跑完：不會說「跑完了」卻給跑完以前的同步結果', async (t) => {
+  const a = await server(t, { now: localToMicros('TWSE', '2026-12-20', 20, 0) });
+  await a.storage.importDailyBars([daily('2026-12-01', 1010, 995, 1002)]);
+  await a.commands['kbars-mirror']!({ dir: tempDir(t) });
+  const read = a.storage.getSetting.bind(a.storage);
+  await a.commands['kbars-export']!({ full: true });
+  // 讀到舊的同步結果之後，等到跑完才往下讀。
+  let held = false;
+  a.storage.getSetting = async (key: string) => {
+    const value = await read(key);
+    if (key === 'kbars.mirrorState' && !held) { held = true; for (let i = 0; a.busy() && i < 2000; i++) await new Promise((r) => setTimeout(r, 5)); }
+    return value;
+  };
+  const s = await a.commands['kbars-status']!({}) as unknown as Status & { running: boolean };
+  assert.ok(held && !a.busy());
+  assert.ok(s.running || s.mirror.last?.copied, '還沒看到新的結果，就要說還在跑');
+  const done = await a.settle() as unknown as Status;
+  assert.equal(done.mirror.last.copied, 1);
 });
 
 test('官方日 K 還沒公布的月份：交易所又補完一次才再出，不每 10 分鐘整個月重出', async (t) => {
