@@ -313,6 +313,6 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 1. 到 [tiingo.com](https://www.tiingo.com/) 按「Sign up」申請免費帳號，照它寄的信確認。
 2. 登入後打開[金鑰的頁面](https://www.tiingo.com/account/api/token)，複製那一串「Token」。只貼進第 3 步的視窗，不要貼到聊天或檔案裡。
 3. 在 repo 的資料夾、用平常跑 `istock-admin` 的那種視窗跑 `node apps/server/src/admin-cli.ts set-secret tiingo.api-key --data-dir <資料夾>`，貼上金鑰（畫面不顯示）、按 Enter。Linux 主機是 `./istock admin set-secret tiingo.api-key`。**做完會看到**：「存好了」。不用重開伺服器，15 秒內自己開始補。
-4. 過幾分鐘跑 `node apps/server/src/admin-cli.ts tiingo-status --data-dir <資料夾>`。**做完會看到**：「金鑰：有」，「還在等的」慢慢變成 0 檔（一小時最多 45 檔）；美股的日 K 圖往左拉看得到好幾年。
+4. 過幾分鐘跑 `node apps/server/src/admin-cli.ts tiingo-status --data-dir <資料夾>`。**做完會看到**：「金鑰：有」，「還在等的」慢慢變成 0 檔（一小時最多 45 檔）；美股的日 K 圖往左拉看得到兩年，週 K 五年、月 K 十年。
     - 寫「Tiingo 說不對」：重新做第 3 步。
     - 換了金鑰、或在 Tiingo 的網頁重設過：一樣重新做第 3 步。
