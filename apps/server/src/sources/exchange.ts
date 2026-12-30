@@ -16,6 +16,8 @@ import type { Storage } from '../storage/storage.ts';
 export interface ExchangeServerOptions {
   /** 測試：假的網站與時鐘。 */
   client?: SiteClientOptions;
+  /** 和別的工作共用的（同一個網站一次只有一個請求）；沒給就自己開一個。 */
+  sites?: SiteClient;
   /** 微秒。 */
   systemNow?: () => number;
   /** 自動排程（測試不開，用 exchange-sync 手動跑）。 */
@@ -73,7 +75,7 @@ export async function eventsSeen(storage: Pick<Storage, 'getSetting'>): Promise<
 
 export function exchangeCommands(host: CommandHost, options: ExchangeServerOptions = {}): Record<string, AdminCommand> {
   const now = options.systemNow ?? (() => Date.now() * 1000);
-  let client: SiteClient | undefined;
+  let client = options.sites;
   const siteClient = () => (client ??= createSiteClient(options.client));
   let daily: { running: boolean; startedAt?: number; finishedAt?: number; counts?: DailyCounts; stop: boolean } = { running: false, stop: false };
   let timer: unknown;

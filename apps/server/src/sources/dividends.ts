@@ -1,0 +1,167 @@
+// 每天把除權息公告的原文存下來（docs/tasks/trade-analysis.md 第 1 段）。
+// 上市、上櫃公司的現金股利發放日只寫在每日重大訊息裡，來源只給前一天的：那一天沒收到就補不回來。
+// - 伺服器開著時每 💡 1 分鐘看一次，每張表 💡 3 小時抓一次；沒抓成、或拿到空的表，💡 1 小時後再試。
+//   盤中（💡 08:30～13:45）只有前一個交易日的還沒收到才抓：讀一大張表會佔主執行緒一下。
+// - 一次抓整張表，和使用者持有什麼無關；log 與狀態只有筆數與日期，沒有代號。
+// - 一張表失敗不影響另一張，也不影響行情。
+// - 進度和公告放同一個檔（market.sqlite），刪掉時一起不見、從頭抓。
+// 管理指令：dividend-sync 現在就抓一次；dividend-status 看上次的結果、收過哪幾天、漏了哪幾天。
+import { BlockedError, FormatError, NetworkError, noticeDates, NOTICE_FEEDS, parseNotices } from '@istock/adapter-twse-tpex';
+import type { NoticeFeed, SiteClient } from '@istock/adapter-twse-tpex';
+import { addDays, localParts } from '@istock/sdk';
+import type { AdminCommand } from '../admin/channel.ts';
+import type { CommandHost } from '../server.ts';
+
+export interface DividendOptions {
+  /** 和 exchange.ts 同一個：同一台主機不會同時有兩個請求。 */
+  client: SiteClient;
+  /** 是不是交易日；不知道的是 undefined，照交易日算。 */
+  isTradingDay: (day: string) => boolean | undefined;
+  /** 微秒。 */
+  systemNow?: () => number;
+  /** 一個請求最多等多久（毫秒，含排隊）。 */
+  timeoutMs?: number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+}
+
+interface FeedStatus {
+  lastTryAt: number;
+  lastOkAt?: number;
+  result: 'ok' | 'empty' | 'format' | 'blocked' | 'network' | 'failed';
+  /** 收過的最後一天。 */
+  through?: string;
+  /** 上一次抓成功的：整張表幾則、和股利有關幾則、寫得出發放日幾則、新存幾則、日期或代號看不懂幾則。 */
+  counts?: { rows: number; kept: number; payDays: number; added: number; skipped: number };
+}
+type Status = Record<string, FeedStatus>;
+
+export interface DividendStatus {
+  running: boolean;
+  total: number;
+  feeds: (Partial<FeedStatus> & { venue: string; from: string | null; to: string | null; days: number; missing: string[] })[];
+}
+
+const STATUS_META = 'dividend.notices';
+const HOUR = 3_600_000_000;
+const AGAIN = 3 * HOUR;
+const RETRY = HOUR;
+const CHECK_MS = 60_000;
+/** 排在官方日 K 的請求後面時要等；這麼久還沒回就下次再試。 */
+const TIMEOUT_MS = 3 * 60_000;
+const MARKET_HOURS = [8.5 * HOUR, 13.75 * HOUR] as const;
+/** 這個時刻之後，來源應該已經換成昨天的（2026-12-30 看到證交所 05:24 換；💡 留一點餘裕）。 */
+const RENEWED = 7 * HOUR;
+
+export function dividendCommands(host: CommandHost, options: DividendOptions): Record<string, AdminCommand> {
+  const now = options.systemNow ?? (() => Date.now() * 1000);
+  const stop = new AbortController();
+  let current: Promise<void> | undefined;
+  /** 讀過一次就留在記憶體：存不進資料庫時也不會每分鐘重抓。 */
+  let status: Status | undefined;
+  const timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { tick().catch(() => undefined); }, CHECK_MS);
+  host.onStop(async () => {
+    stop.abort(new Error('伺服器要關了'));
+    (options.clearTimer ?? ((t) => clearInterval(t as ReturnType<typeof setInterval>)))(timer);
+    await current;
+  });
+
+  const load = async (): Promise<Status> => {
+    if (status) return status;
+    let saved: unknown;
+    try { saved = JSON.parse((await host.storage.getMarketMeta(STATUS_META)) ?? '{}'); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    return (status ??= typeof saved === 'object' && saved !== null ? saved as Status : {});
+  };
+
+  /** 來源現在應該有的最後一個交易日。 */
+  const expected = (): string => {
+    const { day, microsOfDay } = localParts(now(), 'TWSE');
+    let last = addDays(day, microsOfDay >= RENEWED ? -1 : -2);
+    for (let i = 0; i < 30 && options.isTradingDay(last) === false; i++) last = addDays(last, -1);
+    return last;
+  };
+
+  const due = (feed: FeedStatus | undefined): boolean => {
+    // 時鐘往回調過（上次抓的時間在未來）：當成還沒抓過。
+    if (!feed || feed.lastTryAt > now()) return true;
+    if (now() - feed.lastTryAt < (feed.result === 'ok' ? AGAIN : RETRY)) return false;
+    const { microsOfDay } = localParts(now(), 'TWSE');
+    const trading = microsOfDay >= MARKET_HOURS[0] && microsOfDay < MARKET_HOURS[1];
+    return !trading || (feed.through ?? '') < expected();
+  };
+
+  /** 等到有結果、逾時或要關機，先到的算：排在別人後面、網站不回，都不會一直等。 */
+  const fetchFeed = async (feed: NoticeFeed): Promise<unknown> => {
+    const timeout = new AbortController();
+    const late = setTimeout(() => timeout.abort(new NetworkError('等太久')), options.timeoutMs ?? TIMEOUT_MS);
+    const signal = AbortSignal.any([stop.signal, timeout.signal]);
+    try {
+      return await Promise.race([
+        options.client.request(feed.site, { url: feed.url, signal }),
+        new Promise<never>((_, reject) => { if (signal.aborted) reject(signal.reason); else signal.addEventListener('abort', () => reject(signal.reason), { once: true }); }),
+      ]);
+    } finally { clearTimeout(late); }
+  };
+
+  const collect = async (feed: NoticeFeed, last: FeedStatus | undefined): Promise<FeedStatus | undefined> => {
+    const at = now();
+    try {
+      const parsed = parseNotices(feed, await fetchFeed(feed));
+      if (!parsed.rows) {
+        host.log.info('dividend.notices-empty', { feed: feed.id });
+        return { ...last, lastTryAt: at, result: 'empty' };
+      }
+      const added = await host.storage.saveNotices(feed.venue, parsed.notices, parsed.days);
+      const counts = { rows: parsed.rows, kept: parsed.notices.length, payDays: parsed.notices.filter((n) => noticeDates(n).payDay).length, added, skipped: parsed.skipped };
+      host.log.info('dividend.notices', { feed: feed.id, ...counts });
+      return { lastTryAt: at, lastOkAt: at, result: 'ok', through: [last?.through ?? '', parsed.days.at(-1)!].sort().at(-1)!, counts };
+    } catch (error) {
+      if (stop.signal.aborted) return last;
+      const result = error instanceof FormatError ? 'format' : error instanceof BlockedError ? 'blocked' : error instanceof NetworkError ? 'network' : 'failed';
+      host.log.warn('dividend.notices-failed', { feed: feed.id, result, kind: error instanceof Error ? error.name : 'unknown' });
+      return { ...last, lastTryAt: at, result };
+    }
+  };
+
+  /** 開始抓這幾張表；已經在抓、或要關機就不開始。 */
+  const start = (feeds: readonly NoticeFeed[], known: Status): boolean => {
+    if (current || stop.signal.aborted) return false;
+    current = Promise.all(feeds.map(async (feed) => { const next = await collect(feed, known[feed.id]); if (next) known[feed.id] = next; }))
+      .then(() => host.storage.setMarketMeta(STATUS_META, JSON.stringify(known)))
+      .catch((error: unknown) => host.log.warn('dividend.status-save-failed', { kind: error instanceof Error ? error.name : 'unknown' }))
+      .finally(() => { current = undefined; });
+    return true;
+  };
+
+  const tick = async () => {
+    const known = await load();
+    const feeds = NOTICE_FEEDS.filter((feed) => due(known[feed.id]));
+    if (feeds.length) start(feeds, known);
+  };
+
+  /** 從收過的第一天到來源現在應該有的那一天，沒收到的交易日。 */
+  const missing = (days: readonly string[]): string[] => {
+    const have = new Set(days);
+    const end = expected();
+    const out: string[] = [];
+    for (let day = days[0]; day !== undefined && day <= end; day = addDays(day, 1)) if (!have.has(day) && options.isTradingDay(day) !== false) out.push(day);
+    return out;
+  };
+
+  return {
+    'dividend-sync': async () => {
+      const known = await load();
+      return { result: start(NOTICE_FEEDS, known) ? 'started' : stop.signal.aborted ? 'stopping' : 'busy' };
+    },
+    'dividend-status': async (): Promise<DividendStatus> => {
+      const [known, summary] = await Promise.all([load(), host.storage.noticeSummary()]);
+      return {
+        running: current !== undefined, total: summary.total,
+        feeds: NOTICE_FEEDS.map((feed) => {
+          const days = summary.days[feed.venue] ?? [];
+          return { ...known[feed.id], venue: feed.venue, from: days[0] ?? null, to: days.at(-1) ?? null, days: days.length, missing: missing(days) };
+        }),
+      };
+    },
+  };
+}

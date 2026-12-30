@@ -19,6 +19,6 @@
       "credentials": []
     }
   },
-  "permissions": ["network:www.twse.com.tw", "network:www.tpex.org.tw"],
+  "permissions": ["network:www.twse.com.tw", "network:www.tpex.org.tw", "network:openapi.twse.com.tw"],
   "entry": { "server": "src/index.ts" }
 }

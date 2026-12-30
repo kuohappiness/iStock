@@ -258,6 +258,14 @@ const txTick = (time: string, price: number) => ({
   tick_type: 1, price_chg: '60', chg_type: 2, simtrade: false,
 });
 
+test('正式的啟動路徑接得到每天存除權息公告：開機的那一次先不抓，狀態讀得到，兩張表都還沒收過', async (t) => {
+  const s = await open(t, await source(t), tempDir(t));
+  const admin = await connectTestAdmin(s);
+  t.after(() => admin.close());
+  const status = await admin.call('dividend-status') as { total: number; feeds: { venue: string; days: number }[] };
+  assert.deepEqual([status.total, status.feeds.map((f) => [f.venue, f.days])], [0, [['TWSE', 0], ['TPEX', 0]]]);
+});
+
 test('颱風天標休市：不寫市場只標台股與台指期，美股照常；寫 US 只標美股', async (t) => {
   const from = await source(t, tw('14:58:30'));
   const { fake, us } = from;

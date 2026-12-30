@@ -39,9 +39,11 @@ import type { TradingCalendar } from './core/calendar.ts';
 import { localIdentities, runServer } from './server.ts';
 import type { ServerOptions } from './server.ts';
 import { finlabCommands } from './sources/finlab.ts';
+import { dividendCommands } from './sources/dividends.ts';
 import { exchangeCommands } from './sources/exchange.ts';
 import { createKbars } from './sources/kbars.ts';
 import { FUTURES } from '@istock/adapter-sinopac';
+import { createSiteClient } from '@istock/adapter-twse-tpex';
 import { historyJobs } from './sources/history-jobs.ts';
 import { createSinopacServer } from './sources/sinopac.ts';
 import type { SinopacServerOptions } from './sources/sinopac.ts';
@@ -128,7 +130,9 @@ export function sinopacSource(options: Omit<SinopacServerOptions, 'tw' | 'future
   // FinLab 的多年日 K 與除權息只接真的來源（商品清單的市場要是 TWSE、TPEX）；保管處沒有 FinLab 的憑證時什麼都不做。
   return { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => {
     const finlab = finlabCommands(host);
-    const exchange = exchangeCommands(host);
+    const sites = createSiteClient();
+    const exchange = exchangeCommands(host, { sites });
+    const dividends = dividendCommands(host, { client: sites, isTradingDay: (day) => calendar.isTradingDay('TWSE', day) });
     const exchangeBusy = async () => ((await exchange['exchange-status']!({})) as { running: boolean }).running;
     // 收盤後查歷史 1 分 K 的那幾件（指數、台指期、台股全市場、美股），與 K 棒資料模組的匯出不同時跑。
     const kbarsRef: { busy?: () => boolean } = {};
@@ -139,7 +143,7 @@ export function sinopacSource(options: Omit<SinopacServerOptions, 'tw' | 'future
     });
     const kbars = createKbars(host, { exchangeBusy, minuteBusy: history.busy });
     kbarsRef.busy = kbars.busy;
-    return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbars.commands, ...history.commands };
+    return { ...server.commands(host), ...finlab.commands, ...exchange, ...dividends, ...kbars.commands, ...history.commands };
   }, venue: 'TWSE', otherVenues };
 }
 

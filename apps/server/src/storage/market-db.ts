@@ -10,11 +10,13 @@
 //   只留最新的一天。
 // - corporate_action：除權息與其他價格調整（草案 2.10；格式 2 加的）。同一檔同一天只留一筆；還原權息的 K 線圖要用
 //   （docs/tasks/skeleton.md 5b）。可以重抓：伺服器換日時從參考價看出來，以前的由歷史資料的來源補（第一版）。
+// - dividend_notice、dividend_notice_day：除權息公告的原文，刪掉就補不回來（notices-db.ts）。
 import type { DatabaseSync } from 'node:sqlite';
 import type { Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
 import { localToMicros, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/model';
 import { dailyFromMinutes } from '../core/daily.ts';
 import { FormatTooNewError, inTransaction, readFormat } from './format.ts';
+import { initNotices } from './notices-db.ts';
 
 export const MARKET_FORMAT = 2;
 
@@ -130,6 +132,7 @@ export function initMarket(db: DatabaseSync): void {
       db.prepare("UPDATE meta SET value = ? WHERE key = 'format'").run(String(MARKET_FORMAT));
     });
   }
+  initNotices(db);
 }
 
 export interface MarketWriter {
