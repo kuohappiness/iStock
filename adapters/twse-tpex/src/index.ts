@@ -18,3 +18,5 @@ export { backfillDaily, dailyBars, dailyRequest, EMPTY_STREAK_END, parseDaily } 
 export type { DailyCounts, DailyProgress, DailyRow, DailySink } from './daily.ts';
 export { noticeDates, NOTICE_FEEDS, parseNotices } from './notices.ts';
 export type { Notice, NoticeFeed, ParsedNotices } from './notices.ts';
+export { ETF_PAYOUTS, FORECAST_TABLES, matchesReference, SHARE_TABLES, TOTAL_RETURN } from './shares.ts';
+export type { ForecastTable, IndexDay, ShareBody, ShareRequest, ShareRow, ShareTable } from './shares.ts';
