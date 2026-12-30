@@ -367,7 +367,7 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
   /** 平倉的內容 → 哪一次清單 → 序號 → 明細（比較晚的蓋掉比較早的；不對的不蓋掉對的）。 */
   const details = new Map<string, Map<string, Map<number, LotRow[] | string>>>();
   /** 同一筆平倉的明細查過幾次；不是同一種東西的，最後一次長什麼樣子。 */
-  const asked = new Map<string, { times: number; text?: string; repeated?: boolean; clues?: (times: number) => string[]; /** 當成清單寫的那一種讀，也說得通的批。 */ listed?: LotRow[] | undefined }>();
+  const asked = new Map<string, { times: number; text?: string; repeated?: boolean; clues?: (times: number) => string[]; /** 當成清單寫的那一種讀，也說得通的批。 */ listed?: LotRow[] | undefined; /** 看不懂價格的是哪一種情況。 */ trouble?: string[] }>();
   for (const f of own) {
     if (f.query !== 'realized_lots') continue;
     const parent = parentRows(f.parent_fetch!)?.[f.parent_seq!];
@@ -394,6 +394,7 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
     } catch (error) {
       if (!(error instanceof Unreadable)) throw error;
       lots = `unreadable_${error.code}`;
+      if (error.code === 'price') tried.trouble = reader.priceTrouble(rowsOf(f));
     }
     let lists = details.get(parent.key);
     if (!lists) details.set(parent.key, lists = new Map());
@@ -416,6 +417,7 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
         const again = found === 'other_item' ? asked.get(`${key}|${i + 1}`) : undefined;
         const lots = again?.repeated ? again.listed ?? found : found;
         const tried = lots === found ? again : undefined;
+        if (lots === 'unreadable_price') ctx.clue('realized_lots', lots, asked.get(`${key}|${i + 1}`)?.trouble ?? []);
         closings.push({
           ...row, id: id('realized', ctx.account, key, i + 1), lots: Array.isArray(lots) ? lots : undefined, problem: Array.isArray(lots) ? undefined : lots ?? 'missing',
           clues: tried?.clues?.(tried.times), final: tried && (tried.repeated === true || tried.times >= MAX_ASKED),

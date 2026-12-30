@@ -77,6 +77,19 @@ test('明細是別種東西：差在代號還是種類、股數一不一樣、�
   assert.deepEqual([p.missingLots, p.checks.filter((c) => c.what === 'realized_lots'), p.clues.filter((c) => c.what === 'realized_lots')], [[], [], []]);
 });
 
+test('明細看不懂價格：是沒寫還是負的、有沒有寫成本；再查也一樣，不排進要再查的', async () => {
+  const trouble = async (...lots: Record<string, Json>[]) => {
+    const r = await cluesOf({}, lots);
+    assert.deepEqual(r.again, []);
+    return r.clues.filter((c) => c.what === 'realized_lots').map((c) => `${c.reason} ${c.clue} ${c.count}`);
+  };
+  const expected = (...clues: string[]) => clues.map((c) => `unreadable_price ${c} 1`);
+  assert.deepEqual(await trouble({ price: null }), expected('kind_cash', 'price_empty', 'cost_given', 'all_lots'));
+  assert.deepEqual(await trouble({ price: -1.5, cost: -1500, cond: 'MarginTrading' }), expected('kind_margin', 'price_negative', 'cost_not_positive', 'all_lots'));
+  assert.deepEqual(await trouble({ quantity: 400 }, { quantity: 600, price: null, cost: null }), expected('kind_cash', 'price_empty', 'cost_empty', 'some_lots'));
+  assert.deepEqual(await trouble({ price: 0 }), [], '0 元的批是配股，看得懂');
+});
+
 test('找不到市場的：代號像哪一種、最近賣掉離現在多久；形狀裡沒有代號、日期、金額', async () => {
   const db = await open();
   positionsRound(db, DAY, [position({ code: '9109' })], [[openLot({ code: '9109' })]]);

@@ -50,6 +50,8 @@ export interface SourceReader {
   positionLots(rows: readonly FetchRow[]): LotRow[];
   realized(rows: readonly FetchRow[]): RealizedRow[];
   realizedLots(rows: readonly FetchRow[]): LotRow[];
+  /** 平倉的明細看不懂價格時，是哪一種情況：回固定的幾個代碼（clues.ts），不回內容。 */
+  priceTrouble(rows: readonly FetchRow[]): string[];
   /** 已實現的一筆換成比對用的文字：會自己換掉的欄位（書號這類）不算。 */
   stable(row: FetchRow): string;
 }

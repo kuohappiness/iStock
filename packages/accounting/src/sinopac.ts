@@ -113,5 +113,15 @@ export const sinopac: SourceReader = {
       exDividend: optional(row, 'ex_dividend_amt'),
     };
   }),
+  priceTrouble: (rows) => {
+    const shapes = rows.flatMap((row) => {
+      const price = toDecimal(row.price);
+      if (price && price.n >= 0n) return [];
+      const cost = toDecimal(row.cost);
+      const kind = sinopacKind(row.cond);
+      return [[...(kind ? [`kind_${kind}`] : []), price ? 'price_negative' : 'price_empty', !cost ? 'cost_empty' : cost.n > 0n ? 'cost_given' : 'cost_not_positive']];
+    });
+    return shapes.length ? [...new Set(shapes.flat()), shapes.length === rows.length ? 'all_lots' : 'some_lots'] : [];
+  },
   stable: (row: FetchRow) => JSON.stringify(Object.entries(row).filter(([key]) => !VOLATILE.has(key)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
 };
