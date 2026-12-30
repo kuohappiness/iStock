@@ -303,7 +303,7 @@ test('台股用到九成的晚上：一檔一直查不到，不擋住別檔', as
 
 test('一直回空的那一檔排在別檔後面，而且只查最近那一段一次', async (t) => {
   const s = await setup(t, { answer: (r) => (r.instrument === A ? [] : undefined) });
-  await s.storage.setMarketMeta('us.history', JSON.stringify({ [A]: { through: '2026-08-03', cursor: '2026-08-01', earliest: '2026-08-01', tried: '2026-12-01', empties: 4 } }));
+  await s.storage.setMarketMeta('us.history', JSON.stringify({ [A]: { through: '2026-08-03', cursor: '2026-08-01', earliest: '2026-08-01', tried: '2026-12-01', empties: 4 }, [B]: { through: '2026-12-15', cursor: '2026-10-20', earliest: '2026-10-20', tried: '2026-12-16' } }));
   await s.fireTick();
   assert.equal(s.requests[0]!.instrument, B);
   assert.deepEqual(s.requests.filter((r) => r.instrument === A).map((r) => [r.start, r.end]), [['2026-11-18', '2026-12-16']]);
