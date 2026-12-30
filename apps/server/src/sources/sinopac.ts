@@ -681,7 +681,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           } finally { probing = false; probeTap = undefined; }
         },
 
-        // 美股第 2 段：文件沒寫清楚的用真行情對一次。伺服器還沒打開美股也能跑：自己換算，不經過核心。和試讀同一時間只跑一個。
+        // 美股第 2 段：文件沒寫清楚的用真行情對一次。伺服器有沒有打開美股都能跑：自己換算，不經過核心。和試讀同一時間只跑一個。
         'us-check': async (args) => {
           const s = need();
           const seconds = probeSeconds(args, US_CHECK_MAX_SECONDS);

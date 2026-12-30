@@ -1,4 +1,4 @@
-// 美股的核對（docs/tasks/us-stocks.md 第 2 段第 3 點）：官方文件沒寫清楚的，用真行情對一次，打開美股（3c）之前跑。只讀，不經過核心：伺服器還沒打開美股也能跑。
+// 美股的核對（docs/tasks/us-stocks.md 第 2 段第 3 點）：官方文件沒寫清楚的，用真行情對一次。只讀，不經過核心：伺服器有沒有打開美股都能跑。
 // 用轉接器那一套換算（createUsMarket）自己算一遍，再和來源的原始資料比。夜盤、盤前、正規盤、盤後各跑一次，答案才齊。
 // 結果是一行一行的「是、否、筆數、比例、時間」；價格、量、金額一律不回，也不寫進 log。比例是兩個量相除，四捨五入到兩位。
 import { createUsMarket, SSE_US_BIDASK, SSE_US_TICK, usTime } from '@istock/adapter-sinopac';
