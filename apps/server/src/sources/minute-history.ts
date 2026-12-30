@@ -221,7 +221,6 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
     const report: RoundReport = { startedAt: now(), requested: 0, empty: 0, failed: 0, daily: 0, minute: 0 };
     const night = nightOf(now());
     if (spent.night !== night) spent = { night, bytes: 0 };
-    const scheduler = spec.market === undefined ? undefined : host.core.scheduler.market(spec.market);
     const day = host.core.tradingDay;
     const list = spec.instruments();
     const none = last?.stopped === spec.none;
@@ -229,6 +228,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
     try {
       if (!day) { report.stopped = 'noDay'; return; }
       if (!list.length) { report.stopped = spec.none; return; }
+      const scheduler = spec.market === undefined ? undefined : host.core.scheduler.market(spec.market);
       const newest = spec.newest?.(now()) ?? (settled(day) ? day : addDays(day, -1));
       const keepFrom = minuteKeepFrom(day);
       const state = await loadState();
