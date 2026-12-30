@@ -145,6 +145,8 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
 
   /** 開主機：先撤銷欠著的。 */
   const openHost = async () => (await revokeHost() ? host().call('start') : no('not-revoked', '弄丟的裝置在主機上還沒撤銷成，先不開：再試一次'));
+  /** 換給主機一次都還沒換成：K 棒還是由這台電腦做。伺服器要開著；每次開都做，換成了才不做。 */
+  const keepUploading = async () => { if (store.data.uploads) await local.notStandby(); };
   /** 開這台電腦的：先撤銷欠著的；服務在跑不算好了，等伺服器回應。 */
   const openPc = async () => {
     const { pc: revoke } = store.data.revoke;
@@ -154,7 +156,9 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
       if (!done.result.revoked) return no('not-revoked', '弄丟的裝置在這台電腦上還沒撤銷成，先不開：按開始再試一次');
       revoked(revoke);
     }
-    return await local.start() ? { ok: true, result: {} } : no('not-started', '這台電腦的伺服器沒有開好：按開始再試一次');
+    if (!await local.start()) return no('not-started', '這台電腦的伺服器沒有開好：按開始再試一次');
+    await keepUploading();
+    return { ok: true, result: {} };
   };
 
   /** 把主機的帳務合進這台電腦（要開著）。連不到主機就用最近一份備份。沒有帳務是 undefined。 */
@@ -262,6 +266,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     if (!done.result.revoked) return bothOff(no('not-revoked', '資料換過來了，但弄丟的裝置還沒撤銷成，先不開：按開始再試一次'));
     step('start-pc');
     if (!await local.start()) return bothOff(no('not-started', '資料換過來了，但這台電腦的伺服器沒有開好：按開始再試一次'));
+    await keepUploading();
     const merged = await talk(() => quietly('pc', (signal) => takeBooks(asked.ok ? asked.result : undefined, { signal })));
     return { ok: true, result: { generation, ...(kept ? {} : { kept }), ...(merged ? { books: merged } : {}) } };
   });
@@ -304,11 +309,12 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     const merged = await talk(() => quietly('host', (signal) => giveBooks(asked.result, { signal, asked: seen })));
     step('stop-pc');
     if (wasOn) undo = async () => !isOff(await local.state()) || (await openPc()).ok;
+    // 那一步沒有回話時，之後問到的已經是備援：先記下來。
+    if (wasOn && await local.standby() === false) store.save({ uploads: true });
     const part = backups.part();
     const packed = await local.elevate({ do: 'give', file: part });
     if (!packed.ok) { backups.drop(part); return back(packed); }
-    // 第一次換就沒換成、又開回這台電腦：K 棒還是由它做。
-    if (wasOn && !packed.result.standby) { const reopen = undo; undo = async () => await reopen() && (await local.notStandby(), true); }
+    if (!packed.result.standby) store.save({ uploads: true });
     const { file, info } = backups.keep(part, 'pc', choice === 'host');
     store.save({ pcGeneration: info.generation, pcCounts: true, unsure: undefined, newest: max(store.data.newest, info.generation) });
     // 說停好了，主機才肯換資料；做帳務時說的「在用」要先說完，晚到會把這一句蓋掉。
@@ -332,7 +338,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     undo = undefined;
     // 現在用主機的：之前沒合進這台電腦的，下次換過來時會再合。
     if (store.data.books.todo?.to === 'pc') books.note({ todo: undefined });
-    store.save({ hostGeneration: put.result.generation, newest: max(store.data.newest, put.result.generation) });
+    store.save({ uploads: false, hostGeneration: put.result.generation, newest: max(store.data.newest, put.result.generation) });
     step('start-host');
     const started = await openHost().catch(said);
     if (!started.ok) return bothOff(no('not-started', `資料換過去了，但主機沒有開：${started.error}`));

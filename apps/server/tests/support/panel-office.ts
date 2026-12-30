@@ -33,7 +33,7 @@ export const { capture, createLocal } = await load('panel-host/local.mjs');
 
 const standbyRow = (dir: string, sql: string) => { const db = new DatabaseSync(join(dir, USERDATA_FILE)); try { return db.prepare(sql).get(STANDBY_SETTING); } finally { db.close(); } };
 /** 這個資料夾記了「是主機的備援」沒有（storage/standby.ts）。 */
-export const isStandby = (dir: string) => standbyRow(dir, 'SELECT value FROM setting WHERE key = ?') !== undefined;
+export const isStandby = (dir: string) => fs.existsSync(join(dir, USERDATA_FILE)) && standbyRow(dir, 'SELECT value FROM setting WHERE key = ?') !== undefined;
 
 export const ADDRESS = `https://${HOST}:8443`;
 export const DAY = 24 * 3_600_000;
@@ -84,12 +84,12 @@ export async function office(t: TestContext, { source = 'sinopac', power = {}, c
   // 這台電腦。
   const home = tempDir(t);
   const laptop = tempDir(t);
-  const pc = { state: 'off', declined: false, jobs: [] as string[], revoked: [] as string[], fails: false, deaf: false, instead: undefined as undefined | ((job: any) => unknown), /** 帳務的指令改成這樣回答。 */ command: undefined as undefined | ((name: string) => { code: number; stdout: string } | undefined) };
+  const pc = { state: 'off', /** 服務是手動啟動；stuck 是改不成。 */ manual: false, stuck: false, declined: false, jobs: [] as string[], revoked: [] as string[], fails: false, deaf: false, /** 管理通道不回話。 */ deafAdmin: false, instead: undefined as undefined | ((job: any) => unknown), /** 帳務的指令改成這樣回答。 */ command: undefined as undefined | ((name: string) => { code: number; stdout: string } | undefined) };
   /** 兩台同時開著的那些時候：每一個測試結束都要是空的（試跑的主機、連不到而使用者說確定關了的除外）。 */
   const together: string[] = [];
   t.after(() => { assert.deepEqual(together, [], '兩台同時開著'); });
   const watch = (when: string) => { if (source === 'sinopac' && net.mode !== 'down' && w.power.server.state !== 'off' && pc.state === 'running') together.push(when); };
-  const move = (action: string) => { if (pc.fails) return false; if (action === 'Start' && pc.state !== 'running') { pc.state = 'running'; watch('開電腦'); } pc.state = action === 'Start' ? 'running' : 'off'; return true; };
+  const move = (action: string) => { if (action === 'Manual') return pc.manual = !pc.stuck; if (pc.fails) return false; if (action === 'Start' && pc.state !== 'running') { pc.state = 'running'; watch('開電腦'); } pc.state = action === 'Start' ? 'running' : 'off'; return true; };
   const vault = createMemoryVault();
   const commands: string[][] = [];
   if (books) {
@@ -115,7 +115,8 @@ export async function office(t: TestContext, { source = 'sinopac', power = {}, c
       if (other) return other;
       return perform({ ...job, service: 'istock', dataDir: laptop }, { power: move });
     },
-    notStandby: async () => { standbyRow(laptop, 'DELETE FROM setting WHERE key = ?'); return true; },
+    standby: async () => (pc.state === 'running' ? isStandby(laptop) : undefined),
+    notStandby: async () => { if (pc.deafAdmin) return false; if (isStandby(laptop)) standbyRow(laptop, 'DELETE FROM setting WHERE key = ?'); return true; },
     devices: async () => undefined as unknown,
     revoke: async (id: string) => { pc.revoked.push(id); return true; },
     backupKey: real.backupKey, books: real.books, sealBooks: real.sealBooks, checkBooks: real.checkBooks, mergeBooks: real.mergeBooks, adminLine: real.adminLine,

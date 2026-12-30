@@ -33,6 +33,8 @@ const EMPTY = {
   trial: false,
   /** 換到一半的那件事：面板中途被關掉才會留下來。 */
   moving: undefined,
+  /** K 棒原本由這台電腦匯出與上傳，要換給主機、還沒換成過：這段時間開這台電腦，都把備援的記號拿掉（storage/standby.ts）。 */
+  uploads: false,
   /** 還沒撤銷到的裝置。 */
   revoke: { host: [], pc: [] },
   /** 上次看到的裝置清單（那一台關著時用）。 */
@@ -83,6 +85,7 @@ function clean(data) {
     pcCounts: data?.pcCounts === true,
     unsure: isGeneration(data?.unsure) ? data.unsure : undefined,
     newest: isGeneration(data?.newest) ? data.newest : 0,
+    uploads: data?.uploads === true,
     revoke: { host: ids(data?.revoke?.host), pc: ids(data?.revoke?.pc) },
     devices: { host: Array.isArray(data?.devices?.host) ? data.devices.host : undefined, pc: Array.isArray(data?.devices?.pc) ? data.devices.pc : undefined },
     kbars: kbars && typeof kbars.dir === 'string' ? { dir: kbars.dir, files: kbars.files && typeof kbars.files === 'object' ? kbars.files : {}, at: time(kbars.at), copied: time(kbars.copied), bytes: time(kbars.bytes) } : undefined,

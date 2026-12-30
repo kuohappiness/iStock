@@ -290,11 +290,75 @@ test('和主機換過的電腦記成備援（K 棒由主機匯出與上傳），
   assert.deepEqual([(await p.run('hand-back')).code, p.pc.state, isStandby(p.laptop)], ['unreachable', 'running', true]);
   p.net.mode = 'up';
 
+  // 第一次換、電腦那一步做完了卻沒有回話：開回這台電腦，K 棒還是由它做。管理通道這時不通的話先欠著，下次開再做。
+  for (const deaf of [false, true]) {
+    const r = await office(t);
+    await group(r.laptop, '這台電腦的');
+    r.pc.state = 'running';
+    r.pc.instead = unanswered(r);
+    r.pc.deafAdmin = deaf;
+    assert.deepEqual([(await r.run('hand-back')).code, both(r), isStandby(r.laptop)], ['no-answer', ['standby', 'running'], deaf]);
+    r.pc.instead = undefined;
+    r.pc.deafAdmin = false;
+    assert.equal((await r.run('stop-pc')).ok, true);
+    const { helper, store } = await r.open();
+    // 還沒換成過，面板給的是「換到這台電腦」；主機從來沒有過這份資料。
+    assert.equal((await helper.run('take-over')).ok, true);
+    assert.deepEqual([isStandby(r.laptop), store.data.uploads], [false, true]);
+    // 換成了、再接手：是備援，之後再開也不會變回去。
+    assert.equal((await helper.run('hand-back')).ok, true);
+    assert.equal((await helper.run('take-over')).ok, true);
+    assert.equal((await helper.run('stop-pc')).ok, true);
+    assert.equal((await helper.run('start-pc')).ok, true);
+    assert.deepEqual([isStandby(r.laptop), store.data.uploads], [true, false]);
+  }
+  // 沒換成、這台電腦也沒開回來：之後從這台電腦開，也照舊由它做。
+  const s = await office(t);
+  await group(s.laptop, '這台電腦的');
+  s.pc.state = 'running';
+  s.net.before = (name) => { s.net.mode = name === 'import' ? 'down' : 'up'; };
+  s.pc.deaf = true;
+  assert.equal((await s.run('hand-back')).code, 'unreachable');
+  s.pc.deaf = false;
+  s.pc.state = 'off';
+  s.net.before = undefined;
+  s.net.mode = 'up';
+  assert.equal(isStandby(s.laptop), true);
+  assert.equal((await s.run('take-over')).ok, true);
+  assert.equal(isStandby(s.laptop), false);
+
+  // 電腦本來就關著時換、沒換成：那時問不到它，一樣記得。
+  const u = await office(t);
+  await group(u.laptop, '這台電腦的');
+  await u.power.standby();
+  u.net.before = (name) => { u.net.mode = name === 'import' ? 'down' : 'up'; };
+  assert.equal((await u.run('hand-back')).code, 'unreachable');
+  u.net.before = undefined;
+  u.net.mode = 'up';
+  assert.equal((await u.run('take-over')).ok, true);
+  assert.equal(isStandby(u.laptop), false);
+
   // 用自己的那一份接手也是。
   const q = await office(t);
   await group(q.laptop, '這台電腦的');
   assert.equal((await q.run('take-over')).ok, true);
   assert.deepEqual([q.pc.jobs, isStandby(q.laptop)], [['keep'], true]);
+});
+
+test('換的時候把電腦的服務改成手動啟動：重開機時自己開起來會和主機同時登入券商；改不成就不換', linux, async (t) => {
+  for (const [flow, from] of [['take-over', 'host'], ['hand-back', 'pc']] as const) {
+    const o = await office(t);
+    await group(from === 'pc' ? o.laptop : o.data, '一組');
+    if (from === 'pc') o.pc.state = 'running'; else await hostOn(o);
+    o.pc.stuck = true;
+    const before = generationOf(o.laptop);
+    const answer = await o.run(flow);
+    assert.deepEqual([answer.code, answer.bothOff, o.pc.state, generationOf(o.laptop), isStandby(o.laptop)], ['not-manual', undefined, from === 'pc' ? 'running' : 'off', before, false], flow);
+    if (from === 'host') assert.ok(await running(o));
+    o.pc.stuck = false;
+    assert.equal((await o.run(flow)).ok, true);
+    assert.equal(o.pc.manual, true);
+  }
 });
 
 test('兩邊都改過：先問、主機照樣開著；留哪一份都做得到，沒留的那一份找得回來', linux, async (t) => {
@@ -1154,7 +1218,7 @@ test('主機一直不回話：時間到就算斷了；憑證檢查不能從環�
 });
 
 /** 確認視窗那一步真的做完了，但沒有回話。 */
-const unanswered = (o: Office) => (job: object) => perform({ ...job, service: 'istock', dataDir: o.laptop }, { power: (action: string) => { o.pc.state = action === 'Start' ? 'running' : 'off'; return true; } }).then(() => ({ ok: false, code: 'no-answer', error: '不知道做了沒' }));
+const unanswered = (o: Office) => (job: object) => perform({ ...job, service: 'istock', dataDir: o.laptop }, { power: (action: string) => { if (action !== 'Manual') o.pc.state = action === 'Start' ? 'running' : 'off'; return true; } }).then(() => ({ ok: false, code: 'no-answer', error: '不知道做了沒' }));
 
 test('資料換過來了但沒有回話、或面板在那一步被關掉：開主機之前先看清楚，不會用舊的開', linux, async (t) => {
   for (const cut of [false, true]) {
@@ -1189,7 +1253,7 @@ test('資料換過來了但沒有回話、或面板在那一步被關掉：開�
 });
 
 test('換過來沒有回話、再按一次又沒做成：不管是按「否」、電腦說比較舊還是出錯，主機都不用舊的開', linux, async (t) => {
-  const done = (o: Office) => (job: any) => perform({ ...job, service: 'istock', dataDir: o.laptop }, { power: () => false });
+  const done = (o: Office) => (job: any) => perform({ ...job, service: 'istock', dataDir: o.laptop }, { power: (action: string) => action === 'Manual' });
   const silent = (o: Office) => async (job: any) => { await done(o)(job); return { ok: false, code: 'no-answer', error: '不知道做了沒' }; };
   const no = (code: string, more = {}) => () => ({ ok: false, code, error: '沒有做', ...more });
   // 說比較舊的是真的電腦那一步自己回的。
