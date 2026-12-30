@@ -1,6 +1,7 @@
 // 裝置與伺服器之間的訊息與 JSON 回應的形狀（docs/tasks/skeleton.md 4a 第 4 點、第 5 段）。伺服器（apps/server/src/net/session.ts）
 // 與網頁 App 共用這一份，兩邊的欄位才不會各寫各的。只有型別，沒有程式。
 import type { AlertCondition, AlertSide } from './alert.ts';
+import type { AnalysisCommand, AnalysisCommandResult, AnalysisQuery, AnalysisReply, AnalysisState } from './analysis.ts';
 import type { Bar, Book, CorporateAction, InstrumentId, Micros, Snapshot, SourceStatus, Trade, TradingDay } from './types.ts';
 import type { Drawing, DrawingRejectCode } from './drawing/format.ts';
 import type { HoldingsState } from './holdings.ts';
@@ -312,6 +313,11 @@ export type ServerMessage =
   | { type: 'drawing.change'; change: DrawingChange }
   /** 庫存（holdings.ts）：連上時送一次，變了再送，整份換掉；null 是清掉畫面。 */
   | { type: 'holdings'; state: HoldingsState | null }
+  /** 交易分析（analysis.ts）：連上時送一次，變了再送；null 是沒有帳務或清掉了，裝置連查過的結果一起清掉。 */
+  | { type: 'analysis'; state: AnalysisState | null }
+  /** 只回給問的那一台；id 是裝置編的那一個。 */
+  | { type: 'analysis.reply'; id: number; reply: AnalysisReply }
+  | { type: 'analysis.result'; opId: string | null; result: AnalysisCommandResult }
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number | null; now: Micros }
   | { type: 'error'; code: string; message: string };
@@ -319,6 +325,9 @@ export type ServerMessage =
 export type DeviceMessage =
   /** 按「更新」庫存、取消排著的。 */
   | { type: 'holdings.refresh' | 'holdings.cancel' }
+  /** 查交易分析的一份結果；收到過 analysis、而且 revision 不是 null 才送（舊的伺服器不認得）。 */
+  | { type: 'analysis.query'; id: number; revision: string; query: AnalysisQuery }
+  | { type: 'analysis.command'; opId: string; command: AnalysisCommand }
   | { type: 'subscribe' | 'unsubscribe'; purpose: Purpose; instruments: InstrumentId[] }
   | { type: 'resume'; purpose: Purpose; instruments: InstrumentId[]; streams: StreamPosition[] }
   | { type: 'watchlist.command'; opId: string; command: WatchlistCommand }
