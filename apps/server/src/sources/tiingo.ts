@@ -83,6 +83,7 @@ export interface TiingoStatus {
   used: { hour: number; day: number; symbols: number; bytes: number; total: number };
 }
 
+const utcDay = (at: Micros) => new Date(at / 1000).toISOString().slice(0, 10);
 const eventText = (a: CorporateAction) => [a.tradingDay, a.source, a.kind, a.prevClose, a.referencePrice].join();
 
 interface Ledger {
@@ -140,18 +141,23 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     const ready = localToMicros('TWSE', today, READY.hour, READY.minute);
     return lastFinished(days, at >= ready ? ready : localToMicros('TWSE', addDays(today, -1), READY.hour, READY.minute));
   };
+  /** 還在等。最多等一天：比那更久的是時鐘跳到未來時記的，不算（💡 多留一小時，時鐘往回對一點時不會提早問）。 */
+  const waiting = (until: Micros | undefined, at: Micros): boolean => until !== undefined && until > at && until <= at + DAY + HOUR;
   const isDue = (id: InstrumentId, at: Micros, day: TradingDay): boolean => {
     const entry = entries[id];
-    // 電腦的時鐘跳到未來又調回來時，記著未來時間的不算（checked 比 day 晚、retryAt 超過一天）
-    return !entry || (!(entry.retryAt! > at && entry.retryAt! <= at + DAY) && entry.checked !== day);
+    // checked 比 day 晚的也是時鐘跳過
+    return !entry || (!waiting(entry.retryAt, at) && entry.checked !== day);
   };
 
   const used = (at: Micros) => {
-    const month = new Date((at - MONTH_DAYS * DAY) / 1000).toISOString().slice(0, 10);
+    const month = utcDay(at - MONTH_DAYS * DAY);
     // 時鐘跳過的：未來的當成現在的，一樣會過期
     ledger.hits = ledger.hits.map((t) => Math.min(t, at)).filter((t) => t > at - DAY);
     ledger.symbols = Object.fromEntries(Object.entries(ledger.symbols).map(([id, t]) => [id, Math.min(t, at)] as const).filter(([, t]) => t > at - MONTH_DAYS * DAY));
-    ledger.bytes = Object.fromEntries(Object.entries(ledger.bytes).filter(([d]) => d >= month));
+    const today = utcDay(at);
+    const bytes: Record<string, number> = {};
+    for (const [d, n] of Object.entries(ledger.bytes)) if (d >= month) { const day = d > today ? today : d; bytes[day] = (bytes[day] ?? 0) + n; }
+    ledger.bytes = bytes;
     return { hour: ledger.hits.filter((t) => t > at - HOUR).length, day: ledger.hits.length, symbols: Object.keys(ledger.symbols).length, bytes: Object.values(ledger.bytes).reduce((a, b) => a + b, 0) };
   };
   /** 額度還夠查這一檔。 */
@@ -181,7 +187,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     await saveLedger();
     const full = entry.through === undefined;
     const count = async (bytes: number) => {
-      const utc = new Date(at / 1000).toISOString().slice(0, 10);
+      const utc = utcDay(at);
       ledger.bytes[utc] = (ledger.bytes[utc] ?? 0) + bytes;
       await saveLedger();
     };
@@ -246,7 +252,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
       for (;;) {
         const at = now();
         const secret = key();
-        if (!secret || (refused?.key === secret && refused.until > at) || paused!?.until > at) break;
+        if (!secret || (refused?.key === secret && waiting(refused.until, at)) || waiting(paused?.until, at)) break;
         const id = due(at).find((one) => room(one, at));
         if (!id) break;
         // 隔一下再送下一個；關機時不等
@@ -285,7 +291,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     await running;
   });
 
-  const keyState = (at: Micros) => { const secret = key(); return !secret ? 'noKey' as const : refused?.key === secret && refused.until > at ? 'badKey' as const : 'ok' as const; };
+  const keyState = (at: Micros) => { const secret = key(); return !secret ? 'noKey' as const : refused?.key === secret && waiting(refused.until, at) ? 'badKey' as const : 'ok' as const; };
   /** 還沒有多年的日 K 的原因；馬上就會查的是 undefined。 */
   const noteOf = (id: InstrumentId): DailyNote | undefined => {
     const entry = entries[id];
@@ -293,7 +299,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     const state = keyState(at);
     if (state !== 'ok') return state;
     if (entry?.failed === 'notFound') return 'notFound';
-    if (paused!?.until > at) return paused!.why === 'limited' ? 'quota' : 'failed';
+    if (waiting(paused?.until, at)) return paused!.why === 'limited' ? 'quota' : 'failed';
     return entry?.failed ? 'failed' : room(id, at) ? undefined : 'quota';
   };
   host.dailyHistory(async (id): Promise<DailyHistory | undefined> => {
@@ -313,7 +319,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
       const of = watched.map((id) => entries[id]);
       const sum = (pick: (e: TiingoEntry) => number | undefined) => of.reduce((n, e) => n + ((e && pick(e)) ?? 0), 0);
       return {
-        key: keyState(at), running: running !== undefined, pausedUntil: paused && paused.until > at ? paused.until : null, target: target(at),
+        key: keyState(at), running: running !== undefined, pausedUntil: paused && waiting(paused.until, at) ? paused.until : null, target: target(at),
         watched: watched.length, withHistory: of.filter((e) => e?.through).length, waiting: due(at).length,
         notFound: watched.filter((id) => entries[id]?.failed === 'notFound'), failed: of.filter((e) => e?.failed && e.failed !== 'notFound').length,
         bad: sum((e) => e.bad), adjusted: { days: sum((e) => e.adjusted?.days), off: sum((e) => e.adjusted?.off) }, closes: { days: sum((e) => e.closes?.days), off: sum((e) => e.closes?.off) },

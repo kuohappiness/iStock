@@ -328,6 +328,24 @@ test('電腦的時鐘跳到未來又調回來：記下的時間不會讓它永�
   assert.notEqual(s.asks.at(-45)!.from, FULL, '查到未來的那檔照樣再查');
 });
 
+test('時鐘在未來時連不上、金鑰不對：調回來之後不會一直停著；往回一點點不會提早再問；流量也會過期', async (t) => {
+  const s = await setup(t, { at: '2031-06-02T12:00:00', list: [A, B, C], answer: () => 'network' });
+  await s.round();
+  s.site.answer = () => 401;
+  assert.equal((await s.round('2026-12-17T12:00:00')).length, 1);
+  assert.deepEqual([(await s.status()).key, (await s.status()).pausedUntil], ['badKey', null]);
+  assert.equal((await s.round('2031-06-03T12:00:00')).length, 1);
+  s.site.answer = () => 404;
+  assert.equal((await s.round('2026-12-17T12:00:15')).length, 3);
+  assert.equal(await s.note(A), 'notFound');
+  assert.equal((await s.round('2026-12-17T11:59:30')).length, 0);
+  await s.storage.setSetting('tiingo.ledger', JSON.stringify({ hits: [], symbols: {}, bytes: { '2031-06-02': TIINGO_LIMITS.bytes, '2026-12-17': 5 }, total: 0 }));
+  await s.restart();
+  assert.equal((await s.status()).used.bytes, TIINGO_LIMITS.bytes + 5);
+  await s.round('2026-12-18T13:00:00');
+  assert.equal((await s.round('2027-01-20T12:00:00')).length, 3, '31 天後過期');
+});
+
 test('關機：正在問的馬上放掉，不當成失敗', async (t) => {
   const s = await setup(t);
   s.site.hold = new Promise(() => {});
