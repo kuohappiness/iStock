@@ -18,9 +18,18 @@ before(async () => {
   server = await startServer({ instruments: 20, startAt: '10:00' });
   browser = await launchBrowser();
   ({ context, page, errors } = await pairedPage(browser, server, { ...devices['iPhone 13'], colorScheme: 'dark' }));
+  // 配對後第一次打開時，service worker 可能在版面與模組下載完才接手，那幾個檔就沒進快取，關掉伺服器再開會寫「程式載入失敗」
+  // （執行機忙的時候）。這裡測的是平常用的 App：等它接手、重開一次，再開始。
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 30_000 });
+  await page.reload();
   await addToWatchlist(page, symbols(6));
   await page.waitForSelector('[data-device="open"]', { state: 'attached', timeout: 15_000 });
   await page.waitForFunction(() => document.querySelector('.phone-list tbody tr .wl-price')?.getAttribute('data-value'), undefined, { timeout: 15_000 });
+  // 這一頁用到的檔都進了快取：service worker 是回應之後才存的
+  await page.waitForFunction(async () => {
+    const files = performance.getEntriesByType('resource').map((entry) => entry.name).filter((name) => new URL(name).pathname.startsWith('/assets/'));
+    return files.length > 0 && (await Promise.all(files.map((name) => caches.match(name)))).every(Boolean);
+  }, undefined, { timeout: 15_000 });
 });
 after(async () => {
   await context?.close();
