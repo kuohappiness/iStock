@@ -47,6 +47,9 @@ export interface SchedulerLimits {
   /** 有自己上限的市場（SchedulerOptions.capped），一個市場最多用一天的 K 線歷史次數、每日流量預算的幾成。 */
   cappedHistoryFraction: number;
   cappedBytesFraction: number;
+  /** 不急的查詢（MarketScheduler.spareBytes）：全部加起來最多用到每日流量預算的幾成、那個市場最多用到自己上限的幾成，其餘留給盤中補缺口。 */
+  spareBytesFraction: number;
+  cappedSpareFraction: number;
   /** 盤中同一檔最多補幾次 K 棒。 */
   intradayBackfillPerInstrument: number;
   /** 來源的用量讀不到時，當成這個每日上限（官方最低的一級）。 */
@@ -60,7 +63,9 @@ export interface SchedulerLimits {
 export const DEFAULT_LIMITS: SchedulerLimits = {
   windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5, totalBytesFraction: 0.8,
   // 💡 美股一天最多 27 次（台北 14:00 以前的才算次數）、流量預算的四分之一（最低一級時收盤以前 25 MB、收盤後 62 MB）。
-  cappedHistoryFraction: 0.5, cappedBytesFraction: 0.25, intradayBackfillPerInstrument: 10,
+  cappedHistoryFraction: 0.5, cappedBytesFraction: 0.25,
+  // 💡 全市場 1 分 K 用到九成就停（sources/minute.ts），美股補歷史接在它後面，多用半成；美股自己的留一半給晚上盤中斷線時補。
+  spareBytesFraction: 0.95, cappedSpareFraction: 0.5, intradayBackfillPerInstrument: 10,
   fallbackLimitBytes: 500_000_000, usageRetryMs: 60_000, queryTimeoutMs: 30_000,
 };
 
@@ -163,6 +168,8 @@ export interface SnapshotSlots {
 export interface MarketScheduler extends Pick<Scheduler, 'request'>, SnapshotSlots {
   /** 這個市場換到這個交易日（重開時同一天的接著用）。 */
   newTradingDay(day: TradingDay): Promise<void>;
+  /** 不急的（補以前的歷史）再送一個估計 estimateBytes 的，流量夠不夠：全部的與這個市場自己的都要留一份給盤中。 */
+  spareBytes(estimateBytes: number): boolean;
 }
 
 /** 流量、次數與停掉的狀態是整個來源的，跟著主要市場換日；快照的時段那一格是主要市場的，別的市場用 market() 拿自己的。 */
@@ -561,6 +568,11 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
             if (marketBook(id).tradingDay === day) return Promise.resolve();
             ledger.markets![id] = { tradingDay: day, backfills: {} };
             return keepLedger();
+          },
+          spareBytes(estimate) {
+            const share = shareOf(id);
+            return bytesLeft(estimate, limits.spareBytesFraction)
+              && (!share || share.bytes + estimate <= budgetBytes() * limits.cappedBytesFraction * limits.cappedSpareFraction);
           },
         };
         views.set(id, view);

@@ -296,9 +296,12 @@ const KINDS = new Set(['dividend', 'capitalReduction', 'parValue']);
  * 只有 K 棒資料模組（kbars）例外：它只補洞，不蓋一樣高的（見 FILL_ONLY）。
  */
 const actionRank = (t: string) => `(CASE WHEN ${t}.source IN ('exchange', 'kbars') THEN 4 WHEN ${t}.source = 'core' THEN 1 WHEN ${t}.kind IS NOT NULL THEN 3 ELSE 2 END)`;
-/** 日 K：交易所 ＞ 其他歷史來源 ＞ 伺服器自己從快照存的。K 棒資料模組（kbars，P7）是篩過的官方資料，和交易所一樣。 */
-const barRank = (t: string) => `(CASE WHEN ${t}.source IN ('exchange', 'kbars') THEN 3 WHEN ${t}.source = 'core' THEN 1 ELSE 2 END)`;
-const BAR_RANK: Record<string, number> = { exchange: 3, kbars: 3, core: 1 };
+/**
+ * 日 K：交易所 ＞ Tiingo（美股的，docs/tasks/us-stocks.md 第 4 段：每晚用永豐的 1 分 K 合的不蓋掉它）＞ 其他歷史來源 ＞ 伺服器自己存的。
+ * K 棒資料模組（kbars，P7）是篩過的官方資料，和交易所一樣。
+ */
+const barRank = (t: string) => `(CASE WHEN ${t}.source IN ('exchange', 'kbars') THEN 4 WHEN ${t}.source = 'tiingo' THEN 3 WHEN ${t}.source = 'core' THEN 1 ELSE 2 END)`;
+const BAR_RANK: Record<string, number> = { exchange: 4, kbars: 4, tiingo: 3, core: 1 };
 const rankOfBarSource = (source: string) => BAR_RANK[source] ?? 2;
 /**
  * 只補洞的來源：K 棒資料模組的資料包可能比資料庫裡的舊（匯入一個舊的完整檔），所以一樣高的不蓋，
