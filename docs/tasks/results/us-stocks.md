@@ -643,6 +643,8 @@
 
 **測試**：`outside-hours.test.ts`、`us-quote.test.ts`、`us.test.ts`、`us-hours.e2e.ts`、`us-search.e2e.ts`、`alerts.e2e.ts`、`alert-desk.e2e.ts`。
 
+**改壞檢驗**：故意改壞 13 處，第一次漏 1 處（手機名稱那一格的寬度：量的時候清單不在畫面上），換到清單看得到時量，全部擋住。
+
 ### 對照：第 3 段：畫面
 
 | 規格寫的 | 結果 |

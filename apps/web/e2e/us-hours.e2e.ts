@@ -124,7 +124,6 @@ test('正規盤：只有一個價格，自選股不寫標籤；股名是英文�
   const listed = (page: Page, name: string, code: string) => row(page).evaluate((tr, [n, c]) => [tr.querySelector(n!)?.textContent, tr.querySelector(c!)?.textContent?.replace('試撮', '')], [name, code]);
   assert.deepEqual([await listed(phone.page, '.wl-name', '.wl-code'), await listed(desk.page, '.wl-name-text', '.wl-code')], [['Sample Chip', 'NVDA'], ['Sample Chip', undefined]]);
   assert.equal(await row(desk.page).locator('.wl-name-text').getAttribute('title'), 'Sample Chip NVDA');
-  assert.ok(await row(phone.page).locator('.wl-names').evaluate((e) => e.getBoundingClientRect().right <= e.closest('td')!.getBoundingClientRect().right), '手機的名稱不超出那一格：太長時看得到「…」，不是切掉半個字');
   const [us, tw] = await Promise.all([row(desk.page), row(desk.page, TW)].map(async (e) => (await e.boundingBox())!.height));
   assert.equal(us, tw);
   await showTab(desk.page, '五檔');

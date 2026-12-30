@@ -459,6 +459,10 @@ test('手機：編輯時的輸入框也找得到美股', async () => {
     // 還沒查到商品資料、沒有報價時就看得到代號；名稱到了換成英文名，代號移到下面
     assert.notEqual(await row(id, phone.page).locator('.wl-name').textContent(), '');
     await phone.page.waitForFunction((x) => { const r = document.querySelector(`tr[data-instrument="${x}"]`); const name = r?.querySelector('.wl-name')?.textContent; return name && name !== x.slice(3) && r?.querySelector('.wl-code')?.firstChild?.textContent === x.slice(3); }, id);
+    // 看清單時名稱那一格不超出欄位：太長時看得到「…」，不是切掉半個字
+    await phone.page.locator('.wl-grow-done').click();
+    const cell = await row(id, phone.page).evaluate((tr) => [tr.querySelector('.wl-names')!, tr.querySelector('td.wl-c-name')!].map((e) => e.getBoundingClientRect().right));
+    assert.ok(cell[0]! > 0 && cell[0]! <= cell[1]!, cell.join());
     assert.deepEqual(phone.errors, []);
   } finally { await phone.context.close(); }
 });
