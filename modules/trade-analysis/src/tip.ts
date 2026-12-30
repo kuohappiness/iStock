@@ -57,16 +57,16 @@ export function createTips(root: HTMLElement, yours: (name: TermName) => string 
   const target = (e: Event): HTMLElement | null => (e.target instanceof Element ? e.target.closest<HTMLElement>('[data-term]') : null);
   const stop = new AbortController();
   const on = (type: string, listener: (e: Event) => void, options: AddEventListenerOptions = {}) => root.addEventListener(type, listener, { ...options, signal: stop.signal });
-  // 滑鼠：名稱停一下就出現；分頁這類按了會做事的多等一會兒，按過的那一個到移開以前不再出現（不擋剛換好的圖）
+  // 滑鼠：名稱停一下就出現；分頁這類按了會做事的多等一會兒，按過之後滑鼠沒動就不再出現（不擋剛換好的圖；整頁重畫時，沒動的滑鼠也會收到「移進來」）
   let waiting: ReturnType<typeof setTimeout> | undefined;
-  let pressed: string | undefined;
+  let pressed: { x: number; y: number } | undefined;
   const cancel = () => { clearTimeout(waiting); waiting = undefined; };
   on('pointerdown', (e) => {
     touched = (e as PointerEvent).pointerType !== 'mouse';
     const t = target(e);
     cancel();
     const button = t instanceof HTMLButtonElement;
-    pressed = !touched && button ? t.dataset.term : undefined;
+    pressed = !touched && button ? { x: (e as PointerEvent).clientX, y: (e as PointerEvent).clientY } : undefined;
     // 手指再點一次同一個是收起來；滑鼠按名稱留著
     if (!t || (touched ? t === current : button)) hide(); else show(t);
   });
@@ -75,9 +75,11 @@ export function createTips(root: HTMLElement, yours: (name: TermName) => string 
     const t = target(e);
     if (t && t === current) return;
     cancel();
-    if (t?.dataset.term !== pressed) pressed = undefined;
-    if (!t) { hide(); return; }
-    if (pressed === undefined) { hide(); waiting = setTimeout(() => { if (t.isConnected) show(t); }, t instanceof HTMLButtonElement ? 600 : 120); }
+    const { clientX: x, clientY: y } = e as PointerEvent;
+    if (pressed && Math.hypot(x - pressed.x, y - pressed.y) < 4) return;
+    pressed = undefined;
+    hide();
+    if (t) { waiting = setTimeout(() => { if (t.isConnected) show(t); }, t instanceof HTMLButtonElement ? 600 : 120); }
   });
   on('pointerleave', (e) => { if ((e as PointerEvent).pointerType !== 'mouse') return; cancel(); pressed = undefined; hide(); });
   on('focusin', (e) => { const t = target(e); if (t?.matches(':focus-visible') && !touched) show(t); });

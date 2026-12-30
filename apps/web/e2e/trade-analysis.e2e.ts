@@ -1,0 +1,372 @@
+// 網頁 App 的端對端測試：交易分析第 4 段（docs/tasks/trade-analysis.md）的 AC-T-13～T-16。
+// 伺服器的那一段（第 3 段）還沒有：報表由 analysis-kit.ts 用計算套件的虛構交易算出來，接在 /ws 中間回答。
+// 入口在第 5 段做完以前不列（hidden），測試直接開網址。跑法：pnpm build:web && pnpm e2e
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { addToWatchlist, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+import { CORE, FakeAnalysis, nameOf, QUIET } from './analysis-kit.ts';
+import { holdings, HOLDINGS_SERVER, position } from './holdings-kit.ts';
+import { everything, near, stored, until, where } from './scan.ts';
+
+interface Tab { context: BrowserContext; page: Page; errors: string[]; fake: FakeAnalysis; printed: string[]; replies: string[] }
+let server: E2EServer;
+let browser: Browser;
+let main: Tab;
+const OPEN: Tab[] = [];
+
+const MASK = '••••';
+const PAGE = 'main.full-page';
+const VIEWS = { 獲利: ['累計報酬率', '每月損益', '各檔貢獻', '交易明細'], 風險: ['回撤', '滾動波動率', '持股集中度'] } as const;
+
+async function open(fake = new FakeAnalysis(), colorScheme: 'dark' | 'light' = 'dark'): Promise<Tab> {
+  const { context, page, errors } = await pairedPage(browser, server, { viewport: { width: 1400, height: 850 }, colorScheme, serviceWorkers: 'block' });
+  const [printed, replies]: [string[], string[]] = [[], []];
+  page.on('console', (m) => { printed.push(m.text()); });
+  const answer = fake.answer.bind(fake);
+  fake.answer = (query) => { const reply = answer(query); replies.push(JSON.stringify(reply)); return reply; };
+  await page.routeWebSocket('**/ws', (ws) => fake.route(ws));
+  await page.reload();
+  await page.waitForSelector('[data-panel="watchlist"]');
+  const tab = { context, page, errors, fake, printed, replies };
+  OPEN.push(tab);
+  return tab;
+}
+const enter = (page: Page) => page.evaluate(() => { location.hash = '#/page/trade-analysis'; });
+const leave = (page: Page) => page.evaluate(() => { location.hash = '#/'; });
+const button = (page: Page, name: string) => page.locator('.ta-body').getByRole('button', { name, exact: true }).first();
+/** 現在的圖等到了（沒有「正在拿資料」）。 */
+const ready = (page: Page) => until(() => page.locator('.ta').innerText(), (t) => t.includes('總損益') && !t.includes('正在拿資料'), '畫好');
+async function go(page: Page, tab: string, view?: string): Promise<void> {
+  if (await button(page, tab).count() === 0) await button(page, '全部').click();
+  await button(page, tab).click();
+  if (view) await button(page, view).click();
+  await ready(page);
+}
+const total = (page: Page) => page.locator('.ta-total strong').innerText();
+const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '-' : ''}${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
+const eye = (page: Page) => page.locator('.privacy-eye').first();
+
+before(async () => {
+  server = await startServer({ instruments: 20, startAt: '10:00', main: HOLDINGS_SERVER });
+  await server.admin('test.holdings', { state: holdings([position('A001', 7919, 501.37, 580)]) });
+  browser = await launchBrowser();
+  main = await open();
+  await addToWatchlist(main.page, symbols(3));
+});
+after(async () => {
+  for (const t of OPEN) await t.context.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+test('頂端還沒有入口；直接開網址看得到，總損益和套件算的一樣', async () => {
+  const { page, fake } = main;
+  assert.equal(await page.locator('.dt-pages').count(), 0);
+  await enter(page);
+  await ready(page);
+  const year = fake.state.through!.slice(0, 4);
+  const t = fake.analysis.report({ selection: 'all', from: `${year}-01-01`, to: `${year}-12-31` }).totals;
+  assert.equal(await total(page), signed(t.pnl));
+  const parts = await page.locator('.ta-parts').innerText();
+  for (const n of [t.realized, t.unrealized, t.dividends]) assert.ok(parts.includes(signed(n)), `${signed(n)}：${parts}`);
+});
+
+test('每一張圖都打得開；長期持有整頁換掉；換期間、換範圍，數字跟著換', async () => {
+  const { page, fake } = main;
+  for (const [tab, views] of Object.entries(VIEWS)) for (const view of views) {
+    await go(page, tab, view);
+    assert.equal(await page.locator('.ta-view').count(), 1);
+    assert.ok(await page.locator('.ta-view :is(svg.ta-chart, .ta-months, .ta-bars, .ta-trades)').count() > 0, view);
+  }
+  await go(page, '獲利', '累計報酬率');
+  await page.locator('.ta-period').selectOption('all');
+  await ready(page);
+  await until(() => total(page), (v) => v === signed(fake.analysis.report({ selection: 'all' }).totals.pnl), '全部期間的總損益');
+  await button(page, '交易').click();
+  await until(() => total(page), (v) => v === signed(fake.analysis.report({ selection: 'trade' }).totals.pnl), '只算交易');
+  assert.deepEqual(await page.locator('.ta-metric dfn').allInnerTexts(), ['勝率', '盈虧比', '獲利因子']);
+  await button(page, '長期持有').click();
+  await until(() => total(page), (v) => v === signed(fake.analysis.report({ selection: 'long' }).totals.pnl), '只算長期持有');
+  await ready(page);
+  assert.deepEqual(await page.locator('.ta-metric dfn').allInnerTexts(), ['XIRR', '同期投入大盤', '未實現損益']);
+  assert.equal(await page.locator('.ta-tab').count(), 0);
+  assert.match(await page.locator('.ta-long tbody').innerText(), new RegExp(nameOf(CORE)));
+  await button(page, '全部').click();
+  await page.locator('.ta-period').selectOption({ index: 0 });
+  await ready(page);
+});
+
+test('交易明細：點一列打開，看得到每一筆；點欄名換排序', async () => {
+  const { page } = main;
+  await go(page, '獲利', '交易明細');
+  await button(page, '損益').click();
+  const values = () => page.locator('.ta-trade td:nth-child(7)').evaluateAll((list) => list.map((e) => Number(e.textContent!.replaceAll(',', ''))));
+  const down = await values();
+  assert.deepEqual(down, [...down].sort((a, b) => b - a));
+  assert.equal(await page.locator('.ta-trades th[aria-sort="descending"]').innerText(), '損益 ↓');
+  await page.locator('.ta-trade').first().click();
+  await page.locator('.ta-detail .ta-two').waitFor();
+  assert.match(await page.locator('.ta-detail').innerText(), /買進[\s\S]*手續費|手續費[\s\S]*買進/);
+  await page.locator('.ta-trade').first().click();
+  assert.equal(await page.locator('.ta-detail').count(), 0);
+});
+
+test('AC-T-14 每一格指標、每一張圖的名稱都有說明：滑鼠停上去、鍵盤移到都出現；剛按過的分頁不擋圖', async () => {
+  const { page } = main;
+  const card = page.locator('.ta-tip');
+  const seen = new Set<string>();
+  const check = async () => {
+    // 指標的名稱全部是有說明的那一種
+    assert.equal(await page.locator('.ta-metric > :first-child:not(dfn[data-term]), .ta-facts > div > :first-child:not(dfn[data-term]), .ta-sub .ta-choices:first-child button:not([data-term])').count(), 0);
+    for (const e of await page.locator('.ta-body [data-term]').all()) {
+      const name = (await e.getAttribute('data-term'))!;
+      if (seen.has(name) || !(await e.isVisible())) continue;
+      seen.add(name);
+      await page.locator('.brand').hover();
+      await e.hover();
+      await until(() => card.innerText(), (t) => t.startsWith(name) && t.length > name.length + 8, `「${name}」的說明`, 3000);
+      const [box, view] = [(await card.boundingBox())!, page.viewportSize()!];
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height, `「${name}」的說明在畫面裡`);
+    }
+  };
+  for (const [tab, views] of Object.entries(VIEWS)) for (const view of views) { await go(page, tab, view); await check(); }
+  await button(page, '交易').click();
+  await ready(page);
+  await check();
+  await button(page, '長期持有').click();
+  await ready(page);
+  await check();
+  for (const name of ['獲利因子', '勝率', '盈虧比', '夏普值', '最大回撤', 'Beta', 'XIRR', '估算', '各檔貢獻', '長期持有']) assert.ok(seen.has(name), name);
+  // 按了分頁，滑鼠還停在上面：說明不出來；移開再回來才有
+  await go(page, '風險');
+  await button(page, '滾動波動率').click();
+  await page.waitForTimeout(900);
+  assert.equal(await card.isVisible(), false);
+  await page.locator('.brand').hover();
+  await button(page, '滾動波動率').hover();
+  await card.waitFor({ state: 'visible' });
+  // 鍵盤：Tab 到名稱上出現，Esc 收起來
+  await page.locator('.brand').hover();
+  await until(() => card.isVisible(), (v) => !v, '移開收起來');
+  await page.locator('.ta-period').focus();
+  await page.keyboard.press('Tab');
+  await card.waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => document.activeElement!.getAttribute('aria-describedby')), 'ta-tip');
+  await page.keyboard.press('Escape');
+  assert.equal(await card.isVisible(), false);
+});
+
+test('AC-T-14 圖上滑過去寫那一天的數字；沒算進去的、股利沒更新到的、算錯的各有自己的樣子', async () => {
+  const { page, fake } = main;
+  await go(page, '獲利', '累計報酬率');
+  const box = (await page.locator('.ta-chart').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 100);
+  const tip = await page.locator('.ta-point').innerText();
+  assert.match(tip, /^\d{4}\/\d+\/\d+/);
+  assert.match(tip, /大盤[\s\S]*%[\s\S]*我[\s\S]*%/);
+  await page.locator('.brand').hover();
+  assert.equal(await page.locator('.ta-point').isVisible(), false);
+  const through = fake.state.through!;
+  const early = fake.input.days.at(-9)! as typeof through;
+  fake.send({ ...fake.state, dividendsThrough: early, problem: 'failed', computing: true });
+  await until(() => page.locator('div.ta-line').innerText(), (t) => t.includes('股利只更新到') && t.includes('正在重算'), '上面那一行');
+  assert.match(await page.locator('.ta-notices').innerText(), /上一次沒有重算成功/);
+  fake.send();
+  await until(() => page.locator('div.ta-line').innerText(), (t) => t.includes('股利更新到') && !t.includes('正在重算'), '恢復');
+});
+
+/** 這一頁拿到的每一個大數字與每股的價格，寫在畫面上會是哪幾種字。 */
+function amountsIn(replies: readonly string[]): string[] {
+  const out = new Set<string>();
+  const walk = (v: unknown, key = ''): void => {
+    if (Array.isArray(v)) { for (const x of v) walk(x, key); return; }
+    if (v && typeof v === 'object') { for (const [k, x] of Object.entries(v)) walk(x, k); return; }
+    if (typeof v !== 'number' || key === 'id') return;
+    const n = Math.abs(Math.round(v));
+    // 2,100 以下的不看：會和年份、圖的座標撞在一起
+    if (n >= 2100) { out.add(String(n)); out.add(n.toLocaleString('en-US')); }
+    if ((key === 'averageCost' || key === 'price') && v > 0) out.add(v.toFixed(2));
+  };
+  for (const r of replies) walk(JSON.parse(r));
+  return [...out];
+}
+
+test('AC-T-13 遮住金額：每一張圖的字、座標軸、提示、說明、無障礙標籤都找不到金額、股數、成交價與均價', async () => {
+  const { page, fake, replies } = main;
+  const read = async (): Promise<string> => {
+    const out: string[] = [];
+    // 圖的提示與說明卡要滑過去才有
+    const hoverAll = async () => {
+      for (const chart of await page.locator('.ta-chart').all()) {
+        const box = await chart.boundingBox();
+        if (box) for (const part of [0.3, 0.8]) { await page.mouse.move(box.x + box.width * part, box.y + 60); out.push(await page.locator('.ta-point').innerText()); }
+      }
+      // 鍵盤移到名稱上就出現，不用等
+      await page.keyboard.press('Shift');
+      out.push(...await page.locator('.ta-hero dfn, .ta-facts dfn').evaluateAll((list) => list.map((e) => { (e as HTMLElement).focus(); return document.querySelector('.ta-tip')!.textContent!; })));
+      out.push(await everything(page, PAGE));
+    };
+    for (const [tab, views] of Object.entries(VIEWS)) for (const view of views) {
+      await go(page, tab, view);
+      if (view === '交易明細') { await page.locator('.ta-trade').first().click(); await page.locator('.ta-detail .ta-two').waitFor(); await ready(page); }
+      await hoverAll();
+      if (view === '交易明細') await page.locator('.ta-trade').first().click();
+    }
+    for (const scope of ['交易', '長期持有']) { await button(page, scope).click(); await ready(page); await hoverAll(); }
+    await button(page, '全部').click();
+    return out.join('\n');
+  };
+  const openText = await read();
+  await eye(page).click();
+  await until(() => total(page), (v) => v === MASK, '總損益遮住');
+  const hiddenText = await read();
+  for (const text of [openText, hiddenText]) assert.match(text, /每承擔一份上下跳動的風險/, '說明卡掃得到');
+  const amounts = amountsIn(replies);
+  const shown = amounts.filter((x) => where(openText, x) >= 0);
+  assert.ok(shown.length > 150, `平常找得到的（${shown.length} 個）`);
+  assert.ok(shown.includes(Math.abs(Math.round(fake.analysis.report({ selection: 'all', from: `${fake.state.through!.slice(0, 4)}-01-01` }).totals.pnl)).toLocaleString('en-US')));
+  assert.ok(shown.filter((x) => /^\d+\.\d\d$/.test(x)).length > 5, '平常找得到每股的價格');
+  for (const x of amounts) assert.ok(where(hiddenText, x) < 0, `遮著時找得到 ${x}：${near(hiddenText, x)}`);
+  assert.match(openText, /萬元/);
+  assert.doesNotMatch(hiddenText, /萬元/);
+  assert.match(hiddenText, /[+-]\d+\.\d%/, '報酬率照樣看得到');
+  assert.equal(await page.locator('.ta-masked.up, .ta-masked.down').count(), 0, '圓點不上色');
+});
+
+test('AC-T-13 遮著時不能改實收的股利；正在填的時候遮上，填到一半的金額也不見', async () => {
+  const { page } = main;
+  await go(page, '獲利', '交易明細');
+  await button(page, '持有中').click();
+  assert.equal(await page.locator('.ta-edit button').count(), 0);
+  await eye(page).click();
+  const row = page.locator('.ta-trade');
+  for (let i = 0; i < await row.count(); i++) {
+    await row.nth(i).click();
+    await page.locator('.ta-detail .ta-two').waitFor();
+    if (await page.locator('.ta-detail .ta-edit button').count()) break;
+    await row.nth(i).click();
+  }
+  await page.locator('.ta-detail').getByRole('button', { name: '改成實收金額' }).first().click();
+  await page.locator('.ta-input').fill('87654');
+  await eye(page).click();
+  assert.equal(await page.locator('.ta-input').count(), 0);
+  assert.ok(where(await everything(page, PAGE), '87654') < 0);
+  await eye(page).click();
+});
+
+test('把估算的股利改成實收：看不懂的不送；存好之後寫「實收」，可以回到估算', async () => {
+  const { page, fake } = main;
+  const input = page.locator('.ta-input');
+  await input.fill('一百');
+  await input.press('Enter');
+  await page.locator('.ta-saving.ta-warn').waitFor();
+  assert.equal(fake.commands.length, 0);
+  await input.fill('1,234');
+  await input.press('Enter');
+  const got = page.locator('.ta-detail .ta-edit').filter({ has: page.locator('[data-term="實收"]') });
+  await until(() => got.count(), (n) => n === 1, '改成實收');
+  assert.match(await got.innerText(), /1,234/);
+  assert.deepEqual([fake.commands.length, fake.received.map((r) => r.amount)], [1, [1234]]);
+  await got.getByRole('button', { name: '回到估算' }).click();
+  await until(() => got.count(), (n) => n === 0, '回到估算');
+  assert.deepEqual([fake.commands.length, fake.received.length], [2, 0]);
+});
+
+test('標成長期持有：建議的排前面；存好之後那一檔移過去，可以改回來', async () => {
+  const { page, fake } = main;
+  await button(page, '長期持有').click();
+  await ready(page);
+  const first = page.locator('.ta-marks li').first();
+  assert.match(await first.innerText(), new RegExp(`${nameOf(QUIET)}[\\s\\S]*建議標`));
+  await first.getByRole('button').click();
+  const rows = page.locator('.ta-long tbody tr');
+  await until(() => rows.count(), (n) => n === 2, '兩檔長期持有');
+  assert.equal(fake.marks.get(QUIET), 'long');
+  await rows.filter({ hasText: nameOf(QUIET) }).getByRole('button', { name: '改算交易' }).click();
+  await until(() => rows.count(), (n) => n === 1, '改回來');
+  await button(page, '全部').click();
+});
+
+test('AC-T-15 換深淺色、漲跌對調不用重新整理：線、格子與字馬上換，格子上的字看得清楚', async () => {
+  const { page } = main;
+  await go(page, '獲利', '每月損益');
+  await page.evaluate(() => { (window as unknown as { __same: Element }).__same = document.querySelector('.ta')!; });
+  const look = () => page.evaluate(() => {
+    const luma = (c: string) => { const ctx = new OffscreenCanvas(1, 1).getContext('2d')!; ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+    const cells = [...document.querySelectorAll('button.ta-month')].map((e) => { const s = getComputedStyle(e); const [a, b] = [luma(s.color), luma(s.backgroundColor)]; return { back: s.backgroundColor, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }; });
+    return { cells: cells.map((c) => c.back), worst: Math.min(...cells.map((c) => c.ratio)), total: getComputedStyle(document.querySelector('.ta-total strong span')!).color, same: (window as unknown as { __same: Element }).__same === document.querySelector('.ta') };
+  });
+  const dark = await look();
+  assert.ok(dark.cells.length >= 24 && dark.worst >= 4.4, `深色：${dark.worst}`);
+  await page.emulateMedia({ colorScheme: 'light' });
+  const light = await until(look, (v) => v.total !== dark.total && v.worst >= 4.4, '換成淺色');
+  assert.ok(light.same);
+  assert.notDeepEqual(light.cells, dark.cells);
+  await go(page, '獲利', '累計報酬率');
+  const stroke = () => page.locator('.ta-chart path.ta-line').last().evaluate((e) => getComputedStyle(e).stroke);
+  const own = await stroke();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await until(stroke, (v) => v !== own, '線的顏色換了');
+});
+
+test('AC-T-16 換分頁 100 毫秒內畫好；看盤那一頁藏著也照樣更新，切回來是現在的價格', async () => {
+  const { page } = main;
+  await go(page, '獲利', '累計報酬率');
+  // 資料都在手上之後，從按下去到排好版：量的是重畫，不是問伺服器
+  const time = (name: string) => page.evaluate((text) => {
+    const b = [...document.querySelectorAll<HTMLElement>('.ta-body button')].find((x) => x.textContent === text)!;
+    const t = performance.now();
+    b.click();
+    void document.querySelector<HTMLElement>('.ta')!.offsetHeight;
+    return performance.now() - t;
+  }, name);
+  const took: Record<string, number> = {};
+  for (let round = 0; round < 5; round++) for (const name of ['風險', '滾動波動率', '持股集中度', '獲利', '每月損益', '各檔貢獻', '交易明細', '累計報酬率']) took[name] = Math.min(took[name] ?? Infinity, await time(name));
+  for (const [name, ms] of Object.entries(took)) assert.ok(ms < 100, `${name} ${ms.toFixed(1)} 毫秒`);
+  const price = () => page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').evaluate((e) => e.textContent);
+  const before = await price();
+  await until(price, (v) => v !== before, '藏著的報價還在跳', 20_000);
+  assert.equal(await page.locator('[data-panel="watchlist"]').isVisible(), false);
+  await leave(page);
+  await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('.ta').count(), 0);
+});
+
+test('AC-T-13 看過之後，裝置上與主控台都找不到任何一筆帳務', async () => {
+  const { page, printed, replies, errors } = main;
+  const text = await stored(page);
+  assert.ok(text.includes('A001'), '掃描讀得到存著的東西');
+  const names = [CORE, QUIET, 'TWSE:000001'].flatMap((id) => [nameOf(id), id]);
+  for (const x of names) { assert.ok(!text.includes(x), `儲存裡找得到 ${x}`); assert.ok(!printed.join('\n').includes(x), `主控台裡找得到 ${x}`); }
+  // 五位數以上的才比：行情的價格與量有很多小的數字
+  for (const x of amountsIn(replies).filter((v) => v.replaceAll(',', '').length >= 6)) assert.ok(where(text, x) < 0, `儲存裡找得到 ${x}：${near(text, x)}`);
+  assert.deepEqual(errors, []);
+});
+
+test('還沒算好、算不出來、沒有交易、沒查成，各寫一句；好了自己出現', async () => {
+  const fake = new FakeAnalysis(120);
+  const good = fake.state;
+  fake.state = { ...good, revision: null, through: null, since: null, computing: true };
+  const { page, errors } = await open(fake);
+  await enter(page);
+  const text = () => page.locator('.ta').innerText();
+  await until(text, (t) => t.startsWith('正在算'), '正在算');
+  fake.send({ ...fake.state, computing: false, problem: 'database' });
+  await until(text, (t) => t.includes('打不開帳務資料庫'), '算不出來');
+  fake.send({ ...good, since: null, through: null });
+  await until(text, (t) => t.startsWith('還沒有交易'), '沒有交易');
+  fake.state = good;
+  fake.failNext = { ok: false, code: 'busy' };
+  fake.send();
+  await until(text, (t) => t.includes('伺服器正在忙'), '沒查成');
+  await button(page, '再試一次').click();
+  await ready(page);
+  // 交易日不夠的：寫「樣本不夠」與要多少，不寫 0
+  assert.match(await page.locator('.ta-metric').last().innerText(), /夏普值/);
+  await go(page, '風險', '滾動波動率');
+  fake.send(null);
+  await until(text, (t) => t.startsWith('還沒有交易分析') && !/\d/.test(t), '帳務清掉了，數字都不在');
+  assert.deepEqual(errors, []);
+});
