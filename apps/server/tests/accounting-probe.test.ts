@@ -605,7 +605,7 @@ test('接上永豐的來源：accounting-probe 是它的指令；沒有帳務的
   const vault = createMemoryVault();
   const server = createSinopacServer({ dataDir: s.dataDir, platform: currentPlatform(), production: true, accounting: { session: s.options.session, probe: s.options.probe, nowMs: s.options.nowMs } });
   const stops: (() => Promise<void> | void)[] = [];
-  const commands = server.commands({ core: {} as never, vault: () => vault, log: s.options.log, connections: () => 0, storage: {} as never, dataDir: s.dataDir, holdings() {}, onStop: (fn) => { stops.push(fn); }, onStopped() {} });
+  const commands = server.commands({ core: {} as never, vault: () => vault, log: s.options.log, connections: () => 0, storage: {} as never, dataDir: s.dataDir, dailyHistory() {}, holdings() {}, onStop: (fn) => { stops.push(fn); }, onStopped() {} });
   // 上次留下的檔：建立來源時不碰，來源真的啟動（管理通道已經開好）才清。
   mkdirSync(s.dirs.logs, { recursive: true });
   const adapter = server.createAdapter(() => {}, { secret: () => undefined, log: s.options.log });

@@ -76,7 +76,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   });
   const emitted: MarketData[] = [];
   const adapter = server.createAdapter((d) => emitted.push(d), { secret: (n) => vault.get(n), log: quietLog });
-  const commands = server.commands({ core: extra.core ?? {} as Core, vault: () => vault, log: extra.log ?? quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, holdings() {}, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
+  const commands = server.commands({ core: extra.core ?? {} as Core, vault: () => vault, log: extra.log ?? quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, dailyHistory() {}, holdings() {}, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
   t.after(async () => {
     adapter.stop();
     await server.source?.close();

@@ -10,7 +10,7 @@
 // - 有兩張以上的 K 線時（第 5 段）：股名變成按鈕（旁邊 ▾），點了打開換股清單（pick.ts），挑了就固定看那一檔，股名後面標「固定」；
 //   週期列左邊出現連結圖示（打開時幾張同步，sync.ts）。只有一張時兩個都不出現（固定著的那一張股名照樣能點，才改得回來）。
 // 手機不用這個：手機個股頁的標題與價格是報價面板（modules/quote）。
-import { createBeforeLast, formatClock, formatPct, formatPrice, sideName, stockPrices, titleName } from '@istock/sdk';
+import { createLastSession, formatClock, formatPct, formatPrice, sideName, stockPrices, titleName } from '@istock/sdk';
 import type { Change, InstrumentId, PanelContext } from '@istock/sdk';
 
 /** 標題列比這個窄（像素）就把試撮、快照那段字移到下一行：放得下股名、價格與「固定」，再加那段字就放不下。 */
@@ -99,7 +99,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
 
   /** 字一樣就不寫（每筆成交都會叫 render，寫了就要重排版面）。 */
   const put = (e: HTMLElement, text: string) => { if (e.textContent !== text) e.textContent = text; };
-  const beforeLast = createBeforeLast(context.data, () => schedule());
+  const lastSession = createLastSession(context.data, () => schedule());
   /** 價格、漲跌點數（三角形標方向：CSS 的 data-dir，後面只寫數字、不寫 +／−）、幅度，照漲跌上色。 */
   const paint = (price: HTMLElement, diffAt: HTMLElement, pctAt: HTMLElement, line: { price: number | undefined; change: Change | undefined }, d: number) => {
     const c = line.change;
@@ -119,7 +119,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     put(name, titleName(id, q, context.data.info(id)));
     if (!name.disabled) { name.setAttribute('aria-label', `換股：${name.textContent ?? ''}`); name.title = name.textContent ?? ''; }
     put(code, sideName(id, context.data.info(id)));
-    const prices = stockPrices(q, beforeLast.of(q));
+    const prices = stockPrices(q, lastSession.of(q));
     last.dataset.value = prices.main.price === undefined ? '' : String(prices.main.price);
     paint(last, diff, pct, prices.main, d);
     put(closed, prices.closed);
@@ -176,7 +176,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
       noteActionWidgets.dispose();
       noteWidgets.dispose();
       holdingWidgets.dispose();
-      beforeLast.dispose();
+      lastSession.dispose();
       unwatch();
       cancelAnimationFrame(frame);
     },

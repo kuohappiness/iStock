@@ -1,0 +1,27 @@
+{
+  "manifest": 0,
+  "id": "istock.adapter-tiingo",
+  "name": "Tiingo 的美股歷史日 K",
+  "version": "0.1.0",
+  "description": "美股多年的日 K、配息與分割（docs/tasks/us-stocks.md 第 4 段）。要自己的 Tiingo 帳號；資料只准自己用，不匯出、不轉給別人。",
+  "core": ">=0 <1",
+  "runsOn": ["server"],
+  "process": "shared",
+  "activation": ["startup"],
+  "provides": {
+    "adapter": {
+      "source": "tiingo",
+      "venues": ["US"],
+      "quotas": {},
+      "capabilities": [
+        { "name": "history.bar", "intervals": ["1d"], "rate": { "count": 50, "perSeconds": 3600 } },
+        { "name": "history.corporateAction", "rate": { "count": 50, "perSeconds": 3600 } }
+      ],
+      "credentials": [
+        { "name": "apiKey", "title": "Tiingo 的金鑰（API Token）", "for": ["*"] }
+      ]
+    }
+  },
+  "permissions": ["network:api.tiingo.com", "credentials:apiKey"],
+  "entry": { "server": "src/index.ts" }
+}

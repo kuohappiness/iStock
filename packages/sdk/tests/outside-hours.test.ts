@@ -3,28 +3,56 @@ import '../../../apps/server/src/markets.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { InstrumentId, Quote, StaleListener } from '@istock/sdk';
-import { closeBeforeLast, createBeforeLast, formatPointed, nameAndCode, shownDecimals, sideName, titleName } from '../src/index.ts';
+import { createLastSession, formatPointed, lastSessionChange, nameAndCode, shownDecimals, sideName, titleName } from '../src/index.ts';
 
 const SPY = 'US:SPY' as InstrumentId;
 const bar = (tradingDay: string, close: number) => ({ tradingDay, close });
 const q = (tradingDay: string | undefined, referencePrice: number) => ({ instrument: SPY, referencePrice, ...(tradingDay === undefined ? {} : { tradingDay }) });
 
-test('最近兩根日 K 要剛好是前兩個交易日，最後一根的收盤要等於參考價；少一天、參考價調過的不猜', () => {
+const diff = (...args: Parameters<typeof lastSessionChange>) => lastSessionChange(...args)?.diff;
+
+test('最近兩根日 K 要剛好是前兩個交易日；沒有歷史來源的，最後一根的收盤要剛好是參考價', () => {
   const bars = [bar('2026-12-22', 590), bar('2026-12-23', 594), bar('2026-12-24', 600)];
-  assert.equal(closeBeforeLast(q('2026-12-28', 600), bars), 594, '跨過休市與週末');
-  assert.equal(closeBeforeLast(q('2026-12-24', 594), bars), 590, '今天的那一根不算');
-  assert.equal(closeBeforeLast(q('2026-12-28', 300), bars), undefined, '分割：參考價和收盤不同');
-  assert.equal(closeBeforeLast(q('2026-12-29', 600), bars), undefined, '少了昨天的');
-  assert.equal(closeBeforeLast(q('2026-12-28', 600), [bars[0]!, bars[2]!]), undefined, '中間少一天');
-  assert.equal(closeBeforeLast(q('2026-12-28', 600), [bars[2]!]), undefined);
-  assert.equal(closeBeforeLast(q(undefined, 600), bars), undefined);
+  assert.equal(diff(q('2026-12-28', 600), bars), 6, '跨過休市與週末');
+  assert.equal(diff(q('2026-12-24', 594), bars), 4, '今天的那一根不算');
+  assert.equal(diff(q('2026-12-28', 600.05), bars), undefined, '差幾分錢也不寫：不知道是不是除息');
+  assert.equal(diff(q('2026-12-28', 300), bars), undefined, '今天分割');
+  assert.equal(diff(q('2026-12-29', 600), bars), undefined, '少了昨天的');
+  assert.equal(diff(q('2026-12-28', 600), [bars[0]!, bars[2]!]), undefined, '中間少一天');
+  assert.equal(diff(q('2026-12-28', 600), [bars[2]!]), undefined);
+  assert.equal(diff(q(undefined, 600), bars), undefined);
+  assert.deepEqual([150, 504, 700].map((close) => diff(q('2026-12-28', close), [bars[1]!, bar('2026-12-24', close)])), [undefined, undefined, undefined], '昨天漲跌 15% 以上：可能是分割');
+  assert.equal(diff(q('2026-12-28', 510), [bars[1]!, bar('2026-12-24', 510)]), -84);
+});
+
+test('兩根都是歷史來源的：和參考價差幾分錢照寫；漲跌只看兩根日 K，參考價扣過配息也不會寫錯；分割的不寫', () => {
+  const bars = [bar('2026-12-22', 590), bar('2026-12-23', 594), bar('2026-12-24', 600)];
+  const through = { through: '2026-12-24' };
+  assert.deepEqual([600.05, 599.95].map((ref) => diff(q('2026-12-28', ref), bars, through)), [6, 6], '收盤集合競價和最後一筆差幾分錢');
+  assert.equal(diff(q('2026-12-28', 598.2), bars, through), 6, '今天除息 0.3%、昨收扣過息：不是 4.2');
+  assert.equal(diff(q('2026-12-28', 596.9), bars, through), undefined, '差 0.5% 以上：不確定是不是同一天的');
+  assert.equal(diff(q('2026-12-28', 150), bars, through), undefined, '今天 1 拆 4');
+  assert.equal(diff(q('2026-12-28', 600), bars, through, [{ tradingDay: '2026-12-24', kind: 'dividend' }]), 6, '昨天除息：漲跌不扣配息');
+  const split = [bar('2026-12-23', 594), bar('2026-12-24', 540)];
+  assert.equal(diff(q('2026-12-28', 540), split, through, [{ tradingDay: '2026-12-24', kind: 'split' }]), undefined, '昨天分割，只差 10% 也看得出來');
+  assert.equal(diff(q('2026-12-28', 540), split, through, [{ tradingDay: '2026-12-23', kind: 'split' }]), -54, '更早的分割不影響');
+  assert.equal(diff(q('2026-12-29', 600), bars, { through: '2026-12-28' }), undefined, '日期照樣要連著');
+});
+
+test('兩根的來源不同（歷史來源還沒有昨天的）：不寫，剛好等於參考價也一樣；歷史來源更早就停了的照沒有的算', () => {
+  const bars = [bar('2026-12-22', 590), bar('2026-12-23', 594), bar('2026-12-24', 600)];
+  assert.equal(diff(q('2026-12-28', 600), bars, { through: '2026-12-23' }), undefined);
+  assert.equal(diff(q('2026-12-28', 600), bars, { through: '2026-12-24', gap: true }), undefined, '它缺了前一根');
+  assert.equal(diff(q('2026-12-28', 600), bars, { through: '2026-12-23', gap: true }), undefined, '缺了再前一天、昨天的還沒補上');
+  assert.equal(diff(q('2026-12-28', 600), bars, { through: '2026-12-22' }), 6);
+  assert.equal(diff(q('2026-12-28', 600), bars, { note: 'noKey' }), 6);
 });
 
 test('需要時才拿日 K，一天一次；拿到了通知；重新連上後再拿；拿不到不寫', async () => {
   let asked = 0, ready = 0, fail = false;
   let stale: StaleListener = () => {};
-  const data = { series: async () => { asked++; if (fail) throw new Error('x'); return { bars: [bar('2026-12-23', 594), bar('2026-12-24', 600)], origin: 'network' } as never; }, onStale: (fn: StaleListener) => { stale = fn; return () => { stale = () => {}; }; } };
-  const before = createBeforeLast(data, () => { ready++; });
+  const data = { series: async () => { asked++; if (fail) throw new Error('x'); return { bars: [bar('2026-12-23', 594), bar('2026-12-24', 600)], origin: 'network' } as never; }, actions: async () => [], onStale: (fn: StaleListener) => { stale = fn; return () => { stale = () => {}; }; } };
+  const before = createLastSession(data, () => { ready++; });
   const quote = (outside: Quote['outside'], extra = {}) => ({ ...q('2026-12-28', 600), ...(outside ? { outside } : {}), ...extra }) as Quote;
   assert.equal(before.of(quote(undefined)), undefined);
   assert.equal(before.of(quote({ now: '', regularLast: 601, after: undefined })), undefined);
@@ -34,7 +62,7 @@ test('需要時才拿日 K，一天一次；拿到了通知；重新連上後再
   assert.equal(before.of(early), undefined);
   before.of(early);
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual([asked, ready, before.of(early)], [1, 1, 594]);
+  assert.deepEqual([asked, ready, before.of(early)?.diff], [1, 1, 6]);
   fail = true;
   stale('all', () => true, false);
   before.of(early);
@@ -43,11 +71,21 @@ test('需要時才拿日 K，一天一次；拿到了通知；重新連上後再
   before.dispose();
 });
 
+test('歷史來源補到哪裡、事件都一起看', async () => {
+  const actions: { tradingDay: string; kind: 'split' }[] = [];
+  const data = { series: async () => ({ bars: [bar('2026-12-23', 594), bar('2026-12-24', 600)], history: { through: '2026-12-24' }, origin: 'network' }) as never, actions: async () => actions as never, onStale: () => () => {} };
+  const quote = { ...q('2026-12-28', 600.05), outside: { now: '夜盤', regularLast: undefined, after: undefined } } as Quote;
+  const shown = async () => { const session = createLastSession(data, () => {}); session.of(quote); await new Promise((r) => setImmediate(r)); return session.of(quote)?.diff; };
+  assert.equal(await shown(), 6);
+  actions.push({ tradingDay: '2026-12-24', kind: 'split' });
+  assert.equal(await shown(), undefined);
+});
+
 test('換了一檔、換了一天：重新拿；前一檔晚到的不算在這一檔上', async () => {
   const waiting: ((close: number) => void)[] = [];
   let ready = 0;
-  const data = { series: () => new Promise<never>((done) => { waiting.push((close) => done({ bars: [bar('2026-12-23', close), bar('2026-12-24', 600)], origin: 'network' } as never)); }), onStale: () => () => {} };
-  const before = createBeforeLast(data, () => { ready++; });
+  const data = { series: () => new Promise<never>((done) => { waiting.push((close) => done({ bars: [bar('2026-12-23', close), bar('2026-12-24', 600)], origin: 'network' } as never)); }), actions: async () => [], onStale: () => () => {} };
+  const before = createLastSession(data, () => { ready++; });
   const quote = (instrument: string, tradingDay = '2026-12-28') => ({ ...q(tradingDay, 600), instrument, outside: { now: '夜盤', regularLast: undefined, after: undefined } }) as Quote;
   const settle = () => new Promise((r) => setImmediate(r));
   before.of(quote('US:SPY'));
@@ -56,7 +94,7 @@ test('換了一檔、換了一天：重新拿；前一檔晚到的不算在這�
   await settle();
   waiting[0]!(111);
   await settle();
-  assert.deepEqual([before.of(quote('US:QQQ')), ready], [594, 1]);
+  assert.deepEqual([before.of(quote('US:QQQ'))?.diff, ready], [6, 1]);
   assert.equal(before.of(quote('US:QQQ', '2026-12-29')), undefined);
   assert.equal(waiting.length, 3, '換了一天再拿一次');
 });

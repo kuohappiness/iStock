@@ -284,7 +284,7 @@ export function loadInstrumentCache(db: DatabaseSync, tradingDay: TradingDay, ma
 
 // ---- 除權息與其他價格調整（格式 2）----
 
-const KINDS = new Set(['dividend', 'capitalReduction', 'parValue']);
+const KINDS = new Set(['dividend', 'capitalReduction', 'parValue', 'split']);
 
 /**
  * 存事件：同一檔同一天只留一筆，後到的蓋掉先到的，只有一個例外：伺服器從參考價看出來的（source 是 core）不蓋掉

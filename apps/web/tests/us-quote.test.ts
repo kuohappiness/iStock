@@ -100,8 +100,8 @@ test('個股頁盤外那一行後面的「休市」：四段都沒開才寫，�
 });
 
 test('個股頁的兩種價格', () => {
-  const price = (q: Parameters<typeof stockPrices>[0], before?: number) => {
-    const { main, outside } = stockPrices(q, before);
+  const price = (q: Parameters<typeof stockPrices>[0], moved?: number) => {
+    const { main, outside } = stockPrices(q, moved === undefined ? undefined : { diff: moved, pct: 1, direction: 'up' });
     return [main.price, main.change?.diff, outside && [outside.label, outside.price, outside.change?.diff]];
   };
   const base = { last: 610, referencePrice: 600 };
@@ -111,8 +111,8 @@ test('個股頁的兩種價格', () => {
   assert.deepEqual(price({ ...base, outside: { now: '盤後', regularLast: 610, after: undefined } }), [610, 10, ['盤後', undefined, undefined]], '收盤了、還沒有盤後的成交');
   assert.deepEqual(price({ last: 615, referencePrice: 600, outside: { now: '休市', regularLast: 610, after: '盤後' } }), [610, 10, ['盤後', 615, 5]], '盤後收完：最後的價格還是盤後的');
   assert.deepEqual(price({ ...base, outside: { now: '休市', regularLast: 610, after: undefined } }), [610, 10, undefined]);
-  assert.deepEqual(price({ last: 603, referencePrice: 600, outside: { now: '盤前', regularLast: undefined, after: undefined } }, 594), [600, 6, ['盤前', 603, 3]]);
-  assert.deepEqual(price({ last: 603, referencePrice: 600, outside: { now: '盤前', regularLast: undefined, after: undefined } }), [600, undefined, ['盤前', 603, 3]], '不知道再前一個收盤：不寫漲跌');
+  assert.deepEqual(price({ last: 603, referencePrice: 600, outside: { now: '盤前', regularLast: undefined, after: undefined } }, 5.98), [600, 5.98, ['盤前', 603, 3]]);
+  assert.deepEqual(price({ last: 603, referencePrice: 600, outside: { now: '盤前', regularLast: undefined, after: undefined } }), [600, undefined, ['盤前', 603, 3]], '不知道上一個正規盤的漲跌：不寫');
   assert.deepEqual(price({ last: 603, referencePrice: 600, outside: { now: '', regularLast: undefined, after: undefined } }), [600, undefined, ['盤外', 603, 3]], '正規盤剛開、第一筆還沒到');
   assert.deepEqual(price({ last: undefined, referencePrice: 600, outside: { now: '夜盤', regularLast: undefined, after: undefined } }), [600, undefined, ['夜盤', undefined, undefined]]);
   assert.deepEqual(price({ last: undefined, referencePrice: 600, outside: { now: '休市', regularLast: undefined, after: undefined } }), [600, undefined, undefined]);
