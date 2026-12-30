@@ -37,6 +37,8 @@ const TODAY_EMPTY_STREAK = 5;
 const FAIL_STREAK = 5;
 /** 💡 有失敗的段最多再看幾輪。 */
 const RETRY_TRIES = 3;
+/** 💡 當天的一個晚上做幾輪還沒做完（來源一直斷線）就不再擋住別的收集；自己照樣每 10 分鐘再試。 */
+const TODAY_TRIES = 3;
 /** 💡 每一輪至少再看最近幾段。 */
 const RECENT_WINDOWS = 2;
 
@@ -44,6 +46,8 @@ const RECENT_WINDOWS = 2;
 const BACKFILL_META = 'minute.backfill';
 /** 上一次刪舊的 1 分 K 刪到哪一天以前（3.9；換月才再刪一次）。 */
 const PRUNE_META = 'minute.prunedBefore';
+/** 今晚已經做完（或預算用完）的那個晚上：伺服器晚上重開也不再來一輪。 */
+const NIGHT_META = 'minute.night';
 const COST_SETTING = 'minute.cost';
 /** 自動收集開著（minute-auto on）。第一次在使用者的電腦上手動跑過、看過數字再打開（docs/tasks/minute-kbars.md M3）。 */
 const AUTO_SETTING = 'minute.auto';
@@ -103,6 +107,8 @@ export interface MinuteOptions {
   indexBusy?: () => boolean;
   /** 指數的歷史 K 今晚該先輪到它：自動的那一次讓它（手動的 minute-run 不讓）。 */
   indexFirst?: () => boolean;
+  /** 當天的做完、往前補之前，還有別的該先做（美股最近的一天、指數與台指期往前補的）：自動的那一次停下來等（手動的不等）。 */
+  holdOlder?: () => boolean;
 }
 
 interface RoundReport {
@@ -121,6 +127,8 @@ export interface MinuteCollector {
   busy(): boolean;
   /** 自動收集開著、今晚（14:30 起算）還沒做完：排在它後面的（美股的歷史，us-history.ts）等它，預算先給台股用。 */
   waiting(): boolean;
+  /** 自動收集開著、今晚當天的還沒做完：美股最近的一天、各市場補舊的都等它。試過 TODAY_TRIES 輪就算（來源一直失敗時不擋住別的）。 */
+  todayTurn(): boolean;
 }
 
 /**
@@ -128,9 +136,10 @@ export interface MinuteCollector {
  * - stopping、time：伺服器要關、過了 07:30。
  * - sourceFailed：連續幾個請求失敗（斷線、逾時）。
  * - noUsage：讀不到來源的用量（3.2：讀不到就停）。
+ * - turn：當天的做完了，往前補的等別的先做（holdOlder）。
  * 對照驗不了（noControl：那一天沒有有成交的快照，例如平日的休市日）等下一個晚上。
  */
-const RETRY_SOON = new Set(['stopping', 'time', 'sourceFailed', 'noUsage']);
+const RETRY_SOON = new Set(['stopping', 'time', 'sourceFailed', 'noUsage', 'turn']);
 
 export function minuteCollector(host: CommandHost, options: MinuteOptions): MinuteCollector {
   const now = options.systemNow ?? (() => Date.now() * 1000);
@@ -139,6 +148,9 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
   let current: Promise<void> | undefined;
   let timer: unknown;
   let last: RoundReport | undefined;
+  /** 當天的做完了（或試過好幾次）的晚上，與今晚試了幾次。 */
+  let todayFor: string | undefined;
+  let todayTries = { night: '', count: 0 };
   host.onStop(async () => {
     stopping = true;
     if (timer !== undefined) (options.clearTimer ?? ((t) => clearInterval(t as ReturnType<typeof setInterval>)))(timer);
@@ -160,7 +172,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
   /** 那一天的資料收完了（當地 14:30 以後）。 */
   const settled = (day: TradingDay) => now() >= localToMicros('TWSE', day, Math.floor(MINUTE_START / 60), MINUTE_START % 60);
 
-  const round = async (max: number | undefined): Promise<void> => {
+  const round = async (max: number | undefined, manual: boolean): Promise<void> => {
     const scheduler = host.core.scheduler;
     const report: RoundReport = {
       startedAt: now(), today: { requested: 0, written: 0, skipped: 0, empty: 0, failed: 0 }, backfill: { windows: 0, requested: 0, written: 0, empty: 0, failed: 0 }, controls: 0,
@@ -303,6 +315,9 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
         }
       }
 
+      todayFor = nightOf(report.startedAt);
+      if (!manual && options.holdOlder?.()) { report.stopped = 'turn'; return; }
+
       // 往前回補（3.5）。
       const base = day ?? localParts(now(), 'TWSE').day;
       const state = await loadBackfill();
@@ -435,11 +450,11 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     }
   };
 
-  const start = (max?: number): string => {
+  const start = (max?: number, manual = false): string => {
     if (running) return 'busy';
     if (stopping) return 'stopping';
     running = true;
-    current = round(max).catch((error: unknown) => {
+    current = round(max, manual).catch((error: unknown) => {
       if (last) last.stopped = `error:${error instanceof Error ? error.name : 'unknown'}`;
       host.log.warn('minute.failed', { kind: error instanceof Error ? error.name : 'unknown' });
     }).finally(() => { running = false; });
@@ -450,20 +465,33 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
   let doneFor: string | undefined;
   /** 上一次檢查時讀到的設定；還沒讀過當成開著（讓排在後面的多等一次）。 */
   let autoOn = true;
+  let restored: Promise<void> | undefined;
+  const restore = () => restored ??= host.storage.getMarketMeta(NIGHT_META).then((v) => { if (v !== undefined && v === nightOf(now())) doneFor = v; }, () => undefined);
+  void restore();
   const tick = async () => {
+    await restore();
     if (running || stopping || !inWindow() || options.exportBusy?.() || options.indexBusy?.() || options.indexFirst?.()) return;
     autoOn = (await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) === 'on';
     if (!autoOn) return;
     const night = nightOf(now());
     // 讀設定的那一下，匯出或指數可能剛開始：再看一次。
-    if (doneFor === night || running || stopping || options.exportBusy?.() || options.indexBusy?.() || options.indexFirst?.()) return;
+    if (doneFor === night || (todayFor === night && last?.stopped === 'turn' && options.holdOlder?.()) || running || stopping || options.exportBusy?.() || options.indexBusy?.() || options.indexFirst?.()) return;
     if (start() !== 'started') return;
-    void current?.then(() => { if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night; });
+    current = current?.then(async () => {
+      // 當天的沒做完（來源斷線）：10 分鐘後再試，補舊的先不搶；一直不行就不再擋住別的。
+      if (todayFor !== night) {
+        todayTries = todayTries.night === night ? { night, count: todayTries.count + 1 } : { night, count: 1 };
+        if (todayTries.count >= TODAY_TRIES) todayFor = night;
+      }
+      if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night;
+      if (last?.stopped === 'finished' || last?.stopped === 'budget') await host.storage.setMarketMeta(NIGHT_META, night).catch(() => undefined);
+    });
   };
   if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(tick, options.checkEveryMs ?? 10 * 60_000);
 
   return {
     busy: () => running,
+    todayTurn: () => !stopping && autoOn && todayFor !== nightOf(now()) && doneFor !== nightOf(now()),
     waiting: () => !stopping && autoOn && doneFor !== nightOf(now()),
     commands: {
       'minute-run': async (args) => {
@@ -471,7 +499,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
         if (options.indexBusy?.()) return { result: 'indexBusy' };
         if (!inWindow()) return { result: 'notNow', why: '14:30 到隔天 07:30 才能跑（14:00 以前的歷史 K 一天只能查 54 次，留給盤中）' };
         const max = typeof args.max === 'number' && Number.isInteger(args.max) && args.max > 0 ? args.max : undefined;
-        return { result: start(max) };
+        return { result: start(max, true) };
       },
       'minute-auto': async (args) => {
         if (args.on !== true && args.on !== false) throw new AdminError('要給 on 或 off');
