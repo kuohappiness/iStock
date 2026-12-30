@@ -19,7 +19,9 @@
   import { topStatus } from '../status.ts';
   import { localParts } from '@istock/sdk';
   import type { PhonePage } from '../layout/phone.ts';
-  import { groupTypes, panelTypes } from '../modules.ts';
+  import { groupTypes, pageTypes, panelTypes, readsAccount } from '../modules.ts';
+  import { listedPages, mountPage, pageHash, pageOf } from '../layout/page.ts';
+  import type { PageType } from '../modules.ts';
   import { LINK_GROUPS } from '../links.ts';
   import { showLoadError } from '../load-error.ts';
   import { createPalette, shortcutLabel, trackActiveLink } from '../palette.ts';
@@ -48,6 +50,17 @@
   /** 遮住金額的眼睛（帳務第 3 段）：這台伺服器有帳務才出現；手機的在庫存面板右上角（layout/host.ts）。 */
   let hasAccount = $state(false);
   const eye = (slot: HTMLElement) => { const e = createEye(privacy, 'top-icon'); slot.append(e.element); return { destroy: () => e.dispose() }; };
+  /** 整頁（交易分析第 4 段，layout/page.ts）：網址是 #/page/<id> 時佔滿頂端一行下面；看盤那一塊只是藏起來。 */
+  const page = $derived(pageOf(route, pageTypes));
+  const pageForm = $derived(phone ? 'phone' as const : form);
+  const pages = $derived(listedPages(pageTypes, { form: pageForm, hasAccount, readsAccount }));
+  const fullPage = (element: HTMLElement, type: PageType) => {
+    const mounted = mountPage(element, type, {
+      data: center, layout: phone ? 'phone' : 'desktop', accountFor: account.accountFor, settingsFor: (module) => center.settingsFor(module),
+      open: (id, input) => { location.hash = '#/'; links.select('A', id, input); },
+    });
+    return { destroy: () => mounted.dispose() };
+  };
   let addPanel: ((type: string, link: string | null) => void) | undefined = $state();
   let resetLayout: (() => void) | undefined = $state();
   /** 電腦版的編輯版面（docs/tasks/desktop-layout.md 第 1 段第 3 點）：打開 App 時鎖定，點上方最右邊的鎖頭切換。 */
@@ -232,6 +245,12 @@
         <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true"><path class="bm-side" d="M2.5 21.5L9.5 8.5" /><path class="bm-mid" d="M9 23L19 4.7" /><path class="bm-side" d="M17.1 22.5L22 13.5" /><circle class="bm-dot" cx="25.7" cy="6.65" r="1.85" /></svg>
         <span>iStock</span>
       </a>
+      {#if pages.length}
+        <nav class="dt-pages" aria-label="換頁">
+          <a href="#/" aria-current={route === '#/' ? 'page' : undefined}>看盤</a>
+          {#each pages as p (p.id)}<a href={pageHash(p)} aria-current={page === p ? 'page' : undefined}>{p.title}</a>{/each}
+        </nav>
+      {/if}
       <!-- 加權指數的位置：頂端指數模組（modules/market-index）放進來 -->
       <span class="dt-index" bind:this={topSlot}></span>
     </span>
@@ -259,7 +278,7 @@
         </button>
       {/if}
       {#if hasAccount}<span class="dt-eye" use:eye></span>{/if}
-      <a class="top-icon settings-open" href="#/settings" title="設定" aria-label="設定" aria-current={route !== '#/' ? 'page' : undefined}>
+      <a class="top-icon settings-open" href="#/settings" title="設定" aria-label="設定" aria-current={route !== '#/' && !page ? 'page' : undefined}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.7 2.3-2 .9-2.2-1.1-2 3.4 1.9 1.7v2.4l-1.9 1.7 2 3.4 2.2-1.1 2 .9.7 2.3h4l.7-2.3 2-.9 2.2 1.1 2-3.4-1.9-1.7v-2.4l1.9-1.7-2-3.4-2.2 1.1-2-.9L14 3Z" transform="translate(0 1)" /><circle cx="12" cy="12.4" r="2.65" /></svg>
       </a>
       {#if setEditing && route === '#/'}
@@ -298,6 +317,8 @@
     <Settings {phone} privacy={hasAccount ? privacy : undefined} hostSupportEnds={state.hostSupportEnds} />
   {:else if route === '#/about'}
     <About />
+  {:else if page}
+    {#key page.id}<main class="full-page" data-page={page.id} use:fullPage={page}></main>{/key}
   {/if}
   {#if phone}
   <!-- 五格一樣大：圖示加一行小字；目前的頁面只把那一格換成重點色，不加底色塊。 -->
