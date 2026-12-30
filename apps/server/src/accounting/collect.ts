@@ -272,6 +272,8 @@ export interface BackfillOptions {
   checked: boolean;
   /** 券商不給更早的了（同一個月被拒絕好幾次），或這一次不用再試。 */
   finished(alias: string): boolean;
+  /** 往回補幾年；沒給是 BACKFILL_YEARS。 */
+  years?: number | undefined;
   progressText(text: string): void;
   stalled: ReadonlySet<string>;
 }
@@ -318,7 +320,7 @@ export async function runBackfill(o: BackfillOptions): Promise<BackfillResult> {
     if (await comparePrices(0)) return result('prices');
     if (o.finished(account.alias)) return undefined;
     for (let count = 1; ; count++) {
-      const range = backfillNext(realized);
+      const range = backfillNext(realized, o.years);
       if (!range) return undefined;
       if (o.now() >= o.until) return result('later');
       const month = range.from.slice(0, 7);

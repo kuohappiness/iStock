@@ -81,7 +81,7 @@ test('AC-2-2 往回補到一半結束，重開後接著補；補完再跑一次�
   assert.deepEqual([asked[0]!.what, asked[0]!.begin_date, asked[0]!.end_date], ['profit_loss', '2025-08-01', '2025-08-31']);
   assert.ok(asked.every((a) => !String(a.what).startsWith('position') && a.what !== 'account_balance'), '每天的已經有了，不重查');
   const done = (await s.status()).accounts[0]!;
-  assert.deepEqual([done.realized?.from, done.backfill], ['2011-12-01', 'done']);
+  assert.deepEqual([done.realized?.from, done.backfill], ['2024-12-01', 'done']);
   const dump = () => s.query('SELECT * FROM realized ORDER BY 1').concat(s.query('SELECT * FROM trade ORDER BY 1'), s.query('SELECT * FROM closed_lot ORDER BY 1, 2'));
   const before = dump();
   assert.equal(before.length, 4 + 4 + s.query('SELECT 1 FROM trade').length);
@@ -94,7 +94,7 @@ test('AC-2-2 往回補到一半結束，重開後接著補；補完再跑一次�
 });
 
 test('AC-2-2 以前空了兩年就說補完的：更新後自己從停的地方往前補，隔好幾年的也找得到，不用下指令', async (t) => {
-  const s = await collectKit(t);
+  const s = await collectKit(t, { backfillYears: undefined });
   s.fake.accounts = s.fake.accounts.filter(only('S'));
   const old = s.fake.closed.at(-1)!;
   s.fake.closed = [...s.fake.closed, [{ ...old[0], date: '2013-03-04' }, old[1].map((lot) => ({ ...lot, date: '2013-03-02' }))]];

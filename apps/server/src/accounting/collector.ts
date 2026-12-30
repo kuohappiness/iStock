@@ -97,6 +97,8 @@ export interface CollectorServerOptions {
   session?: Partial<AccountingSessionOptions> | undefined;
   sleep?: ((ms: number, signal: AbortSignal) => Promise<void>) | undefined;
   tickMs?: number | undefined;
+  /** 往回補幾年；沒給是 BACKFILL_YEARS。 */
+  backfillYears?: number | undefined;
 }
 /** 給庫存的服務（holdings.ts）看的。 */
 export interface HoldingsView extends Pick<HoldingsState, 'notCovered' | 'collecting' | 'problem' | 'refresh'> { accounts: readonly AccountHoldings[] }
@@ -315,11 +317,11 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   /** 好幾個晚上都停在同一個月，也不是明確拒絕（例如一直沒回、500）：不再為它另外登入，只在每天的那一次順便試。補過去了就不算。回最近一次的原因。 */
   const stuckBy = (alias: string): string | undefined => {
     const at = saved.stuck[alias];
-    return at && at.days.length >= REFUSED_DAYS && backfillNext(progressOf(alias)?.realized)?.from.slice(0, 7) === at.month ? at.error : undefined;
+    return at && at.days.length >= REFUSED_DAYS && backfillNext(progressOf(alias)?.realized, options.backfillYears)?.from.slice(0, 7) === at.month ? at.error : undefined;
   };
   /** 今晚的那一次沒走到往回補的（卡在別的），還是要另外登入試一次。 */
   const noMore = (slot: Slot, alias: string) => refusedOut(alias) || (saved.tried[`${slot.day}/backfill`] !== undefined && stuckBy(alias) !== undefined);
-  const wantsBackfill = (slot: Slot) => !saved.hold && !!progress?.some((p) => mapped().some((k) => k.alias === p.account) && !noMore(slot, p.account) && backfillNext(p.realized));
+  const wantsBackfill = (slot: Slot) => !saved.hold && !!progress?.some((p) => mapped().some((k) => k.alias === p.account) && !noMore(slot, p.account) && backfillNext(p.realized, options.backfillYears));
   /** 這一段再試也一樣的：登入後沒看到那個帳戶；期貨與複委託被券商明確拒絕（例如沒簽同意書）。不然每天白登入好幾次。 */
   const hopeless = (key: string, error: string) => error === 'notListed' || (typeOf(key.slice(0, key.indexOf('/'))) !== 'S' && isRefused(error));
   /** 這一段還缺、而且還值得再試的。listed：這次登入看得到這個帳戶，先前沒看到的不算。 */
@@ -474,7 +476,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       await readProgress(db);
       if (slot.kind !== 'close' && !saved.hold && backfillOpen(slot, nowMs())) {
         backfill = await runBackfill({
-          collect, db, signal, accounts, stalled, progress: progress ?? [], now: nowMs, checked: saved.checked === true, finished: what === 'backfill' ? (alias) => noMore(slot, alias) : refusedOut, progressText: say,
+          collect, db, signal, accounts, stalled, progress: progress ?? [], now: nowMs, checked: saved.checked === true, finished: what === 'backfill' ? (alias) => noMore(slot, alias) : refusedOut, progressText: say, years: options.backfillYears,
           until: Math.min(nowMs() + BACKFILL_MS, slot.until - 15 * MINUTE),
         });
       }
@@ -825,7 +827,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     return {
       alias: p.account, type, lastAt: p.lastFetchedAt, kinds: have.map(({ kind, days: d }) => ({ kind, days: d.size, last: [...d].sort().at(-1) })), missing, missingDays, failing,
       realized: r && { from: r.from, through: new Date(Date.parse(`${r.next}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10), gap: r.next <= tw.previous(dayOf(now)) },
-      backfill: !r ? 'none' : !backfillNext(r) ? 'done' : refusedOut(p.account) ? 'limit' : stuckBy(p.account) !== undefined ? 'stuck' : 'more', stuckBy: stuckBy(p.account), firstCloseYear: p.firstClose?.slice(0, 4),
+      backfill: !r ? 'none' : !backfillNext(r, options.backfillYears) ? 'done' : refusedOut(p.account) ? 'limit' : stuckBy(p.account) !== undefined ? 'stuck' : 'more', stuckBy: stuckBy(p.account), firstCloseYear: p.firstClose?.slice(0, 4),
       suspicious: p.recheck.length, missingLots: p.missingLots.length, unknownVenue: p.unknownVenue, unreadable: p.unreadable, checks: p.checks, clues: p.clues,
     };
   };

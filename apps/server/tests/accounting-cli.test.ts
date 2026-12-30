@@ -12,8 +12,8 @@ import { at, collectKit } from './support/collect-kit.ts';
 
 const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
 
-async function setup(t: Parameters<typeof collectKit>[0]) {
-  const s = await collectKit(t);
+async function setup(t: Parameters<typeof collectKit>[0], over: Parameters<typeof collectKit>[1] = {}) {
+  const s = await collectKit(t, over);
   let channel: ReturnType<typeof createAdminChannel> | undefined;
   const listen = async () => {
     await channel?.close();
@@ -35,7 +35,7 @@ async function setup(t: Parameters<typeof collectKit>[0]) {
 }
 
 test('accounting-auto、accounting-status：印代稱、日期、個數與原因，不印帳號、代號、金額；多寫、寫錯的不送', async (t) => {
-  const { kit, clock, cli } = await setup(t);
+  const { kit, clock, cli } = await setup(t, { backfillYears: undefined });
   clock.now = at('2026-12-28T12:00');
   let got = await cli(['accounting-auto', 'on']);
   assert.equal(got.code, 0, got.err);

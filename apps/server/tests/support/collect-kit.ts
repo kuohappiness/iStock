@@ -56,6 +56,8 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     days: { tw: marketDays('TWSE'), futures: marketDays('TAIFEX'), us: marketDays('US') },
     instruments: () => [{ symbol: '8801', venue: 'TWSE', name: '虛構一', currency: 'TWD', priceDecimals: 2 }, { symbol: '8802', venue: 'TPEX', name: '虛構二', currency: 'TWD', priceDecimals: 2 }],
     nowMs: () => clock.now, sleep: async (ms) => { sleeps.push(ms); }, tickMs: 3_600_000,
+    // 查滿 15 年是一百多個月、每個月都真的送請求，慢的機器會逾時；要測查多遠的再換回預設（undefined）。
+    backfillYears: 2,
     session: {
       pin, port: fake.port, pollMs: 10, portFreeMs: 200, readEnv: () => undefined, execArgv: [], requestTimeoutMs: 1_000,
       platform: { ...sinopacPlatform(), listeners: async () => children.filter(alive).map((c) => ({ pid: c.pid!, address: '127.0.0.1' })) },

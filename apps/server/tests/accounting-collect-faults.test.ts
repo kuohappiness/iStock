@@ -126,7 +126,7 @@ test('往回補停在同一個月三晚：只看那個帳戶、那個月；別�
   const last = s.asked(from).filter((a) => a.what === 'profit_loss');
   assert.deepEqual([last.filter((a) => a.end_date === '2026-09-30').length, last.filter((a) => a.end_date === '2026-03-31').length], [1, 3]);
   // 證券補過去了，在更早的月份被限流：換了月份就不算停住，限流幾晚都不算。
-  s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && String(b.end_date) < '2020-01-01') throw 429; return undefined; };
+  s.fake.override = (path, b) => { if (path.endsWith('/profit_loss') && String(b.end_date) < '2025-06-01') throw 429; return undefined; };
   for (const day of ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07']) {
     s.clock.now = at(`${day}T20:00`);
     await s.tick();

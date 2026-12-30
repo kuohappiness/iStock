@@ -141,10 +141,10 @@ export function recheckDue(slot: Slot, progress: AccountProgress | undefined, re
 export const BACKFILL_YEARS = 15;
 const months = (a: string, b: string): number => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7));
 /** 往回補的下一個月；補完了是 undefined。照已經查過的算，斷在哪裡都接得上。 */
-export function backfillNext(realized: AccountProgress['realized']): { from: string; to: string } | undefined {
+export function backfillNext(realized: AccountProgress['realized'], years = BACKFILL_YEARS): { from: string; to: string } | undefined {
   if (!realized) return undefined;
   const { from, start } = realized;
-  if (months(from, start) >= BACKFILL_YEARS * 12) return undefined;
+  if (months(from, start) >= years * 12) return undefined;
   const to = addDays(from, -1);
   return { from: `${to.slice(0, 7)}-01`, to };
 }
