@@ -33,7 +33,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
   const asked: string[] = [];
   const froms: [string, string][] = [];
   /** K 棒、快照的回應要等它（沒給就馬上回）；down 是 K 棒連不上。 */
-  const extra: { rolls?: Record<string, ContinuousRoll[]>; actionsAsked: string[]; listed: InstrumentInfo[] } = { actionsAsked: [], listed: [] };
+  const extra: { rolls?: Record<string, ContinuousRoll[]>; note?: string | undefined; actionsAsked: string[]; listed: InstrumentInfo[] } = { actionsAsked: [], listed: [] };
   const gate: { instruments?: Promise<void>; listDown?: boolean; searchDown?: boolean; bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
   /** 拿過幾次全市場快照、商品清單。 */
   const loads = { snapshots: 0, instruments: 0 };
@@ -86,7 +86,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
         const rolls = extra.rolls?.[url.searchParams.get('instrument')!];
         extra.actionsAsked.push(url.searchParams.get('instrument')!);
         await Promise.race([gate.actions, ...(gate.actions && init?.signal ? [new Promise((_, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason)); })] : [])]); 
-        return json({ actions: [], ...(rolls ? { rolls } : {}) });
+        return json({ actions: [], ...(rolls ? { rolls } : {}), ...(extra.note ? { note: extra.note } : {}) });
       }
       case '/api/bars': {
         if (gate.down) throw new TypeError('test');
@@ -968,4 +968,16 @@ test('庫存：只交給第一個登記的，別的拿不走；算損益的報�
   assert.equal(s.center.tradedQuote(TW)?.last, 105);
   s.push({ ...snapshot(TW, '2026-12-02 09:29:40', '2026-12-02'), last: 99 });
   assert.equal(s.center.tradedQuote(TW)?.last, undefined, '有的來源沒成交時也給前一天的價格');
+});
+
+test('日 K 只有最近幾個月的原因（美股第 4 段）：跟著日 K 給圖，分 K 沒有；伺服器補好之後重拿就不見', async (t) => {
+  const h = await open(t, '2026-12-17T16:00:00');
+  h.extra.note = 'noKey';
+  assert.equal((await h.center.series(TX, '1d', true)).history?.note, 'noKey');
+  assert.equal((await h.center.series(TX, '1w', false)).history?.note, 'noKey', '從記憶體拿的也有');
+  assert.equal((await h.center.series(TX, '5m', false)).history?.note, undefined);
+  h.extra.note = undefined;
+  h.announce('2026-12-17', { ...futures('2026-12-17'), history: 1 });
+  assert.equal((await h.center.series(TX, '1d', true)).history?.note, undefined);
+  h.center.stop();
 });

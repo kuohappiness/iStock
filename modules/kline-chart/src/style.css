@@ -6,6 +6,8 @@
 /* 「還沒有這個週期的 K 線」「拿不到 K 線」：寫在圖的中間，不壓到標題列與週期列 */
 .kl-status { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: var(--space-md); color: var(--muted); text-align: center; pointer-events: none; }
 .kl-status:empty { display: none; }
+.kl-daily-note { position: absolute; left: var(--space-md); bottom: 32px; z-index: 3; max-width: calc(100% - 100px); color: var(--muted); font-size: var(--fs-sm); pointer-events: none; }
+.kl-daily-note:empty { display: none; }
 .kl-more-toggle[aria-expanded="true"] { border-color: var(--accent); }
 .kl-more { position: absolute; top: 100%; left: var(--space-sm); z-index: 10; display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-md); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); max-height: 70vh; overflow: auto; }
 .kl-more[hidden] { display: none; }

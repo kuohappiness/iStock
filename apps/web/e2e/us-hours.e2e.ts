@@ -288,9 +288,16 @@ test('收完之後標休市，盤後的價格與漲跌留著', async () => {
   await row(desk.page, THIN).locator('.wl-name').click();
   await desk.page.waitForFunction((t) => document.querySelector('[data-testid="kline-last"]')?.textContent === t, cents(closeOf(THIN, D1)));
   assert.deepEqual((await prices(desk.page)).outside, ['休市']);
+  // 沒有多年的日 K（第 4 段）：日 K 的圖寫原因，換到有的那一檔就不見
+  const kline = desk.page.locator('[data-panel="kline"][data-link="A"]').first();
+  await chooseMode(kline, '1d');
+  await kline.locator('.kl-daily-note', { hasText: 'Tiingo 沒有這個代號' }).waitFor();
+  if (process.env.SHOT) await desk.page.screenshot({ path: process.env.SHOT });
   await row(desk.page).locator('.wl-name').click();
   await desk.page.waitForFunction((t) => document.querySelector('[data-testid="kline-last"]')?.textContent === t, cents(close));
   assert.equal((await prices(desk.page)).outside![0], '盤後');
+  await kline.locator('.kl-daily-note').waitFor({ state: 'hidden' });
+  await chooseMode(kline, '5m');
 });
 
 test('夜盤：換了一天，大字還是剛才那個正規盤的收盤與當天的漲跌，盤外那一行和它比', async () => {

@@ -3,7 +3,7 @@
 // 標題列留一塊位置（instrumentActions）給別的模組的小元件（自選股的 ☆，自選股第 3 段）：這裡只留位置、換股票時告訴它，不認得它的規則。
 // 標題下面也留一整行（instrumentNote，自選股第 4 段的備註）；沒有模組放東西時那一行是空的、不佔高度。
 // 價格寫進畫面在 requestAnimationFrame 的回呼裡，寫完回報效能紀錄（價格延遲用回呼開始時的 performance.now()）。
-import { createBeforeLast, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, sideName, stockPrices, titleName, volumeUnit } from '@istock/sdk';
+import { createLastSession, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, sideName, stockPrices, titleName, volumeUnit } from '@istock/sdk';
 import type { Change, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 
 const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
@@ -67,7 +67,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let unwatch = () => {};
   let frame = 0;
   let pendingPerf = false;
-  const beforeLast = createBeforeLast(context.data, () => schedule());
+  const lastSession = createLastSession(context.data, () => schedule());
   /** 一組價格、漲跌、幅度照漲跌上色；手機的漲跌點數用三角形標方向，後面只寫數字。 */
   const paint = (price: HTMLElement, diffAt: HTMLElement, pctAt: HTMLElement, c: Change | undefined, d: number) => {
     if (phone) {
@@ -89,7 +89,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const fmt = (v: number | undefined) => (v === undefined ? '—' : formatPrice(v, d));
     name.textContent = titleName(id, q, info);
     symbol.textContent = sideName(id, info);
-    const prices = stockPrices(q, beforeLast.of(q));
+    const prices = stockPrices(q, lastSession.of(q));
     const lastText = fmt(prices.main.price);
     const dot = lastText.indexOf('.');
     // 手機：小數那一段小一號（整數與小數分兩段寫，整段的字還是成交價）
@@ -158,7 +158,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       widgets.dispose();
       noteWidgets.dispose();
       holdingWidgets?.dispose();
-      beforeLast.dispose();
+      lastSession.dispose();
       unwatch();
       cancelAnimationFrame(frame);
       root.replaceChildren();
