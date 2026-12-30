@@ -70,11 +70,11 @@ test('開 App 先畫的那一份之後先到一筆盤後的成交：不當成正
   assert.deepEqual([view(old).outside!.regularLast, after(old)], [undefined, undefined]);
 });
 
-test('沒有漲跌停：股票漲跌超過 10% 也不標；台股照舊。主要名稱是代號', () => {
+test('沒有漲跌停：股票漲跌超過 10% 也不標；台股照舊。名稱：美股是英文名', () => {
   const q = emptyQuote(SPY);
   applySnapshot(q, snapshot('2026-12-15T10:00:00', 6_600_000, 6_600_000));
   const us = view(q);
-  assert.deepEqual([us.limit, us.limitUp, us.limitDown, us.name], [undefined, undefined, undefined, 'SPY']);
+  assert.deepEqual([us.limit, us.limitUp, us.limitDown, us.name], [undefined, undefined, undefined, 'Sample 500 ETF']);
   const tw = toQuote({ ...emptyQuote('SIM:A001'), referencePrice: 10_000, last: 11_000 }, { name: '模擬一號', priceDecimals: 2, kind: 'stock', tickRule: 'tw-stock' }, true, false);
   assert.deepEqual([tw.limit, tw.name, 'outside' in tw], ['up', '模擬一號', false]);
 });

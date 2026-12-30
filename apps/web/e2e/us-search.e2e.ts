@@ -172,8 +172,9 @@ test('從代號搜尋加進自選股：先加進去，名稱與價格自己補�
   await page.keyboard.press('Shift+Enter');
   await note('.pl-note', '已把 SPY 加進「自選股」');
   await row(SPY_ID).waitFor();
-  assert.match(await row(SPY_ID).locator('.wl-name').textContent() ?? '', /^SPY/);
-  await page.waitForFunction((id) => { const r = document.querySelector(`tr[data-instrument="${id}"]`); return /Sample 500 ETF/.test(r?.textContent ?? '') && /^\d{3}\.\d\d/.test(r?.querySelector('.wl-c-last')?.textContent ?? ''); }, SPY_ID, { timeout: 15_000 });
+  // 名稱還沒到先寫代號，到了換成英文名、代號移到下面
+  assert.match(await row(SPY_ID).locator('.wl-name-text').textContent() ?? '', /^(SPY|Sample 500 ETF)$/);
+  await page.waitForFunction((id) => { const r = document.querySelector(`tr[data-instrument="${id}"]`); return r?.querySelector('.wl-name-text')?.textContent === 'Sample 500 ETF' && r.querySelector('.wl-side')?.textContent === 'SPY' && /^\d{3}\.\d\d/.test(r?.querySelector('.wl-c-last')?.textContent ?? ''); }, SPY_ID, { timeout: 15_000 });
   await page.keyboard.press('Escape');
 });
 
@@ -455,11 +456,13 @@ test('手機：編輯時的輸入框也找得到美股', async () => {
     assert.match(id, /^US:SC/);
     await option.click();
     await row(id, phone.page).waitFor({ timeout: 15_000 });
-    // 還沒查到商品資料、沒有報價時就看得到代號；之後英文短名補在下面，代號不動
-    const shown = () => row(id, phone.page).evaluate((tr) => [tr.querySelector('.wl-name')?.textContent, tr.querySelector('.wl-side')?.firstChild?.textContent]);
-    assert.equal((await shown())[0], id.slice(3));
-    await phone.page.waitForFunction((x) => document.querySelector(`tr[data-instrument="${x}"] .wl-side`)?.firstChild?.textContent, id);
-    assert.equal((await shown())[0], id.slice(3));
+    // 還沒查到商品資料、沒有報價時就看得到代號；名稱到了換成英文名，代號移到下面
+    assert.notEqual(await row(id, phone.page).locator('.wl-name').textContent(), '');
+    await phone.page.waitForFunction((x) => { const r = document.querySelector(`tr[data-instrument="${x}"]`); const name = r?.querySelector('.wl-name')?.textContent; return name && name !== x.slice(3) && r?.querySelector('.wl-code')?.firstChild?.textContent === x.slice(3); }, id);
+    // 看清單時名稱那一格不超出欄位：太長時看得到「…」，不是切掉半個字
+    await phone.page.locator('.wl-grow-done').click();
+    const cell = await row(id, phone.page).evaluate((tr) => [tr.querySelector('.wl-names')!, tr.querySelector('td.wl-c-name')!].map((e) => e.getBoundingClientRect().right));
+    assert.ok(cell[0]! > 0 && cell[0]! <= cell[1]!, cell.join());
     assert.deepEqual(phone.errors, []);
   } finally { await phone.context.close(); }
 });

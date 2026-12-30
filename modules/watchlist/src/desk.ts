@@ -28,10 +28,8 @@ export interface DeskRow {
   note: HTMLElement;
   /** 「試撮」小標籤（最後一筆是試撮時才出現）。 */
   trial: HTMLElement;
-  /** 主要名稱是代號的（美股）後面淡淡的英文短名；其他市場的列沒有。 */
-  side?: HTMLElement;
-  /** 有盤外時段的市場：成交價左邊的「夜盤」「盤前」「盤後」「休市」；其他市場的列沒有。 */
-  hours?: HTMLElement;
+  /** 美股的列名稱下面那一行小字：代號，與「夜盤」「盤前」「盤後」「休市」；其他市場的列沒有。 */
+  sub?: { code: HTMLElement; hours: HTMLElement };
   lastCell: HTMLTableCellElement;
   /** 成交價的字（跳價的細線畫在它底下）。 */
   last: HTMLElement;
@@ -139,24 +137,31 @@ export function deskRow(id: InstrumentId, intraday: (id: InstrumentId) => Promis
   return { id, tr, name, bell, note, trial, lastCell, last, diff, pct, volume, mini };
 }
 
-const extra = (at: HTMLElement, where: 'after', cls: string): HTMLElement => { const e = document.createElement('span'); e.className = cls; at[where](e); return e; };
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
 const setData = (el: HTMLElement, key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
 
-/** 把報價寫進一列（roomy：比較寬的一塊，漲跌用三角形標方向、後面只寫數字，草稿 P08；字、漲跌色、漲跌停的底色、快照的小字）；圖交給 mini（最多一秒畫一次）。 */
-export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: boolean, symbol: string, roomy = false, side = ''): void {
+/** 把報價寫進一列（roomy：比較寬的一塊，漲跌用三角形標方向、後面只寫數字，草稿 P08；字、漲跌色、漲跌停的底色、快照的小字）；named：要多一行寫代號的（美股），名稱與代號；圖交給 mini（最多一秒畫一次）。 */
+export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: boolean, symbol: string, roomy = false, named?: { name: string; code: string }): void {
   const decimals = q?.priceDecimals ?? 2;
   const c = quoteChange(q);
   // 名稱：商品清單比自選股晚到時，列先建好、名稱之後才有
   // 報價還沒到（沒有名稱）時先寫代號：電腦版不放代號欄，不寫就認不出是哪一檔（第 3 段第 1 輪查核 S8）
-  setText(row.name, q?.name || symbol);
-  // 只有寫得出來的才加這兩格：台股、台指期的列和以前一樣
-  if (side || row.side) {
-    setText(row.side ??= extra(row.name, 'after', 'wl-side'), side);
-    if (row.name.title !== side) row.name.title = side;
+  setText(row.name, named?.name || q?.name || symbol);
+  // 美股才加這一行：台股、台指期的列和以前一樣
+  if (named) {
+    if (!row.sub) {
+      const span = (cls: string) => { const e = document.createElement('span'); e.className = cls; return e; };
+      row.sub = { code: span('wl-side'), hours: span('wl-hours') };
+      const box = span('wl-sub');
+      box.append(row.sub.code, row.sub.hours);
+      row.bell.after(box);
+      row.tr.classList.add('wl-two');
+    }
+    setText(row.sub.code, named.code);
+    setText(row.sub.hours, q?.outside?.now ?? '');
+    // 名稱太長會省略，滑鼠停著看得到整個
+    if (row.name.title !== named.name) row.name.title = named.name;
   }
-  const hours = q?.outside?.now ?? '';
-  if (hours || row.hours) setText(row.hours ??= extra(row.bell, 'after', 'wl-hours'), hours);
   setText(row.last, lastText(q));
   row.lastCell.classList.toggle('ref', isReference(q));
   // 數值也寫在格子上：測試與其他讀格子的程式照舊讀 td 的 data-value

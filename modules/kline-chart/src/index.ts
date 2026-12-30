@@ -187,6 +187,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   holder.tabIndex = 0;
   const status = document.createElement('div');
   status.className = 'kl-status';
+  holder.append(status);
   // 電腦版：標題列（週期列接在它的最後）、備註那一行、圖；手機照舊只有週期列與圖（手機的標題在報價面板）
   const head = phone ? undefined : createHead(context);
   // 圖與今天那一塊的外框（版面有這個能力才有，today.ts）
@@ -194,8 +195,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   if (body) { body.className = 'kl-body'; body.append(holder); }
   if (head) {
     head.element.append(bar);
-    root.append(head.element, head.note, body ?? holder, status);
-  } else root.append(bar, holder, status);
+    root.append(head.element, head.note, body ?? holder);
+  } else root.append(bar, holder);
 
   /** 同一頁的別張 K 線用的介面（電腦版才登記；sync.ts）。 */
   let member: SyncMember | undefined;
