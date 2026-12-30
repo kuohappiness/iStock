@@ -93,6 +93,9 @@ const prices = (p: Page) => p.evaluate(() => {
 const jump = (time: string, day = D2) => server.admin('sim.clock', { action: 'jump', ts: at(time, day) });
 
 test('「還沒有這個週期的 K 線」寫在圖上，不壓到標題列與週期列', async () => {
+  const tab = (name: string) => phone.page.locator('.phone-stock .pp-tab', { hasText: name }).first().tap();
+  await tab('技術');
+  await phone.page.locator('.kl-chart').first().waitFor();
   for (const { page } of [desk, phone]) {
     const gap = await page.locator('.kl').first().evaluate((kl) => {
       const status = kl.querySelector<HTMLElement>('.kl-status')!;
@@ -103,10 +106,9 @@ test('「還沒有這個週期的 K 線」寫在圖上，不壓到標題列與�
       status.textContent = before;
       return { height: chart.height, below: text.top - Math.max(bar.bottom, chart.top), inside: chart.bottom - text.bottom };
     });
-    // 手機的 K 線在「技術」分頁，還沒打開時量不到
-    assert.ok(gap.height > 0 || page === phone.page);
-    if (gap.height) assert.ok(gap.below > 0 && gap.inside > 0, JSON.stringify(gap));
+    assert.ok(gap.height > 0 && gap.below > 0 && gap.inside > 0, JSON.stringify(gap));
   }
+  await tab('走勢');
 });
 
 test('正規盤：只有一個價格，自選股不寫標籤；股名是英文名、旁邊是代號；買賣價只有一列', async () => {
