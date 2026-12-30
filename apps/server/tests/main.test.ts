@@ -18,8 +18,9 @@ test('跑幾秒之後正常關機：log 一行一筆、兩個資料庫都建好�
   assert.equal(result.status, 0, result.stderr);
   assert.ok(existsSync(join(dir, 'market.sqlite')) && existsSync(join(dir, 'userdata.sqlite')));
   const logs = readdirSync(join(dir, 'logs'));
-  assert.equal(logs.length, 1);
-  const events = readFileSync(join(dir, 'logs', logs[0]!), 'utf8').trim().split('\n').map((line) => (JSON.parse(line) as { event: string }).event);
+  // 一天一個檔：剛好跑過台北的午夜會有兩個。
+  assert.ok(logs.length === 1 || logs.length === 2, String(logs.length));
+  const events = logs.flatMap((name) => readFileSync(join(dir, 'logs', name), 'utf8').trim().split('\n')).map((line) => (JSON.parse(line) as { event: string }).event);
   for (const event of ['core.start', 'server.ready', 'server.stopping', 'core.stopped', 'server.stopped']) assert.ok(events.includes(event), event);
   assert.ok(!existsSync(join(dir, 'admin', 'admin.key')), '關機時刪掉管理通道的通行碼');
   assert.ok(!result.stdout.includes(base), '畫面上不印資料夾的路徑');

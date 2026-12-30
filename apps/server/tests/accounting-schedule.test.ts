@@ -10,7 +10,7 @@ import type { Slot } from '../src/accounting/schedule.ts';
 const at = (text: string) => Date.parse(`${text}:00+08:00`);
 const [tw, futures, us] = [marketDays('TWSE'), marketDays('TAIFEX'), marketDays('US')];
 const slot = (text: string): Slot | undefined => slotAt(at(text), tw, futures);
-const progress = (over: Partial<AccountProgress> = {}): AccountProgress => ({ account: 'sinopac-S1', source: 'sinopac', type: 'securities', days: {}, unsettled: [], realized: undefined, recheck: [], missingLots: [], checks: [], unknownVenue: 0, clues: [], unreadable: 0, firstFetchedAt: 0, lastFetchedAt: undefined, ...over });
+const progress = (over: Partial<AccountProgress> = {}): AccountProgress => ({ account: 'sinopac-S1', source: 'sinopac', type: 'securities', days: {}, unsettled: [], realized: undefined, firstClose: undefined, recheck: [], missingLots: [], checks: [], unknownVenue: 0, clues: [], unreadable: 0, firstFetchedAt: 0, lastFetchedAt: undefined, ...over });
 
 test('哪個時間在哪一段：交易日 14:45、20:00，過了午夜到下一個交易日 08:45', () => {
   // 2026-12-24 星期四、12-25 休市、12-28 星期一。
@@ -54,7 +54,7 @@ test('該查哪幾種：過了午夜餘額、交割款補不回來；查到的�
   assert.deepEqual(due(night, 'F', undefined, '2026-12-28T20:00'), ['realized'], '夜盤開了，庫存與保證金已經混進下一天');
   assert.deepEqual(due(night, 'H', undefined, '2026-12-28T20:00'), ['balance', 'settlements', 'positions', 'realized']);
   assert.deepEqual(due(night, 'H', undefined, '2026-12-28T23:00'), ['realized'], '美股又開盤了，分不清是哪一天的');
-  const realized = (next: string) => ({ from: '2026-12-01', start: '2026-12-14', firstRows: undefined, next });
+  const realized = (next: string) => ({ from: '2026-12-01', start: '2026-12-14', next });
   const done = progress({ days: { balance: ['2026-12-28'], settlements: ['2026-12-28'], positions: ['2026-12-28'] }, realized: realized('2026-12-29') });
   assert.deepEqual(due(night, 'S', done, '2026-12-28T20:00'), []);
   assert.deepEqual(due(night, 'S', { ...done, realized: realized('2026-12-28') }, '2026-12-28T20:00'), ['realized'], '今天的還沒查過');
@@ -85,14 +85,12 @@ test('已實現查哪幾天：最近 10 個交易日，或第一個沒查過的�
   assert.deepEqual(ranges('2026-12-28T20:00', '2026-10-20'), ['2026-10-20~2026-10-31', '2026-11-01~2026-11-30', '2026-12-01~2026-12-28']);
 });
 
-test('往回補的下一個月：從最早查過的那天往前，連續 24 個月沒有資料就停', () => {
-  const next = (from: string, firstRows?: string, start = '2026-12-14') => { const r = backfillNext({ from, start, firstRows, next: '2026-12-29' }); return r && `${r.from}~${r.to}`; };
+test('往回補的下一個月：從最早查過的那天往前，中間空多久都不停，查滿 15 年為止', () => {
+  const next = (from: string) => { const r = backfillNext({ from, start: '2026-12-14', next: '2026-12-29' }); return r && `${r.from}~${r.to}`; };
   assert.equal(backfillNext(undefined), undefined);
   assert.equal(next('2026-12-14'), '2026-12-01~2026-12-13');
   assert.equal(next('2026-12-01'), '2026-11-01~2026-11-30');
   assert.equal(next('2025-01-01'), '2024-12-01~2024-12-31');
-  assert.equal(next('2024-12-01'), undefined, '一筆都沒有：從開始收集的那個月往前 24 個月');
-  assert.equal(next('2024-12-01', '2025-06-01'), '2024-11-01~2024-11-30', '從有資料的最早那個月重新數');
-  assert.equal(next('2023-06-01', '2025-06-01'), undefined);
-  assert.equal(next('2011-12-01', '2011-12-01'), undefined, '最多 15 年');
+  assert.equal(next('2012-01-01'), '2011-12-01~2011-12-31');
+  assert.equal(next('2011-12-01'), undefined, '從開始收集的那個月往前 15 年');
 });
