@@ -171,6 +171,8 @@ export class DataCenter implements DeviceData {
   readonly #daily = new Map<InstrumentId, DailyMemory>();
   /** 分 K 要的換月價差（日 K 還沒拿過時另外拿）；換日、伺服器說歷史補了就丟掉。 */
   readonly #rolls = new Map<InstrumentId, { tradingDay: TradingDay; rolls: ContinuousRoll[] | undefined }>();
+  /** 在記憶體、還沒存進裝置快取的日 K（預先載入的，或剛抓到還沒存）。 */
+  readonly #unsavedDaily = new Set<InstrumentId>();
   readonly #dailyLoading = new Map<InstrumentId, Promise<{ memory: DailyMemory; origin: DataOrigin }>>();
   /**
    * 分 K 只留有即時訂閱的那幾檔，而且只在連線一直沒斷的時候算完整：1 分 K 的推播只在訂閱中、連線著的時候有，
@@ -1037,7 +1039,8 @@ export class DataCenter implements DeviceData {
 
   preload(id: InstrumentId): void {
     if (!this.#info.has(id)) return;
-    void this.#loadDaily(id).catch(() => undefined);
+    // 只是滑過、沒點開的：自選股裡的才存進裝置，其他的（庫存）只放記憶體，點開才存（docs/tasks/accounting.md 第 3 段 3b 第 6 點）
+    void this.#loadDaily(id, this.#watchlistIds.has(id)).catch(() => undefined);
     if (this.#wanted(id)) return;
     const list = [id, ...this.#wants.preload].slice(0, PRELOAD_SUBSCRIBED);
     const dropped = this.#wants.preload.filter((x) => !list.includes(x));
@@ -1738,7 +1741,22 @@ export class DataCenter implements DeviceData {
     return { bars: [...stale.bars.filter((b) => b.start < tail), ...res.bars], days: stale.days, tradingDay: today, from: stale.from };
   }
 
-  #loadDaily(id: InstrumentId): Promise<{ memory: DailyMemory; origin: DataOrigin }> {
+  /** keep：順便存進裝置的快取。沒存的記在 #unsavedDaily，之後點開（keep）時從記憶體存，不重抓。 */
+  async #loadDaily(id: InstrumentId, keep = true): Promise<{ memory: DailyMemory; origin: DataOrigin }> {
+    const loaded = await this.#fetchDaily(id);
+    if (keep) await this.#saveDaily(id);
+    return loaded;
+  }
+
+  async #saveDaily(id: InstrumentId): Promise<void> {
+    const memory = this.#daily.get(id);
+    const cache = this.#options.cache;
+    if (!this.#unsavedDaily.delete(id) || !memory || !cache) return;
+    await cache.put({ instrument: id, bytes: encodeBars(memory.bars), actions: memory.actions, ...(memory.rolls ? { rolls: memory.rolls } : {}), tradingDay: memory.tradingDay, lastUsed: Date.now() }).catch(() => undefined);
+    void cache.evict(this.#watchlistIds, Date.now()).catch(() => undefined);
+  }
+
+  #fetchDaily(id: InstrumentId): Promise<{ memory: DailyMemory; origin: DataOrigin }> {
     const today = this.#today(id) ?? '';
     const have = this.#daily.get(id);
     if (!this.bypassCache && !this.skipMemory && have && have.tradingDay === today) return Promise.resolve({ memory: have, origin: 'memory' });
@@ -1782,10 +1800,7 @@ export class DataCenter implements DeviceData {
       // 拿的時候換了日、或伺服器改過歸屬（有夜盤的市場）：不留，下一次再拿
       if (epoch !== this.#epochOf(id)) return { memory, origin: 'network' as const };
       this.#daily.set(id, memory);
-      if (this.#options.cache) {
-        await this.#options.cache.put({ instrument: id, bytes: encodeBars(merged), actions: actions.actions, ...(actions.rolls ? { rolls: actions.rolls } : {}), tradingDay: today, lastUsed: Date.now() }).catch(() => undefined);
-        void this.#options.cache.evict(this.#watchlistIds, Date.now()).catch(() => undefined);
-      }
+      this.#unsavedDaily.add(id);
       return { memory, origin: 'network' as const };
     })().finally(() => { if (this.#dailyLoading.get(id) === task) this.#dailyLoading.delete(id); });
     this.#dailyLoading.set(id, task);

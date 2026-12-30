@@ -1,7 +1,7 @@
 // 帳務的入口（docs/tasks/accounting.md 第 3 段 3a 第 7 點）：伺服器送來的庫存只在這裡，只放在記憶體；損益隨價格跳動在這裡算好，模組拿現成的。
 // 資料中心（每個模組都拿得到的 data）沒有帳務：庫存一到就交給這裡，只有說明書寫了 account.read 的模組，主程式才從 accountFor 給它一份入口。
 import { holdingTotal, holdingValue } from '@istock/sdk';
-import type { AccountAccess, AccountView, DeviceMessage, HoldingQuote, HoldingsState, InstrumentId } from '@istock/sdk';
+import type { AccountAccess, AccountView, DeviceMessage, HoldingQuote, HoldingsState, InstrumentId, PrivacyAccess } from '@istock/sdk';
 
 /** 資料中心給這裡用的。 */
 export interface AccountSource {
@@ -14,6 +14,9 @@ export interface AccountSource {
 export interface AccountHub {
   /** 這個模組的帳務入口；說明書沒寫 account.read 的是 undefined。 */
   accountFor(module: string): AccountAccess | undefined;
+  /** 這台伺服器有帳務嗎：沒有的不出現遮住金額的圖示與設定。 */
+  available(): boolean;
+  onAvailable(listener: () => void): () => void;
 }
 
 /** 說明書的 permissions 寫了 account.read 的那幾個模組；沒有這一份說明書的也不算。 */
@@ -22,21 +25,24 @@ export function accountReaders(manifests: readonly { id: string; permissions?: r
   return (module) => allowed.has(module);
 }
 
-export function createAccountHub(source: AccountSource, allowed: (module: string) => boolean): AccountHub {
+export function createAccountHub(source: AccountSource, allowed: (module: string) => boolean, privacy: PrivacyAccess): AccountHub {
   let state: HoldingsState | null = null;
   let view: AccountView | null | undefined = null;
   let unwatch = () => {};
   const listeners = new Set<() => void>();
+  const availability = new Set<() => void>();
   const changed = () => {
     view = undefined;
     for (const fn of [...listeners]) try { fn(); } catch (error) { console.error('帳務的通知丟錯', error instanceof Error ? error.name : ''); }
   };
   const send = source.takeHoldings((next) => {
+    const flipped = (state === null) !== (next === null);
     state = next;
     unwatch();
     const ids = [...new Set((next?.positions ?? []).flatMap((p) => (p.instrument === null ? [] : [p.instrument])))];
     unwatch = ids.length ? source.watch(ids, changed) : () => {};
     changed();
+    if (flipped) for (const fn of [...availability]) fn();
   });
   const compute = (): AccountView | null => {
     if (!state) return null;
@@ -51,6 +57,12 @@ export function createAccountHub(source: AccountSource, allowed: (module: string
     onChange(listener) { const fn = () => listener(); listeners.add(fn); return () => { listeners.delete(fn); }; },
     refresh: () => { send({ type: 'holdings.refresh' }); },
     cancelRefresh: () => { send({ type: 'holdings.cancel' }); },
+    // 只給看：模組打不開遮住的金額
+    privacy: { masked: () => privacy.masked(), onChange: (listener) => privacy.onChange(listener) },
   });
-  return { accountFor: (module) => (allowed(module) ? access() : undefined) };
+  return {
+    accountFor: (module) => (allowed(module) ? access() : undefined),
+    available: () => state !== null,
+    onAvailable(listener) { availability.add(listener); return () => { availability.delete(listener); }; },
+  };
 }

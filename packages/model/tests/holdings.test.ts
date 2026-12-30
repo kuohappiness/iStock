@@ -74,3 +74,10 @@ test('「今天」的百分比和昨天收盤的市值比：空方今天賺錢�
   assert.deepEqual([value.today, value.market], [2_500, 50_000]);
   assert.equal(total.todayRatio, 2_500 / 52_500);
 });
+
+test('「今天」的百分比只和昨天就有的那些比：今天加碼很多，百分比不會變小；全部今天才買的沒有百分比', () => {
+  const total = (over: Partial<Position>) => { const position = row(over); return holdingTotal([{ position, value: holdingValue(position, quote()) }])!; };
+  assert.deepEqual([total({ quantity: 5000, prevQuantity: 1000 }).today, total({ quantity: 5000, prevQuantity: 1000 }).todayRatio], [500, 500 / 52_000]);
+  assert.equal(total({ quantity: 2000, prevQuantity: 3000 }).todayRatio, 1_000 / 104_000);
+  assert.deepEqual([total({ prevQuantity: 0 }).today, total({ prevQuantity: 0 }).todayRatio], [0, undefined]);
+});

@@ -1,0 +1,108 @@
+/* 庫存面板與個股頁那一行（草稿 P12 的 A）。平常的尺寸是電腦與 iPad 的左欄；手機（.hd-phone）大一號。 */
+.hd { --hd-price: 7ch; --hd-gain: 8ch; container-type: size; box-sizing: border-box; height: 100%; overflow: auto; display: flex; flex-direction: column; background: var(--panel); font-family: var(--font-ui); font-size: var(--fs-base); font-variant-numeric: tabular-nums; }
+.hd .num { font-family: var(--font-ui); text-align: inherit; }
+.hd-warn { color: var(--warn); }
+.hd-masked, .hd-one .hd-masked { color: var(--muted); letter-spacing: 1px; }
+
+.hd-head { flex: none; padding: 7px var(--space-lg) 0; }
+.hd-totals { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-md); }
+.hd-total { min-width: 0; }
+.hd-total:last-child { text-align: right; }
+.hd-label { color: var(--muted); font-size: var(--fs-sm); line-height: 16px; }
+.hd-label > .hd-warn:not(:empty) { margin-left: var(--space-sm); }
+.hd-big { font-size: var(--fs-lg); line-height: 24px; white-space: nowrap; }
+.hd-big.hd-none { color: var(--muted); font-size: var(--fs-md); }
+.hd-sub { min-height: 16px; font-size: var(--fs-sm); line-height: 16px; }
+.hd-weights { display: flex; gap: 2px; height: 6px; margin-top: 9px; }
+.hd-weights[hidden] { display: none; }
+.hd-weights > i { flex: 1 1 0; min-width: 3px; border-radius: 1px; background: color-mix(in srgb, var(--hd-tone) var(--hd-strength, 100%), var(--bg)); }
+.hd-weights > i[data-dir="up"] { --hd-tone: var(--up); }
+.hd-weights > i[data-dir="down"] { --hd-tone: var(--down); }
+.hd-weights > i[data-dir="flat"] { --hd-tone: var(--stale); }
+.hd-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); min-height: 30px; padding: var(--space-xs) 0; box-sizing: border-box; color: var(--muted); font-size: var(--fs-sm); line-height: 16px; }
+.hd-line-text { display: flex; flex-wrap: wrap; min-width: 0; }
+.hd-at { margin-right: var(--space-sm); }
+.hd-wide { white-space: pre; margin-left: calc(-1 * var(--space-sm)); }
+.hd-wide:not(:empty) { margin-right: var(--space-sm); }
+.hd-note { margin-right: var(--space-md); }
+.hd-notes { display: contents; }
+.hd-refresh { flex: none; display: inline-flex; align-items: center; gap: var(--space-xs); padding: var(--space-2xs) 0; border: none; background: none; color: var(--accent); font: inherit; white-space: nowrap; }
+.hd-refresh svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.hd-refresh.hd-plain svg { display: none; }
+.hd-refresh:disabled { opacity: 0.5; }
+@media (hover: hover) { .hd-refresh:hover:not(:disabled) { background: none; text-decoration: underline; } }
+
+.hd-table { flex: 1; min-height: 0; overflow: auto; outline-offset: -2px; }
+.hd-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) max(74px, var(--hd-price) + 10px) max(84px, var(--hd-gain) + 10px); align-items: center; height: 41px; padding: 0 9px 0 var(--space-lg); border-bottom: 1px solid var(--line-soft); }
+.hd-row > * { min-width: 0; text-align: right; white-space: nowrap; }
+.hd-row > :first-child { text-align: left; }
+.hd-titles { position: sticky; top: 0; z-index: 1; height: 23px; border-top: 1px solid var(--line-soft); background: var(--panel); color: var(--muted); font-size: var(--fs-sm); }
+.hd-pick { cursor: pointer; }
+@media (hover: hover) { .hd-pick:hover { background: var(--control-bg); } }
+.hd-row.selected::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--accent); }
+.hd-row.selected .hd-name { color: var(--accent); }
+.hd-1 { line-height: 18px; }
+.hd-2 { font-size: var(--fs-sm); line-height: 16px; }
+.hd-c-name > .hd-1 { display: flex; align-items: center; gap: 5px; }
+.hd-2:not(.up, .down) { color: var(--muted); }
+.hd-name { overflow: hidden; text-overflow: ellipsis; color: var(--text-strong); }
+.hd-tags { flex: none; display: inline-flex; gap: 3px; }
+.hd-tags:empty { display: none; }
+.hd-tag { height: 14px; overflow: hidden; white-space: nowrap; padding: 0 3px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--muted); font-size: 10px; line-height: 14px; }
+.hd-c-price > .hd-1[data-snap]:not([data-snap=""])::before { content: attr(data-snap); margin-right: 3px; color: var(--muted); font-size: 10px; }
+.hd-c-note { display: none; }
+.hd-blocked > .hd-c-price, .hd-blocked > .hd-c-gain { display: none; }
+.hd-blocked > .hd-c-note { display: block; grid-column: 2 / -1; color: var(--warn); font-size: var(--fs-sm); line-height: 16px; white-space: pre-line; }
+.hd-foot { padding: var(--space-md) var(--space-lg); color: var(--muted); font-size: var(--fs-sm); line-height: 17px; }
+.hd-foot > :empty { display: none; }
+.hd-foot > * + * { margin-top: var(--space-xs); }
+
+.hd-message { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-lg); padding: var(--space-2xl) var(--space-3xl) 40px; color: var(--muted); line-height: 1.5; text-align: center; }
+.hd-message > strong { color: var(--text-strong); font-size: var(--fs-md); font-weight: var(--weight-strong); }
+.hd[data-mode="rows"] > .hd-message, .hd:is([data-mode="message"], [data-mode="none"]) > .hd-table, .hd[data-mode="none"] > .hd-head { display: none; }
+.hd[data-mode="message"] > .hd-head > :is(.hd-totals, .hd-weights) { display: none; }
+
+/* 比較窄的左欄：價格與損益只留放得下的寬度，標籤只寫一個字，股名才看得到 */
+@container (max-width: 279px) {
+  .hd-wide { display: none; }
+  .hd-tag[data-short] { font-size: 0; }
+  .hd-tag[data-short]::before { content: attr(data-short); display: block; font-size: 10px; }
+}
+@container (max-width: 249px) {
+  .hd-row { grid-template-columns: minmax(0, 1fr) max(56px, var(--hd-price) + 6px) max(70px, var(--hd-gain) + 6px); }
+  .hd-c-name > .hd-1 { gap: 3px; }
+}
+/* 矮的（手機橫放、橫式的下面那一列）：上面就快佔滿了，整個面板一起捲，清單才看得到 */
+@container (max-height: 259px) { .hd-table { flex: none; overflow: visible; } }
+@container (min-width: 420px) { .hd-row { grid-template-columns: minmax(0, 1fr) max(120px, var(--hd-price) + 10px) max(130px, var(--hd-gain) + 10px); } }
+
+/* 手機：整頁跟著外殼捲，欄名黏在群組列下面 */
+.hd-phone { container-type: normal; height: auto; overflow: visible; min-height: 100%; background: var(--bg); }
+.hd-phone .hd-head { padding: var(--space-xl) 14px 0; }
+.hd-phone .hd-label { font-size: var(--fs-base); }
+.hd-phone .hd-big { font-size: calc(var(--fs-lg) * 1.5); line-height: 34px; }
+.hd-phone .hd-big.hd-none { font-size: var(--fs-lg); }
+.hd-phone .hd-sub { min-height: 18px; font-size: calc(var(--fs-base) + 1px); line-height: 18px; }
+.hd-phone .hd-weights { height: 7px; }
+.hd-phone .hd-line { min-height: 38px; font-size: var(--fs-base); line-height: 18px; }
+.hd-phone .hd-refresh { min-height: 38px; margin: calc(-1 * var(--space-xs)) 0; }
+.hd-phone .hd-table { overflow: visible; }
+.hd-phone .hd-row { grid-template-columns: minmax(0, 1fr) max(104px, var(--hd-price) + 10px) max(122px, var(--hd-gain) + 10px); height: 54px; padding: 0 var(--space-xl); }
+.hd-phone .hd-titles { top: 44px; height: 34px; background: var(--bg); font-size: var(--fs-base); }
+.hd-phone .hd-1 { font-size: calc(var(--fs-md) + 2px); line-height: 22px; }
+.hd-phone .hd-2, .hd-phone .hd-c-note { font-size: var(--fs-base); line-height: 18px; }
+.hd-phone .hd-name { font-weight: var(--weight-strong); }
+.hd-phone .hd-foot { padding: var(--space-lg) var(--space-xl) var(--space-3xl); }
+.hd-phone .hd-message { padding-bottom: 80px; }
+.hd-phone .hd-message > strong { font-size: calc(var(--fs-md) + 2px); }
+
+/* 個股頁、K 線標題下面那一行。放不下就換到第二行：切掉幾位數會看成另一個金額 */
+.hd-one { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2xl); color: var(--muted); font-family: var(--font-ui); font-size: var(--fs-base); font-variant-numeric: tabular-nums; line-height: 26px; white-space: nowrap; }
+.hd-one .num { font-family: var(--font-ui); }
+.hd-one [hidden], .hd-one > :empty { display: none; }
+.hd-one .hd-tags { margin-left: 5px; vertical-align: 1px; }
+.hd-one-phone { justify-content: space-between; gap: 0 var(--space-sm); font-size: calc(var(--fs-md) - 1px); line-height: 21px; }
+.hd-one-phone .hd-tag[data-short] { font-size: 0; }
+.hd-one-phone .hd-tag[data-short]::before { content: attr(data-short); display: block; font-size: 10px; }
+/* 換到第二行的也靠右，和上一行的金額對齊 */
+.hd-one-phone > * + * { margin-left: auto; }

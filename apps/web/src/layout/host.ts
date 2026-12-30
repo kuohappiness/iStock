@@ -10,6 +10,8 @@ import type { Links } from '../links.ts';
 import { showLoadError } from '../load-error.ts';
 import { layerTypes, loadLayer, loadPanel, panelTypes } from '../modules.ts';
 import type { PerfRecorder } from '../perf/recorder.ts';
+import { createEye } from '../privacy-eye.ts';
+import type { Privacy } from '../privacy.ts';
 import PanelFrame from '../ui/PanelFrame.svelte';
 import { mountWidgets } from './widgets.ts';
 import { mountLayers } from './layers.ts';
@@ -19,6 +21,8 @@ export interface HostDeps {
   center: DataCenter;
   /** 帳務照模組各給一份（data/account.ts）。 */
   accountFor: AccountHub['accountFor'];
+  /** 遮住金額的開關（手機放在帳務面板的右上角）。 */
+  privacy: Privacy;
   links: Links;
   recorder: PerfRecorder;
   /** 外殼的代號搜尋（PanelContext.search）。 */
@@ -131,11 +135,16 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
               if (n && link) deps.links.select(link, by === 1 ? n.next : n.prev, input);
             },
           } } : {}),
-          mountGroup: (groupId, target) => {
+          mountGroup: (groupId, target, corner) => {
             const group = hostOf(deps.center).autoGroups.views().find((g) => g.id === groupId);
             // 只放得進提供這一組的模組自己的面板（說明書檢查過，這裡再看一次）
             const own = panelTypes.find((p) => p.id === group?.panel && p.module === group.auto);
-            return own && mountPanel(target, own.id, link, `${key}/${own.id}`, deps, layout);
+            if (!own) return undefined;
+            const panel = mountPanel(target, own.id, link, `${key}/${own.id}`, deps, layout);
+            // 手機沒有頂端一行：有帳務的面板，眼睛圖示放在群組列讓出來的那一格
+            const eye = corner && layout === 'phone' && deps.accountFor(own.module) ? createEye(deps.privacy, 'privacy-eye-phone') : undefined;
+            if (eye) corner!.append(eye.element);
+            return { dispose() { eye?.dispose(); panel.dispose(); } };
           },
           perf: {
             begin: (instrument, input) => { void deps.recorder.begin(instrument, input); },

@@ -1122,6 +1122,8 @@ test('閘：模式也不對時照樣看得到鎖沒開；帳務那支（探針�
     const { bin } = accountingDirs(join(s.dir, 'accounting-shioaji'));
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, 'shioaji-fake'), 'not really a program');
+    // 看盤那支還沒連上時，收集會先等（下一次看是 tickMs，這裡是一小時後）：連上再開始。
+    await until(() => s.emitted.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
     await s.commands[what === 'probe' ? 'accounting-probe' : 'accounting-auto']!(what === 'probe' ? { action: 'start', run: 'test' } : { on: true });
     if (wrong === 'simulation') {
       let status: { running?: unknown; result?: { failure?: { reason: string } }; last?: { reason: string } };

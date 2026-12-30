@@ -10,6 +10,8 @@
   import { onMount } from 'svelte';
   import type { ConnectionState } from '@istock/sdk';
   import type { AccountHub } from '../data/account.ts';
+  import { createEye } from '../privacy-eye.ts';
+  import type { Privacy } from '../privacy.ts';
   import type { DataCenter } from '../data/center.ts';
   import type { Links } from '../links.ts';
   import type { PerfRecorder } from '../perf/recorder.ts';
@@ -17,7 +19,7 @@
   import { topStatus } from '../status.ts';
   import { localParts } from '@istock/sdk';
   import type { PhonePage } from '../layout/phone.ts';
-  import { panelTypes } from '../modules.ts';
+  import { groupTypes, panelTypes } from '../modules.ts';
   import { LINK_GROUPS } from '../links.ts';
   import { showLoadError } from '../load-error.ts';
   import { createPalette, shortcutLabel, trackActiveLink } from '../palette.ts';
@@ -37,12 +39,15 @@
   import Settings from './Settings.svelte';
   import About from './About.svelte';
 
-  let { center, accountFor, recorder, links, phone, nav }: { center: DataCenter; accountFor: AccountHub['accountFor']; recorder: PerfRecorder; links: Links; phone: boolean; nav: BoardNav } = $props();
+  let { center, account, privacy, recorder, links, phone, nav }: { center: DataCenter; account: AccountHub; privacy: Privacy; recorder: PerfRecorder; links: Links; phone: boolean; nav: BoardNav } = $props();
   let state: ConnectionState = $state({ device: 'connecting', source: null, market: null });
   let route = $state(location.hash || '#/');
   let board: HTMLDivElement;
   /** 電腦版頂端一行留給模組的位置（topBar：頂端的加權，大盤指數第 2 段；手機不放，使用者 2026-12-16）。 */
   let topSlot: HTMLSpanElement | undefined;
+  /** 遮住金額的眼睛（帳務第 3 段）：這台伺服器有帳務才出現；手機的在庫存面板右上角（layout/host.ts）。 */
+  let hasAccount = $state(false);
+  const eye = (slot: HTMLElement) => { const e = createEye(privacy, 'top-icon'); slot.append(e.element); return { destroy: () => e.dispose() }; };
   let addPanel: ((type: string, link: string | null) => void) | undefined = $state();
   let resetLayout: (() => void) | undefined = $state();
   /** 電腦版的編輯版面（docs/tasks/desktop-layout.md 第 1 段第 3 點）：打開 App 時鎖定，點上方最右邊的鎖頭切換。 */
@@ -89,7 +94,10 @@
     // 離開看盤的頁面：等著刪除的群組現在送（第一批 3b）
     const onHash = () => { route = location.hash || '#/'; if (route !== '#/') center.flushGroupDeletes(); };
     window.addEventListener('hashchange', onHash);
-    const deps = { center, accountFor, links, recorder };
+    const { accountFor } = account;
+    const deps = { center, accountFor, privacy, links, recorder };
+    hasAccount = account.available();
+    const offAccount = account.onAvailable(() => { hasAccount = account.available(); });
     // 代號搜尋（第一批 3a）：選了就切那個連動群組（手機只有 A）；在別的頁面選的，先回看盤。
     const active = trackActiveLink(board);
     const linkNow = () => (phone ? 'A' : active.get());
@@ -172,7 +180,7 @@
       },
     });
     document.body.append(toast.element);
-    return () => { closed = true; offTopPrefs(); topWidgets?.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offSession(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); forms?.dispose(); };
+    return () => { closed = true; offTopPrefs(); topWidgets?.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offSession(); offAccount(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); forms?.dispose(); };
   });
 
   /** 手機快捷列的「提醒」：回看盤、換到提醒頁（列出最近 7 天的全部紀錄），這些算看過了。 */
@@ -250,6 +258,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" /><path d="M15 15l5 5" /></svg>
         </button>
       {/if}
+      {#if hasAccount}<span class="dt-eye" use:eye></span>{/if}
       <a class="top-icon settings-open" href="#/settings" title="設定" aria-label="設定" aria-current={route !== '#/' ? 'page' : undefined}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.7 2.3-2 .9-2.2-1.1-2 3.4 1.9 1.7v2.4l-1.9 1.7 2 3.4 2.2-1.1 2 .9.7 2.3h4l.7-2.3 2-.9 2.2 1.1 2-3.4-1.9-1.7v-2.4l1.9-1.7-2-3.4-2.2 1.1-2-.9L14 3Z" transform="translate(0 1)" /><circle cx="12" cy="12.4" r="2.65" /></svg>
       </a>
@@ -270,7 +279,7 @@
       <span class="edit-hint">拖分頁標籤搬動、疊成分頁；點鎖頭完成</span>
       <select bind:value={newType} aria-label="新增面板">
         <option value="">＋ 面板</option>
-        {#each panelTypes.filter((p) => p.devices.includes('desktop') && (p.id !== 'trades' || tradesOn)) as p}
+        {#each panelTypes.filter((p) => p.devices.includes('desktop') && (p.id !== 'trades' || tradesOn) && !groupTypes.some((g) => g.panel === p.id)) as p}
           <option value={p.id}>{p.title}</option>
         {/each}
       </select>
@@ -286,7 +295,7 @@
   {#if route === '#/perf'}
     <PerfPage {center} {recorder} />
   {:else if route === '#/settings'}
-    <Settings {phone} hostSupportEnds={state.hostSupportEnds} />
+    <Settings {phone} privacy={hasAccount ? privacy : undefined} hostSupportEnds={state.hostSupportEnds} />
   {:else if route === '#/about'}
     <About />
   {/if}

@@ -13,17 +13,22 @@
   import { setShowTrades, showTrades } from '../trades-pref.ts';
   import { phoneSwitchBar, setPhoneSwitchBar } from '../switch-bar-pref.ts';
   import { setTopIndex, setTopSearch, topIndex, topSearch } from '../top-prefs.ts';
+  import type { Privacy } from '../privacy.ts';
   import { shortcutLabel } from '../palette.ts';
   import { setSoundOn, soundOn, testAlertSound } from '../alert-sound.ts';
 
   // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
   // hostSupportEnds：伺服器那台主機的作業系統哪一天停止安全更新，快到或過了才有（docs/tasks/linux-host.md 3.3）。
-  let { phone = false, hostSupportEnds }: { phone?: boolean; hostSupportEnds?: string | undefined } = $props();
+  // privacy：遮住金額的開關；這台伺服器有帳務才給。
+  let { phone = false, privacy, hostSupportEnds }: { phone?: boolean; privacy?: Privacy | undefined; hostSupportEnds?: string | undefined } = $props();
 
   let trades = $state(showTrades());
   let switchBar = $state(phoneSwitchBar());
   let search = $state(topSearch());
   let topIdx = $state(topIndex());
+  let autoMask = $state(true);
+  // 別的分頁改了也跟著變
+  $effect(() => { if (!privacy) return; const p = privacy; autoMask = p.auto(); return p.onChange(() => { autoMask = p.auto(); }); });
   let sound = $state(soundOn());
   let soundNote = $state('');
   let status = $state('檢查中…');
@@ -105,6 +110,13 @@
       <button type="button" data-testid="alert-sound-test" onclick={trySound}>試聽</button>
       {#if soundNote}<p role="status">{soundNote}</p>{/if}
       <p class="hint">iStock 要開著才會響（縮小也可以）；打開後要先點一下畫面，瀏覽器才准出聲。設定只存在這台裝置上。</p>
+    </section>
+  {/if}
+  {#if privacy}
+    <section class="settings-privacy">
+      <h2>遮住庫存的金額</h2>
+      <label><input type="checkbox" data-testid="privacy-auto" checked={autoMask} onchange={(e) => privacy.setAuto(e.currentTarget.checked)} /> 離開或重新打開 iStock 時自動遮上</label>
+      <p class="hint">{phone ? '庫存右上角' : '右上角齒輪左邊'}的眼睛隨時可以遮上或打開。遮住的是股數、均價、市值和賺賠的金額；持有哪幾檔、賺賠的百分比和每檔佔多少照樣看得到，均價也能從現價和百分比算回來。設定只存在這台裝置上。</p>
     </section>
   {/if}
   <section class="settings-trades">
