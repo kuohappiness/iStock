@@ -326,7 +326,8 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
         if (stop && stop !== 'sourceFailed') { report.stopped = stop; return; }
         if (stop) failed.add(instrument);
         if (spec.mayPause) {
-          progress.tried = night;
+          // 回空過的這次沒查成：10 分鐘後的重試還要輪得到它。
+          if (!stop || !progress.empties) progress.tried = night;
           if (progress.through !== through || from > newest) delete progress.empties;
           else if (!stop) progress.empties = (progress.empties ?? 0) + 1;
           await save(instrument, progress);
