@@ -371,8 +371,8 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     disconnect: async () => {
       const answer = await run('disconnect');
       if (!answer.ok) return { note: answer.error };
-      const { told, id, revoking } = answer.result;
-      return told && !revoking ? { page: null, side: 'pc' } : { page: pages.untold({ told, id, revoking }) };
+      const { told, id, revoking, line } = answer.result;
+      return told && !revoking && !line ? { page: null, side: 'pc' } : { page: pages.untold({ told, id, revoking, line }) };
     },
     revoke: async ({ checks }) => {
       const picked = (side) => Object.entries(checks ?? {}).filter(([id, on]) => on && id.startsWith(`${side}:`)).map(([id]) => id.slice(side.length + 1));

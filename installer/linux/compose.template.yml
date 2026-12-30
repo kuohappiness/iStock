@@ -2,7 +2,7 @@
 # 這個檔由 tools/linux-compose.mjs 從 installer/linux/ 產生，不要手改 compose.yml；設計見 docs/tasks/linux-host.md 第 3 節。
 #
 # 怎麼用：在主機的容器管理介面用這個檔建一個專案、啟動，再打開 istock-tailscale 的記錄，用瀏覽器打開裡面的登入網址。
-# 現在只跑模擬行情，不收任何金鑰。
+# 行情的金鑰不寫在這裡：裝好之後在 istock 容器的終端機裡放，見 installer/README.md〈裝在一直開著的 Linux 主機〉。放之前沒有行情。
 #
 # 權限給到最小：常駐的三個都不是系統管理員、根檔案系統唯讀、拿掉所有特權、不開主機的埠、不碰 Docker 的控制通道、各用各的網路。
 # 資料都放容器自己的儲存區，不掛主機的資料夾。需要 Docker Compose 第 2 版（或 1.27 以上）；沒有用到啟動順序的條件，每個容器自己等。
@@ -55,7 +55,7 @@ services:
     environment:
       HOME: /tmp
       # 私人網路裡的機器名稱，不要寫個人資訊。
-      ISTOCK_NAME: istock-trial
+      ISTOCK_NAME: istock-server
     volumes:
       - tailscale:/state
       - control:/control
@@ -129,7 +129,7 @@ services:
       HOME: /tmp
       TZ: Asia/Taipei
       # 行情的來源：sim 是模擬行情；sinopac 是真的，在 ./istock keys 驗過下單鎖之前不會啟動。
-      ISTOCK_SOURCE: sim
+      ISTOCK_SOURCE: sinopac
       # 第一次安裝要裝哪一版：main，或某個提交的完整代號。
       ISTOCK_REF: main
       ISTOCK_API: https://api.github.com/repos/kuohappiness/istock

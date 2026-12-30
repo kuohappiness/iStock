@@ -1,28 +1,11 @@
 // 從主機拿檔案到這台電腦：K 棒（使用者選的資料夾）與記錄檔（docs/tasks/linux-host.md 3.4）。
 import { mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkMirrorDir, MirrorError, mirrorFiles } from '../../apps/server/src/sources/kbars-mirror.ts';
+import { checkMirrorDir, listedFiles, MirrorError, mirrorFiles } from '../../apps/server/src/sources/kbars-mirror.ts';
 
 const no = (code, error) => ({ ok: false, code, error });
-/** 一個檔最多多大：一個月的全市場 1 分 K 約 0.5 GB。 */
-const KBAR_MAX = 4 * 1024 ** 3;
 const LOG_MAX = 1024 ** 3;
-const KBAR = /^kbars-[A-Za-z0-9._-]+\.sqlite$/;
 const LOG = /^istock-\d{4}-\d{2}-\d{2}\.log$/;
-
-/** manifest.json 列的檔；看不懂是 undefined。 */
-export function filesOf(manifestJson) {
-  let manifest;
-  try { manifest = JSON.parse(manifestJson); } catch { return undefined; }
-  if (manifest?.format !== 'istock-kbars' || !Array.isArray(manifest.updates)) return undefined;
-  const minute = manifest.minute?.files ?? [];
-  if (!Array.isArray(minute)) return undefined;
-  const files = [...(manifest.full ? [manifest.full] : []), ...manifest.updates, ...minute];
-  const right = files.every((file) => typeof file?.name === 'string' && KBAR.test(file.name) && /^[0-9a-f]{64}$/.test(file.sha256) && Number.isSafeInteger(file.bytes) && file.bytes >= 0 && file.bytes <= KBAR_MAX);
-  // 同一個檔名列兩次：不知道哪一個是對的。
-  if (!right || new Set(files.map((file) => file.name)).size !== files.length) return undefined;
-  return { files: files.map(({ name, sha256, bytes }) => ({ name, sha256, bytes })), minute: minute.length > 0 };
-}
 
 /**
  * 同步 K 棒：只下載變動的，雜湊對了才換上去、最後才換 manifest，只刪自己放的（kbars-mirror.ts）。
@@ -35,7 +18,7 @@ export async function syncKbars({ client, dir, previous, progress = () => {}, st
   const answer = await client.call('kbars');
   if (!answer.ok) return answer;
   if (answer.result === null) return no('no-kbars', '主機還沒有 K 棒的檔');
-  const listed = typeof answer.result === 'string' ? filesOf(answer.result) : undefined;
+  const listed = typeof answer.result === 'string' ? listedFiles(answer.result) : undefined;
   if (!listed) return no('bad-answer', '主機的 K 棒清單看不懂：主機或電腦的版本可能太舊');
   const known = previous?.dir === checked.dir ? previous.files : {};
   let bytes = 0;

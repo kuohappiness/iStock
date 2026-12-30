@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { createAdminChannel } from '../src/admin/channel.ts';
+import { currentPlatform } from '../src/platform/index.ts';
 import { openStorage } from '../src/storage/storage.ts';
 import { exportPackage } from '../src/storage/user-package.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
@@ -53,14 +55,15 @@ test('提高權限的那一步：放、用自己的、做資料包、撤銷；�
   const run = (job: object) => perform({ service: 'istock', dataDir: here, newest: 0, ...job }, { power }) as Promise<any>;
   assert.equal((await run({ do: 'info', file })).result.package.groups, 1);
   const refused = await run({ do: 'take', file });
-  assert.deepEqual([refused.code, refused.pc.groups, refused.package.groups, moves], ['both-changed', 1, 1, []]);
-  assert.deepEqual((await run({ do: 'take', file, discard: true, revoke: [id] })).result, { generation: 1, left: false, revoked: true, started: true });
-  assert.deepEqual([moves, await revoked(here)], [['Start'], [true]]);
+  assert.deepEqual([refused.code, refused.pc.groups, refused.package.groups, moves], ['both-changed', 1, 1, ['Manual']]);
+  moves.length = 0;
+  assert.deepEqual((await run({ do: 'take', file, discard: true, revoke: [id] })).result, { generation: 1, left: false, standby: false, revoked: true, started: true });
+  assert.deepEqual([moves, await revoked(here)], [['Manual', 'Start'], [true]]);
   // 存不下原本的那一份，就不放。
   const taken = join(tempDir(t), 'left.sqlite');
   fs.writeFileSync(taken, '');
   assert.equal((await run({ do: 'take', file, discard: true, left: taken })).code, 'exists');
-  assert.deepEqual((await run({ do: 'keep', newest: 6 })).result, { generation: 7, revoked: true, started: true });
+  assert.deepEqual((await run({ do: 'keep', newest: 6 })).result, { generation: 7, standby: true, revoked: true, started: true });
   const out = join(tempDir(t), 'out.sqlite');
   assert.equal((await run({ do: 'give', file: out })).result.generation, 7);
   assert.deepEqual([moves.at(-1), fs.existsSync(out)], ['Stop', true]);
@@ -72,7 +75,7 @@ test('提高權限的那一步：放、用自己的、做資料包、撤銷；�
   const busy = await run({ do: 'keep' });
   assert.deepEqual([busy.code, busy.pc.generation], ['running', 7], '沒做成也說這台電腦現在是第幾代');
   await open.close();
-  assert.deepEqual(moves, []);
+  assert.deepEqual(moves, ['Manual']);
   // 還沒有資料的電腦：沒有裝置要撤銷。
   const empty = tempDir(t);
   assert.deepEqual([(await run({ do: 'start', dataDir: empty, revoke: [id] })).result, fs.readdirSync(empty)], [{ revoked: true, started: true }, []]);
@@ -83,6 +86,30 @@ test('提高權限的那一步：放、用自己的、做資料包、撤銷；�
   assert.equal((await run({ do: 'take', file: join(here, 'none.sqlite'), dataDir: empty })).pc, null);
 });
 
+test('真的 Windows 服務：做資料包時把自動啟動改成手動；沒有這個服務就不做', { skip: process.platform !== 'win32' || !process.env.GITHUB_ACTIONS ? '要 CI 的 Windows：會建一個服務' : false }, async (t) => {
+  const name = 'istock-manual-test';
+  const sc = (...args: string[]) => capture('sc.exe', args) as Promise<{ code: number; stdout: string }>;
+  assert.equal((await sc('create', name, 'binPath=', 'C:\\Windows\\System32\\cmd.exe', 'start=', 'auto')).code, 0);
+  t.after(() => sc('delete', name));
+  const dir = fs.realpathSync.native(tempDir(t));
+  await data(dir, '這裡');
+  assert.match((await sc('qc', name)).stdout, /AUTO_START/);
+  const answer = await perform({ do: 'give', service: name, dataDir: dir, file: join(tempDir(t), 'out.sqlite') });
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.match((await sc('qc', name)).stdout, /DEMAND_START/);
+  assert.equal((await perform({ do: 'give', service: 'istock-none', dataDir: dir, file: join(tempDir(t), 'out.sqlite') })).code, 'not-manual');
+});
+
+test('問、改這台電腦是不是備援：經過真的 istock-admin 與管理通道', async (t) => {
+  const dir = fs.realpathSync.native(tempDir(t));
+  let standby = true;
+  const channel = createAdminChannel({ dataDir: dir, platform: currentPlatform(), commands: { 'kbars-standby': async (args) => { if (typeof args.on === 'boolean') standby = args.on; return { standby }; } } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const local = createLocal({ service: 'istock', folder: tempDir(t), env: { ProgramData: 'X:' }, run: (file: string, args: string[], more: object) => capture(file, args.map((arg) => (arg.startsWith('X:') ? dir : arg)), more) });
+  assert.deepEqual([await local.standby(), await local.notStandby(), standby, await local.standby()], [true, true, false, false]);
+});
+
 test('記在電腦的：檔壞了、欄位不對都打得開；換了主機的網址不收', async (t) => {
   const file = join(tempDir(t), 'iStock', 'host-istock.json');
   const protection = { protect: async (text: string) => `x${text}`, unprotect: async (text: string) => text.slice(1) };
@@ -91,6 +118,17 @@ test('記在電腦的：檔壞了、欄位不對都打得開；換了主機的�
   store.heard({ generation: 3, newest: 2 }, false);
   store.heard({ generation: 90, newest: 90 }, true);
   store.save({ moving: 'hand-back', revoke: { host: ['a'.repeat(18)], pc: [] } }); // leak-ok: 自編的裝置代號
+  // K 棒由誰上傳：主機的比電腦給過它的新才算換成過；別台主機的不能比。
+  store.save({ uploads: true, pcGeneration: 3 });
+  store.heard({ generation: 9, newest: 0 }, true);
+  store.heard({ generation: 4, newest: 0 }, false);
+  assert.equal(store.data.uploads, true);
+  store.save({ pcCounts: true });
+  store.heard({ generation: 3, newest: 0 }, false);
+  assert.equal(store.data.uploads, true);
+  store.heard({ generation: 4, newest: 0 }, false);
+  assert.equal(store.data.uploads, false);
+  store.save({ newest: 3, pcGeneration: undefined, pcCounts: false });
   const again = openStore({ file, protection });
   assert.deepEqual([again.data.newest, again.data.moving, again.data.revoke.host.length, await again.hostKey()], [3, 'hand-back', 1, 'k']);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -178,8 +216,9 @@ test('Windows：真的經提高權限的視窗跑一次（路徑有中文、空�
   const local = createLocal({ service: 'istock-ci', folder, env: { ProgramData: root } });
   const answer = await local.elevate({ do: 'info' });
   assert.deepEqual([answer.ok, answer.result?.pc?.groups, fs.readdirSync(folder)], [true, 1, []], JSON.stringify(answer));
-  // 沒有這個服務：停不下來，不做資料包。
-  assert.equal((await local.elevate({ do: 'give', file: join(folder, 'x.sqlite') })).code, 'not-stopped');
+  // 沒有這個服務：改不成手動啟動，不做資料包。
+  assert.equal((await local.elevate({ do: 'give', file: join(folder, 'x.sqlite') })).code, 'not-manual');
+  assert.equal(fs.existsSync(join(folder, 'x.sqlite')), false);
   // 按「否」、跑不起來：分得出來。
   const no = createLocal({ service: 'istock-ci', folder, env: { ProgramData: root }, run: async () => ({ code: 9, stdout: '' }) });
   assert.equal((await no.elevate({ do: 'info' })).code, 'declined');
@@ -212,6 +251,7 @@ test('撤銷電腦上的裝置：istock-admin 說失敗時看清單，早就撤�
   const said: string[][] = [];
   const fine = createLocal({ service: 'istock', folder: tempDir(t), env: {}, run: async (_: string, args: string[]) => { said.push(args.slice(1, 3)); return { code: 0, stdout: '{}' }; } });
   assert.deepEqual([await fine.revoke(on), said], [true, [['revoke', on]]]);
+  assert.deepEqual([await fine.notStandby(), said[1], await local.notStandby(), await local.standby()], [true, ['kbars-standby', 'off'], false, undefined]);
   assert.notEqual((await capture(join(tempDir(t), '沒有這個程式'), [])).code, 0);
   assert.notEqual((await capture(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { timeoutMs: 200 })).code, 0);
 });

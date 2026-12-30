@@ -29,8 +29,8 @@ export interface WiringOptions {
   marketOpen(): Promise<boolean>;
   /** 每天的摘要。 */
   summary(): Promise<string[]>;
-  /** 只有管家自己知道的：裝好了沒（含還原好了沒）、有什麼問題、要用哪一版。 */
-  state(): { ready: boolean; usable: boolean; problem: string | undefined; launch: Launch | undefined };
+  /** 只有管家自己知道的：裝好了沒（含還原好了沒）、有什麼問題、資料和行情來源對不上的原因（trial-data.ts）、要用哪一版。 */
+  state(): { ready: boolean; usable: boolean; problem: string | undefined; mismatch?: string | undefined; launch: Launch | undefined };
   /** 行情從哪來：模擬行情時和另一台同時開也沒關係。 */
   source: 'sim' | 'sinopac';
   log(text: string): void;
@@ -47,7 +47,7 @@ export function wire({ layout, power, updater, marketOpen, summary, state, sourc
   const { data, serveStatus } = layout;
   const userData = createHostData({
     dataDir: data, file: join(layout.app, 'newest-data.json'), power, log,
-    refusal: () => (!state().usable ? new ActionError('not-now', '還在安裝或還原，好了再試') : inUse.now ? new ActionError('in-use', '另一台說它在用：先把那一邊停掉') : undefined),
+    refusal: () => (state().mismatch ? new ActionError('wrong-data', state().mismatch!) : !state().usable ? new ActionError('not-now', '還在安裝或還原，好了再試') : inUse.now ? new ActionError('in-use', '另一台說它在用：先把那一邊停掉') : undefined),
   });
   const inUse = createInUse({ power, log, heard: userData.heard });
   const accounting = createHostAccounting({ dataDir: data, keyDir: layout.keys, cli: join(versionDir(layout), 'apps/server/src/admin-cli.ts'), power, usable: () => state().usable });

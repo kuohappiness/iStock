@@ -5,6 +5,8 @@
 //   keep  用這台電腦自己的（比 newest 新一代）、開伺服器
 //   give  停伺服器、做一個資料包存成 file
 //   start 開伺服器
+// take、keep、give 之前都把服務改成手動啟動：電腦重開時自己開起來的話，會和主機同時登入券商。
+// take、keep、give 都記下「這台電腦是主機的備援」：之後 K 棒由主機匯出與上傳（storage/standby.ts）；回的 standby 是之前就記過了。
 // 開之前都先撤銷 revoke 裡的裝置：弄丟的手機不能趁剛開的那幾秒連上。
 import { spawnSync } from 'node:child_process';
 import { realpathSync, writeFileSync } from 'node:fs';
@@ -13,6 +15,7 @@ import { currentPlatform } from '../../apps/server/src/platform/index.ts';
 import { powershellExe } from '../../apps/server/src/platform/windows/system.ts';
 import { checkAdminDataDir } from '../../apps/server/src/storage/data-dir.ts';
 import { revokeStored } from '../../apps/server/src/storage/offline-devices.ts';
+import { markStandby } from '../../apps/server/src/storage/standby.ts';
 import { exportPackage, importPackage, keepOwnUserData, ownUserData, readPackage, UserDataError } from '../../apps/server/src/storage/user-package.ts';
 import { SERVICE_NAME } from '../windows-service.mjs';
 
@@ -20,11 +23,11 @@ const no = (code, error) => ({ ok: false, code, error });
 
 /** 等服務真的到了那個狀態才算；service 先檢查過。 */
 function control(action, service) {
+  if (action === 'Manual') return powershell(`try { Set-Service -Name ${service} -StartupType Manual -ErrorAction Stop } catch { exit 2 }; if ((Get-Service -Name ${service}).StartType -ne 'Manual') { exit 1 }`);
   const want = action === 'Stop' ? 'Stopped' : 'Running';
-  const result = spawnSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-Command',
-    `try { ${action}-Service -Name ${service} -ErrorAction Stop } catch { exit 2 }; if ((Get-Service -Name ${service}).Status -ne '${want}') { exit 1 }`], { stdio: 'ignore', windowsHide: true });
-  return result.status === 0;
+  return powershell(`try { ${action}-Service -Name ${service} -ErrorAction Stop } catch { exit 2 }; if ((Get-Service -Name ${service}).Status -ne '${want}') { exit 1 }`);
 }
+const powershell = (command) => spawnSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-Command', command], { stdio: 'ignore', windowsHide: true }).status === 0;
 
 /** 做一件。測試換掉 power（開關服務）與 now。 */
 export async function perform(job, { power = control, now = Date.now(), platform = currentPlatform() } = {}) {
@@ -39,6 +42,7 @@ export async function perform(job, { power = control, now = Date.now(), platform
     return { revoked: true, started: power('Start', job.service) };
   };
   try {
+    if (['take', 'keep', 'give'].includes(job.do) && !power('Manual', job.service)) return no('not-manual', '這台電腦的服務改不成手動啟動，先不換：不改的話，電腦重開時會和主機同時登入券商');
     switch (job.do) {
       case 'info': return { ok: true, result: both() };
       case 'take': {
@@ -49,15 +53,18 @@ export async function perform(job, { power = control, now = Date.now(), platform
           if (error instanceof UserDataError && ['both-changed', 'old-generation'].includes(error.code)) return { ...no(error.code, error.message), ...both() };
           throw error;
         }
-        return { ok: true, result: { generation, left, ...await start() } };
+        const standby = await markStandby(dataDir, now);
+        return { ok: true, result: { generation, left, standby, ...await start() } };
       }
       case 'keep': {
         const generation = await keepOwnUserData(dataDir, job.newest, now);
-        return { ok: true, result: { generation, ...await start() } };
+        const standby = await markStandby(dataDir, now);
+        return { ok: true, result: { generation, standby, ...await start() } };
       }
       case 'give': {
         if (!power('Stop', job.service)) return no('not-stopped', '這台電腦的伺服器停不下來');
-        return { ok: true, result: await exportPackage(dataDir, job.file, now) };
+        const info = await exportPackage(dataDir, job.file, now);
+        return { ok: true, result: { ...info, standby: await markStandby(dataDir, now) } };
       }
       case 'start': return { ok: true, result: await start() };
       default: return no('failed', '不認得的動作');

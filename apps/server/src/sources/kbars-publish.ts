@@ -5,7 +5,7 @@
 import { createReadStream, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
 
-export type PublishFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: unknown; duplex?: 'half' }) => Promise<{ status: number; json(): Promise<unknown>; text(): Promise<string> }>;
+export type PublishFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: unknown; duplex?: 'half'; signal?: AbortSignal }) => Promise<{ status: number; json(): Promise<unknown>; text(): Promise<string>; body?: AsyncIterable<Uint8Array> | null }>;
 
 const API = 'https://api.github.com';
 const UPLOADS = 'https://uploads.github.com';
@@ -60,7 +60,28 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
     if (r.status !== 201) throw new PublishError(`上傳失敗：GitHub 回 ${r.status}`);
   };
 
+  /** 附件的內容。GitHub 會轉到放檔的主機，fetch 換主機時不帶 Authorization。 */
+  const download = async (asset: Asset, signal?: AbortSignal) => {
+    const r = await fetch(`${repoUrl}/releases/assets/${asset.id}`, { method: 'GET', headers: headers({ Accept: 'application/octet-stream' }), ...(signal ? { signal } : {}) });
+    if (r.status !== 200) throw new PublishError(`下載失敗：GitHub 回 ${r.status}`);
+    return r;
+  };
+
   return {
+    /** repo 上現在的 manifest.json；還沒有是 undefined。 */
+    async manifest(): Promise<string | undefined> {
+      const assets = (await releaseByTag(MANIFEST_TAG))?.assets.filter((a) => a.state === undefined || a.state === 'uploaded') ?? [];
+      // 換到一半停掉時只剩還沒改名的新的那一份。
+      const asset = assets.find((a) => a.name === 'manifest.json') ?? assets.find((a) => a.name === 'manifest.json.new');
+      return asset && (await download(asset)).text();
+    },
+    /** 一個資料檔的內容；repo 上沒有就丟錯誤。 */
+    async open(name: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
+      const asset = (await releaseByTag(name.replace(/\.sqlite$/, '')))?.assets.find((a) => a.name === name);
+      const body = asset && (await download(asset, signal)).body;
+      if (!body) throw new PublishError(`repo 上找不到 ${name}`);
+      return body;
+    },
     /**
      * 放一個資料檔。同名的附件傳完了、大小一樣、release 的說明有同一個 sha256 才跳過。
      * 同名但內容不一樣的（1 分 K 當月每天重出、同一天重出完整檔）：先用另一個名字傳新的，傳好了才刪舊的、改名，

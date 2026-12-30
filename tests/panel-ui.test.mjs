@@ -457,6 +457,7 @@ test('連接、中斷：沒成功留在原頁說原因；上一台、主機上�
   assert.deepEqual(await leave({ told: true, id: 'ab', revoking: 0 }), { page: null, side: 'pc' });
   assert.match(words(await leave({ told: false, id: 'ab', revoking: 0 })), /revoke-panel ab/);
   assert.match(words(await leave({ told: true, id: 'ab', revoking: 1 })), /還有 1 台弄丟的裝置/);
+  assert.match(words(await leave({ told: true, id: 'ab', revoking: 0, line: 'x kbars-standby off' })), /不會上傳 K 棒.*x kbars-standby off/s);
   // 最新的在這台電腦時，先叫他換回主機；連不到就只剩「還是要中斷」。
   const ask = async (change) => { const { page } = await fakeUi(change).press('open', { page: 'disconnect' }); return [buttons(page.blocks), /最新的資料在這台電腦/.test(words(page))]; };
   const END = ['取消', 'close'];
