@@ -1,9 +1,9 @@
 // 隱私模式（docs/tasks/accounting.md 第 3 段 3b 第 4 點）：遮不遮金額整台裝置一個開關，帳務的模組從 AccountAccess.privacy 看（只能看），
 // 只有外殼的眼睛圖示（privacy-eye.ts）能切。
-// - 自動遮上（預設開，設定頁可以關）：打開 App、進背景、回到前景時都先遮。進背景就遮，切換 App 的縮圖才不會露出金額，
+// - 預設不遮；按眼睛遮上的會記住，下次打開還是遮著。
+// - 自動遮上（預設關，設定頁可以開）：打開 App、進背景、回到前景時都先遮。進背景就遮，切換 App 的縮圖才不會露出金額，
 //   回來時也不會先閃一下；回前景再遮一次，補進背景那一刻沒來得及跑的。
-// - 關掉自動遮上時，下次打開照上次的樣子；不知道上次是什麼就先遮。
-// - 開著好幾個分頁、視窗：在一個遮上，別的也遮上；打開時，在背景的不跟著打開（回到它時自動遮上，不會先閃出來）。
+// - 開著好幾個分頁、視窗：在一個遮上，別的也遮上；打開時也跟著打開；自動遮上開著時，在背景的不跟著打開。別的分頁撤銷配對、清掉資料時，遮著的不會自己打開。
 import type { PrivacyAccess } from '@istock/sdk';
 
 const MASKED_KEY = 'istock.privacy.masked'; // leak-ok: 開關的儲存名稱，不是金鑰
@@ -29,10 +29,10 @@ export interface PrivacyEnv {
 export function createPrivacy(env: PrivacyEnv): Privacy {
   const read = (key: string) => { try { return env.storage?.getItem(key) ?? null; } catch { return null; } };
   const write = (key: string, value: string) => { try { env.storage?.setItem(key, value); return env.storage !== undefined; } catch { return false; /* 存不了也照常 */ } };
-  let auto = read(AUTO_KEY) !== '0';
-  /** 自動遮上存得起來：之後讀不到就是被清掉了，回到預設（開）。 */
+  let auto = read(AUTO_KEY) === '1';
+  /** 自動遮上存得起來：之後讀不到就是被清掉了，回到預設（關）；現在遮著的照樣遮著。 */
   let kept = read(AUTO_KEY) !== null;
-  let masked = auto || read(MASKED_KEY) !== '0';
+  let masked = auto || read(MASKED_KEY) === '1';
   const listeners = new Set<() => void>();
   const set = (next: boolean) => {
     if (next === masked) return;
@@ -50,14 +50,16 @@ export function createPrivacy(env: PrivacyEnv): Privacy {
   env.onVisibility(() => {
     // 凍結的分頁收不到別的分頁改了什麼：回來時自己再讀一次（存不了的瀏覽器讀不到，照記憶體裡的）
     const stored = read(AUTO_KEY);
-    if (stored !== null || kept) setAuto(stored !== '0');
+    if (stored !== null || kept) setAuto(stored === '1');
     if (auto || read(MASKED_KEY) === '1') set(true);
   });
   env.onStorage((key) => {
-    if (key === AUTO_KEY || key === null) setAuto(read(AUTO_KEY) !== '0');
+    if (key === AUTO_KEY || key === null) setAuto(read(AUTO_KEY) === '1');
     if (key !== MASKED_KEY) return;
-    if (read(MASKED_KEY) === '1') set(true);
-    else if (!(auto && env.hidden())) set(false);
+    const stored = read(MASKED_KEY);
+    if (stored === '1') set(true);
+    // 被刪掉的（撤銷配對時一個一個刪）不算打開
+    else if (stored === '0' && !(auto && env.hidden())) set(false);
   });
   return {
     masked: () => masked,
