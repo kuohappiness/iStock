@@ -8,6 +8,7 @@ import { answering, askBarTimes } from './ask-server.ts';
 import { waitForClock } from './clock.ts';
 import { CONTROL_SOCKET, listenControl } from './control.ts';
 import { createDiary, keepDiary } from './diary.ts';
+import type { Holiday } from './diary.ts';
 import { writeAtomic } from './files.ts';
 import { BUILD_LIMIT_MS, isReady, prepareVersion } from './install.ts';
 import { bootId, readLaunch, writeGaveUp, writeLaunch } from './launch.ts';
@@ -122,13 +123,16 @@ async function main(): Promise<void> {
     swap: (work) => power.swap(work), log, signal: ending.signal, answerMs: 500,
   });
 
+  const source = process.env.ISTOCK_SOURCE === 'sinopac' ? 'sinopac' : 'sim';
+  // 模擬行情平日天天開盤。
+  const holidays = async (): Promise<Holiday> => (source === 'sim' ? () => false : import('./hours.ts').then((hours) => hours.twHolidays(), () => () => false));
   const diary = createDiary(join(layout.app, 'diary.ndjson'));
-  const keeper = keepDiary({ diary, server: power.server, sampler: linuxMeasure.sampler(), answers: healthy, barTimes: () => askBarTimes(layout.data), log, everyMs: 60_000 });
+  const keeper = keepDiary({ diary, server: power.server, sampler: linuxMeasure.sampler(), answers: healthy, barTimes: () => askBarTimes(layout.data), holidays, log, everyMs: 60_000 });
   // 不管怎麼結束都先存：清不掉程序而重開容器的時候，正是要看得到次數的時候。
   process.once('exit', () => { keeper.stop(); });
 
   const wiring = wire({
-    layout, power, updater, marketOpen, log, source: process.env.ISTOCK_SOURCE === 'sinopac' ? 'sinopac' : 'sim', summary: async () => { await keeper.refresh(); return diary.summary(); },
+    layout, power, updater, marketOpen, log, source, summary: async () => { await keeper.refresh(); return diary.summary(await holidays()); },
     state: () => ({ ready, usable: ready && !restoring, problem, launch }),
   });
   await listenControl(CONTROL_SOCKET, wiring.control);

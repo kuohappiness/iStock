@@ -15,7 +15,9 @@ const KEEP = 14 * 24;
 /** 台灣沒有日光節約時間。 */
 const TAIPEI = 8 * HOUR;
 const dayOf = (at: number) => new Date(at + TAIPEI).toISOString().slice(0, 10);
-/** 標星期：週末不開盤、記憶體比較低，前後比較要拿平日比。 */
+/** 這一天是不是平日的休市日。 */
+export type Holiday = (day: string) => boolean;
+/** 標星期與平日的休市日：不開盤的那幾天記憶體比較低，前後比較要拿開盤的日子比。 */
 const weekday = (day: string) => '日一二三四五六'[new Date(day).getUTCDay()]!;
 
 /** 一小時。 */
@@ -50,8 +52,8 @@ export interface Diary {
   idle(crashes: number): void;
   /** 管家要結束了：還沒存的存起來。 */
   close(crashes: number): void;
-  /** 有紀錄的每一天一行；今天的寫「到現在」。 */
-  summary(): string[];
+  /** 有紀錄的每一天一行；今天的寫「到現在」，平日的休市日標出來。 */
+  summary(holiday?: Holiday): string[];
 }
 
 const empty = (at: number): HourRow => ({ at, samples: 0, silent: 0, memorySum: 0, memoryMax: 0, cpuMs: 0, wallMs: 0, slowest: 0, crashes: 0, boots: 0, asked: 0, bars: new Array<number>(BAR_TIME_EDGES.length + 1).fill(0) });
@@ -119,13 +121,13 @@ export function createDiary(file: string, now: () => number = Date.now, tick: ()
     },
     idle(total) { count(total); last = undefined; },
     close(total) { count(total); save(); },
-    summary() {
+    summary(holiday = () => false) {
       const days = Map.groupBy(rows, (row) => dayOf(row.at));
       return [...days].map(([day, list]) => {
         const sum = (key: NumberKey) => list.reduce((total, row) => total + row[key], 0);
         const max = (key: NumberKey) => Math.max(...list.map((row) => row[key]));
         const samples = sum('samples');
-        const head = `${day}（${weekday(day)}）${day === dayOf(now()) ? '（到現在）' : ''}`;
+        const head = `${day}（${weekday(day)}${holiday(day) ? '，休市' : ''}）${day === dayOf(now()) ? '（到現在）' : ''}`;
         const tail = `自己結束 ${sum('crashes')} 次、容器開過 ${sum('boots')} 次`;
         if (!samples) return `${head}：伺服器沒有在跑；${tail}`;
         const bars = empty(0).bars.map((_, i) => list.reduce((total, row) => total + row.bars[i]!, 0));
@@ -147,13 +149,15 @@ export interface KeepOptions {
   answers(): Promise<boolean>;
   /** 問伺服器 K 線多快（net/bar-times.ts）。伺服器每問一次記一行，所以每看 10 次才問。 */
   barTimes(): Promise<readonly number[] | undefined>;
+  /** 哪幾天是平日的休市日；要用才算。 */
+  holidays(): Promise<Holiday>;
   log(text: string): void;
   everyMs: number;
   now?: () => number;
 }
 
 /** 每 everyMs 看一次；過了午夜印一次摘要。stop：不再看，還沒存的存起來；refresh：馬上問一次 K 線多快。 */
-export function keepDiary({ diary, server, sampler, answers, barTimes, log, everyMs, now = Date.now }: KeepOptions): { stop(): void; refresh(): Promise<void> } {
+export function keepDiary({ diary, server, sampler, answers, barTimes, holidays, log, everyMs, now = Date.now }: KeepOptions): { stop(): void; refresh(): Promise<void> } {
   let day = dayOf(now());
   let busy = false;
   let looks = 0;
@@ -178,11 +182,11 @@ export function keepDiary({ diary, server, sampler, answers, barTimes, log, ever
   const timer = setInterval(() => {
     if (busy) return;
     busy = true;
-    void look().catch(() => undefined).then(() => {
+    void look().catch(() => undefined).then(async () => {
       busy = false;
       if (dayOf(now()) === day) return;
       day = dayOf(now());
-      for (const line of diary.summary()) if (!line.includes('（到現在）')) log(`摘要 ${line}`);
+      for (const line of diary.summary(await holidays())) if (!line.includes('（到現在）')) log(`摘要 ${line}`);
     }).catch(() => undefined);
   }, everyMs);
   timer.unref();

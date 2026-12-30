@@ -8,6 +8,7 @@ import { currentPlatform } from '../src/platform/index.ts';
 import { askBarTimes } from '../src/platform/linux/manager/ask-server.ts';
 import { BAR_TIME_EDGES, createBarTimes, within95 } from '../src/net/bar-times.ts';
 import { createDiary, keepDiary } from '../src/platform/linux/manager/diary.ts';
+import { twHolidays } from '../src/platform/linux/manager/hours.ts';
 import type { ServerState } from '../src/platform/linux/manager/supervisor.ts';
 import type { ProcessSample } from '../src/platform/types.ts';
 import { tempDir } from './harness.ts';
@@ -37,6 +38,8 @@ test('每天一行：平均、最大、一個核心的百分比、沒回答與�
   diary.look({ pid: 9, processes: [proc(9, 60, 90_000)], answerMs: 5, crashes: 3 });
   const today = '2026-03-02（一）（到現在）：開著約 0.1 小時；記憶體平均 96、最高 140 MB；CPU 平均 15.0%、最忙的一小時 20.0%（一個核心）；回答最久 40 毫秒、沒回答 1 次；K 線多快沒有問到；自己結束 3 次、容器開過 1 次';
   assert.deepEqual(diary.summary(), [today]);
+
+  assert.deepEqual(diary.summary((day) => day === '2026-03-02'), [today.replace('（一）', '（一，休市）')]);
 
   // 過了午夜；存檔每 10 分鐘一次，重開接著用。
   at = Date.parse('2026-03-03T00:05:00+08:00');
@@ -113,13 +116,13 @@ test('每隔一陣子看一次；過了午夜把到前一天為止的印一次�
   const said: string[] = [];
   let asked = 0;
   let duringAsk = () => {};
-  const keeper = keepDiary({ diary, server, now, log: (text) => { said.push(text); }, everyMs: 5, barTimes: async () => undefined, answers: async () => { asked++; duringAsk(); return true; }, sampler: { sample: async (root) => ({ list: [proc(root, 100, 0)] }), close() {} } });
+  const keeper = keepDiary({ holidays: async () => (day) => day === '2026-03-02', diary, server, now, log: (text) => { said.push(text); }, everyMs: 5, barTimes: async () => undefined, answers: async () => { asked++; duringAsk(); return true; }, sampler: { sample: async (root) => ({ list: [proc(root, 100, 0)] }), close() {} } });
   t.after(() => { keeper.stop(); });
   assert.ok(await until(() => asked >= 3));
   assert.deepEqual(said, []);
   at += 2 * 60_000;
   assert.ok(await until(() => said.length > 0));
-  assert.match(said[0]!, /^摘要 2026-03-02（一）：.*記憶體平均 100/);
+  assert.match(said[0]!, /^摘要 2026-03-02（一，休市）：.*記憶體平均 100/);
   const before = asked;
   assert.ok(await until(() => asked > before + 3));
   assert.equal(said.length, 1, '一天印一次，今天的不印');
@@ -143,7 +146,7 @@ test('看到一半換了伺服器、讀不到用量：不算；沒回答的記�
   let broken = false;
   let answers = async () => true;
   let asked = 0;
-  const keeper = keepDiary({ diary, server, now: () => at, log() {}, everyMs: 5, barTimes: async () => undefined, answers: () => { asked++; return answers(); }, sampler: { async sample() { if (broken) throw new Error('讀不到'); return list && { list }; }, close() {} } });
+  const keeper = keepDiary({ holidays: async () => (day) => day === '2026-03-02', diary, server, now: () => at, log() {}, everyMs: 5, barTimes: async () => undefined, answers: () => { asked++; return answers(); }, sampler: { async sample() { if (broken) throw new Error('讀不到'); return list && { list }; }, close() {} } });
   t.after(() => { keeper.stop(); });
   const pause = () => new Promise((resolve) => { setTimeout(resolve, 40); });
 
@@ -234,7 +237,7 @@ test('每看 10 次問一次 K 線多快，要看摘要時馬上問；伺服器�
   let asked = 0;
   let at = 0;
   let answer = async (): Promise<number[] | undefined> => [1];
-  const keeper = keepDiary({ diary, server, log() {}, everyMs: 2, answers: async () => { looks++; return true; }, barTimes: () => { asked++; at ||= looks; return answer(); }, sampler: { sample: async () => ({ list: [proc(7, 1, 0)] }), close() {} } });
+  const keeper = keepDiary({ holidays: async () => (day) => day === '2026-03-02', diary, server, log() {}, everyMs: 2, answers: async () => { looks++; return true; }, barTimes: () => { asked++; at ||= looks; return answer(); }, sampler: { sample: async () => ({ list: [proc(7, 1, 0)] }), close() {} } });
   t.after(() => { keeper.stop(); });
   assert.ok(await until(() => asked > 0));
   assert.equal(at, 10);
@@ -265,4 +268,9 @@ test('問伺服器 K 線多快：它一直不答就放棄，連線有關掉', li
   assert.equal(await Promise.race([askBarTimes(dir, 50), new Promise((resolve) => { setTimeout(resolve, 5000, '卡住').unref(); })]), undefined);
   assert.equal(asked, 1);
   assert.ok(await until(() => pipes() === before));
+});
+
+test('平日的休市日照台股的休市表；週末不標', () => {
+  const holiday = twHolidays();
+  assert.deepEqual(['2026-12-24', '2026-12-25', '2026-10-10', '2027-01-01', '2027-01-02', '2027-01-04'].map(holiday), [false, true, false, true, false, false]);
 });
