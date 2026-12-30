@@ -43,6 +43,11 @@ const EMPTY = {
   logsAt: undefined,
   /** 上次連上主機的時間。 */
   seenAt: undefined,
+  /**
+   * 帳務（books.mjs）。code：使用者說收好了復原碼的是哪一把備份鑰匙；pc：這台電腦上有帳務；fresh：電腦上的可能還有沒放進主機的；
+   * todo：還沒合成的那一次 { to, code, error, ask? }；confirm：哪一邊合併之後還沒確認是哪個帳戶。
+   */
+  books: { code: undefined, pc: false, fresh: false, todo: undefined, confirm: { host: false, pc: false } },
   /** 使用者看過的那一次更新失敗：同一次不再提。 */
   ack: undefined,
 };
@@ -50,6 +55,18 @@ const EMPTY = {
 const DEVICE_ID = /^[0-9a-f]{18}$/;
 const ids = (list) => (Array.isArray(list) ? list.filter((id) => typeof id === 'string' && DEVICE_ID.test(id)) : []);
 const time = (value) => (Number.isSafeInteger(value) ? value : undefined);
+
+const count = (value) => Number.isSafeInteger(value) && value >= 0;
+const isAsk = (list) => Array.isArray(list) && list.every((one) => typeof one?.account === 'string' && count(one.same) && count(one.differ));
+function cleanBooks(books) {
+  const todo = books?.todo;
+  return {
+    code: /^[0-9a-f]{16}$/.test(books?.code) ? books.code : undefined, pc: books?.pc === true, fresh: books?.fresh === true,
+    todo: ['host', 'pc'].includes(todo?.to) && typeof todo.code === 'string' && typeof todo.error === 'string'
+      ? { to: todo.to, code: todo.code, error: todo.error, ...(['held', 'backup'].includes(todo.from) ? { from: todo.from } : {}), ...(['missing', 'damaged'].includes(todo.restored) ? { restored: todo.restored } : {}), ...(isAsk(todo.ask) ? { ask: todo.ask.map(({ account, same, differ }) => ({ account, same, differ })) } : {}) } : undefined,
+    confirm: { host: books?.confirm?.host === true, pc: books?.confirm?.pc === true },
+  };
+}
 
 /** 讀進來的只收看得懂的：檔壞了、被改過都不會讓面板打不開。 */
 function clean(data) {
@@ -61,7 +78,7 @@ function clean(data) {
     was: /^[0-9a-f]{64}$/.test(data?.was) ? data.was : undefined,
     hostGeneration: isGeneration(data?.hostGeneration) ? data.hostGeneration : undefined,
     trial: data?.trial === true,
-    moving: ['take-over', 'hand-back', 'start-pc'].includes(data?.moving) ? data.moving : undefined,
+    moving: ['take-over', 'hand-back', 'start-pc', 'books-host'].includes(data?.moving) ? data.moving : undefined,
     pcGeneration: isGeneration(data?.pcGeneration) ? data.pcGeneration : undefined,
     pcCounts: data?.pcCounts === true,
     unsure: isGeneration(data?.unsure) ? data.unsure : undefined,
@@ -69,6 +86,7 @@ function clean(data) {
     revoke: { host: ids(data?.revoke?.host), pc: ids(data?.revoke?.pc) },
     devices: { host: Array.isArray(data?.devices?.host) ? data.devices.host : undefined, pc: Array.isArray(data?.devices?.pc) ? data.devices.pc : undefined },
     kbars: kbars && typeof kbars.dir === 'string' ? { dir: kbars.dir, files: kbars.files && typeof kbars.files === 'object' ? kbars.files : {}, at: time(kbars.at), copied: time(kbars.copied), bytes: time(kbars.bytes) } : undefined,
+    books: cleanBooks(data?.books),
     logsAt: time(data?.logsAt),
     seenAt: time(data?.seenAt),
     ack: typeof data?.ack === 'string' ? data.ack : undefined,

@@ -126,6 +126,34 @@ test('帳務的資料庫與設定也備份、還原，都放在帳務自己的�
   assert.equal(fs.existsSync(folder), false);
 });
 
+test('帳務檔壞到認不出來：照抄一份、不擋更新，退回時不還原它；讀不了的時候說得出是帳務檔', linux, (t) => {
+  const dir = tempDir(t);
+  database(join(dir, 'userdata.sqlite'), 1, '換版前');
+  const folder = join(dir, 'accounting');
+  fs.mkdirSync(folder, { mode: 0o700 });
+  const file = join(folder, 'accounting.sqlite');
+  // 開頭壞了、空的、短到連檔頭都不夠、是資料庫卻沒有格式。
+  const bare = join(dir, 'bare.sqlite');
+  const db = new DatabaseSync(bare);
+  db.exec('CREATE TABLE notes(text TEXT)');
+  db.close();
+  for (const [i, broken] of [Buffer.alloc(500, 'x'), Buffer.alloc(0), Buffer.from('SQLite'), fs.readFileSync(bare)].entries()) {
+    const name = `${i}`.repeat(40);
+    fs.writeFileSync(file, broken);
+    backupUserData(dir, name);
+    assert.ok(fs.readFileSync(join(folder, 'update-backups', name, 'accounting.sqlite')).equals(broken), '照抄');
+    assert.equal(sameFormats(dir, name), true);
+    fs.writeFileSync(file, '新版開好的');
+    assert.deepEqual(restoreUserData(dir, name), [], '不拿壞的蓋掉現在的');
+    assert.equal(fs.readFileSync(file, 'utf8'), '新版開好的');
+  }
+  database(join(dir, 'userdata.sqlite'), 2, '升級過');
+  assert.deepEqual(restoreUserData(dir, '3'.repeat(40)), ['userdata.sqlite'], '使用者的資料照樣還原');
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  assert.throws(() => { backupUserData(dir, NEW); }, /^Error: 帳務檔備份不了（\w+）$/);
+});
+
 test('加密的帳務檔：沒有鑰匙也備份得了、換得回來；換下來的每一份都留著，不蓋掉更早的', linux, (t) => {
   const dir = tempDir(t);
   database(join(dir, 'userdata.sqlite'), 1, '換版前');
@@ -667,12 +695,12 @@ test('更新不收、不換的時候：還沒裝好、上一次的還沒確定�
   assert.deepEqual(await open.updater.update(true), { to: NEW });
 
   const full = await updating(t);
-  fs.writeFileSync(join(full.data, 'accounting.sqlite'), '壞的檔');
+  fs.writeFileSync(join(full.data, 'userdata.sqlite'), '壞的檔');
   await full.updater.update(true);
   assert.ok(await until(() => full.swaps.includes('swap')));
   assert.ok(await until(() => full.updater.doing === undefined));
   assert.deepEqual(full.launch(), { current: OLD });
-  assert.match((full.updater.last as { error: string }).error, /沒有換過去/);
+  assert.match((full.updater.last as { error: string }).error, /沒有換過去.*使用者的資料備份不了/);
 
   const same = await updating(t, { version: NEW });
   assert.equal(same.updater.last, undefined);

@@ -1,125 +1,20 @@
 // 控制面板連主機的那一半（tools/panel-host/）：接上真的管家、真的 HTTPS（自己的 CA）與兩邊真的資料夾。
 // 這台電腦的 Windows 服務是假的（只記開著沒）；要系統管理員身分的那一步直接在這裡跑（tools/panel-host/elevated.mjs）。
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { request } from 'node:http';
 import { createServer } from 'node:https';
 import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import type { SwitchOptions } from '../src/platform/linux/manager/switch.ts';
-import type { WiringOptions } from '../src/platform/linux/manager/wiring.ts';
 import { generationOf } from '../src/storage/generation.ts';
 import { readPackage } from '../src/storage/user-package.ts';
 import { openStorage } from '../src/storage/storage.ts';
 import { tempDir } from './harness.ts';
-import { forwarded, group, HOST, linux, running, wired } from './manager-harness.ts';
+import { group, HOST, linux, running } from './manager-harness.ts';
 import { startServer } from './server-harness.ts';
-
-const load = (name: string) => import(new URL(`../../../tools/${name}`, import.meta.url).href) as Promise<any>;
-const { createClient } = await load('panel-host/client.mjs');
-const { perform } = await load('panel-host/elevated.mjs');
-const { createHelper } = await load('panel-host/helper.mjs');
-const { openStore } = await load('panel-host/store.mjs');
-
-const ADDRESS = `https://${HOST}:8443`;
-const DAY = 24 * 3_600_000;
-
-/** 自己簽的憑證，只給這一次測試。 */
-function certificate(dir: string, name: string) {
-  const [key, cert] = [join(dir, `${name}.key`), join(dir, `${name}.crt`)];
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-keyout', key, '-out', cert, '-subj', `/CN=${name}`, '-addext', `subjectAltName=DNS:${name}`], { stdio: 'ignore' });
-  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
-}
-
-async function office(t: TestContext, { source = 'sinopac', power = {}, connected = true }: { source?: WiringOptions['source']; power?: Partial<SwitchOptions>; connected?: boolean } = {}) {
-  const w = await wired(t, power);
-  w.wires.source = source;
-
-  const { wire } = await import('../src/platform/linux/manager/wiring.ts');
-  const wiring = wire(w.wires);
-  forwarded(w.layout);
-  w.at.usable = true;
-  const inner = await wiring.openPanel();
-  const tls = certificate(tempDir(t), HOST);
-  /** 中間的網路：up 照轉、down 連不上、lost 做了但回答沒送到。每個動作都記下來。 */
-  const net = { mode: 'up' as 'up' | 'down' | string, asked: [] as string[], before: undefined as undefined | ((name: string) => void | Promise<void>), fake: undefined as undefined | ((name: string, res: ServerResponse) => boolean) };
-  const outer = createServer(tls, (req, res) => {
-    void (async () => {
-      const name = req.url!.slice(1);
-      await net.before?.(name);
-      if (net.mode === 'down') { req.socket.destroy(); return; }
-      net.asked.push(name);
-      if (net.fake?.(name, res)) { req.resume(); return; }
-      const pass = request({ socketPath: join(w.layout.sockets, 'manager.sock'), path: req.url, method: req.method, agent: false, headers: { ...req.headers, host: 'localhost', 'x-forwarded-host': `${HOST}:8443`, 'x-forwarded-for': 'device-a' } }, (answer) => {
-        if (name === 'start') watch('開主機');
-        if (net.mode === name) { net.mode = 'up'; req.socket.destroy(); answer.resume(); return; }
-        res.writeHead(answer.statusCode!, answer.headers);
-        answer.pipe(res);
-      });
-      pass.on('error', () => { req.socket.destroy(); });
-      req.pipe(pass);
-    })();
-  });
-  await new Promise<void>((resolve) => { outer.listen(0, '127.0.0.1', resolve); });
-  t.after(() => { outer.close(); outer.closeAllConnections(); inner?.close(); });
-  const { port } = outer.address() as AddressInfo;
-  const reach = { hostname: '127.0.0.1', port, servername: HOST, ca: tls.cert };
-
-  // 這台電腦。
-  const home = tempDir(t);
-  const laptop = tempDir(t);
-  const pc = { state: 'off', declined: false, jobs: [] as string[], revoked: [] as string[], fails: false, deaf: false, instead: undefined as undefined | ((job: any) => unknown) };
-  /** 兩台同時開著的那些時候：每一個測試結束都要是空的（試跑的主機、連不到而使用者說確定關了的除外）。 */
-  const together: string[] = [];
-  t.after(() => { assert.deepEqual(together, [], '兩台同時開著'); });
-  const watch = (when: string) => { if (source === 'sinopac' && net.mode !== 'down' && w.power.server.state !== 'off' && pc.state === 'running') together.push(when); };
-  const move = (action: string) => { if (pc.fails) return false; if (action === 'Start' && pc.state !== 'running') { pc.state = 'running'; watch('開電腦'); } pc.state = action === 'Start' ? 'running' : 'off'; return true; };
-  const local = {
-    state: async () => pc.state,
-    start: async () => move('Start') && !pc.deaf,
-    stop: async () => move('Stop'),
-    elevate: async (job: { do: string }) => {
-      if (pc.declined) return { ok: false, code: 'declined', error: '沒有做' };
-      pc.jobs.push(job.do);
-      const other = pc.instead?.(job);
-      if (other) return other;
-      return perform({ ...job, service: 'istock', dataDir: laptop }, { power: move });
-    },
-    devices: async () => undefined as unknown,
-    revoke: async (id: string) => { pc.revoked.push(id); return true; },
-  };
-  const file = join(home, 'host-istock.json');
-  const protection = { protect: async (text: string) => Buffer.from(text).toString('hex'), unprotect: async (text: string) => Buffer.from(text, 'hex').toString() };
-  /** now 是牆上的鐘；jump 是它被往後（負的是往回）撥了多少，真的過去的時間不算這些。 */
-  const clock = { now: Date.now(), began: Date.now(), jumped: 0, jump(ms: number) { clock.now += ms; clock.jumped += ms; } };
-  const events: any[] = [];
-  const git = { code: 1, stdout: '' };
-  const open = async () => {
-    const store = openStore({ file, protection });
-    const helper = createHelper({ store, local, folder: join(home, 'folder'), repo: home, capture: async () => git, env: { APPDATA: home }, emit: (event: unknown) => { events.push(event); }, connect: (options: object) => createClient({ ...options, tls: reach }), now: () => clock.now, elapsed: () => clock.now - clock.began - clock.jumped, wait: async () => {} });
-    await helper.load();
-    return { store, helper };
-  };
-  const { store, helper } = await open();
-  const pair = async () => { const { code } = await wiring.control['pair-panel']!('') as { code: string }; return helper.run('connect', { address: ADDRESS, code }); };
-  if (connected) {
-    assert.deepEqual(await pair(), { ok: true, result: { forgot: 0 } });
-    // 剛連上時主機還沒有資料：過一小時才會再試著備份。
-    clock.now += 3_600_000;
-  }
-  const backups = () => { const dir = join(home, 'folder', fs.readdirSync(join(home, 'folder')).find((name) => name.startsWith('backups-'))!); return fs.readdirSync(dir).sort().map((name) => join(dir, name)); };
-  const names = () => backups().map((path) => /(left-)?(host|pc)-g\d+/.exec(path)![0]);
-  return { ...w, protection, wiring, net, reach, tls, home, laptop, pc, local, file, clock, events, git, open, store, helper, pair, backups, names, run: (name: string, args = {}) => helper.run(name, args) as Promise<any>, state: () => helper.state() };
-}
-type Office = Awaited<ReturnType<typeof office>>;
-/** 資料夾裡的備份檔有哪幾組自選股。 */
-const packed = async (t: TestContext, path: string) => { const dir = tempDir(t); fs.copyFileSync(path, join(dir, 'userdata.sqlite')); return group(dir); };
-const hostOn = async (o: Office) => { await o.power.start(); assert.ok(await running(o)); await o.helper.tick(); };
-const both = (o: Office) => [o.power.want, o.pc.state];
+import { ADDRESS, both, certificate, createClient, DAY, hostOn, load, office, packed, perform } from './support/panel-office.ts';
+import type { Office } from './support/panel-office.ts';
 
 test('連接：網址、配對碼不對時說清楚；鑰匙存檔是加密的，重開還在；解不開、被撤銷、憑證不對各說各的', linux, async (t) => {
   const o = await office(t, { connected: false });

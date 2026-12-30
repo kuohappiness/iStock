@@ -5,7 +5,7 @@
 // - 不給瀏覽器用：帶 Origin 或 Sec-Fetch-* 的一律拒絕、不看 cookie、不回 CORS 的標頭、內容要是 application/json。
 // - 只有 POST。/pair 拿配對碼換鑰匙；其他路徑是 panel-actions.ts 列出來的動作，帶 `Authorization: Bearer <鑰匙>`。
 // - 答 {"ok":true,"result":…} 或 {"ok":false,"code":"…","error":"…"}；拿檔案的動作直接送檔案的內容。
-import { createReadStream } from 'node:fs';
+import { closeSync, createReadStream } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream/promises';
@@ -151,8 +151,11 @@ export function createPanelServer({ socketDir, serveStatusDir, keys, actions, lo
     // 讀內容的時候被撤銷了。
     if (!keys.find(key)) { answer(res, 401, no); return; }
     let result: unknown;
+    // 面板不等了（使用者要做別的）、斷線了。
+    const gone = new AbortController();
+    res.once('close', () => { if (!res.writableFinished) gone.abort(); });
     if (action.file) sending.set(res, panel.id);
-    try { result = await action.run(args, req, () => keys.find(key) !== undefined); } catch (error) {
+    try { result = await action.run(args, req, () => keys.find(key) !== undefined, gone.signal); } catch (error) {
       const code = error instanceof ActionError ? error.code : (error as { code?: unknown }).code;
       // 作業系統的錯誤只說代碼：文字裡有路徑。
       const text = typeof code === 'string' && !(error instanceof ActionError) ? `沒有做成（${code}）` : error instanceof Error ? error.message : '沒有做成';
@@ -160,6 +163,8 @@ export function createPanelServer({ socketDir, serveStatusDir, keys, actions, lo
       answer(res, 409, { ...no, code: error instanceof ActionError ? error.code : 'failed', error: text });
       return;
     } finally { sending.delete(res); }
+    // 做檔的時候被撤銷了：不送。
+    if (result instanceof SendFile && !keys.find(key)) { closeSync(result.fd); answer(res, 401, no); return; }
     if (result instanceof SendFile) await send(res, result, panel.id); else answer(res, 200, { ok: true, result: result ?? null });
     if (!action.quiet) say('好了');
   };

@@ -646,12 +646,17 @@ function New-DeviceRow($Device) {
     $kind.Foreground = New-Brush '#A8A8A8'
     [void]$texts.Children.Add($kind)
   }
-  $sub = [System.Windows.Controls.TextBlock]::new()
-  $sub.Text = "配對 $(Get-Field $Device 'paired')　最後連線 $(Get-Field $Device 'lastSeen')"
-  $sub.FontSize = 11
-  $sub.TextWrapping = 'Wrap'
+  # 放不下就整段換到下一行，不折在字中間。
+  $sub = [System.Windows.Controls.WrapPanel]::new()
   $sub.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
-  $sub.Foreground = New-Brush '#8A8A8A'
+  foreach ($part in @("配對 $(Get-Field $Device 'paired')", "最後連線 $(Get-Field $Device 'lastSeen')")) {
+    $one = [System.Windows.Controls.TextBlock]::new()
+    $one.Text = $part
+    $one.FontSize = 11
+    $one.Margin = [System.Windows.Thickness]::new(0, 0, 11, 0)
+    $one.Foreground = New-Brush '#8A8A8A'
+    [void]$sub.Children.Add($one)
+  }
   [void]$texts.Children.Add($sub)
   $buttons = [System.Windows.Controls.StackPanel]::new()
   $buttons.Orientation = 'Horizontal'

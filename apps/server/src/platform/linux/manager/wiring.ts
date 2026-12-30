@@ -7,9 +7,11 @@ import { askServer, pairDevice } from './ask-server.ts';
 import type { ControlActions } from './control.ts';
 import { ActionError } from './action-error.ts';
 import { createHostDevices } from './devices.ts';
+import { createHostAccounting } from './host-accounting.ts';
 import { createHostData } from './host-data.ts';
 import { createInUse } from './in-use.ts';
 import type { Launch } from './launch.ts';
+import { versionDir } from './layout.ts';
 import type { Layout } from './layout.ts';
 import { panelActions } from './panel-actions.ts';
 import type { PanelActions } from './panel-actions.ts';
@@ -48,6 +50,7 @@ export function wire({ layout, power, updater, marketOpen, summary, state, sourc
     refusal: () => (!state().usable ? new ActionError('not-now', '還在安裝或還原，好了再試') : inUse.now ? new ActionError('in-use', '另一台說它在用：先把那一邊停掉') : undefined),
   });
   const inUse = createInUse({ power, log, heard: userData.heard });
+  const accounting = createHostAccounting({ dataDir: data, keyDir: layout.keys, cli: join(versionDir(layout), 'apps/server/src/admin-cli.ts'), power, usable: () => state().usable });
   const keys = createPanelKeys({ file: join(layout.app, 'panels.json'), log });
   const ask = <T>(work: Parameters<typeof askServer<T>>[1]) => askServer(data, work);
   const status = () => {
@@ -58,14 +61,14 @@ export function wire({ layout, power, updater, marketOpen, summary, state, sourc
       hold: power.hold ?? null, updating: updater.doing ?? null, lastUpdate: updater.last ?? null, problem: problem ?? null,
       unproven: launch?.unproven ?? false, failed: launch?.failed ?? null, failedWhy: launch?.failedWhy ?? null, inUse: inUse.now,
       supportEnds: supportEnds ?? null, supportEndsSoon: supportEnds !== undefined && supportEndsSoon(supportEnds, Date.now()),
-      ...userData.state(), keyGate: readKeyGate(data),
+      ...userData.state(), accounting: accounting.state(), keyGate: readKeyGate(data),
     };
   };
   const panel = panelActions({
     status, power, inUse, updater, marketOpen, keys, ask,
     devices: createHostDevices({ dataDir: data, stopped: () => power.server.pid === undefined, ask }),
     pairDevice: () => pairDevice(data, serveStatus),
-    files: sharedFiles(data), userData, setSupportEnds: (day) => { saveSupportEnds(data, day); }, closeKeys: () => closeKeysByUser(data),
+    files: sharedFiles(data), userData, accounting, setSupportEnds: (day) => { saveSupportEnds(data, day); }, closeKeys: () => closeKeysByUser(data),
   });
   return {
     panel,

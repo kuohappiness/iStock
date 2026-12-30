@@ -10,7 +10,9 @@ const PORT = '8443';
 /** 一般的回答最多多大：最大的是 K 棒的清單。 */
 const ANSWER_MAX = 8 * 1024 * 1024;
 /** 等多久沒有任何動靜就算斷了。停止要停乾淨才回答，最久約 1 分半。 */
-const QUIET_MS = { status: 10_000, stop: 150_000, standby: 150_000, 'in-use': 150_000, import: 150_000, 'import-discard': 150_000, 'use-this-data': 150_000 };
+const QUIET_MS = { status: 10_000, stop: 150_000, standby: 150_000, 'in-use': 150_000, import: 150_000, 'import-discard': 150_000, 'use-this-data': 150_000,
+  // 主機要解開、重新加密整份帳務才開始回答；管家自己最多等 10 分鐘。
+  'accounting-backup': 660_000, 'accounting-merge': 660_000, 'accounting-put': 150_000 };
 const QUIET_DEFAULT_MS = 60_000;
 
 const no = (code, error) => ({ ok: false, code, error });
@@ -34,8 +36,12 @@ const STATUS = {
   503: ['not-serving', '主機的私人網路設定不對：到主機上看 istock 的記錄'],
 };
 
+/** 自己停下來時回什麼：signal 的 reason（使用者要做別的，或太久了）。 */
+export const stopped = ({ reason }) => (reason?.ok === false ? reason : no('stopped', '做到一半先停下來了'));
+
 /** 連不上的原因：憑證不對和沒連上要分開，前者可能有人假冒。 */
-function failure(error) {
+function failure(error, signal) {
+  if (signal?.aborted) return stopped(signal);
   const code = `${error?.code ?? ''}`;
   if (/^(?:ERR_TLS|CERT_|UNABLE_TO|DEPTH_ZERO|SELF_SIGNED|HOSTNAME_MISMATCH)/.test(code)) return no('bad-cert', '主機的憑證不對，沒有連上：先不要用，確認網址是不是主機印出來的那一個');
   return no('unreachable', '連不到主機');
@@ -45,11 +51,11 @@ function failure(error) {
  * @param {{ address: string, key?: string, tls?: object }} options address 是 parseAddress 給的；tls 測試才用（自己的 CA、自己的解析）。
  */
 export function createClient({ address, key, tls = {}, quietMs }) {
-  /** 送出去，等到回答的開頭。body 是字串或 { file }。 */
-  const open = (action, body, type) => new Promise((resolve, reject) => {
+  /** 送出去，等到回答的開頭。body 是字串或 { file }。signal 停下來時整條連線切斷。 */
+  const open = (action, body, type, signal) => new Promise((resolve, reject) => {
     const size = typeof body === 'string' ? Buffer.byteLength(body) : statSync(body.file).size;
     const req = request(`${address}/${action}`, {
-      ...tls, method: 'POST', agent: false, rejectUnauthorized: true,
+      ...tls, method: 'POST', agent: false, rejectUnauthorized: true, signal,
       headers: { 'Content-Type': type, 'Content-Length': String(size), ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     }, resolve);
     req.setTimeout(quietMs ?? QUIET_MS[action] ?? QUIET_DEFAULT_MS, () => { req.destroy(Object.assign(new Error('quiet'), { code: 'ETIMEDOUT' })); });
@@ -75,20 +81,20 @@ export function createClient({ address, key, tls = {}, quietMs }) {
     return no('bad-answer', '主機的回答看不懂：主機或電腦的版本可能太舊');
   };
 
-  const call = async (action, args = {}) => {
-    try { return await read(await open(action, JSON.stringify(args), 'application/json')); } catch (error) { return failure(error); }
+  const call = async (action, args = {}, { signal } = {}) => {
+    try { return await read(await open(action, JSON.stringify(args), 'application/json', signal)); } catch (error) { return failure(error, signal); }
   };
   return {
     call,
     /** 把一個檔送上去（使用者資料包）。 */
-    async upload(action, file) {
-      try { return await read(await open(action, { file }, 'application/octet-stream')); } catch (error) { return failure(error); }
+    async upload(action, file, { signal } = {}) {
+      try { return await read(await open(action, { file }, 'application/octet-stream', signal)); } catch (error) { return failure(error, signal); }
     },
     /** 拿一個檔，存成 target（不能已經有）；長度不對、斷線就把它拿掉。最多 max 個位元組。 */
-    async download(action, args, target, max) {
+    async download(action, args, target, max, { signal } = {}) {
       let made = false;
       try {
-        const res = await open(action, JSON.stringify(args), 'application/json');
+        const res = await open(action, JSON.stringify(args), 'application/json', signal);
         if (res.statusCode !== 200) return await read(res);
         const size = Number(res.headers['content-length']);
         if (res.headers['content-type'] !== 'application/octet-stream' || !Number.isSafeInteger(size) || size > max) { res.destroy(); return no('bad-answer', '主機的回答看不懂'); }
@@ -99,7 +105,7 @@ export function createClient({ address, key, tls = {}, quietMs }) {
         return { ok: true, result: { bytes: size } };
       } catch (error) {
         if (made) try { unlinkSync(target); } catch { /* 已經不在 */ }
-        return ['ENOSPC', 'EEXIST', 'EACCES', 'EPERM', 'ENOENT'].includes(error?.code) ? no('disk', `存不進這台電腦（${error.code}）`) : failure(error);
+        return ['ENOSPC', 'EEXIST', 'EACCES', 'EPERM', 'ENOENT'].includes(error?.code) ? no('disk', `存不進這台電腦（${error.code}）`) : failure(error, signal);
       }
     },
   };

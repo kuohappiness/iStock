@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { askManager, listenControl } from '../src/platform/linux/manager/control.ts';
 import type { Launch } from '../src/platform/linux/manager/launch.ts';
 import type { Layout } from '../src/platform/linux/manager/layout.ts';
@@ -21,8 +22,11 @@ export const HOST = 'example-host.example.ts.net'; // leak-ok: 自編的測試�
 
 export async function wired(t: TestContext, change: Partial<SwitchOptions> = {}) {
   const make = (mode: number) => { const dir = tempDir(t); fs.chmodSync(dir, mode); return dir; };
-  const [app, data, sockets, serveStatus] = [make(0o700), make(0o700), make(0o750), make(0o755)];
-  const layout = { app, data, sockets, serveStatus, keys: '/none', ask: '/none', build: '/none', version: 'a'.repeat(40) }; // leak-ok: 資料夾，不是金鑰
+  const [app, data, sockets, serveStatus, keys] = [make(0o700), make(0o700), make(0o750), make(0o755), make(0o700)];
+  const layout = { app, data, sockets, serveStatus, keys, ask: '/none', build: '/none', version: 'a'.repeat(40) };
+  // 這一版的程式就是現在這一份：管家開的 istock-admin 是真的。
+  fs.mkdirSync(join(app, 'versions'));
+  fs.symlinkSync(fileURLToPath(new URL('../../..', import.meta.url)), join(app, 'versions', layout.version));
   fs.writeFileSync(join(serveStatus, SERVE_STATUS_FILE), JSON.stringify({ Web: { [`${HOST}:443`]: {}, [`${HOST}:8443`]: {} } }));
   const log: string[] = [];
   const exits: number[] = [];
