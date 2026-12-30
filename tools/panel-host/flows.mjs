@@ -21,7 +21,7 @@ const said = (error) => (error instanceof UserDataError ? no(error.code, error.m
 const isOff = (state) => state === 'off' || state === 'missing';
 
 /** revokeHost 撤銷主機上欠著的，全部做到才是 true；revoked 記下這台電腦上的這幾台做到了。 */
-export function createFlows({ store, host, local, backups, books, revokeHost, revoked, elapsed = () => performance.now(), progress = () => {}, settled = async () => {}, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), booksMs = 150_000 }) {
+export function createFlows({ store, host, local, backups, books, revokeHost, revoked, elapsed = () => performance.now(), progress = () => {}, settled = async () => {}, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), booksMs = 150_000, askMs = 1500 }) {
   let doing;
   let running = Promise.resolve();
   /** 停了一邊之後、換好之前：做不成就把它開回去，回有沒有一邊是開著的。 */
@@ -36,6 +36,11 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
   let backing;
   const YIELD = no('stopped', '先做別的，這次的帳務備份停下來了');
   const LATE = no('stopped', '太久沒做完，先停下來');
+  const soon = async (asked, whole) => {
+    if (whole) return asked;
+    let timer;
+    try { return await Promise.race([asked, new Promise((resolve) => { timer = setTimeout(resolve, askMs); })]); } finally { clearTimeout(timer); }
+  };
   /** 做帳務的那一步，最多 ms；太久就停下來，回答是 LATE。 */
   const within = async (ms, work) => {
     const stop = new AbortController();
@@ -154,7 +159,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
 
   /** 把主機的帳務合進這台電腦（要開著）。連不到主機就用最近一份備份。沒有帳務是 undefined。 */
   const takeBooks = async (status, { same, signal } = {}) => {
-    if (status && !status.accounting) return undefined;
+    if (status && !status.accounting) { books.nothing('pc'); return undefined; }
     let file = books.files.list('host')[0]?.file;
     if (!status && !file) return undefined;
     step('books');
@@ -173,7 +178,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
    */
   const giveBooks = async (status, { same, signal, asked } = {}) => {
     const on = !isOff(await local.state());
-    if (!on && !store.data.books.fresh) return undefined;
+    if (!on && !store.data.books.fresh) { books.nothing('host'); return undefined; }
     if (store.data.books.pc) step('books');
     let got;
     try {
@@ -181,7 +186,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
       got = await books.fromPc(signal, asked);
       // 不管怎麼了都關回去：留著開的話主機就不能開。
     } finally { if (!on) await local.stop(); }
-    if (!got) return undefined;
+    if (!got) { books.nothing('host'); return undefined; }
     if (!got.ok) return books.failed('host', got);
     step('books');
     return books.toHost(got.result.file, { same, whole: !status.accounting, signal });
@@ -286,8 +291,8 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     moving();
     if (!wasOn) undo = async () => false;
     step('stop-host');
-    // 主機停下來要一會兒，同時問這台電腦有沒有帳務：沒有收集帳務的人不多等。
-    const seen = wasOn ? books.look().catch(() => undefined) : undefined;
+    // 主機停下來要一會兒，同時問這台電腦有沒有帳務；一直都沒有帳務的人最多多等 askMs。
+    const seen = wasOn ? soon(books.look().catch(() => undefined), store.data.books.pc) : undefined;
     const stopped = await host().call('standby');
     if (!stopped.ok) return back(stopped);
     // 留電腦的時，主機那一份也要在使用者手上。
@@ -327,7 +332,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     if (store.data.books.todo?.to === 'pc') books.note({ todo: undefined });
     store.save({ hostGeneration: put.result.generation, newest: max(store.data.newest, put.result.generation) });
     step('start-host');
-    const started = await openHost();
+    const started = await openHost().catch(said);
     if (!started.ok) return bothOff(no('not-started', `資料換過去了，但主機沒有開：${started.error}`));
     if (!await untilRunning()) return bothOff(no('not-started', '資料換過去了，主機還沒開好，過幾分鐘再看'));
     // 主機壞掉時才有這一代的可以用。沒做成不算換回失敗，每天的備份會再做。
@@ -418,7 +423,10 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
    *  使用者自己按的，比換的途中多等一些。 */
   const mergeBooks = ({ to, same, from }) => one(`books-${to}`, async () => {
     const pick = () => (from === 'held' ? books.files.heldTops(to) : books.files.list('host').slice(0, 1).map(({ file }) => file));
-    if (from !== undefined && !(['held', 'backup'].includes(from) && pick().length)) return no('no-data', '找不到那一份備份');
+    if (from !== undefined && !(['held', 'backup'].includes(from) && pick().length)) {
+      books.nothing(to, from);
+      return no('no-data', '找不到那一份備份');
+    }
     step('ask-host');
     const asked = await ask();
     if (asked.ok && isTrial(asked.result)) return TRIAL;
@@ -439,7 +447,7 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     const wasOn = asked.result.want === 'on';
     // 不管合成了沒，主機原本開著就開回去；為了拿帳務開的這台電腦停不下來的話不開，兩份不能同時登入券商。
     const reopen = async () => (isOff(await local.state()) ? openHost() : no('pc-on', '這台電腦的伺服器停不下來'));
-    if (wasOn) { moving(); undo = async () => (await reopen()).ok; step('stop-host'); }
+    if (wasOn) { moving(); undo = async () => !isOff(await local.state()) || (await openHost()).ok; step('stop-host'); }
     // 早就關著的不改成待命。
     const stopped = wasOn || asked.result.server !== 'off' ? await host().call('standby') : { ok: true };
     if (!stopped.ok) return back(stopped);
@@ -447,9 +455,15 @@ export function createFlows({ store, host, local, backups, books, revokeHost, re
     // 主機等一下要開回去的不說在用：說了它 90 秒內不肯開。
     const answer = await (wasOn ? work() : talk(work));
     undo = undefined;
-    if (!wasOn) return answer;
+    if (!wasOn) {
+      // 剛才為了拿帳務開過這台電腦、說過在用：停好了要說，不然主機 90 秒內不肯開。
+      await settled();
+      if (isOff(await local.state())) await sayUse(false);
+      return answer;
+    }
     step('start-host');
-    const started = await reopen();
+    const started = await reopen().catch(said);
+    if (started.code === 'pc-on') return no('pc-on', '帳務處理好了，但這台電腦的伺服器停不下來，所以主機先不開：先把這台電腦停掉，再開主機');
     if (!started.ok) return bothOff(no('not-started', `帳務處理好了，但主機沒有開：${started.error}`));
     return answer;
   });

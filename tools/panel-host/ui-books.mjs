@@ -39,7 +39,7 @@ export const bookPages = {
     return { title: `把帳務合進${WHO[to]}`, blocks: [
       text('兩邊的帳務都會留著，只加上缺的。'),
       ...(stops ? [text('主機會先停一兩分鐘，這段時間手機和平板會斷線，到價提醒也不會響。好了會自己開回來。')] : []),
-      go('開始合併', 'books-merge', { to, ...(from ? { from } : {}) }), cancel,
+      go('開始合併', 'books-merge', { to, ...(from ? { from } : {}) }), ...(s.books?.todo?.to === to && s.books.todo.from === from ? [alt('不要合併了', 'books-skip', { to })] : []), cancel,
     ] };
   },
 
@@ -50,7 +50,7 @@ export const bookPages = {
       text('兩邊的帳務用同一個代稱，但看不出是不是同一個帳戶。下面是兩邊都查過的那幾天。'),
       ...todo.ask.map(({ account, same, differ }) => row(account, `${same} 筆一樣，${differ} 筆只有一邊有`)),
       ...(todo.to === 'host' && s.host?.want === 'on' ? [small('按下去之後主機會停一兩分鐘，好了自己開回來。')] : []),
-      go('是同一個，合併', 'books-merge', { to: todo.to, same: todo.ask.map((one) => one.account), ...(todo.from ? { from: todo.from } : {}) }), alt('不是，先不要合併', 'close'),
+      go('是同一個，合併', 'books-merge', { to: todo.to, same: todo.ask.map((one) => one.account), ...(todo.from ? { from: todo.from } : {}) }), alt('不是，不要合併', 'books-skip', { to: todo.to }), cancel,
     ] };
   },
 

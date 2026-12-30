@@ -3,15 +3,17 @@
 // - 使用者說收好了復原碼才開始備份：電腦壞了要靠它打開。
 // - 一份備份要真的打開核對過才算（local.checkBooks），主機也記下來了，才刪舊的；主機、電腦各留 3 份。
 //   查詢次數比上一份少（主機改用過舊的檔，或刪掉重來）：之前的先全部改名 held-… 收起來、不刪，才放新的；使用者說了才接著輪替。
+//   每少一次是一批，檔名記著是哪一批。
 // - 兩邊合併不看誰新：帳務只會增加。來源的每一次查詢在目的地都找得到（checked.missing 是 0）才算搬成。
 // - 每一步都收 signal：使用者要做別的、或太久了就停下來，不擋看盤。沒做完的等於沒做，之後再做一次結果一樣。
-// 檔名：[held-]<host|pc>-n<查詢次數>-<時間>.sealed。不跟著主機分開放：換一台主機時要把它們放進去。
+// 檔名：[held-<哪一批>-]<host|pc>-n<查詢次數>-<時間>.sealed。不跟著主機分開放：換一台主機時要把它們放進去。
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { SEALED_MAX } from '../../apps/server/src/accounting/files.ts';
+import { CUT } from './ui-text.mjs';
 
 export const KEEP = 3;
-const NAME = /^(held-)?(host|pc)-n(\d{1,9})-(\d{13})\.sealed$/;
+const NAME = /^(?:held-(\d{13})-)?(host|pc)-n(\d{1,9})-(\d{13})\.sealed$/;
 
 const no = (code, error, more) => ({ ok: false, code, error, ...more });
 const yes = (result = null) => ({ ok: true, result });
@@ -24,7 +26,7 @@ export function createBookFiles(folder, now = Date.now) {
   let parts = 0;
   const all = () => names().flatMap((name) => {
     const found = NAME.exec(name);
-    return found ? [{ held: found[1] !== undefined, from: found[2], fetches: Number(found[3]), at: Number(found[4]), file: join(folder, name) }] : [];
+    return found ? [{ held: found[1] !== undefined, batch: found[1], from: found[2], fetches: Number(found[3]), at: Number(found[4]), file: join(folder, name) }] : [];
     // 時間在未來的是時鐘曾經跑掉時存的：排最後，不當成最新的。
   }).sort((a, b) => Number(a.at > now()) - Number(b.at > now()) || b.at - a.at);
   const list = (from, held = false) => all().filter((one) => one.from === from && one.held === held);
@@ -38,8 +40,8 @@ export function createBookFiles(folder, now = Date.now) {
       const before = list(from);
       const fewer = before.length > 0 && fetches < before[0].fetches;
       // 先收好舊的才放新的：收到一半失敗或被關掉，下次最新的還是舊的，看得出變少、接著收。
-      if (fewer) for (const old of before) renameSync(old.file, join(folder, `held-${from}-n${old.fetches}-${old.at}.sealed`));
       let at = now();
+      if (fewer) for (const old of before) renameSync(old.file, join(folder, `held-${at}-${from}-n${old.fetches}-${old.at}.sealed`));
       const named = () => join(folder, `${from}-n${fetches}-${at}.sealed`);
       while (existsSync(named())) at++;
       const file = named();
@@ -48,7 +50,7 @@ export function createBookFiles(folder, now = Date.now) {
       return { file, fewer };
     },
     /** 要把收起來的合併回去得放哪幾份：變少過幾次就有幾批，每一批最後的那一份有那一批的全部。 */
-    heldTops(from) { const held = list(from, true); return held.filter((one, i) => i === 0 || held[i - 1].fetches < one.fetches).map(({ file }) => file).reverse(); },
+    heldTops(from) { const held = list(from, true); return held.filter((one, i) => held.findIndex(({ batch }) => batch === one.batch) === i).map(({ file }) => file).reverse(); },
     /** 收起來的放回去，照平常輪替。 */
     release(from) { for (const old of list(from, true)) renameSync(old.file, join(folder, `${from}-n${old.fetches}-${old.at}.sealed`)); },
     /** 全部刪掉；回還剩幾份。 */
@@ -56,7 +58,9 @@ export function createBookFiles(folder, now = Date.now) {
   };
 }
 
-export function createBooks({ store, host, local, files }) {
+export function createBooks({ store, host, local, files, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
+  /** 合併的結果記過幾次：問到一半時記過的，那次問到的不算。 */
+  let settles = 0;
   const save = (change) => { store.save({ books: { ...store.data.books, ...change } }); };
   /** 存不進去就先記在記憶體裡：看一眼不能因為這樣失敗。 */
   const note = (change) => { if (Object.keys(change).some((name) => store.data.books[name] !== change[name])) store.note({ books: { ...store.data.books, ...change } }); };
@@ -91,10 +95,19 @@ export function createBooks({ store, host, local, files }) {
   };
   /** 這台電腦的伺服器開著時：有沒有帳務、要不要確認帳戶。問不到是 undefined。 */
   const look = async () => {
+    const at = settles;
     const seen = await local.books();
     if (!seen) return undefined;
-    note({ pc: seen.has, fresh: seen.has, ...(store.data.books.confirm.pc === seen.confirm ? {} : { confirm: { ...store.data.books.confirm, pc: seen.confirm } }) });
+    note({ pc: seen.has, fresh: seen.has, ...(at !== settles || store.data.books.confirm.pc === seen.confirm ? {} : { confirm: { ...store.data.books.confirm, pc: seen.confirm } }) });
     return seen;
+  };
+  /** 這台電腦的伺服器正在查帳務（或上一次停下來的還沒做完）：等一下再試，最多 20 秒。 */
+  const patient = async (work, signal) => {
+    for (let i = 0; ; i++) {
+      const answer = await work();
+      if (answer.ok || i === 20 || signal?.aborted || !answer.error.includes('等它跑完再試')) return answer;
+      await wait(1000);
+    }
   };
   /** 這台電腦的做一份、核對過、存進備份；伺服器要開著。沒有帳務是 undefined。asked：剛才問過了（look 的結果）。 */
   const fromPc = async (signal, asked = look()) => {
@@ -105,7 +118,7 @@ export function createBooks({ store, host, local, files }) {
     const got = await key();
     if (!got.ok) return got;
     const part = files.part();
-    const made = await local.sealBooks(part, got.result.key, signal);
+    const made = await patient(() => local.sealBooks(part, got.result.key, signal), signal);
     if (!made.ok) { files.drop(part); return made; }
     return accept(part, 'pc', got.result.key, signal);
   };
@@ -115,6 +128,7 @@ export function createBooks({ store, host, local, files }) {
    * whole：那一邊本來沒有，要一模一樣。from：放的是以前的備份（'held'、'backup'），不是另一邊現在的那一份；再試一次要放同樣的。
    */
   const settle = (to, answer, { whole, from } = {}) => {
+    settles++;
     const { confirm, todo } = store.data.books;
     const { result } = answer;
     const failed = !answer.ok ? { code: answer.code, error: answer.error }
@@ -143,13 +157,20 @@ export function createBooks({ store, host, local, files }) {
   /** 放進這台電腦；伺服器要開著。 */
   const toPc = async (file, { same = [], whole, from, signal } = {}) => {
     const got = await key();
-    return settle('pc', got.ok ? await local.mergeBooks(file, got.result.key, same, signal) : got, { whole, from });
+    return settle('pc', got.ok ? await patient(() => local.mergeBooks(file, got.result.key, same, signal), signal) : got, { whole, from });
   };
 
   return {
     look, fromHost, fromPc, toHost, toPc, save, note, files,
     /** 沒拿到檔也記成待辦。 */
     failed: (to, answer, from) => settle(to, answer, { from }),
+    /** 沒有東西可以合了（另一邊沒有帳務、那幾份備份用不到了）：待辦收掉。 */
+    nothing(to, from) { const { todo } = store.data.books; if (todo?.to === to && todo.from === from) note({ todo: undefined }); },
+    /** 使用者說不要合併了：兩邊都不動。做到一半停下來的，那一邊可能要先確認帳戶才會再收集，接著提。 */
+    skip(to) {
+      const { todo, confirm } = store.data.books;
+      if (todo?.to === to) note({ todo: undefined, ...(CUT.has(todo.code) ? { confirm: { ...confirm, [to]: true } } : {}) });
+    },
     /** 復原碼給使用者看；還沒有鑰匙就做一把。 */
     async code() {
       const got = await local.backupKey(true);

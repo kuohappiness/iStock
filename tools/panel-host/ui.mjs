@@ -8,7 +8,7 @@
 import { inTradingHours } from '../update-server.mjs';
 import { bookPages, bookRows } from './ui-books.mjs';
 import { pages } from './ui-pages.mjs';
-import { BOTH_OFF, day, moment } from './ui-text.mjs';
+import { BOTH_OFF, CUT, day, moment } from './ui-text.mjs';
 
 /** 按鈕開得到的頁。 */
 const OPEN = ['more', 'connect', 'disconnect', 'kbars', 'support', 'keys'];
@@ -146,7 +146,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     const where = WHO[side];
     if (todo?.to === side) {
       const next = todo.code === 'no-code' ? button('收好復原碼', 'open', { page: 'books-code' }) : todo.code === 'ask' ? button('看一下', 'open', { page: 'books-ask' }) : button('再試一次', 'ask-books', { to: side, ...(todo.from ? { from: todo.from } : {}) });
-      out.push(card('gold', `帳務還沒合進${where}`, `${todo.error}。\n${restoredSaid(side, todo.restored)}看盤不受影響，兩邊的帳務都在。`, next));
+      out.push(card('gold', `帳務還沒合進${where}`, `${todo.error}。\n${restoredSaid(side, todo.restored)}看盤不受影響，兩邊的帳務都在。${CUT.has(todo.code) ? `\n合好之前，${where}可能不會再收集帳務。` : ''}`, next));
     }
     if (confirm[side]) out.push(card('gold', `${where}的帳務要先確認帳戶`, '確認之前，不會再收集帳務。', button('怎麼做', 'open', { page: 'books-confirm', side })));
     if (held[side]) out.push(card('red', `${where}的帳務變少了`, '可能是改用了比較舊的檔。以前的備份都還留著。', button('處理', 'open', { page: 'books-held', side })));
@@ -291,7 +291,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
       const answer = await run('books-kept', { id });
       if (!answer.ok) return { note: answer.error };
       const s = state();
-      if (s.books?.todo?.code === 'no-code') return { page: bookPages['books-merge']({ s, to: s.books.todo.to }) };
+      if (s.books?.todo?.code === 'no-code') return { page: bookPages['books-merge']({ s, to: s.books.todo.to, from: s.books.todo.from }) };
       if (s.books?.host && s.holder !== 'pc') return acts['back-up-books']();
       return refresh({ ok: true }, '收好了。帳務換到主機時會一起合併，之後每天備份。');
     },
@@ -317,6 +317,12 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
       return { page: null, side };
     },
     'books-confirmed': async ({ side }) => { await run('books-confirmed', { side }); return { page: null, side }; },
+    'books-skip': async ({ to }) => {
+      const from = state().books?.todo?.from;
+      await run('books-skip', { to });
+      say(to, { tone: 'gold', title: '先不合併了', text: from ? '以前的備份都還在。' : '兩邊的帳務都還在。下次換過去時會再試一次。' });
+      return { page: null, side: to };
+    },
     'books-release': async ({ side }) => { await run('books-release', { side }); return { page: null, side }; },
     'ask-books-drop': async () => ({ page: pages.confirm('刪掉帳務的備份', [`這台電腦上的 ${state().books?.copies ?? 0} 份帳務備份都會刪掉，刪了就找不回來。`], go('刪掉', 'books-drop')) }),
     'books-drop': async () => {

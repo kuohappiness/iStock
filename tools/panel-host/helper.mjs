@@ -134,6 +134,7 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
   let booksAskedAt = -Infinity;
   /** 正在做的每日備份。 */
   let daily;
+  let asking;
   /** 這台電腦可能剛更新過：兩邊的版本要再比一次。 */
   let again = false;
   /** 這台電腦開著：跟主機說在用。 */
@@ -167,20 +168,24 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
   };
   /** 看一次兩邊；在做別的事時不看。 */
   const glance = async () => {
-    if (flows.doing) {
-      // 帳務在做的時候別的都不看，只照樣說這台電腦在用。
+    // 備份帳務不改變什麼，照樣看。
+    if (flows.doing && flows.doing !== 'back-up-books') {
+      // 換到一半做帳務的時候別的都不看，只照樣說這台電腦在用。
       if (flows.talking) beat ??= sayOn().catch(() => {}).finally(() => { beat = undefined; });
       return;
     }
-    beat ??= look().then(askBooks).catch(() => { /* 存不進去、讀不到：下次再看 */ }).finally(() => { beat = undefined; say(); });
+    beat ??= look().catch(() => { /* 存不進去、讀不到：下次再看 */ }).finally(() => { beat = undefined; say(); });
     await beat;
     if (flows.doing) return;
+    // 問帳務要多開一個程式：不讓做完的事等它。
+    asking ??= askBooks().catch(() => {}).finally(() => { asking = undefined; say(); });
     daily ??= backUps().catch(() => { /* 一小時後再試 */ }).finally(() => { daily = undefined; });
   };
   /** 到了就做一次每天的備份。 */
   const backUps = async () => {
     const due = seen.host !== undefined && !trial() && !flows.pcHolds() && now() - (lastBackup() ?? 0) >= DAY_MS && elapsed() - triedAt >= RETRY_MS;
     if (due && !flows.doing) { triedAt = elapsed(); await flows.backUp(); }
+    await asking;
     if (!store.data.books.code || trial() || flows.doing || elapsed() - booksTriedAt < RETRY_MS) return;
     // 用哪一邊就備份哪一邊的：接手的那幾天只有這台電腦有。
     const s = booksState();
@@ -250,11 +255,13 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
     'books-merge': then(({ to, same, from }) => (!['host', 'pc'].includes(to) || (same !== undefined && !(Array.isArray(same) && same.every((one) => typeof one === 'string'))) ? no('bad-args', '內容不對') : flows.mergeBooks({ to, same, from }))),
     'books-line': async () => yes(['accounting-confirm', 'accounting-auto on'].map(local.adminLine)),
     'books-confirmed': async ({ side }) => { books.note({ confirm: { ...store.data.books.confirm, [side === 'pc' ? 'pc' : 'host']: false } }); say(); return yes(); },
-    'books-release': async ({ side }) => { books.files.release(side === 'pc' ? 'pc' : 'host'); say(); return yes(); },
+    'books-release': async ({ side }) => { const from = side === 'pc' ? 'pc' : 'host'; books.files.release(from); books.nothing(from, 'held'); say(); return yes(); },
+    'books-skip': async ({ to }) => { books.skip(to); say(); return yes(); },
     /** 刪掉這台電腦上全部的帳務備份：主機上的刪掉之後才給按。回還剩幾份。 */
     'books-drop': async () => {
       if (!booksState()?.orphan) return no('not-now', '主機上還有帳務，備份先留著');
       const left = books.files.clear();
+      if (!left) for (const [to, from] of [['host', 'backup'], ['host', 'held'], ['pc', 'held']]) books.nothing(to, from);
       say();
       return yes({ left });
     },
@@ -284,7 +291,7 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
       if (kbars) return no('busy', '正在同步');
       if (!seen.host) return no(seen.error?.code ?? 'unreachable', seen.error?.text ?? '連不到主機');
       if (trial()) return no('trial', '主機還在用模擬行情試跑，K 棒不是真的，不同步');
-      if (flows.doing) return no('busy', '上一件還在做，等它做完');
+      if (flows.doing && flows.doing !== 'back-up-books') return no('busy', '上一件還在做，等它做完');
       const inUse = () => (flows.pcHolds() || flows.doing === 'take-over' ? no('pc-holds', '現在用的是這台電腦：換回主機之後再同步') : undefined);
       if (inUse()) return inUse();
       kbars = {};

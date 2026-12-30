@@ -276,7 +276,7 @@ test('電腦問要不要合併：回 ask 時什麼都沒動，說是同一個再
   const { stop } = local;
   local.stop = async () => false;
   const stuck = await o.run('books-merge', { to: 'host' });
-  assert.deepEqual([stuck.ok, stuck.bothOff, o.power.want], [false, true, 'standby'], '兩份不能同時登入券商');
+  assert.deepEqual([stuck.code, stuck.bothOff, o.power.want], ['pc-on', undefined, 'standby'], '兩份不能同時登入券商');
   local.stop = stop;
 });
 

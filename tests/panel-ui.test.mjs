@@ -621,6 +621,21 @@ test('換過來、換回的帳務：先說會不會跟著；沒合成的說原�
   const old = fakeUi(withBooks({ todo: { ...ask, from: 'held', restored: 'missing' } }));
   assert.match(old.view().tabs.host.blocks[0].text, /主機的帳務檔不見了，先改用前一晚的/);
   assert.equal((await old.press('open', { page: 'books-ask' })).page.blocks.find((block) => block.kind === 'go').args.from, 'held');
+  // 不要合併了：卡片收得掉；不知道有沒有做到一半的，說可能不會再收集。
+  const no3 = fakeUi(withBooks({ todo: { ...ask, code: 'interrupted' } }));
+  assert.match(no3.view().tabs.host.blocks[0].text, /合好之前，主機可能不會再收集帳務/);
+  assert.doesNotMatch(one.view().tabs.host.blocks[0].text, /不會再收集/);
+  const skips = (blocks) => blocks.filter((block) => block.act === 'books-skip').map((block) => block.args);
+  assert.deepEqual([skips(page.blocks), skips((await no3.press('ask-books', { to: 'host' })).page.blocks), skips((await no3.press('ask-books', { to: 'host', from: 'held' })).page.blocks), skips((await no3.press('ask-books', { to: 'pc' })).page.blocks)], [[{ to: 'host' }], [{ to: 'host' }], [], []]);
+  for (const [from, said] of [[undefined, /下次換過去時會再試一次/], ['held', /以前的備份都還在/]]) {
+    const skip = fakeUi(withBooks({ todo: { ...ask, from } }), { 'books-skip': () => { skip.set(withBooks()); return { ok: true, result: null }; } });
+    assert.equal((await skip.press('books-skip', { to: 'host' })).page, null);
+    assert.match(words(skip.view().tabs.host.blocks), said);
+    assert.deepEqual(skip.asked, [['books-skip', { to: 'host' }]]);
+  }
+  // 收好復原碼之後接著合併的，也是同一份。
+  const coded = fakeUi(withBooks({ todo: { to: 'host', code: 'no-code', error: 'x', from: 'held' } }));
+  assert.deepEqual((await coded.press('books-kept', { id: 'x' })).page.blocks.find((block) => block.kind === 'go').args, { to: 'host', from: 'held' });
   assert.deepEqual(fakeUi(withBooks({ todo: { ...todo, from: 'backup' } })).view().tabs.host.blocks[0].button.args, { to: 'host', from: 'backup' });
 
   // 重新確認帳戶：主機和電腦的指令不一樣。

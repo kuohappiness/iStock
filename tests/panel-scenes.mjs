@@ -110,6 +110,7 @@ const LIST = [
   ['52-刪掉備份前先問', 'host', books({ host: false, orphan: true }), {}, ['ask-books-drop']],
   ['53-換到這台電腦合併帳務中', 'pc', { ...books(), doing: 'take-over', step: 'books' }],
   ['54-這台電腦的帳務要先確認', 'pc', { ...ON_PC, ...books({ confirm: { host: false, pc: true } }) }],
+  ['55-合併到一半停下來', 'host', books({ todo: { to: 'host', code: 'stopped', error: '太久沒做完，先停下來' } })],
 ];
 
 /** 給 istock-panel.ps1 -Scene 的內容。 */

@@ -96,7 +96,7 @@ test('舊的收到一半失敗：新的不放進來，下次照樣看得出變�
   const files = createBookFiles(dir, () => now);
   const add = (n: number) => { now += 1000; const part = files.part(); fs.writeFileSync(part, String(n)); return files.keep(part, 'host', n, true); };
   for (const n of [50, 51, 52]) add(n);
-  const blocked = join(dir, 'held-host-n51-1700000002000.sealed');
+  const blocked = join(dir, 'held-1700000004000-host-n51-1700000002000.sealed');
   fs.mkdirSync(join(blocked, 'x'), { recursive: true });
   assert.throws(() => add(6));
   fs.rmSync(blocked, { recursive: true });
@@ -104,9 +104,11 @@ test('舊的收到一半失敗：新的不放進來，下次照樣看得出變�
   for (const n of [8, 9, 10]) assert.equal(add(n).fewer, false);
   const read = (list: { file: string }[]) => list.map(({ file }) => fs.readFileSync(file, 'utf8'));
   assert.deepEqual([read(files.list('host', true)), read(files.list('host'))], [['52', '51', '50'], ['10', '9', '8']]);
-  // 又變少一次：兩批各放最後那一份，先舊的。
+  // 又變少一次，收起來之前已經長得比上一批多：每一批照樣各放最後那一份，先舊的（收到一半那次分成兩批，多放一份）。
+  for (const n of [60, 61]) add(n);
   add(5);
-  assert.deepEqual(read(files.heldTops('host').map((file: string) => ({ file }))), ['52', '10']);
+  const tops = read(files.heldTops('host').map((file: string) => ({ file })));
+  assert.deepEqual([tops.includes('52'), tops.at(-1), tops.length], [true, '61', 3]);
   assert.deepEqual(files.heldTops('pc'), []);
 });
 
@@ -165,7 +167,7 @@ test('換回時帳務卡住：到時間就停下來、接著換，主機開起�
   hang(o, 'accounting-backup');
   o.clock.now += DAY;
   assert.ok((await o.run('look')).ok, '備份還卡著也馬上回答');
-  assert.equal(o.state().doing, 'back-up-books');
+  assert.ok(await until(() => o.state().doing === 'back-up-books'));
   o.net.fake = undefined;
   await o.run('stop-host');
   assert.deepEqual(onPc(books), [D28]);
@@ -246,7 +248,6 @@ test('用這台電腦時帳務做很久：照樣每 30 秒跟主機說在用；�
   o.clock.now += 31_000;
   void o.helper.tick();
   assert.ok(await until(() => o.net.asked.includes('in-use')));
-  assert.deepEqual(o.net.asked, ['in-use'], '別的都不看');
   free!();
   assert.ok((await backup).ok);
   local.sealBooks = sealBooks;
@@ -282,4 +283,241 @@ test('沒有收集帳務的人：換回時問不到電腦的狀態，也不留�
   const back = await o.run('hand-back');
   assert.deepEqual([back.ok, Object.keys(back.result), o.store.data.books.todo, o.state().books], [true, ['generation'], undefined, null]);
   assert.ok(await running(o));
+});
+
+/** 等到使用者自己停下來或太久了才回答的那一步；沒把 signal 交過去就會丟例外。 */
+const untilStopped = (...args: any[]) => new Promise((resolve) => { const signal = args.at(-1) as AbortSignal; signal.addEventListener('abort', () => { resolve(signal.reason); }); });
+
+test('換的途中做帳務：30 秒一次的「在用」照樣說；最後那句「停好了」等前一句說完才說', linux, async (t) => {
+  const { o } = await first(t, [D28]);
+  await o.keepCode();
+  const { local } = o;
+  const { sealBooks, mergeBooks } = local;
+  let [now, most, ms] = [0, 0, 100];
+  o.net.before = async (name) => {
+    // 快合好的時候又說了一次，而且很慢。
+    if (name === 'accounting-merge') { ms = 4000; o.clock.now += 31_000; void o.helper.tick(); }
+    if (name === 'in-use') { most = Math.max(most, ++now); await new Promise((resolve) => { setTimeout(resolve, ms); }); ms = 100; now--; }
+  };
+  /** 做到這一步時過了半分鐘；回說了幾次。 */
+  const said = async (run: () => Promise<any>) => {
+    let count = 0;
+    const slow = (work: any) => async (...args: any[]) => { const before = o.net.asked.filter((one) => one === 'in-use').length; o.clock.now += 31_000; await o.helper.tick(); await until(() => o.net.asked.filter((one) => one === 'in-use').length > before, 1000); count = o.net.asked.filter((one) => one === 'in-use').length - before; return work(...args); };
+    local.sealBooks = slow(sealBooks);
+    local.mergeBooks = slow(mergeBooks);
+    const done = await run();
+    [local.sealBooks, local.mergeBooks] = [sealBooks, mergeBooks];
+    assert.ok(done.ok, done.error);
+    return count;
+  };
+  assert.equal(await said(() => o.run('hand-back')), 1);
+  assert.deepEqual([most, o.power.want], [1, 'on']);
+  o.net.before = undefined;
+  assert.equal(await said(() => o.run('take-over')), 1);
+  assert.equal(await said(() => o.run('books-merge', { to: 'pc' })), 1);
+  assert.ok((await o.run('hand-back')).ok);
+  // 主機等一下要開回去：不能說在用。
+  o.store.note({ books: { ...o.store.data.books, fresh: true } });
+  assert.equal(await said(() => o.run('books-merge', { to: 'host' })), 0);
+  assert.equal(o.power.want, 'on');
+  // 主機早就關著：說在用；做完說停好了，馬上開得了主機；也不把它改成待命。
+  await o.run('stop-host');
+  o.store.note({ books: { ...o.store.data.books, fresh: true } });
+  o.net.asked.length = 0;
+  assert.equal(await said(() => o.run('books-merge', { to: 'host' })), 1);
+  assert.deepEqual([o.power.want, o.net.asked.includes('standby')], ['off', false]);
+  const started = await o.run('start-host');
+  assert.ok(started.ok, started.error);
+});
+
+test('每一步都停得下來：核對、做一份、合併、告訴主機記下來，太久了都接著換', linux, async (t) => {
+  const { o, books } = await first(t, [D28], { booksMs: 1500 });
+  await o.keepCode();
+  const { local } = o;
+  const original = { ...local };
+  const late = (to: string) => { const { todo } = o.state().books; assert.deepEqual([todo?.to, todo?.code], [to, 'stopped'], todo?.error); assert.match(todo.error, /太久/); };
+  const swap = async (name: string) => { const done = await o.run(name); assert.ok(done.ok, done.error); return done.result.books?.done; };
+  for (const step of ['sealBooks', 'checkBooks'] as const) {
+    local[step] = untilStopped as any;
+    assert.equal(await swap('hand-back'), false);
+    late('host');
+    local[step] = original[step] as any;
+    o.local.books = async () => undefined;
+    await swap('take-over');
+    o.local.books = original.books;
+  }
+  hang(o, 'accounting-merge');
+  assert.equal(await swap('hand-back'), false);
+  late('host');
+  o.net.fake = undefined;
+  // 自己按的等久一點。
+  o.net.before = async (name) => { if (name === 'accounting-merge') await new Promise((resolve) => { setTimeout(resolve, 2500); }); };
+  assert.ok((await o.run('books-merge', { to: 'host' })).result.done);
+  o.net.before = undefined;
+  // 主機沒回記下來了沒：檔拿到、核對過了，照樣放。
+  hang(o, 'accounting-backup-done');
+  const taken = await o.run('take-over');
+  assert.ok(taken.ok);
+  assert.equal(o.state().books.todo?.to ?? 'pc', 'pc');
+  o.net.fake = undefined;
+  local.mergeBooks = untilStopped as any;
+  await swap('hand-back');
+  assert.equal(await swap('take-over'), false);
+  late('pc');
+  local.mergeBooks = original.mergeBooks;
+  assert.deepEqual(onPc(books), [D28]);
+});
+
+test('沒合成的卡片都收得掉：答不是、刪掉或恢復輪替那些備份、另一邊沒有帳務了', linux, async (t) => {
+  const { o, books } = await moved(t, [D28]);
+  const todo = (more: object) => { o.store.note({ books: { ...o.store.data.books, todo: { to: 'host', code: 'ask', error: 'x', ...more } } }); };
+  // 收起來的那幾份：恢復輪替就不用再提；別的待辦不動。
+  todo({ from: 'held' });
+  await o.run('books-release', { side: 'pc' });
+  assert.equal(o.state().books.todo.from, 'held');
+  await o.run('books-release', { side: 'host' });
+  assert.equal(o.state().books.todo, null);
+  todo({});
+  await o.run('books-release', { side: 'host' });
+  assert.equal(o.state().books.todo.to, 'host');
+  // 找不到那一份了。
+  todo({ from: 'held' });
+  assert.deepEqual([(await o.run('books-merge', { to: 'host', from: 'held' })).code, o.state().books.todo], ['no-data', null]);
+  // 不要合併了：不知道有沒有做到一半的，接著提要確認帳戶。
+  todo({});
+  await o.run('books-skip', { to: 'pc' });
+  assert.equal(o.state().books.todo.to, 'host');
+  o.store.note({ books: { ...o.store.data.books, confirm: { host: false, pc: false } } });
+  await o.run('books-skip', { to: 'host' });
+  assert.deepEqual([o.state().books.todo, o.state().books.confirm.host], [null, false]);
+  todo({ code: 'interrupted' });
+  await o.run('books-skip', { to: 'host' });
+  assert.deepEqual([o.state().books.todo, o.state().books.confirm.host], [null, true]);
+  // 電腦關著、都放進主機了。
+  todo({});
+  assert.deepEqual([o.store.data.books.fresh, (await o.run('books-merge', { to: 'host' })).result, o.state().books.todo], [false, null, null]);
+  // 電腦的帳務刪掉了。
+  await books.call('accounting-delete', { sure: true });
+  books.install();
+  o.store.note({ books: { ...o.store.data.books, fresh: true } });
+  todo({});
+  assert.deepEqual([(await o.run('books-merge', { to: 'host' })).result, o.state().books.todo, o.power.want], [null, null, 'on']);
+  // 主機的刪掉了、以前的備份也刪掉。
+  assert.ok((await o.run('take-over')).ok);
+  await o.power.standby();
+  fs.rmSync(join(o.data, 'accounting'), { recursive: true });
+  todo({ to: 'pc' });
+  assert.deepEqual([(await o.run('books-merge', { to: 'pc' })).result, o.state().books?.todo ?? null], [null, null]);
+  assert.ok((await o.run('hand-back')).ok);
+  await o.power.standby();
+  fs.rmSync(join(o.data, 'accounting'), { recursive: true, force: true });
+  await hostOn(o);
+  todo({ from: 'backup' });
+  assert.deepEqual([(await o.run('books-drop')).result, o.store.data.books.todo], [{ left: 0 }, undefined]);
+});
+
+test('放收起來的好幾批：第一批沒合成就停，不恢復輪替；主機本來沒有的，只有第一份要一模一樣', linux, async (t) => {
+  const { o } = await moved(t, [D28]);
+  const [one] = o.sealed().filter((name) => name.startsWith('host-'));
+  for (const batch of [1, 2]) fs.copyFileSync(o.sealedFile(one!), o.sealedFile(`held-170000000${batch}000-host-n${batch}-170000000${batch}000.sealed`));
+  let [asked, answers] = [0, [] as object[]];
+  o.net.fake = (name, res) => { if (name !== 'accounting-merge') return false; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, result: answers[asked++] })); return true; };
+  const good = (same: boolean) => ({ fetches: 1, rows: 1, confirm: [], checked: { missing: 0, same, summary: {} } });
+  answers = [{ ask: [{ account: 'sinopac-S1', type: 'S', same: 1, differ: 1 }] }, good(true)];
+  // 另一邊以前改用過前一晚的，和這一邊無關。
+  o.store.note({ books: { ...o.store.data.books, todo: { to: 'pc', code: 'x', error: 'x', restored: 'missing' } } });
+  assert.equal((await o.run('books-merge', { to: 'host', from: 'held' })).result.done, false);
+  assert.deepEqual([asked, o.state().books.held.host, o.state().books.todo.code, o.state().books.todo.restored], [1, 2, 'ask', undefined]);
+  await o.power.standby();
+  fs.renameSync(join(o.data, 'accounting'), join(o.data, 'gone'));
+  [asked, answers] = [0, [good(true), good(false)]];
+  assert.equal((await o.run('books-merge', { to: 'host', from: 'held' })).result.done, true);
+  assert.deepEqual([asked, o.state().books?.held.host ?? 0], [2, 0]);
+  // 丟例外的也記得放的是哪一份。
+  o.local.backupKey = async () => { throw new Error('意外'); };
+  await o.run('books-merge', { to: 'host', from: 'backup' });
+  assert.deepEqual([o.store.data.books.todo.code, o.store.data.books.todo.from], ['failed', 'backup']);
+});
+
+test('合好之後主機開不起來：丟例外也說兩邊都關著；是這台電腦停不下來的話照實說', linux, async (t) => {
+  const { o } = await moved(t, [D28]);
+  const { local } = o;
+  const { sealBooks, state } = local;
+  const fresh = () => { o.store.note({ books: { ...o.store.data.books, fresh: true } }); };
+  fresh();
+  o.net.before = (name) => { if (name === 'accounting-merge') local.state = async () => { throw new Error('意外'); }; };
+  const threw = await o.run('books-merge', { to: 'host' });
+  assert.deepEqual([threw.ok, threw.bothOff], [false, true]);
+  o.net.before = undefined;
+  local.state = state;
+  assert.ok((await o.run('start-host')).ok);
+  fresh();
+  local.sealBooks = async (...args: unknown[]) => { o.pc.fails = true; return (sealBooks as any)(...args); };
+  const stuck = await o.run('books-merge', { to: 'host' });
+  assert.deepEqual([stuck.code, stuck.bothOff, o.pc.state, o.power.want], ['pc-on', undefined, 'running', 'standby']);
+  assert.match(stuck.error, /這台電腦的伺服器停不下來/);
+  o.pc.fails = false;
+});
+
+test('備份在做的時候：主機照樣看、K 棒照樣同步；電腦正在查帳務就等一下再試', linux, async (t) => {
+  const { o } = await moved(t, [D28]);
+  hang(o, 'accounting-backup');
+  const mine = o.run('back-up-books');
+  assert.ok(await until(() => o.net.asked.includes('accounting-backup') && o.state().doing === 'back-up-books'));
+  await o.power.stop();
+  await o.run('look');
+  assert.equal(o.state().host.server, 'off');
+  assert.notEqual((await o.run('kbars', { dir: join(o.home, 'none') })).code, 'busy');
+  assert.equal(o.state().doing, 'back-up-books');
+  o.net.fake = undefined;
+  assert.ok((await o.run('start-host')).ok);
+  await mine;
+  assert.ok((await o.run('take-over')).ok);
+  let times = 0;
+  const busy = '正在查帳務：等它跑完再試（accounting-status 看得到）';
+  assert.ok(fs.readFileSync(new URL('../src/accounting/collector.ts', import.meta.url), 'utf8').includes(busy), '和伺服器說的是同一句');
+  o.pc.command = (name) => (name === 'accounting-backup' && ++times < 3 ? { code: 1, stdout: JSON.stringify({ ok: false, code: 'server', error: busy }) } : undefined);
+  assert.ok((await o.run('back-up-books')).ok);
+  assert.equal(times, 3);
+});
+
+test('問這台電腦的帳務問很久：沒有收集帳務的人換過來、換回都不等它；問到一半合好的，不被舊的回答蓋掉', linux, async (t) => {
+  const o = await office(t);
+  await group(o.data, '主機');
+  await hostOn(o);
+  const { local } = o;
+  const { books } = local;
+  local.books = () => new Promise(() => {});
+  assert.ok((await o.run('take-over')).ok);
+  assert.ok((await o.run('hand-back')).ok);
+  assert.ok(await running(o));
+  local.books = books;
+
+  const { o: other } = await first(t, [D28]);
+  await other.keepCode();
+  // 有帳務的就等到問出來。
+  const real = other.local.books;
+  other.local.books = async () => { await new Promise((resolve) => { setTimeout(resolve, 2000); }); return real(); };
+  const back = await other.run('hand-back');
+  assert.ok(back.ok && back.result.books.done, back.error);
+  // 30 秒一次的那一問還沒回答，換過來就合好了、要確認帳戶。
+  let answer: undefined | ((seen: object) => void);
+  assert.ok((await other.run('take-over')).ok);
+  await other.helper.tick();
+  other.local.books = () => new Promise((resolve) => { answer = resolve as typeof answer; });
+  other.clock.now += 2 * HOUR;
+  void other.helper.tick();
+  assert.ok(await until(() => answer !== undefined));
+  const old = answer!;
+  other.local.books = async () => ({ has: true, confirm: false });
+  other.local.mergeBooks = async () => ({ ok: true, result: { fetches: 1, rows: 1, confirm: ['sinopac-S1'], checked: { missing: 0, same: true, summary: {} } } });
+  assert.ok((await other.run('books-merge', { to: 'pc' })).result.done);
+  old({ has: true, confirm: false });
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(other.state().books.confirm.pc, true);
+  other.store.note({ books: { ...other.store.data.books, confirm: { host: false, pc: false } } });
+  other.local.books = async () => ({ has: true, confirm: true });
+  other.clock.now += 2 * HOUR;
+  await other.helper.tick();
+  assert.equal(other.state().books.confirm.pc, true);
 });

@@ -262,6 +262,10 @@ test('停下來的：等那個程式真的結束才回答（它開著的檔才�
   assert.throws(() => process.kill(pid, 0));
   fs.rmSync(file);
 
+  const cut = new AbortController();
+  const halfway = createLocal({ service: 'istock', folder: '.', env: { ProgramData: 'X:' }, run: async () => { cut.abort({ ok: false, code: 'stopped', error: '太久了' }); return { code: 1, stdout: '' }; } });
+  assert.equal((await halfway.mergeBooks('x', 'k', [], cut.signal)).code, 'stopped');
+
   let ran = 0;
   const local = createLocal({ service: 'istock', folder: '.', env: { ProgramData: 'X:' }, run: async () => { ran++; return { code: 1, stdout: '' }; } });
   const late = new AbortController();
