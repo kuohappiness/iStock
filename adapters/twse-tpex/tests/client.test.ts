@@ -75,6 +75,36 @@ test('E-4 被擋：403 或封鎖頁時停 10 分鐘、再一次 1 小時，停�
   await assert.rejects(createSiteClient({ fetch: async () => ({ status: 429, text: async () => '{}' }) }).request('TPEX', { url: 'https://www.tpex.org.tw/a' }), BlockedError);
 });
 
+test('櫃買的 OpenAPI 和網頁報表：同一台主機一次一個請求；被擋分開算，報表被擋時 OpenAPI 照抓，也不會讓報表提早再試', async () => {
+  const site = fakeSite((url) => (url.includes('openapi') ? { status: 200, text: '[]' } : { status: 403, text: '' }));
+  const client = createSiteClient({ fetch: site.fetch, now: site.now, sleep: site.sleep });
+  const web = () => client.request('TPEX', { url: 'https://www.tpex.org.tw/x' });
+  const api = (name: 'TPEX' | 'TWSE') => client.request(`${name}-OPENAPI`, { url: 'https://www.tpex.org.tw/openapi/x' });
+  await Promise.all([assert.rejects(web(), BlockedError), api('TPEX')]);
+  assert.ok(site.calls[1]!.at - site.calls[0]!.at >= 2_000);
+  assert.deepEqual(await api('TPEX'), []);
+  assert.ok(client.state('TPEX').blockedUntil > site.now(), '報表照樣停著');
+  site.advance(10 * 60_000);
+  await assert.rejects(web(), BlockedError);
+  assert.ok(client.state('TPEX').blockedUntil - site.now() > 59 * 60_000, '第二次被擋停一小時');
+  await api('TWSE');
+  assert.equal(client.state('TWSE').requests, 0);
+});
+
+test('signal 停了：排著的不送，送出去的取消；別人的請求照常', async () => {
+  const stop = new AbortController();
+  const urls: string[] = [];
+  const client = createSiteClient({ minGapMs: 0, fetch: (url, init) => { urls.push(url); return url.endsWith('ok') ? Promise.resolve({ status: 200, text: async () => '{}' }) : new Promise((_, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason)); }); } });
+  const sent = assert.rejects(client.request('TPEX', { url: 'https://x/hang', signal: stop.signal }), /停/);
+  const queued = assert.rejects(client.request('TPEX', { url: 'https://x/queued', signal: stop.signal }), /停/);
+  const other = client.request('TPEX', { url: 'https://x/ok' });
+  await new Promise((r) => setTimeout(r, 10));
+  stop.abort(new Error('停'));
+  await Promise.all([sent, queued]);
+  assert.deepEqual(await other, {});
+  assert.deepEqual(urls, ['https://x/hang', 'https://x/ok']);
+});
+
 test('一年一段：頭尾那一年只到給的日子', () => {
   assert.deepEqual(yearChunks('2024-05-01', '2026-02-03'), [['2024-05-01', '2024-12-31'], ['2025-01-01', '2025-12-31'], ['2026-01-01', '2026-02-03']]);
 });

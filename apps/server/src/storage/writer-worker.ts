@@ -11,6 +11,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { dailyClosesOn, importCorporateActions, importDailyBars, importHistoryBars, initMarket, getMarketMeta, loadCorporateActions, loadInstrumentCache, loadSnapshotCache, marketWriter, minuteCoverage, openGaps, pruneMinuteBars, reassignDays, readWatermarks, saveCorporateActions, saveInstrumentCache, saveSnapshotCache, setMarketMeta } from './market-db.ts';
+import { noticeSummary, saveNotices } from './notices-db.ts';
 import { openUserdata, userdataStore } from './userdata-db.ts';
 import { drawingStore } from './drawings-db.ts';
 import type { WriterRequest, WriterResponse, WriterInit } from './protocol.ts';
@@ -77,6 +78,8 @@ function handle(message: WriterRequest): unknown {
     case 'market.meta.set': setMarketMeta(market, message.key, message.value); return undefined;
     case 'minute.coverage': return minuteCoverage(market, message.instrument, message.from, message.to);
     case 'history.actions': return importCorporateActions(market, message.actions);
+    case 'notices.save': return saveNotices(market, message.venue, message.notices, message.days, message.now);
+    case 'notices.summary': return noticeSummary(market);
     case 'checkpoint': {
       const db = message.which === 'market' ? market : userdataDb;
       const row = db.prepare(`PRAGMA wal_checkpoint(${message.mode})`).get() as { busy: number; log: number; checkpointed: number };

@@ -22,6 +22,7 @@ import { connectAdmin, NotServerError } from './admin/client.ts';
 import type { AdminClient } from './admin/client.ts';
 import { adminKeyFile, AdminError } from './admin/channel.ts';
 import { userDataCommand } from './admin/user-data.ts';
+import type { DividendStatus } from './sources/dividends.ts';
 import { doctorExit, doctorLines } from './admin/doctor-report.ts';
 import type { DoctorCheck } from './admin/doctor-report.ts';
 import type { TiingoStatus } from './sources/tiingo.ts';
@@ -136,6 +137,8 @@ FinLab 的帳號（docs/tasks/finlab-adapter.md；不印憑證）：
   exchange-sync        現在就在背景補一次：官方的事件表與日 K（第一次約 3 小時；抓過的不再抓，重開接著抓；平常每天 18:00 後自動補）
   exchange-status      事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數
   exchange-audit       官方沒有、我們有的事件分類數一數（不印代號）
+  dividend-sync        現在就把最近一天的除權息公告存下來（docs/tasks/trade-analysis.md；平常伺服器開著時自己抓）
+  dividend-status      公告收到哪一天、存了幾則、漏了哪幾天（漏掉的補不回來）
 
 K 棒資料模組（docs/tasks/twse-tpex-adapter.md 3.10；只收官方有或對得上官方的，檔裡沒有來源欄）：
   kbars-export [full]  在背景匯出到資料夾的 kbars/：full 是完整檔，不加是上次之後的更新檔（交易所的資料每天補完後也會自己出）
@@ -257,7 +260,7 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf': case 'alert-timings': case 'alert-outages':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'watchlist-probe': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars': case 'index-check': case 'index-history': case 'index-history-reset': case 'futures-history': case 'futures-history-reset': case 'us-history': case 'us-history-reset':
-    case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status': case 'minute-status': case 'minute-reset': case 'tiingo-status':
+    case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'dividend-sync': case 'dividend-status': case 'kbars-status': case 'minute-status': case 'minute-reset': case 'tiingo-status':
       request = { cmd: command };
       break;
     case 'tiingo-check':
@@ -598,6 +601,16 @@ function print(command: string, result: unknown) {
     }
     const c = r.counts;
     if (c) console.log(`上次：${c.days} 天（休市 ${c.emptyDays}）｜寫了 ${c.bars} 根｜和原本的不一樣而蓋掉 ${c.replaced} 根｜清單外 ${c.unknownCodes}｜看不懂 ${c.offTick}｜停下來的：${JSON.stringify(c.stopped)}`);
+    return;
+  }
+  if (command === 'dividend-status' && result && typeof result === 'object') {
+    const r = result as DividendStatus;
+    const results = { ok: '成功', empty: '表是空的，等一下再試', format: '格式和以前不一樣，整批沒收', blocked: '被網站擋住', network: '連不上', failed: '沒存成' };
+    console.log(`正在抓：${r.running ? '是' : '沒有'}｜總共存了 ${r.total} 則除權息公告`);
+    for (const f of r.feeds) {
+      console.log(`${f.venue}：收過 ${f.days} 天（${f.from ?? '—'}～${f.to ?? '—'}）${f.missing.length ? `｜漏了 ${f.missing.length} 個交易日：${f.missing.slice(-10).join('、')}` : ''}`);
+      console.log(`  上次抓 ${fmtTime(f.lastTryAt)}：${f.result ? results[f.result] : '還沒抓過'}｜上次成功 ${fmtTime(f.lastOkAt)}${f.counts ? `｜整張表 ${f.counts.rows} 則、除權息 ${f.counts.kept} 則（有發放日 ${f.counts.payDays}）、新存 ${f.counts.added}、看不懂 ${f.counts.skipped}` : ''}`);
+    }
     return;
   }
   if (command.startsWith('tiingo-') && result && typeof result === 'object') {

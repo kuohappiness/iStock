@@ -12,8 +12,8 @@ import { at, collectKit } from './support/collect-kit.ts';
 
 const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
 
-async function setup(t: Parameters<typeof collectKit>[0]) {
-  const s = await collectKit(t);
+async function setup(t: Parameters<typeof collectKit>[0], over: Parameters<typeof collectKit>[1] = {}) {
+  const s = await collectKit(t, over);
   let channel: ReturnType<typeof createAdminChannel> | undefined;
   const listen = async () => {
     await channel?.close();
@@ -35,7 +35,7 @@ async function setup(t: Parameters<typeof collectKit>[0]) {
 }
 
 test('accounting-auto、accounting-status：印代稱、日期、個數與原因，不印帳號、代號、金額；多寫、寫錯的不送', async (t) => {
-  const { kit, clock, cli } = await setup(t);
+  const { kit, clock, cli } = await setup(t, { backfillYears: undefined });
   clock.now = at('2026-12-28T12:00');
   let got = await cli(['accounting-auto', 'on']);
   assert.equal(got.code, 0, got.err);
@@ -44,7 +44,7 @@ test('accounting-auto、accounting-status：印代稱、日期、個數與原因
   await kit.tick();
   got = await cli(['accounting-status']);
   assert.match(got.out, /上次：2026-12-28 20:00｜成功｜\d+ 次查詢/);
-  assert.match(got.out, /sinopac-S1（證券）｜最後查到 2026-12-28 20:00\n {2}存了幾天：餘額 1 天（到 2026-12-28）、交割款 1 天（到 2026-12-28）、庫存 1 天（到 2026-12-28）\n {2}沒有缺的日子\n {2}已實現：2022-12-01 到 2026-12-28 都查過｜往回補：補完了/);
+  assert.match(got.out, /sinopac-S1（證券）｜最後查到 2026-12-28 20:00\n {2}存了幾天：餘額 1 天（到 2026-12-28）、交割款 1 天（到 2026-12-28）、庫存 1 天（到 2026-12-28）\n {2}沒有缺的日子\n {2}已實現：2011-12-01 到 2026-12-28 都查過｜往回補：補完了（往前 15 年，到 2011 年）｜查得到的最早平倉在 2024 年\n/);
   for (const secret of ['7654321', '8801', '57000', '1234567', '虛構']) assert.ok(!got.out.includes(secret), secret);
   assert.match((await cli(['accounting-auto', 'off'])).out, /^每天自動收集帳務：關著\n上次/);
   got = await cli(['accounting-backfill']);

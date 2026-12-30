@@ -4,6 +4,7 @@ import type { Summary } from '@istock/accounting';
 import type { ExportStatus, ImportStatus } from './transfer.ts';
 import type { AccountStatus, CollectStatus, ConfirmStatus } from './collector.ts';
 import { OPEN_FAILURES } from './report.ts';
+import { BACKFILL_YEARS } from './schedule.ts';
 import type { DueKind } from './schedule.ts';
 import { KIND_NAMES } from './shape.ts';
 import type { AccountType } from './shape.ts';
@@ -69,7 +70,8 @@ function accountLines(a: AccountStatus): string[] {
   } else if (a.type !== 'H') out.push('  沒有缺的日子');
   if (a.failing.length) out.push(`  上一次沒查到：${a.failing.map((f) => `${DUE_NAMES[f.kind] ?? '股利'}（${reasonText(f.reason)}）`).join('、')}`);
   const r = a.realized;
-  if (r) out.push(`  已實現：${r.from} 到 ${r.through} 都查過${r.gap ? '，後面還有沒查的' : ''}｜往回補：${{ done: '補完了', limit: '券商不給更早的了', more: '還沒補完', none: '還沒開始' }[a.backfill]}`);
+  const year = r?.from.slice(0, 4);
+  if (r) out.push(`  已實現：${r.from} 到 ${r.through} 都查過${r.gap ? '，後面還有沒查的' : ''}｜往回補：${{ done: `補完了（往前 ${BACKFILL_YEARS} 年，到 ${year} 年）`, limit: `券商不給更早的了（到 ${year} 年）`, stuck: `查不到更早的（${reasonText(a.stuckBy ?? '')}；到 ${year} 年），之後的晚上順便再試`, more: '還沒補完', none: '還沒開始' }[a.backfill]}${a.firstCloseYear ? `｜查得到的最早平倉在 ${a.firstCloseYear} 年` : ''}`);
   else out.push('  已實現：還沒查到過');
   if (a.unreadable) out.push(`  看不懂、沒有採用的：${a.unreadable} 件（原文有存，程式修好之後重算）`);
   if (a.suspicious) out.push(`  可疑、等著再查一次：${a.suspicious} 件`);

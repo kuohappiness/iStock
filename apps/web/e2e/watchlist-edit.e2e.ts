@@ -121,7 +121,8 @@ test('WL-1-1 手機：編輯時勾 3 檔按「移到…」、當場新增一組�
   await setHidden(page, false);
   await page.reload();
   await page.waitForSelector('.phone-list tbody tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
-  assert.deepEqual(await ids(pwl()), S('A001', 'A004', 'A006'));
+  // 重新整理後先畫這台裝置上次存的，伺服器的到了才換掉。
+  await until(() => ids(pwl()), (v) => same(v, S('A001', 'A004', 'A006')), '原群組換成伺服器的');
   await page.locator('.wl-grow-name').tap();
   const sheet = page.locator('dialog.wl-sheet');
   await sheet.waitFor({ state: 'visible' });

@@ -15,10 +15,12 @@ export interface AccountProgress {
   /** 庫存查了、但還不能用的日子：缺明細、可疑。 */
   unsettled: { day: string; state: string }[];
   /**
-   * 已實現：最早查到哪一天、第一次每天的收集從哪一天查起、有資料的最早是從哪一天查的那一次（都沒有資料是 undefined）、
+   * 已實現：最早查到哪一天、第一次每天的收集從哪一天查起、
    * 最早的那一天之後第一個沒查過的日子（到最後查過的那天都沒有洞的話，就是它的隔天）。
    */
-  realized: { from: string; start: string; firstRows: string | undefined; next: string } | undefined;
+  realized: { from: string; start: string; next: string } | undefined;
+  /** 採用的已實現裡，最早的平倉是哪一天；一筆都沒有、或沒有整理層的帳戶（期貨、複委託）是 undefined。 */
+  firstClose: string | undefined;
   /** 可疑、還沒有下文的：要用同樣的條件再查一次。at 是那一次查詢的時間（epoch 微秒）。 */
   recheck: ({ what: 'positions'; day: string; at: number } | { what: 'realized'; from: string; to: string; at: number })[];
   /** 哪幾個月有平倉的明細沒查到、或查到別種東西、還要再查一次的（從最近的排起）。 */
@@ -36,7 +38,7 @@ export interface AccountProgress {
   lastFetchedAt: number | undefined;
 }
 
-type Range = { day_from: string; day_to: string; fetched_at: number; purpose: string; row_count: number };
+type Range = { day_from: string; day_to: string; fetched_at: number; purpose: string };
 const nextDay = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 
 /** 已實現查過哪幾天：那天的帳算數之後才查的才算（reader.finalAt）。可疑的也算查過，它另外列在 recheck。 */
@@ -47,16 +49,15 @@ function realizedOf(ranges: readonly Range[], finalAt: (day: string) => number):
   for (const r of ranges) for (let day = r.day_from; day <= r.day_to && r.fetched_at >= finalAt(day); day = nextDay(day)) covered.add(day);
   const from = min(ranges.map((r) => r.day_from));
   const daily = ranges.filter((r) => r.purpose !== 'backfill');
-  const withRows = ranges.filter((r) => r.row_count > 0);
   let next = from;
   while (covered.has(next)) next = nextDay(next);
-  return { from, start: min((daily.length ? daily : ranges).map((r) => r.day_from)), firstRows: withRows.length ? min(withRows.map((r) => r.day_from)) : undefined, next };
+  return { from, start: min((daily.length ? daily : ranges).map((r) => r.day_from)), next };
 }
 
 /** rebuilt 是最近一次重算回來的。 */
 export function readProgress(db: DatabaseSync, rebuilt: Rebuilt = {}): AccountProgress[] {
   const accounts = db.prepare('SELECT account, source, account_type AS type, MIN(CASE WHEN purpose <> \'manual\' THEN fetched_at END) AS first, MAX(CASE WHEN status = \'ok\' THEN fetched_at END) AS last FROM fetch GROUP BY account, source, account_type ORDER BY account').all() as unknown as { account: string; source: string; type: AccountType; first: number | null; last: number | null }[];
-  const ranges = db.prepare("SELECT day_from, day_to, fetched_at, purpose, row_count FROM fetch WHERE account = ? AND query = 'realized' AND status = 'ok'");
+  const ranges = db.prepare("SELECT day_from, day_to, fetched_at, purpose FROM fetch WHERE account = ? AND query = 'realized' AND status = 'ok'");
   const dated = db.prepare("SELECT DISTINCT query, trading_day AS day FROM fetch WHERE account = ? AND status = 'ok' AND trading_day IS NOT NULL AND query <> 'positions' ORDER BY trading_day");
   // 看不懂的不算可疑：原文已經存了，再查也不會變懂。
   const positions = db.prepare(`SELECT day, state FROM covered_day v WHERE account = ? AND what = 'positions'
@@ -66,6 +67,7 @@ export function readProgress(db: DatabaseSync, rebuilt: Rebuilt = {}): AccountPr
   const rawPositions = db.prepare(`SELECT p.trading_day AS day, MAX((SELECT COUNT(DISTINCT d.parent_seq) FROM fetch d WHERE d.account = p.account AND d.query = 'position_lots' AND d.parent_fetch = p.id AND d.status = 'ok')
       >= (SELECT COUNT(*) FROM raw_row r WHERE r.fetch_id = COALESCE(p.same_as, p.id) AND CAST(json_extract(r.json, '$.quantity') AS REAL) <> 0)) AS complete
     FROM fetch p WHERE p.account = ? AND p.query = 'positions' AND p.status = 'ok' AND p.trading_day IS NOT NULL GROUP BY p.trading_day ORDER BY p.trading_day`);
+  const firstClose = db.prepare('SELECT MIN(close_day) AS day FROM realized WHERE account = ?');
   const suspicious = db.prepare(`SELECT c.what, c.day, f.day_from, f.day_to, f.fetched_at FROM check_item c JOIN fetch f ON f.id = c.ref_id
     WHERE c.account = ? AND ((c.what = 'realized' AND c.reason = 'fewer') OR (c.what = 'positions' AND c.reason = 'empty')) ORDER BY f.fetched_at`);
   const missing = db.prepare("SELECT DISTINCT substr(day, 1, 7) AS month FROM check_item WHERE account = ? AND what = 'realized_lots' AND reason = 'missing' ORDER BY month DESC");
@@ -82,6 +84,7 @@ export function readProgress(db: DatabaseSync, rebuilt: Rebuilt = {}): AccountPr
     return {
       account, source, type, days, unsettled: states.filter((s) => s.state !== 'ok').map(({ day, state }) => ({ day, state })),
       realized: realizedOf(ranges.all(account) as unknown as Range[], READERS[source]?.finalAt ?? (() => 0)),
+      firstClose: (firstClose.get(account) as { day: string | null }).day ?? undefined,
       recheck: (suspicious.all(account) as { what: string; day: string; day_from: string; day_to: string; fetched_at: number }[]).map((r) => (r.what === 'positions' ? { what: 'positions', day: r.day, at: r.fetched_at } : { what: 'realized', from: r.day_from, to: r.day_to, at: r.fetched_at })),
       missingLots: [...new Set([...(missing.all(account) as { month: string }[]).map((r) => r.month), ...(rebuilt[account]?.again ?? [])])].sort().reverse(),
       clues: rebuilt[account]?.clues ?? [],

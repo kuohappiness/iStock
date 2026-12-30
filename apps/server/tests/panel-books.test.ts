@@ -192,6 +192,8 @@ test('主機的帳務變少：舊的全部收起來不刪，合併回去就補�
   const { o, books } = await first(t, [D28, D29]);
   await o.keepCode();
   assert.ok((await o.run('hand-back')).ok);
+  // 換完之後會自己備份一份：等它做完，才有得比多少。
+  await o.helper.tick();
   // 主機改用過比較舊的檔：少了一天。
   const old = await collected(await collectKit(t), D28);
   await o.power.standby();
