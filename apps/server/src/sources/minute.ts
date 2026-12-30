@@ -155,6 +155,8 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
   /** 當天的做完了的晚上，與今晚沒做完的有幾輪。 */
   let todayFor: string | undefined;
   let todayTries = { night: '', count: 0 };
+  /** 今晚當天的查了回空的那幾檔。 */
+  let todayEmpty = { night: '', ids: new Set<InstrumentId>() };
   let begun = 0;
   host.onStop(async () => {
     stopping = true;
@@ -298,14 +300,16 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
 
     try {
       // 當天的（3.4）：收盤那一份快照裡有成交的每一檔。
-      // 今晚已經做完、停下來讓別的先做的：不再看一次（來源沒有的那幾檔才不會每晚多查一次）。
-      if (day && settled(day) && (manual || todayFor !== nightOf(report.startedAt))) {
+      // 停下來讓別的先做、再輪到時從頭再看一次：上次查失敗的、晚到的都收得到；今晚回空過的不再問。
+      if (day && settled(day)) {
+        const tonight = nightOf(report.startedAt);
+        if (todayEmpty.night !== tonight) todayEmpty = { night: tonight, ids: new Set() };
         report.today.day = day;
         for (const { i } of ranked()) {
           const q = quickStop();
           if (q) { report.stopped = q; return; }
           const snap = host.core.snapshots.get(i.instrument);
-          if (!snap || snap.tradingDay !== day || snap.volume <= 0) continue;
+          if (!snap || snap.tradingDay !== day || snap.volume <= 0 || (!manual && todayEmpty.ids.has(i.instrument))) continue;
           const venue = parseInstrumentId(i.instrument).venue;
           const cov = await host.storage.minuteCoverage(i.instrument, localToMicros(venue, day), localToMicros(venue, addDays(day, 1)));
           if (dayComplete(cov.minute.find((m) => m.day === day))) { report.today.skipped++; continue; }
@@ -316,6 +320,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
           if ('failed' in r) { report.today.failed++; if (r.stop) { report.stopped = r.failed; return; } continue; }
           if (r.bars > 0) { emptyRun = 0; report.today.written += r.bars; continue; }
           report.today.empty++;
+          todayEmpty.ids.add(i.instrument);
           const e = await afterEmpty(TODAY_EMPTY_STREAK);
           if (e) { report.stopped = e; return; }
         }

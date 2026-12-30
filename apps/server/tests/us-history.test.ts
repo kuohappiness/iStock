@@ -80,13 +80,15 @@ async function base(t: TestContext, o: Setup) {
     scheduler, instrumentList: () => list, tradingDay: tradingDay as string | undefined, historyChanged: (market: string) => sent.push(market),
     subscriptions: { demandedList: () => o.wanted ?? [] }, snapshots: { get: () => undefined },
   };
-  const host = { dataDir: dir, storage, log: { info: (event: string) => logs.push(event), warn() {} }, onStop: (fn: () => Promise<void>) => stops.push(fn), vault: () => ({ get: () => undefined }), core } as unknown as CommandHost;
-  t.after(async () => { for (const s of stops) await s(); });
+  const host = { dataDir: dir, storage, log: { info: (event: string) => logs.push(event), warn() {} }, onStop: (fn: () => Promise<void> | void) => stops.push(fn), vault: () => ({ get: () => undefined }), core } as unknown as CommandHost;
+  /** 伺服器關機。 */
+  const stop = async () => { for (const fn of stops.splice(0)) await fn(); };
+  t.after(stop);
   const read = async (id: string, interval: '1m' | '1d') => (await storage.readBars({ instrument: id, interval, from: 0, to: Number.MAX_SAFE_INTEGER })).bars;
   const at = (text: string) => { clock.now = tpe(text); core.tradingDay = text.slice(0, 10); };
   /** 到下一個晚上：台股換日，流量的帳也歸零。 */
   const nextNight = async () => { clock.now += 86_400_000_000; core.tradingDay = addDays(core.tradingDay!, 1); await scheduler.newTradingDay(core.tradingDay); };
-  return { storage, scheduler, requests, source, clock, core, host, historyBars, usage, sent, logs, list, read, at, nextNight };
+  return { stop, storage, scheduler, requests, source, clock, core, host, historyBars, usage, sent, logs, list, read, at, nextNight };
 }
 
 async function setup(t: TestContext, o: Setup = {}) {
@@ -478,11 +480,12 @@ async function jobsOf(t: TestContext, off: readonly Job[] = [], us = true, o: Se
   // 指數、台指期前幾天都收過了，往前補到 12-10；台股今天收盤的那一份快照有成交
   await s.storage.setMarketMeta('index.history', JSON.stringify({ [INDEX]: { through: '2026-12-16', cursor: '2026-12-10' } }));
   await s.storage.setMarketMeta('futures.history', JSON.stringify({ [FUTURE]: { through: '2026-12-16', cursor: '2026-12-10' } }));
-  Object.assign(s.core.snapshots, { get: (id: string) => (id === STOCK || id === state.gone ? { tradingDay: s.core.tradingDay, volume: id === STOCK ? 1000 : 10 } : undefined) });
+  Object.assign(s.core.snapshots, { get: (id: string) => (id === STOCK || id === state.gone || id === state.also ? { tradingDay: s.core.tradingDay, volume: id === STOCK ? 1000 : 10 } : undefined) });
   // 官方日 K：全市場 1 分 K 照它挑要補的天
   await s.storage.importDailyBars(openDays('2026-12-01', '2026-12-16').map((d) => ({ ...barsOf(STOCK, d)[2]!, interval: '1d', source: 'exchange', start: localToMicros('TWSE', d) })));
   let ticks: (() => Promise<void>)[] = [];
-  const state: { failing?: string | readonly string[] | undefined; gone?: string; exporting: boolean; hold?: Promise<void> | undefined; holdTw?: Promise<void> | undefined } = { exporting: false };
+  const cleared: unknown[] = [];
+  const state: { failing?: string | readonly string[] | undefined; gone?: string; also?: string; exporting: boolean; hold?: Promise<void> | undefined; holdTw?: Promise<void> | undefined } = { exporting: false };
   /** 全市場 1 分 K 讀不到來源的用量。 */
   const usageBroken = { on: false };
   const open = () => historyJobs(s.host, {
@@ -496,7 +499,7 @@ async function jobsOf(t: TestContext, off: readonly Job[] = [], us = true, o: Se
       return { ok: true, value: list };
     },
     usage: () => (usageBroken.on ? Promise.resolve({ ok: false as const, error: { code: 'disconnected' as const, message: 'x' } }) : s.usage()), exportBusy: () => state.exporting, calendar, continuous: [{ instrument: FUTURE, next: 'TAIFEX:TXFR2' }], otherVenues: us ? ['TAIFEX', 'US'] : ['TAIFEX'],
-    systemNow: () => s.clock.now, setTimer: (fn) => { ticks.push(fn); return 1; }, clearTimer: () => {},
+    systemNow: () => s.clock.now, setTimer: (fn) => { ticks.push(fn); return 1; }, clearTimer: (id) => { cleared.push(id); },
   });
   const jobs = open();
   for (const name of off) await jobs.commands[`${name}-auto`]!({ on: false });
@@ -517,7 +520,7 @@ async function jobsOf(t: TestContext, off: readonly Job[] = [], us = true, o: Se
     const seen = s.requests.filter((r, i) => r.instrument !== 'TAIFEX:TXFR2' && keys.indexOf(keys[i]!) === i).map((r) => `${r.end === newest(r.instrument) ? '今' : '舊'} ${r.instrument.split(':')[1]}`);
     return seen.filter((x, i) => x !== seen[i - 1]);
   };
-  return { ...s, jobs, state, tick, idle, rounds, order, restart, usageBroken };
+  return { ...s, jobs, state, tick, idle, rounds, order, restart, usageBroken, cleared };
 }
 
 const [I, F, S, U] = [INDEX, FUTURE, STOCK, A].map((id) => id.split(':')[1]!) as [string, string, string, string];
@@ -629,12 +632,49 @@ test('清單裡一直沒有指數或台指期：看了幾次就不再等，台�
   assert.ok(s.requests.some((r) => r.instrument === STOCK && r.end === '2026-12-18'));
 });
 
-test('來源沒有的那一檔，一個晚上只查一次：讓別的先做、再輪到補舊的時，不再看一次當天的', async (t) => {
+test('台股當天的第一圈有一檔查失敗，或清單、快照還沒到：讓別的先做、再輪到時照樣收', async (t) => {
+  const today = (s: { requests: HistoryBarRequest[] }, id: string) => s.requests.filter((r) => r.instrument === id && r.start === '2026-12-17').length;
+  const failed = await jobsOf(t);
+  const other = 'TWSE:000086';
+  failed.state.also = other;
+  failed.list.push(inst(other));
+  failed.state.failing = other;
+  await failed.rounds(4);
+  failed.state.failing = undefined;
+  assert.deepEqual([today(failed, STOCK), today(failed, other)], [1, 1]);
+  await failed.rounds();
+  assert.deepEqual([today(failed, STOCK), today(failed, other)], [1, 2]);
+  // 清單查不到，好幾次檢查之後才有
+  const late = await jobsOf(t);
+  const kept = late.list.splice(0, late.list.length);
+  late.list.push(...kept.filter((i) => i.instrument === FUTURE || i.instrument === A));
+  await late.rounds(4);
+  late.list.push(...kept.filter((i) => i.instrument === INDEX || i.instrument === STOCK));
+  await late.rounds(20);
+  assert.equal(today(late, STOCK), 1);
+});
+
+test('伺服器關機：計時器清掉（不然程序關不掉）', async (t) => {
+  const s = await jobsOf(t);
+  assert.deepEqual(s.cleared, []);
+  await s.stop();
+  assert.deepEqual(s.cleared, [1]);
+});
+
+test('來源沒有的那一檔，一個晚上只查一次：讓別的先做、再輪到補舊的時，不再問一次', async (t) => {
   const s = await jobsOf(t);
   s.state.gone = 'TWSE:000085';
   s.list.push(inst(s.state.gone));
   await s.rounds();
-  assert.equal(s.requests.filter((r) => r.instrument === s.state.gone && r.start === '2026-12-17').length, 1);
+  const asked = (day: string) => s.requests.filter((r) => r.instrument === s.state.gone && r.start === day && r.end === day).length;
+  assert.equal(asked('2026-12-17'), 1);
+  // 手動跑的照樣問；隔天晚上重新算
+  await s.jobs.commands['minute-run']!({});
+  await s.idle();
+  assert.equal(asked('2026-12-17'), 2);
+  s.at('2026-12-18T14:40:00');
+  await s.rounds();
+  assert.equal(asked('2026-12-18'), 1);
 });
 
 test('指數那一次查失敗：別的先做，10 分鐘後補做指數當天的', async (t) => {
@@ -673,11 +713,14 @@ test('美股最近的一天只先用一小份（預算的 5%），其餘的排�
 
 test('補舊的都停在九成：指數、台指期往前補到一半就停，當天的照樣做，留下的給斷線補 K 棒', async (t) => {
   // 上限 500 MB：預算 250 MB，九成 225 MB
-  const s = await jobsOf(t, ['minute'], true, { limitBytes: 500_000_000 });
-  await s.scheduler.request({ kind: 'history.bar', key: 'tw', estimateBytes: 224_900_000, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) });
-  await s.rounds();
-  assert.deepEqual(s.order(), [`今 ${I}`, `今 ${F}`, `今 ${U}`]);
-  assert.equal(s.scheduler.bytesLeft(20_000_000), true);
+  // 全市場的一開始就停在九成（預算用完）時，美股最近的一天也照樣做
+  for (const off of [['minute'], []] as const) {
+    const s = await jobsOf(t, off, true, { limitBytes: 500_000_000 });
+    await s.scheduler.request({ kind: 'history.bar', key: 'tw', estimateBytes: 224_999_000, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) });
+    await s.rounds();
+    assert.deepEqual(s.order(), [`今 ${I}`, `今 ${F}`, `今 ${U}`]);
+    assert.equal(s.scheduler.bytesLeft(20_000_000), true);
+  }
 });
 
 test('伺服器晚上重開：做完的不再來一輪、今晚用掉的接著算；還沒做的照樣做', async (t) => {
