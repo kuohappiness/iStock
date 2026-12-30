@@ -292,7 +292,6 @@ test('收完之後標休市，盤後的價格與漲跌留著', async () => {
   const kline = desk.page.locator('[data-panel="kline"][data-link="A"]').first();
   await chooseMode(kline, '1d');
   await kline.locator('.kl-daily-note', { hasText: 'Tiingo 沒有這個代號' }).waitFor();
-  if (process.env.SHOT) await desk.page.screenshot({ path: process.env.SHOT });
   await row(desk.page).locator('.wl-name').click();
   await desk.page.waitForFunction((t) => document.querySelector('[data-testid="kline-last"]')?.textContent === t, cents(close));
   assert.equal((await prices(desk.page)).outside![0], '盤後');
