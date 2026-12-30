@@ -88,7 +88,8 @@ async function tailscale(t, { fake = 'exit 0', ready = '轉送設好了' } = {})
   const exited = once(child, 'exit');
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
-  while (!out.includes(ready)) { assert.equal(child.exitCode, null, out); await new Promise((done) => setTimeout(done, 20)); }
+  // 假的 tailscaled 是另一個程序：忙的時候可能比那句話晚開起來。
+  while (!out.includes(ready) || !existsSync(log)) { assert.equal(child.exitCode, null, out); await new Promise((done) => setTimeout(done, 20)); }
   const [pid, ...args] = readFileSync(log, 'utf8').trim().split(' ');
   t.after(() => { try { process.kill(Number(pid), 'SIGKILL'); } catch { /* 結束了 */ } });
   return { child, exited, pid: Number(pid), args, calls, log: () => readFileSync(log, 'utf8') };

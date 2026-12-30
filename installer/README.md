@@ -268,7 +268,9 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 ### 17-2 放金鑰、驗下單鎖
 
-選沒有交易的時間做，電腦那一份先停。金鑰照 [sinopac-api.md](sinopac-api.md) 另外申請一把給主機用，只勾「行情/資料」與「正式環境」，**不勾「交易」**，到期日 90 天內。
+選沒有交易的時間做。**電腦上已經有自選股的，先把資料換過來**：電腦那一份還開著的時候，用控制面板連接主機、按「換回主機」（第 16 步）；做完電腦那一份會自己停掉，服務也會改成手動啟動，電腦重開時不會自己開起來和主機搶登入。不要先把電腦那一份停掉再連：面板分不出哪一邊的資料是新的，會停下來問你要留哪一份。沒有電腦那一份的直接往下做。
+
+金鑰照 [sinopac-api.md](sinopac-api.md) 另外申請一把給主機用，只勾「行情/資料」與「正式環境」，**不勾「交易」**，到期日 90 天內。
 
 1. `./istock keys allow`，看過說明、輸入 `allow`。**做完會看到**：「准許驗一次，到 … 為止」。60 分鐘內沒有驗過會自己關上，重新做一次就好。
 2. `./istock admin set-secret sinopac.api-key`，貼上 API Key（畫面不顯示）；再跑 `./istock admin set-secret sinopac.secret-key`，貼上 Secret Key。**做完會看到**：兩次都是「存好了」。
@@ -283,7 +285,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 - **看有沒有跑好**：`./istock status` 看現在，`./istock summary` 每天一行（記憶體、CPU、K 線多快、自己結束幾次），`./istock daily` 再加上提醒、行情中斷、用量、1 分 K 與帳務。
 - **更新**：面板的「更新」，或 `./istock update`。新版開不起來會自己換回上一版。
 - **主機重開、停電**：上次開著的話會自己回來，剛開機先等約 1 分半。主機本身要設成「電源恢復後自動開機」。
-- **K 棒放在私人 repo 的人**：一次只能有一台上傳。換到主機時，在主機先 `./istock admin set-secret github.kbars-token` 存一把**主機自己的**權杖（不和電腦共用，之後才能分開作廢；要能讀寫那個私人 repo 的內容），再跑 `./istock admin kbars-restore 帳號/repo`，把 repo 上的檔拿回來、核對過，之後由主機接著上傳。拿完之前程式會擋住上傳；中斷了再跑一次同一行會接著做，進度看 `./istock admin kbars-status`。拿完之後跑 `./istock admin minute-auto on`，每天收盤後才會接著收全市場的 1 分 K（預設關著）。電腦連接過主機、換過去之後就不再上傳；以後不用主機、要改回電腦自己上傳時，在電腦跑 `istock-admin kbars-standby off`，再跑一次 `kbars-restore`。
+- **K 棒放在私人 repo 的人**：一次只能有一台上傳。換到主機時，在主機先 `./istock admin set-secret github.kbars-token` 存一把**主機自己的**權杖（不和電腦共用，之後才能分開作廢；要能讀寫那個私人 repo 的內容），再跑 `./istock admin kbars-restore 帳號/repo`，把 repo 上的檔拿回來、核對過，之後由主機接著上傳。拿完之前程式會擋住上傳；中斷了再跑一次同一行會接著做，進度看 `./istock admin kbars-status`：`restore` 那一段的 `state` 是 `done` 才是拿完；`never` 是還沒開始，`unfinished` 是中途停了，兩種都看 `job` 裡的 `error` 寫什麼。拿完之後跑 `./istock admin minute-auto on`，每天收盤後才會接著收全市場的 1 分 K（預設關著）。電腦連接過主機、換過去之後就不再上傳；以後不用主機、要改回電腦自己上傳時，在電腦跑 `istock-admin kbars-standby off`，再跑一次 `kbars-restore`。
 - **把帳務匯出給別的軟體**（試算表、Python）：主機不出沒加密的檔，從電腦上最近一份備份匯出，不用連主機。在 iStock 的資料夾跑 `node apps/server/src/admin-cli.ts accounting-export <資料夾> --from <備份的資料夾> --csv`：第一個是要放在哪裡（要先建好，不能在 git 的資料夾或會同步到雲端硬碟的地方），第二個是第 16 步最後寫的那個 `accounting` 資料夾。**做完會看到**：裡面多一層資料夾，有一份完整的副本和每個檢視表一個 CSV。那是真的持股與金額，用完就刪。
 
 ### 17-4 沿用電腦原本的網址
@@ -293,7 +295,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 1. 電腦那一份還開著的時候，到 Tailscale 管理頁面的「Machines」→ 電腦那一台的「⋯」→「Edit machine name」，改成別的名稱（例如 `istock-standby`，一樣不能有個人資訊）。從這時起手機連不到，到主機接手為止。
 2. 電腦上的轉送記在舊的網址底下，要重設。在 iStock 的資料夾一次跑一行：`tailscale serve reset`，再跑 `node tools/probes/device/serve.mjs on --product`。**做完會看到**：`接上 443 埠的轉送：成功`。
 3. 照第 10 步的第 5 點再設一次私人網路的網址（跑成服務的要加 `--data-dir <資料夾>`）。**做完會看到**：「存好了」。
-4. 停掉電腦那一份，再做 17-1。主機已經用別的名稱裝過的，重新上傳新的 `compose.yml`、啟動就好，不用重新登入 Tailscale；名稱換過去要等幾分鐘。
+4. 做 17-1，再照 17-2 把資料換過來（那一步會停掉電腦那一份）。主機已經用別的名稱裝過的，重新上傳新的 `compose.yml`、啟動就好，不用重新登入 Tailscale；名稱換過去要等幾分鐘。
 5. 主機還是拿到 `istock-server-1` 的話：確認電腦已經改名，在「Machines」用「Edit machine name」把主機那一台改成 `istock-server`，再把專案停掉、啟動一次。
 
 **做完會看到**：`./istock pair` 印出來的網址和電腦原本的一樣。兩台的配對是分開的，每台裝置要在主機重新配對一次；提醒的通知也要打開 App 才會重新訂閱。
