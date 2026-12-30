@@ -303,15 +303,28 @@ function New-CodeLine($Block) {
   $all = [System.Windows.Controls.StackPanel]::new()
   if (Get-Field $Block 'label') { $label = New-Words "$(Get-Field $Block 'label')" 12.5 '#A8A8A8'; $label.Margin = New-Space 2 0 0 6; [void]$all.Children.Add($label) }
   $box = New-Box ''
-  $code = New-Words "$(Get-Field $Block 'text')" 13 '#FFC94D'
+  # 要抄下來核對的（復原碼）：大字、一行兩組；複製的是沒有換行的那一份。
+  $big = [bool](Get-Field $Block 'big')
+  $code = New-Words "$(Get-Field $Block 'text')" $(if ($big) { 17 } else { 13 }) '#FFC94D'
+  if ($big) { $code.LineHeight = 29 }
   $code.FontFamily = [System.Windows.Media.FontFamily]::new('Consolas')
   $code.VerticalAlignment = 'Center'
   $line = New-Line $code $null
   $copy = [System.Windows.Controls.Button]::new()
   $copy.Style = $window.FindResource('SmallPill')
   $copy.Content = '複製'
-  $copy.Tag = $code.Text
-  $copy.Add_Click({ param($sender, $e) try { [System.Windows.Clipboard]::SetText($sender.Tag); $sender.Content = '已複製' } catch { $sender.Content = '複製不了' } })
+  $copy.Tag = @{ Text = $(if ($big) { "$(Get-Field $Block 'copy')" } else { $code.Text }); Secret = $big }
+  $copy.Add_Click({
+      param($sender, $e)
+      try {
+        $data = [System.Windows.DataObject]::new()
+        $data.SetText($sender.Tag.Text)
+        # 復原碼不進 Windows 的剪貼簿記錄，也不同步到別台。
+        if ($sender.Tag.Secret) { foreach ($name in @('ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard')) { $data.SetData($name, [System.IO.MemoryStream]::new([byte[]](0, 0, 0, 0))) } }
+        [System.Windows.Clipboard]::SetDataObject($data, $true)
+        $sender.Content = '已複製'
+      } catch { $sender.Content = '複製不了' }
+    })
   [System.Windows.Controls.Grid]::SetColumn($copy, 1)
   [void]$line.Children.Add($copy)
   $box.Child = $line

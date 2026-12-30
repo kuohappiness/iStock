@@ -13,9 +13,14 @@ export const HOST = {
 };
 export const STATE = {
   paired: true, host: HOST, error: null, seenAt: NOW, trial: false, pc: 'off', holder: 'host', doing: null, step: null, interrupted: null,
-  backup: { at: at(12, 28, 8, 12), late: false }, revoking: { host: 0, pc: 0 },
+  backup: { at: at(12, 28, 8, 12), late: false }, books: null, revoking: { host: 0, pc: 0 },
   kbars: { dir: 'D:\\kbars', at: at(12, 27, 15, 40), copied: 3, bytes: 44_000_000, doing: null }, logsAt: null, versions: 'same',
 };
+/** 編的復原碼：不是任何一把鑰匙的。 */
+export const CODE = ['ABCDEFG', 'HJKMNPQ', 'RSTVWXY', 'Z234567', '89ABCDE', 'FGHJKMN', 'PQRSTVW', 'XYZ2345'].join('-');
+/** 有收集帳務、一切正常。 */
+export const BOOKS = { code: true, host: true, pc: true, at: { host: at(12, 28, 8, 13), pc: null }, copies: 3, todo: null, confirm: { host: false, pc: false }, late: false, held: { host: 0, pc: 0 }, orphan: false };
+const books = (more) => ({ books: { ...BOOKS, ...more } });
 /** 主機在待命、用的是這台電腦。 */
 const ON_PC = { pc: 'running', holder: 'pc', host: { ...HOST, want: 'standby', server: 'off', inUse: true } };
 const AWAY = { host: null, error: { code: 'unreachable', text: '連不到主機' }, seenAt: at(12, 28, 9, 42) };
@@ -47,6 +52,8 @@ export function fakeUi(change = {}, answers = {}, more = {}) {
 }
 
 const no = (code, error, more) => ({ ok: false, code, error, ...more });
+const NO_CODE = { to: 'host', code: 'no-code', error: '還沒收好復原碼' };
+const ASK = { to: 'host', code: 'ask', error: '看不出兩邊是不是同一個帳戶', ask: [{ account: 'sinopac-S1', same: 12, differ: 3 }, { account: 'sinopac-F1', same: 0, differ: 2 }] };
 /** [檔名, 哪一頁, 樣子, 回答, 按了什麼]。 */
 const LIST = [
   ['01-主機開著', 'host', {}],
@@ -77,6 +84,32 @@ const LIST = [
   ['26-這台電腦連過的更多', 'pc', {}, {}, ['open', { page: 'more', side: 'pc' }]],
   ['28-主機關著', 'host', { host: { ...HOST, want: 'off', server: 'off' } }],
   ['29-這台電腦開著', 'pc', ON_PC],
+  // 帳務（3d）
+  ['30-帳務備份還沒開始', 'host', books({ code: false, at: { host: null, pc: null } }), {}, ['open', { page: 'more', side: 'host' }]],
+  ['31-收好復原碼', 'host', books({ code: false }), { 'books-code': { ok: true, result: { code: CODE, id: 'a'.repeat(16), kept: false } } }, ['open', { page: 'books-code' }]],
+  ['32-再看一次復原碼', 'host', books(), { 'books-code': { ok: true, result: { code: CODE, id: 'a'.repeat(16), kept: true } } }, ['open', { page: 'books-code' }]],
+  ['33-帳務每天備份', 'host', books(), {}, ['open', { page: 'more', side: 'host' }]],
+  ['34-帳務還沒備份過', 'host', books({ code: false, late: true, at: { host: null, pc: null } })],
+  ['35-帳務備份停了幾天', 'host', books({ late: true, at: { host: at(12, 24, 8, 13), pc: null } })],
+  ['36-換回主機前還沒收好復原碼', 'host', { ...ON_PC, ...books({ code: false, host: false }) }, {}, ['ask-hand-back']],
+  ['37-換回主機帳務一起合併', 'host', { ...ON_PC, ...books() }, {}, ['ask-hand-back']],
+  ['38-換回主機合併帳務中', 'host', { ...ON_PC, ...books(), doing: 'hand-back', step: 'books' }],
+  ['39-換好了帳務也過去了', 'host', books({ confirm: { host: true, pc: false } }), { 'hand-back': { ok: true, result: { generation: 4, books: { done: true } } } }, ['hand-back']],
+  ['40-帳務還沒合進主機', 'host', books({ todo: { to: 'host', code: 'missing', error: '核對時有 2 次查詢沒有找到，不算搬成' } })],
+  ['41-還沒收好復原碼所以沒合', 'host', books({ code: false, todo: NO_CODE })],
+  ['42-要問是不是同一個帳戶', 'host', books({ todo: ASK })],
+  ['43-是同一個帳戶嗎', 'host', books({ todo: ASK }), {}, ['open', { page: 'books-ask' }]],
+  ['44-把帳務合進主機前先說', 'host', books({ todo: { ...NO_CODE, code: 'missing' } }), {}, ['ask-books', { to: 'host' }]],
+  ['45-正在把帳務放進主機', 'host', { ...books(), doing: 'books-host' }],
+  ['46-在主機確認帳戶', 'host', books({ confirm: { host: true, pc: false } }), {}, ['open', { page: 'books-confirm', side: 'host' }]],
+  ['47-在這台電腦確認帳戶', 'pc', { ...ON_PC, ...books({ confirm: { host: false, pc: true } }) }, { 'books-line': { ok: true, result: "& 'C:\\Program Files\\nodejs\\node.exe' 'D:\\iStock\\apps\\server\\src\\admin-cli.ts' accounting-confirm --data-dir 'C:\\ProgramData\\iStock\\data\\istock'" } }, ['open', { page: 'books-confirm', side: 'pc' }]],
+  ['48-主機的帳務變少了', 'host', books({ held: { host: 3, pc: 0 } })],
+  ['49-變少了怎麼處理', 'host', books({ held: { host: 3, pc: 0 } }), {}, ['open', { page: 'books-held', side: 'host' }]],
+  ['50-主機上沒有帳務了', 'host', books({ host: false, orphan: true })],
+  ['51-以前的備份怎麼處理', 'host', books({ host: false, orphan: true }), {}, ['open', { page: 'books-orphan' }]],
+  ['52-刪掉備份前先問', 'host', books({ host: false, orphan: true }), {}, ['ask-books-drop']],
+  ['53-換到這台電腦合併帳務中', 'pc', { ...books(), doing: 'take-over', step: 'books' }],
+  ['54-這台電腦的帳務要先確認', 'pc', { ...ON_PC, ...books({ confirm: { host: false, pc: true } }) }],
 ];
 
 /** 給 istock-panel.ps1 -Scene 的內容。 */

@@ -310,7 +310,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     },
     'books-confirmed': async ({ side }) => { await run('books-confirmed', { side }); return { page: null, side }; },
     'books-release': async ({ side }) => { await run('books-release', { side }); return { page: null, side }; },
-    'ask-books-drop': async () => ({ page: pages.confirm('刪掉帳務的備份', ['刪掉之後，這些帳務就找不回來了。'], go('刪掉', 'books-drop')) }),
+    'ask-books-drop': async () => ({ page: pages.confirm('刪掉帳務的備份', [`以前從主機拿來的 ${state().books?.copies ?? 0} 份備份會從這台電腦刪掉，刪了就找不回來。`], go('刪掉', 'books-drop')) }),
     'books-drop': async () => {
       const answer = await run('books-drop');
       if (!answer.ok || answer.result.left) return { note: answer.ok ? `還有 ${answer.result.left} 份刪不掉，等一下再試` : answer.error };

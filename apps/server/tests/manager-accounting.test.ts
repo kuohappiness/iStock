@@ -51,6 +51,9 @@ test('沒有帳務的主機：狀態是空的，不備份；第一次整份搬�
   const h = await host(t);
   assert.equal(await h.state(), null);
   assert.equal((await h.backup() as { code: string }).code, 'no-data');
+  fs.mkdirSync(join(h.data, 'accounting'), { mode: 0o700 });
+  fs.writeFileSync(join(h.data, 'accounting', 'other.json'), '{}', { mode: 0o600 });
+  assert.equal(await h.state(), null, '只有別的檔也不算有帳務');
   const { file } = await sealed(t, '2026-12-28', '2026-12-29');
   assert.deepEqual(await h.put(file), { ok: undefined });
   assert.deepEqual(h.left(), ['in']);

@@ -97,6 +97,16 @@ test('記在電腦的：檔壞了、欄位不對都打得開；換了主機的�
   fs.writeFileSync(file, JSON.stringify({ ...saved, host: { ...saved.host, address: 'https://example.com:8443' }, newest: 'x', moving: 'me', revoke: { host: 'x', pc: [1, 'zz'] }, kbars: 3 }));
   const odd = openStore({ file, protection }).data;
   assert.deepEqual([odd.host, odd.newest, odd.moving, odd.revoke, odd.kbars], [undefined, 0, undefined, { host: [], pc: [] }, undefined]);
+  // 帳務的：放進主機做到一半的記得住；被改過的不收，多出來的欄位不留。
+  const books = { code: 'f'.repeat(16), pc: true, fresh: true, todo: { to: 'host', code: 'ask', error: 'x', ask: [{ account: 'sinopac-S1', same: 1, differ: 2 }] }, confirm: { host: true, pc: false } };
+  store.save({ moving: 'books-host', books });
+  const kept = openStore({ file, protection }).data;
+  assert.deepEqual([kept.moving, kept.books], ['books-host', books]);
+  const nothing = { code: undefined, pc: false, fresh: false, todo: undefined, confirm: { host: false, pc: false } };
+  for (const [bad, want] of [[undefined, nothing], [{ code: 'x', pc: 1, fresh: 'a', todo: { to: 'zz', code: 'a', error: 'b' }, confirm: 3 }, nothing], [{ todo: { ...books.todo, more: 1, ask: [{ account: 5 }] } }, { ...nothing, todo: { to: 'host', code: 'ask', error: 'x' } }], [{ todo: { to: 'pc', code: 3, error: 'b' } }, nothing]]) {
+    fs.writeFileSync(file, JSON.stringify({ ...saved, books: bad }));
+    assert.deepEqual(openStore({ file, protection }).data.books, want);
+  }
   fs.writeFileSync(file, 'half');
   assert.equal(openStore({ file, protection }).data.host, undefined);
   assert.throws(() => placesFor('istock', {}), /找不到/);

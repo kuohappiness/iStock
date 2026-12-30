@@ -94,6 +94,7 @@ test('沒收好復原碼：不備份、帳務不跟著換，看盤照換；收�
   assert.ok(done.ok, done.error);
   assert.equal(done.result.books.done, false);
   assert.deepEqual([o.power.want, o.pc.state, o.state().books.todo.to, o.state().books.todo.code, o.sealed()], ['on', 'off', 'host', 'no-code', []]);
+  assert.equal(o.state().books.todo.error, '還沒收好復原碼');
   assert.equal((await o.run('back-up-books')).code, 'no-code');
   assert.deepEqual(o.vault.names(), [], '沒有偷偷做一把鑰匙');
   await o.keepCode();
@@ -312,6 +313,14 @@ test('主機還在試跑：帳務不備份、不搬', linux, async (t) => {
   assert.deepEqual([here, late, orphan, asked(o), o.sealed()], [true, false, false, [], []]);
   assert.equal((await o.run('back-up-books')).code, 'trial');
   assert.equal((await o.run('books-merge', { to: 'host' })).code, 'trial');
+  // 主機上不管有沒有帳務、這台電腦留著以前的備份，都不催。
+  fs.mkdirSync(o.sealedFile(''), { recursive: true });
+  fs.writeFileSync(o.sealedFile('host-n5-1700000000000.sealed'), 'x');
+  await o.helper.tick();
+  assert.deepEqual([o.state().books.at.host, o.state().books.orphan, o.state().books.late], [1_700_000_000_000, false, false]);
+  await putOnHost(t, o, books);
+  await o.helper.tick();
+  assert.deepEqual([o.state().books.host, o.state().books.late], [true, false]);
 });
 
 test('備份的檔：時鐘跑掉存的不當最新；上次做到一半的（含 .part）清掉；同一毫秒不蓋掉', (t) => {
@@ -329,4 +338,45 @@ test('備份的檔：時鐘跑掉存的不當最新；上次做到一半的（�
   assert.equal(files.list('host', true).length, 0);
   assert.equal(files.clear(), 0);
   assert.deepEqual(fs.readdirSync(dir), ['mine.txt'], '不是我們放的不動');
+});
+
+test('第一次整份搬，主機說不完全一樣就不算；主機沒記下來的備份照樣拿來接手；帳務那一步出了意外也不擋切換', linux, async (t) => {
+  const { o, books } = await first(t, D28);
+  await o.keepCode();
+  const say = (name: string, status: number, body: object) => { o.net.fake = (asked, res) => { if (asked !== name) return false; res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); return true; }; };
+  say('accounting-merge', 200, { ok: true, result: { fetches: 5, rows: 9, confirm: [], checked: { missing: 0, same: false, summary: {} } } });
+  const back = await o.run('hand-back');
+  assert.deepEqual([back.ok, back.result.books.done, o.state().books.todo.code], [true, false, 'missing']);
+  o.net.fake = undefined;
+  assert.ok((await o.run('books-merge', { to: 'host' })).result.done);
+
+  await books.call('accounting-delete', { sure: true });
+  books.install();
+  say('accounting-backup-done', 409, { ok: false, code: 'failed', error: '記不下來' });
+  const taken = await o.run('take-over');
+  assert.deepEqual([taken.ok, taken.result.books.done, onPc(books)], [true, true, [D28]]);
+  o.net.fake = undefined;
+
+  const { local } = o;
+  const { sealBooks } = local;
+  local.sealBooks = async () => { throw new Error('意外'); };
+  const again = await o.run('hand-back');
+  assert.deepEqual([again.ok, again.result.books.done, o.power.want, o.state().books.todo.to], [true, false, 'on', 'host'], again.error);
+  local.sealBooks = sealBooks;
+});
+
+test('連不到主機、還不知道它有沒有帳務：不說主機上沒有了；換一台主機：要重新合一次，上一台的待辦與確認不算', linux, async (t) => {
+  const { o } = await first(t, D28);
+  await o.keepCode();
+  assert.ok((await o.run('hand-back')).ok);
+  o.net.mode = 'down';
+  await o.helper.tick();
+  assert.deepEqual([o.state().host, o.state().books.host, o.state().books.orphan, o.state().books.late], [null, null, false, false]);
+  o.net.mode = 'up';
+  const old = { ...o.store.data.host, address: 'https://other-host.example.ts.net:8443' }; // leak-ok: 自編的測試主機名稱
+  o.store.save({ host: old, books: { ...o.store.data.books, todo: { to: 'host', code: 'missing', error: 'x' } } });
+  assert.deepEqual([o.store.data.books.fresh, o.store.data.books.confirm.host], [false, true]);
+  await o.pair();
+  const { fresh, todo, confirm, code } = o.store.data.books;
+  assert.deepEqual([fresh, todo, confirm.host, typeof code], [true, undefined, false, 'string']);
 });
