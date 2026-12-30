@@ -1,10 +1,10 @@
 // 交易分析的進入點（D-023、docs/tasks/trade-analysis.md 第 3 節）：prepare 把帳務排成每一段的每一天，report 再照期間與「全部、交易、長期持有」取數字。
 // 純函式：不讀檔、不連網；同樣的輸入每次都一樣。
-import { afterSales, episodeOf, incompleteUnits, stopLoss, winStats } from './episodes.ts';
-import type { AfterSale, Episode, StopLoss, WinStats } from './episodes.ts';
+import { afterPath, afterSales, episodeOf, incompleteUnits, stopLoss, winStats } from './episodes.ts';
+import type { AfterPath, AfterSale, Episode, StopLoss, WinStats } from './episodes.ts';
 import { LIST_RATE, taxRate } from './fees.ts';
 import type { Plan } from './fees.ts';
-import { buildLots, openCost, quantityAt, realizedPnl, heldAt } from './lots.ts';
+import { buildLots, closeCost, openCost, quantityAt, realizedPnl, heldAt } from './lots.ts';
 import type { Lot, Lots } from './lots.ts';
 import { calendarDays, market } from './market.ts';
 import type { Market } from './market.ts';
@@ -51,6 +51,8 @@ export interface Costs {
   /** 拆不出是稅還是手續費的。 */
   unsplit: number;
   total: number;
+  /** 買進與賣出的金額合計。 */
+  traded: number;
   /** 價差賺的（扣費用以前，不含股利）。 */
   priceGain: number;
   /** 費用佔毛利。 */
@@ -62,7 +64,7 @@ export interface Costs {
   turnover: Figure;
   turnoverYear: Figure;
 }
-export interface Month { month: string; pnl: number; /** 那個月還沒買進過的沒有。 */ rate: Figure; market: Figure; costs: number }
+export interface Month { month: string; pnl: number; /** 那個月還沒買進過的沒有。 */ rate: Figure; market: Figure; /** 全部的費用；fee 扣掉折讓了。和 fee、tax 的差是利息、借券費與拆不出來的。 */ costs: number; fee: number; tax: number; /** 買與賣取小的 ÷ 那個月每天收盤市值的平均，只算買進的部位。 */ turnover: Figure }
 export interface DividendRow { account: string; instrument: string; day: string; payDay: string | null; amount: number; received: boolean }
 export interface LongRow {
   instrument: string;
@@ -92,12 +94,12 @@ export interface Report {
   drawdown: { max: Figure; longest: number; top: { from: string; trough: string; recovered: string | null; depth: number; days: number }[] };
   months: Month[];
   profitableMonths: Figure;
-  contributions: { instrument: string; pnl: number }[];
-  /** 期末各檔佔買進部位的比例，和每天最大的那一檔佔多少。 */
-  concentration: { holdings: { instrument: string; value: number; weight: number }[]; daily: number[] };
+  contributions: { instrument: string; pnl: number; /** 賣出的金額與兩邊的費用；只有總數的那一塊不知道，不在裡面。 */ sold: number; costs: number }[];
+  /** 期末各檔佔買進部位的比例，和每天最大的一檔、最大的三檔佔多少。 */
+  concentration: { holdings: { instrument: string; value: number; weight: number }[]; daily: number[]; daily3: number[] };
   dividends: DividendRow[];
   /** 勝率與習慣固定只算「交易」。 */
-  episodes: { list: Episode[]; stats: WinStats; open: number; /** 明細不齊或算不準、不算勝負的有幾段。 */ incomplete: number; dust: { count: number; pnl: number }; holdingDays: { wins: Figure; losses: Figure }; mfe: Figure; mae: Figure; giveback: Figure; averagedDown: { yes: WinStats; no: WinStats }; trips: { count: number; wins: number; pnl: number }; afterSales: AfterSale[] };
+  episodes: { list: Episode[]; stats: WinStats; open: number; /** 明細不齊或算不準、不算勝負的有幾段。 */ incomplete: number; dust: { count: number; pnl: number }; holdingDays: { wins: Figure; losses: Figure }; mfe: Figure; mae: Figure; giveback: Figure; averagedDown: { yes: WinStats; no: WinStats }; trips: { count: number; wins: number; pnl: number } & Pick<WinStats, 'winRate' | 'payoff' | 'profitFactor' | 'expectancy'>; afterSales: AfterSale[] };
   costs: Costs;
   longTerm: LongRow[];
 }
@@ -120,6 +122,8 @@ export interface Analysis {
   stopLoss(limit: number, period?: Period): StopLoss;
   /** 一段從進場起每天收盤的累計報酬率（除以投入最多時的成本）。 */
   path(id: number): number[] | null;
+  /** 賣光之後 60 個交易日以內每天的含息漲跌，和 report().episodes.afterSales 同一種算法；融券、還沒賣光的是 null。 */
+  afterPath(id: number): AfterPath | null;
   /** 畫價格、平均成本與每次買賣：都換成最後一天的股數。 */
   priceChart(instrument: string): { days: string[]; price: number[]; averageCost: (number | null)[]; trades: { day: string; side: 'buy' | 'sell'; price: number; quantity: number }[] } | null;
 }
@@ -201,14 +205,27 @@ export function analyze(input: AnalysisInput): Analysis {
     const dividendRows = new Map<string, DividendRow>();
     const costs = { fee: 0, tax: 0, interest: 0, borrowFee: 0, unsplit: 0 };
     let rebates = 0;
+    let traded = 0;
+    const byDay = { fee: series(), tax: series() };
+    const byStock = new Map<string, { sold: number; costs: number }>();
     const within = (at: number): boolean => at >= a && at <= b;
     const floating = (lot: Lot, at: number): number => (at >= 0 && heldAt(lot, at) ? (lot.direction === 'long' ? 1 : -1) * (quantityAt(lot, at) * m.of(lot.instrument).price[at]! - lot.openAmount) - openCost(lot) : 0);
     for (const u of fine) for (const lot of u.lots) {
-      if (within(lot.open)) { costs.fee += lot.openFee - lot.openRebate; costs.tax += lot.openTax; rebates += lot.openRebate; }
+      const stock = byStock.get(lot.instrument) ?? { sold: 0, costs: 0 };
+      byStock.set(lot.instrument, stock);
+      if (within(lot.open)) {
+        costs.fee += lot.openFee - lot.openRebate; costs.tax += lot.openTax; rebates += lot.openRebate;
+        byDay.fee[lot.open - a]! += lot.openFee - lot.openRebate; byDay.tax[lot.open - a]! += lot.openTax;
+        traded += lot.openAmount; stock.costs += openCost(lot);
+        if (lot.direction === 'short') stock.sold += lot.openAmount;
+      }
       if (lot.close !== null && within(lot.close)) {
         realized += realizedPnl(lot);
         closedLots++;
         costs.fee += lot.closeFee - lot.closeRebate; costs.tax += lot.closeTax; costs.unsplit += lot.closeOther; costs.interest += lot.interest; costs.borrowFee += lot.borrowFee; rebates += lot.closeRebate;
+        byDay.fee[lot.close - a]! += lot.closeFee - lot.closeRebate; byDay.tax[lot.close - a]! += lot.closeTax;
+        traded += lot.closeAmount; stock.costs += closeCost(lot);
+        if (lot.direction === 'long') stock.sold += lot.closeAmount;
       }
       unrealized += floating(lot, b) - floating(lot, a - 1);
       for (const x of lot.dividends) {
@@ -291,26 +308,33 @@ export function analyze(input: AnalysisInput): Analysis {
     const falls = drawdowns(daily);
     const dayAt = (i: number): string => days[a + skip + i]!;
 
-    const months = new Map<string, { pnl: number; level: number; market: number; costs: number; long: boolean }>();
+    const months = new Map<string, { pnl: number; level: number; market: number; costs: number; fee: number; tax: number; days: number; value: number; bought: number; sold: number }>();
     for (let i = shown; i < n; i++) {
       const key = days[a + i]!.slice(0, 7);
-      const month = months.get(key) ?? { pnl: 0, level: 1, market: 1, costs: 0, long: false };
+      const month = months.get(key) ?? { pnl: 0, level: 1, market: 1, costs: 0, fee: 0, tax: 0, days: 0, value: 0, bought: 0, sold: 0 };
       month.pnl += pnl[i]!;
       if (i >= skip) {
-        month.long = true;
+        month.days++;
+        month.value += long.value[i]!;
+        month.bought += long.open[i]!;
+        month.sold += long.close[i]!;
         month.level *= 1 + daily[i - skip]!;
         month.market *= 1 + (hasIndex ? marketDaily[i - skip]! : 0);
       }
       month.costs += costByDay[i]!;
+      month.fee += byDay.fee[i]!;
+      month.tax += byDay.tax[i]!;
       months.set(key, month);
     }
-    const monthRows = [...months].map(([month, x]): Month => ({ month, pnl: x.pnl, rate: x.long ? figure(x.level - 1) : missing('none'), market: !x.long ? missing('none') : hasIndex ? figure(x.market - 1) : missing('noIndex'), costs: x.costs }));
+    const monthRows = [...months].map(([month, x]): Month => ({ month, pnl: x.pnl, rate: x.days ? figure(x.level - 1) : missing('none'), market: !x.days ? missing('none') : hasIndex ? figure(x.market - 1) : missing('noIndex'), costs: x.costs, fee: x.fee, tax: x.tax, turnover: x.value > 0 ? figure((Math.min(x.bought, x.sold) * x.days) / x.value) : missing('none') }));
 
     const trades = closedTrades(a, b);
     const list = trades.map((u) => episodeOf(u, m)).filter((e) => e !== null);
     const wins = list.filter((e) => e.pnl > 0);
     const losses = list.filter((e) => e.pnl < 0);
     const allTrips = list.flatMap((e) => e.trips);
+    // 加減碼沒有自己的投入，不算報酬率
+    const { winRate, payoff, profitFactor, expectancy } = winStats(allTrips.map((t) => ({ pnl: t.pnl, rate: 0 })), options);
     const average = (values: readonly number[], why: 'noWin' | 'noLoss' | 'none' = 'none'): Figure => (list.length < options.minEpisodes ? missing('few') : values.length ? figure(mean(values)) : missing(why));
     const tradeUnits = units.filter((u) => u.mark === 'trade');
     const dust = tradeUnits.filter((u) => u.dustAt !== null && u.dustAt <= b && u.end >= a);
@@ -328,8 +352,13 @@ export function analyze(input: AnalysisInput): Analysis {
 
     const endValue = n > skip ? long.value[n - 1]! : 0;
     const holdings = [...weights].map(([instrument, w]) => ({ instrument, value: n ? w[n - 1]! : 0, weight: endValue > 0 ? w[n - 1]! / endValue : 0 })).filter((h) => h.value > 0).sort((x, y) => y.value - x.value || (x.instrument < y.instrument ? -1 : 1));
-    const largest: number[] = [];
-    for (let i = shown; i < n; i++) { let top = 0; for (const w of weights.values()) top = Math.max(top, w[i]!); largest.push(long.value[i]! > 0 ? top / long.value[i]! : 0); }
+    const [largest, largest3]: [number[], number[]] = [[], []];
+    for (let i = shown; i < n; i++) {
+      const top = [0, 0, 0];
+      for (const w of weights.values()) if (w[i]! > top[2]!) { top[2] = w[i]!; top.sort((x, y) => y - x); }
+      largest.push(long.value[i]! > 0 ? top[0]! / long.value[i]! : 0);
+      largest3.push(long.value[i]! > 0 ? add(top) / long.value[i]! : 0);
+    }
 
     return {
       from: n > 0 ? days[a]! : null, to: n > 0 ? days[b]! : null, selection,
@@ -351,8 +380,8 @@ export function analyze(input: AnalysisInput): Analysis {
       },
       months: monthRows,
       profitableMonths: monthRows.length ? figure(monthRows.filter((x) => x.pnl > 0).length / monthRows.length) : missing('none'),
-      contributions: [...contributions].map(([instrument, value]) => ({ instrument, pnl: plain(value) })).sort((x, y) => y.pnl - x.pnl || (x.instrument < y.instrument ? -1 : 1)),
-      concentration: { holdings, daily: largest },
+      contributions: [...contributions].map(([instrument, value]) => ({ instrument, pnl: plain(value), sold: byStock.get(instrument)?.sold ?? 0, costs: byStock.get(instrument)?.costs ?? 0 })).sort((x, y) => y.pnl - x.pnl || (x.instrument < y.instrument ? -1 : 1)),
+      concentration: { holdings, daily: largest, daily3: largest3 },
       dividends: [...dividendRows.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : x.instrument < y.instrument ? -1 : 1)),
       episodes: {
         list, stats: winStats(list, options), open: tradeUnits.filter((u) => u.kind !== 'dust' && u.start <= b && (!u.closed || u.end > b)).length,
@@ -361,11 +390,11 @@ export function analyze(input: AnalysisInput): Analysis {
         holdingDays: { wins: average(wins.map((e) => e.calendarDays), 'noWin'), losses: average(losses.map((e) => e.calendarDays), 'noLoss') },
         mfe: average(list.map((e) => e.mfe / e.invested)), mae: average(list.map((e) => e.mae / e.invested)), giveback: average(list.filter((e) => e.mfe > 0).map((e) => e.giveback / e.invested), 'noWin'),
         averagedDown: { yes: winStats(list.filter((e) => e.averagedDown), options), no: winStats(list.filter((e) => !e.averagedDown), options) },
-        trips: { count: allTrips.length, wins: allTrips.filter((t) => t.pnl > 0).length, pnl: add(allTrips.map((t) => t.pnl)) },
+        trips: { count: allTrips.length, wins: allTrips.filter((t) => t.pnl > 0).length, pnl: add(allTrips.map((t) => t.pnl)), winRate, payoff, profitFactor, expectancy },
         afterSales: afterSales(trades, m),
       },
       costs: {
-        ...costs, total: costTotal, priceGain, ofGross: gross > 0 ? figure(costTotal / gross) : missing('none'), perEpisode: finished.length ? figure(finishedCosts / finished.length) : missing('none'),
+        ...costs, total: costTotal, traded, priceGain, ofGross: gross > 0 ? figure(costTotal / gross) : missing('none'), perEpisode: finished.length ? figure(finishedCosts / finished.length) : missing('none'),
         breakEven: opened > 0 ? figure(finishedCosts / opened) : missing('none'), turnover: figure(turnover), turnoverYear: enough ? figure((turnover * options.yearDays) / daily.length) : missing('few'),
       },
       longTerm: longRows(b),
@@ -433,6 +462,7 @@ export function analyze(input: AnalysisInput): Analysis {
       let level = 0;
       return [...u.daily.pnl].map((v) => (level += v) / invested);
     },
+    afterPath: (id) => { const u = units[id]; return u ? afterPath(u, m) : null; },
     priceChart(instrument) {
       const list = units.filter((u) => u.instrument === instrument && u.daily && u.direction !== 'short');
       if (!list.length) return null;

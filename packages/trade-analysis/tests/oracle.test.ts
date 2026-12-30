@@ -33,14 +33,21 @@ function flat(a: Analysis, period: Period): unknown {
     curve: r.curve,
     returns: only(r.returns, ['total', 'year', 'market', 'excess', 'volatility', 'sharpe', 'sortino', 'beta', 'xirr', 'marketXirr']),
     drawdown: { max: r.drawdown.max.value, longest: r.drawdown.longest, top: r.drawdown.top.map((t) => [t.depth, t.days]) },
-    months: r.months.map((m) => [m.month, m.pnl, m.rate.value, m.market.value, m.costs]),
+    months: r.months.map((m) => [m.month, m.pnl, m.rate.value, m.market.value, m.costs, m.fee, m.tax, m.turnover.value]),
     costs: only(r.costs, ['fee', 'tax', 'interest', 'borrowFee', 'total', 'priceGain', 'ofGross', 'perEpisode', 'breakEven', 'turnover', 'turnoverYear']),
     episodes: r.episodes.list.map((e) => ({ ...only(e, EPISODE), trips: e.trips.length, tripPnl: e.trips.reduce((n, t) => n + t.pnl, 0) } as Record<string, unknown>))
       .sort((x, y) => { for (const k of ORDER) if (x[k] !== y[k]) return x[k]! < y[k]! ? -1 : 1; return 0; }),
-    stats: only(r.episodes.stats, ['count', 'wins', 'losses', 'winRate', 'averageWin', 'averageLoss', 'payoff', 'profitFactor', 'expectancy', 'expectancyRate', 'largestLoss']),
+    stats: only(r.episodes.stats, ['count', 'wins', 'losses', 'winRate', 'averageWin', 'averageLoss', 'payoff', 'profitFactor', 'expectancy', 'expectancyRate', 'largestLoss', 'largestLossRate']),
+    trips: (['winRate', 'payoff', 'profitFactor', 'expectancy'] as const).map((k) => r.episodes.trips[k].value),
+    stocks: [Object.fromEntries(r.contributions.map((c) => [c.instrument, [c.sold, c.costs]])), r.costs.traded],
+    top3: r.concentration.daily3,
+    afterPaths: r.episodes.list.flatMap((e) => {
+      const p = a.afterPath(e.id);
+      return p ? [[e.account, e.instrument, e.close, e.open, e.dayTrade, p.own.length - 1, ...[p.own, p.market].flatMap((x) => [1, 20, 60].map((k) => x[Math.min(k, x.length - 1)]!))]] : [];
+    }).sort((x, y) => { for (const k of [0, 1, 2, 3, 4]) if (x[k] !== y[k]) return x[k]! < y[k]! ? -1 : 1; return 0; }),
     dust: r.episodes.dust,
-    stopLoss: { stopped: stop.stopped, pnl: stop.after.pnl, winRate: stop.after.stats.winRate.value },
-    afterSales: r.episodes.afterSales.map((x) => [x.days, x.count, x.average.value, x.excess.value]),
+    stopLoss: { stopped: stop.stopped, better: stop.better, worse: stop.worse, recovered: stop.recovered, pnl: stop.after.pnl, winRate: stop.after.stats.winRate.value },
+    afterSales: r.episodes.afterSales.map((x) => [x.days, x.count, x.average.value, x.excess.value, x.higher.value]),
     longTerm: r.longTerm.map((x) => only(x, ['instrument', 'quantity', 'cost', 'value', 'averageCost', 'dividends', 'pnl', 'rate', 'yieldOnCost'])).sort((x, y) => (x.instrument! < y.instrument! ? -1 : 1)),
   };
 }

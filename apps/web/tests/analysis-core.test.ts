@@ -8,6 +8,7 @@ import type { Rgba } from '@istock/sdk';
 import { analyze } from '../../../packages/trade-analysis/src/index.ts';
 import { makeSample } from '../../../packages/trade-analysis/src/sample.ts';
 import { dailyOf, fallsOf, inkOn, lowest, rollingAcross, rollingOf, strength } from '../../../modules/trade-analysis/src/core.ts';
+import { breakdown, holds, swings } from '../../../modules/trade-analysis/src/figures.ts';
 import { collectThemes, computeTokens, DEFAULT_APPEARANCE } from '../src/appearance.ts';
 
 const near = (a: number | null, b: number | null, what: string) => { if (a === null || b === null) assert.equal(a, b, what); else assert.ok(Math.abs(a - b) < 1e-5, `${what}：${a}、${b}`); };
@@ -53,4 +54,37 @@ test('AC-T-15 深淺的格子：內建的每個主題、漲跌對調，每一種
     }
   }
   assert.ok(cells >= 400);
+});
+
+test('損益拆解：賺的扣掉賠的再扣費用，等於上面的總損益；換期間、換範圍、填了折扣都一樣', () => {
+  const input = makeSample({ seed: 3, days: 560, instruments: 8, accounts: 2, activity: 0.12 }).input;
+  const plans = [{ account: input.openLots[0]!.account, discount: 0.6, minFee: 20, from: input.days[0]!, basis: 'list' as const }];
+  for (const a of [analysis, analyze(input), analyze({ ...input, feePlans: plans })]) for (const ask of [{ selection: 'all' as const }, { selection: 'trade' as const }, { selection: 'all' as const, from: '2025-01-01', to: '2025-06-30' }]) {
+    const r = a.report(ask);
+    const b = breakdown(r);
+    assert.ok(b.wins > 0 && b.losses < 0 && b.costs < 0);
+    near(b.wins + b.losses + b.costs, b.total, '加起來');
+    near(b.total, r.totals.pnl, '總損益');
+    // 下面那張表照是什麼錢分，也加到同一個數字
+    const { costs: k, totals: t } = r;
+    near(k.priceGain + t.dividends - k.fee - k.tax - k.interest - k.borrowFee - k.unsplit + t.coarse.pnl, t.pnl, '照是什麼錢分');
+    near(r.months.reduce((n, m) => n + m.costs, 0), k.total, '每月費用加起來');
+  }
+});
+
+test('習慣的分組與途中最多賺賠：和套件的段數、每一段的數字對得起來', () => {
+  const { episodes: e } = analysis.report({ selection: 'trade' });
+  // 送到裝置的那一份只有次數（packages/model/src/analysis.ts）
+  const list = e.list.map((x) => ({ ...x, trips: x.trips.length }));
+  const groups = holds(list);
+  assert.equal(groups.reduce((n, g) => n + g.count, 0), e.stats.count);
+  near(groups.reduce((n, g) => n + g.pnl, 0), e.list.reduce((n, x) => n + x.pnl, 0), '合計');
+  const x = swings(list);
+  // 走勢的最高最低就是那一段的途中最多賺賠
+  const held = e.list.filter((k) => k.tradingDays > 0);
+  assert.equal(x.count, held.length);
+  const paths = held.map((k) => analysis.path(k.id)!);
+  const middle = (v: number[]) => { v.sort((a, b) => a - b); return v.length % 2 ? v[(v.length - 1) / 2]! : (v[v.length / 2 - 1]! + v[v.length / 2]!) / 2; };
+  near(x.mfe.value, middle(paths.map((p) => Math.max(0, ...p))), 'MFE');
+  near(x.mae.value, middle(paths.map((p) => Math.min(0, ...p))), 'MAE');
 });
