@@ -543,9 +543,11 @@ test('帳務：鑰匙不進記錄；做檔的時候面板被撤銷就不送，�
   assert.ok(await until(() => p.gone.length === 4));
   left.destroy();
   assert.ok(await until(() => p.gone[3]!.aborted));
+  // 先等檔真的做好、開著（寫檔和打開是同一步），再等它關掉：不然還沒打開就查，沒關也會過。
+  fs.rmSync(join(p.app, 'books'));
   go();
-  await new Promise((resolve) => { setTimeout(resolve, 50); });
-  assert.deepEqual(leftOpen(p.app), []);
+  assert.ok(await until(() => fs.existsSync(join(p.app, 'books'))));
+  assert.ok(await until(() => leftOpen(p.app).length === 0), `檔案有關掉：${leftOpen(p.app).join()}`);
 });
 
 test('慢慢送的：一般的內容過了時限就切斷，沒有鑰匙的也一樣；整個檔慢一點沒關係；回答很慢不算', linux, async (t) => {

@@ -33,6 +33,8 @@ const EMPTY = {
   trial: false,
   /** 換到一半的那件事：面板中途被關掉才會留下來。 */
   moving: undefined,
+  /** K 棒原本由這台電腦匯出與上傳，要換給主機、還沒換成過：這段時間開這台電腦，都把備援的記號拿掉（storage/standby.ts）。 */
+  uploads: false,
   /** 還沒撤銷到的裝置。 */
   revoke: { host: [], pc: [] },
   /** 上次看到的裝置清單（那一台關著時用）。 */
@@ -83,6 +85,7 @@ function clean(data) {
     pcCounts: data?.pcCounts === true,
     unsure: isGeneration(data?.unsure) ? data.unsure : undefined,
     newest: isGeneration(data?.newest) ? data.newest : 0,
+    uploads: data?.uploads === true,
     revoke: { host: ids(data?.revoke?.host), pc: ids(data?.revoke?.pc) },
     devices: { host: Array.isArray(data?.devices?.host) ? data.devices.host : undefined, pc: Array.isArray(data?.devices?.pc) ? data.devices.pc : undefined },
     kbars: kbars && typeof kbars.dir === 'string' ? { dir: kbars.dir, files: kbars.files && typeof kbars.files === 'object' ? kbars.files : {}, at: time(kbars.at), copied: time(kbars.copied), bytes: time(kbars.bytes) } : undefined,
@@ -123,6 +126,8 @@ export function openStore({ file, protection = dpapi }) {
     /** 主機說它是第幾代、聽過第幾代。試跑的不算數：那不是使用者的資料。 */
     heard({ generation, newest }, trial) {
       const next = trial ? { trial } : { trial, hostGeneration: isGeneration(generation) ? generation : data.hostGeneration, newest: Math.max(data.newest, ...[generation, newest].filter(isGeneration)) };
+      // 主機的比這台電腦給過它的新：換成過了，K 棒由主機做。試跑的沒有世代。
+      if (data.pcCounts && next.hostGeneration > data.pcGeneration) next.uploads = false;
       if (Object.keys(next).some((name) => next[name] !== data[name])) note(next);
     },
     /** 鑰匙加密好了才一次存：做不成時上一台的都還在。 */

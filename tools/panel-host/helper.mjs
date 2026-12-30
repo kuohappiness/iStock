@@ -230,12 +230,14 @@ export function createHelper({ store, local, folder, repo, capture, emit = () =>
     })),
     /** 不連了：主機那邊也撤銷這個面板。told 是 false 時要到主機的終端機撤銷；revoking 是主機上還有幾台弄丟的裝置沒撤銷。 */
     disconnect: then(() => settings('disconnect', async () => {
-      const { host } = store.data;
+      const { host, uploads } = store.data;
       if (!host) return yes({ told: true });
+      // K 棒還沒換給過主機：之後不再經過這裡開，現在就讓這台電腦照舊上傳；伺服器關著做不到的，給使用者那一行。
+      const line = uploads && !await local.notStandby() ? local.adminLine('kbars-standby off') : undefined;
       const answer = await client.call('revoke-panel', { id: host.id });
       store.save({ host: undefined, was: hostId(host.address) });
       await load();
-      return yes({ told: answer.ok || answer.code === 'bad-key' || answer.code === 'no-panel', id: host.id, revoking: store.data.revoke.host.length });
+      return yes({ told: answer.ok || answer.code === 'bad-key' || answer.code === 'no-panel', id: host.id, revoking: store.data.revoke.host.length, ...(line ? { line } : {}) });
     })),
 
     'take-over': then(({ sure, choice }) => flows.takeOver({ sure: sure === true, choice })),

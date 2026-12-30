@@ -20,6 +20,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const name = el('span', 'qt-name', title);
   const symbol = el('span', 'qt-symbol', title);
   const actions = el('span', 'qt-actions', title);
+  const noteAction = context.widgets('instrumentNoteAction', actions);
   const widgets = context.widgets('instrumentActions', actions);
   const alert = el('button', phone ? 'qt-alert qt-bell' : 'qt-alert', actions) as HTMLButtonElement;
   alert.type = 'button';
@@ -143,6 +144,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     setInstrument(id) {
       if (id === current) return;
       current = id;
+      noteAction.setInstrument(id);
       widgets.setInstrument(id);
       noteWidgets.setInstrument(id);
       holdingWidgets?.setInstrument(id);
@@ -152,6 +154,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       schedule();
     },
     dispose() {
+      noteAction.dispose();
       widgets.dispose();
       noteWidgets.dispose();
       holdingWidgets?.dispose();

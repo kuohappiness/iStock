@@ -4,6 +4,7 @@
 //   試撮、快照、不是即時的時候在最後寫一小段字（原本報價面板寫的）。
 //   右邊的週期列與「⋯」由 index.ts 接在後面。
 // - 下面一整行留給別的模組（instrumentNote，例如自選股的備註；instrumentHolding，這一檔持有多少）；沒有模組放東西時那一行不佔高度。
+// - 備註的按鈕（instrumentNoteAction）固定接在漲跌幅後面（使用者 2026-12-30）。
 // - 這裡只留位置、換股票時告訴小元件，不認得 ☆ 與備註的規則（模組原子化）。
 // - 價格寫進畫面在 requestAnimationFrame 的回呼裡，換股後第一次寫好回報效能紀錄（和原本的報價面板一樣，價格延遲才量得到）。
 // - 有兩張以上的 K 線時（第 5 段）：股名變成按鈕（旁邊 ▾），點了打開換股清單（pick.ts），挑了就固定看那一檔，股名後面標「固定」；
@@ -57,6 +58,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   last.dataset.testid = 'kline-last';
   const diff = el('span', 'kl-diff num', title);
   const pct = el('span', 'kl-pct num', title);
+  const noteAction = el('span', 'kl-note-action', title);
   // 盤外的價格（美股的夜盤、盤前、盤後），都沒開時最後寫休市；前面那一組是正規盤的；要寫的時候才放進來，沒有盤外的市場和以前一樣
   const outside = document.createElement('span');
   outside.className = 'kl-outside';
@@ -85,6 +87,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   link.title = '同步：一起縮放、拖動日期，十字線停在同一天，週期一起換';
   link.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1.2 1.2"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1.2-1.2"/></svg>';
   const widgets = context.widgets('instrumentActions', actions);
+  const noteActionWidgets = context.widgets('instrumentNoteAction', noteAction);
   // 備註那一行的左邊再留一塊給「這一檔持有多少」（instrumentHolding）
   const holdingWidgets = context.widgets('instrumentHolding', el('div', 'kl-holding', note));
   const noteWidgets = context.widgets('instrumentNote', note);
@@ -158,6 +161,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
       if (id === current) return;
       current = id;
       widgets.setInstrument(id);
+      noteActionWidgets.setInstrument(id);
       noteWidgets.setInstrument(id);
       holdingWidgets.setInstrument(id);
       unwatch();
@@ -169,6 +173,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     dispose() {
       narrow?.disconnect();
       widgets.dispose();
+      noteActionWidgets.dispose();
       noteWidgets.dispose();
       holdingWidgets.dispose();
       beforeLast.dispose();

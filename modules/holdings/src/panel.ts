@@ -7,10 +7,10 @@ import type { HoldingRow, InstrumentId, Panel, PanelContext, SwitchInput } from 
 import { BLOCKED, ordered, summarize, tagsOf, toneOf, weights } from './core.ts';
 import type { Tag } from './core.ts';
 import { el, put, putAmount, putGain, putTags, tone } from './dom.ts';
+import { refreshButton } from './refresh.ts';
 
 /** 滑鼠停在一列多久先抓它的 K 線（毫秒），和自選股一樣。 */
 const PRELOAD_DELAY_MS = 100;
-const REDO = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.2-5.1M19.2 3.8v4.2h-4.2"/></svg>';
 
 interface Row {
   key: string; id: InstrumentId | null; root: HTMLElement;
@@ -51,12 +51,7 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
   const at = el('span', 'hd-at', lineText);
   const after = el('span', 'hd-wide', lineText);
   const notes = el('span', 'hd-notes', lineText);
-  const button = el('button', 'hd-refresh', line) as HTMLButtonElement;
-  button.type = 'button';
-  button.innerHTML = REDO;
-  const buttonText = el('span', '', button);
-  let does: 'refresh' | 'cancel' | null = null;
-  button.addEventListener('click', () => { if (does === 'refresh') account.refresh(); else if (does === 'cancel') account.cancelRefresh(); });
+  const button = refreshButton(line, account);
 
   // ---- 下面：一列一個部位，或一段話 ----
   const table = el('div', 'hd-table', root);
@@ -196,11 +191,7 @@ export function createHoldingsPanel(context: PanelContext<HTMLElement>): Panel {
       shownNotes = noteKey;
       notes.replaceChildren(...s.notes.map((n) => { const e = el('span', n.warn ? 'hd-note hd-warn' : 'hd-note'); put(e, n.text); return e; }));
     }
-    does = s.action.does;
-    put(buttonText, s.action.label);
-    // 只在真的不能按時停用；用 aria-disabled 會讓人以為按了沒反應
-    if (button.disabled !== (does === null)) button.disabled = does === null;
-    button.classList.toggle('hd-plain', s.action.label !== '更新');
+    button.set(s.action);
     put(messageTitle, s.message?.title ?? '');
     put(messageText, s.message?.text ?? '');
 

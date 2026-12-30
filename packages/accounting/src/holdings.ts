@@ -30,8 +30,8 @@ export interface AccountHoldings {
   emptyAt: number | undefined;
   /** 之後查到的看不懂（券商改了格式）：上面留著上一份。 */
   unreadableAt: number | undefined;
-  /** 最近幾個有存到的交易日，收盤後各有多少；新的在前。沒存到的那天不在裡面。 */
-  days: { day: string; items: HoldingItem[] }[];
+  /** 最近幾個有存到的交易日，收盤後各有多少；新的在前。沒存到的那天不在裡面。venue 是給「今天賣光了」認是哪一檔用的，查不到的沒有。 */
+  days: { day: string; items: (HoldingItem & { venue: string | undefined })[] }[];
 }
 export interface CurrentHoldings {
   /** 證券帳戶的。 */
@@ -67,6 +67,7 @@ export function readHoldings(db: DatabaseSync): CurrentHoldings {
   for (const { account, source, type } of accounts) {
     const reader = READERS[source];
     if (type !== 'securities' || !reader) continue;
+    const factOf = (symbol: string) => facts.get(source, symbol) as Fact | undefined;
     /** 看不懂的是 undefined。0 股（當天賣光還列著的）不算。 */
     const read = (f: Fetched): PositionRow[] | undefined => {
       try {
@@ -93,7 +94,7 @@ export function readHoldings(db: DatabaseSync): CurrentHoldings {
     }
     const holdings = merged(rows).map((group): Holding => {
       const [first] = group as [PositionRow];
-      const fact = facts.get(source, first.symbol) as Fact | undefined;
+      const fact = factOf(first.symbol);
       const priced = group.every((r) => r.lastPrice && r.lastPrice.n > 0n);
       const pnl = group.every((r) => r.unrealized) ? toScaled(group.reduce((n, r) => add(n, r.unrealized!), ZERO), 0) : undefined;
       return {
@@ -103,7 +104,7 @@ export function readHoldings(db: DatabaseSync): CurrentHoldings {
     });
     out.accounts.push({
       account, at, holdings, emptyAt, unreadableAt,
-      days: days.map((d) => ({ day: d.day, items: merged(d.rows).map((g) => ({ symbol: g[0]!.symbol, kind: g[0]!.kind, direction: g[0]!.direction, quantity: totalOf(g) })) })),
+      days: days.map((d) => ({ day: d.day, items: merged(d.rows).map((g) => ({ symbol: g[0]!.symbol, kind: g[0]!.kind, direction: g[0]!.direction, quantity: totalOf(g), venue: factOf(g[0]!.symbol)?.venue ?? undefined })) })),
     });
   }
   return out;

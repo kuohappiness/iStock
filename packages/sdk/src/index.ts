@@ -762,10 +762,11 @@ export interface PanelMenuItem {
 
 /**
  * 面板上留給小元件的位置：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
+ * instrumentNoteAction 是備註的按鈕（手機在標題列；電腦 K 線在漲跌幅的後面）；
  * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）；instrumentHolding 是這一檔持有多少（帳務第 3 段：手機在漲跌的右邊、電腦 K 線在備註那一行）；topBar 是外殼的頂端一行（大盤指數第 2 段，不跟著哪一檔換，外殼不叫 setInstrument）。
  * 和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。
  */
-export type WidgetSlot = 'instrumentActions' | 'instrumentNote' | 'instrumentHolding' | 'topBar';
+export type WidgetSlot = 'instrumentActions' | 'instrumentNoteAction' | 'instrumentNote' | 'instrumentHolding' | 'topBar';
 
 /** 面板放好的那幾個小元件。 */
 export interface WidgetHost {

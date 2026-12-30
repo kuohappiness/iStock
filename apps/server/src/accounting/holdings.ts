@@ -5,7 +5,7 @@
 import { HOLDING_PRICE_DECIMALS } from '@istock/accounting';
 import type { AccountHoldings } from '@istock/accounting';
 import { addDays, localToMicros } from '@istock/model';
-import type { CorporateAction, HoldingBlock, HoldingsState, InstrumentId, Micros, Position, TradingDay } from '@istock/model';
+import type { ClosedPosition, CorporateAction, HoldingBlock, HoldingKind, HoldingsState, InstrumentId, Micros, Position, TradingDay } from '@istock/model';
 import type { Core } from '../core/core.ts';
 import type { Logger } from '../core/log.ts';
 import type { Storage } from '../storage/storage.ts';
@@ -43,6 +43,7 @@ const LOOK_BACK_DAYS = 400;
 const LAST_CLOSE_DAYS = 120;
 
 const idOf = (venue: string, symbol: string) => `${venue}:${symbol}` as InstrumentId;
+const kindOf = (kind: AccountHoldings['holdings'][number]['kind']): HoldingKind => (kind === 'sbl_short' ? 'sblShort' : kind);
 
 /** 一檔的公司行動看到哪裡。 */
 export interface Facts {
@@ -79,12 +80,26 @@ export function toPositions(account: AccountHoldings, days: Days, facts: (id: In
           : h.lastPrice === undefined || h.unrealized === undefined ? 'price' : null;
     const before = f?.previous === undefined ? undefined : account.days.find((d) => d.day === f.previous);
     return {
-      accountRef: account.account, instrument, symbol: h.symbol, name: f?.name ?? h.name ?? h.symbol, kind: h.kind === 'sbl_short' ? 'sblShort' : h.kind, side: h.direction, currency: h.currency, multiplier: h.multiplier,
+      accountRef: account.account, instrument, symbol: h.symbol, name: f?.name ?? h.name ?? h.symbol, kind: kindOf(h.kind), side: h.direction, currency: h.currency, multiplier: h.multiplier,
       priceDecimals: HOLDING_PRICE_DECIMALS, quantity: h.quantity, avgPrice: h.avgPrice, lastPrice: h.lastPrice ?? null, unrealizedPnl: h.unrealized ?? null, day: day ?? null,
-      prevQuantity: before ? before.items.find((i) => i.symbol === h.symbol && i.kind === h.kind && i.direction === h.direction)?.quantity ?? 0 : null,
+      prevQuantity: before ? before.items.find((i) => i.symbol === h.symbol && i.kind === h.kind && i.direction === h.direction)?.quantity ?? 0 : null, ...(f?.previous === undefined ? {} : { prevDay: f.previous }),
       dayBlocked: day === undefined || f!.acted(day) || !f!.seen(day), blocked,
     };
   });
+}
+
+/**
+ * 今天賣光的：前一個交易日收盤後還有、今天開盤以後查到沒有了。今天開盤以前查的不算（那時還沒有今天的交易）；
+ * 整個帳戶查到空的、還沒確認時，account 留著上一份與它的時間，所以也不會在這裡。換日之後前一天就沒有它了，自己消失。
+ */
+export function toClosed(account: AccountHoldings, facts: (id: InstrumentId) => Facts | undefined): ClosedPosition[] {
+  return account.days.flatMap(({ day: held, items }) => items.flatMap((i): ClosedPosition[] => {
+    const instrument = i.venue === undefined ? undefined : idOf(i.venue, i.symbol);
+    const f = instrument === undefined ? undefined : facts(instrument);
+    if (instrument === undefined || f?.day === undefined || f.previous !== held || account.at === undefined || account.at < at(f.day, MARKET_OPEN) * 1000) return [];
+    if (account.holdings.some((h) => h.symbol === i.symbol && h.kind === i.kind && h.direction === i.direction)) return [];
+    return [{ accountRef: account.account, instrument, kind: kindOf(i.kind), side: i.direction, day: f.day, prevQuantity: i.quantity, prevDay: held }];
+  }));
 }
 
 export function createHoldingsService(options: HoldingsServiceOptions): HoldingsService {
@@ -92,7 +107,7 @@ export function createHoldingsService(options: HoldingsServiceOptions): Holdings
   const nowMs = options.nowMs ?? Date.now;
   const listeners = new Set<(state: HoldingsState | null) => void>();
   /** 算好的那幾列，與是用哪一份算的：不是現在這一份的不送。 */
-  let done: { from: string; positions: Position[] } = { from: '', positions: [] };
+  let done: { from: string; positions: Position[]; closed: ClosedPosition[] } = { from: '', positions: [], closed: [] };
   let key = '';
   let computedAt = -Infinity;
   let running = false;
@@ -125,7 +140,7 @@ export function createHoldingsService(options: HoldingsServiceOptions): Holdings
     const ready = done.from === JSON.stringify(view.accounts);
     return {
       accounts: ready ? view.accounts.map((a) => ({ accountRef: a.account, at: a.at ?? null, emptyAt: a.emptyAt ?? null, unreadableAt: a.unreadableAt ?? null })) : [],
-      positions: ready ? done.positions : [],
+      positions: ready ? done.positions : [], ...(ready && done.closed.length ? { closed: done.closed } : {}),
       notCovered: view.notCovered, collecting: view.collecting, ...(view.problem ? { problem: view.problem } : {}), refresh: view.refresh,
     };
   };
@@ -148,15 +163,16 @@ export function createHoldingsService(options: HoldingsServiceOptions): Holdings
         const events = await options.events();
         const now = `${from}|${day}|${core.actionChecksRevision}|${events.through}`;
         if (now === key && nowMs() - computedAt < RECOMPUTE_MS) continue;
-        const ids = [...new Set(accounts.flatMap((a) => a.holdings.flatMap((h) => (h.venue === undefined ? [] : [idOf(h.venue, h.symbol)]))))];
+        const before = day === undefined ? undefined : days.previous(day);
+        const ids = [...new Set(accounts.flatMap((a) => [...a.holdings, ...a.days.find((d) => d.day === before)?.items ?? []].flatMap((h) => (h.venue === undefined ? [] : [idOf(h.venue, h.symbol)]))))];
         const facts = new Map(await Promise.all(ids.map(async (id) => [id, await load(id, day, events)] as const)));
-        done = { from, positions: accounts.flatMap((a) => toPositions(a, days, (id) => facts.get(id))) };
+        done = { from, positions: accounts.flatMap((a) => toPositions(a, days, (id) => facts.get(id))), closed: accounts.flatMap((a) => toClosed(a, (id) => facts.get(id))) };
         key = now;
         computedAt = nowMs();
       } while (again && !closed);
     } catch (error) {
       // 只記種類：訊息可能帶代號。算不出來的先不送，下一輪再算。
-      done = { from: '', positions: [] };
+      done = { from: '', positions: [], closed: [] };
       key = '';
       log.warn('accounting.holdings-failed', { name: error instanceof Error ? error.name : 'unknown' });
     } finally { running = false; }

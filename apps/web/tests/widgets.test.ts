@@ -23,7 +23,7 @@ test('WL-3-3 報價面板與手機版面的程式裡沒有自選股的規則：�
 test('說明書：自選股模組把備註開關與 ☆ 交給個股的標題列、備註交給標題下面（第 4 段；開關是手機草稿 P09），載入時機都寫了', () => {
   const manifest = JSON.parse(readFileSync(new URL('modules/watchlist/manifest.json', repo), 'utf8'));
   assert.deepEqual(manifest.provides.widgets, [
-    { id: 'note-toggle', title: '備註開關', slot: 'instrumentActions' },
+    { id: 'note-toggle', title: '備註開關', slot: 'instrumentNoteAction' },
     { id: 'star', title: '加入自選股', slot: 'instrumentActions' },
     { id: 'note', title: '備註', slot: 'instrumentNote' },
   ]);

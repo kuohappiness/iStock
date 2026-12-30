@@ -48,9 +48,10 @@ const panel = z.strictObject({
 });
 /**
  * 面板上留給別的模組放小元件的位置（自選股第 3 段）：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
+ * instrumentNoteAction 是備註的按鈕（手機在標題列；電腦 K 線在漲跌幅的後面）；
  * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）；instrumentHolding 是這一檔持有多少（帳務第 3 段：手機在漲跌的右邊、電腦 K 線在備註那一行）；topBar 是外殼的頂端一行（大盤指數第 2 段的頂端加權，D-011），不跟著哪一檔換。
  */
-export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNote', 'instrumentHolding', 'topBar'] as const;
+export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNoteAction', 'instrumentNote', 'instrumentHolding', 'topBar'] as const;
 // 小元件（自選股第 3 段）：一個模組交給別的面板放的一小塊畫面（例如自選股的 ☆）。放的面板只留位置，不認得它的規則。
 const widget = z.strictObject({ id: localId, title, slot: z.enum(WIDGET_SLOTS) });
 // 自動群組（自選股第 5 段）：模組提供的唯讀群組（例如最近看過），內容由那個模組更新，自選股模組只顯示。

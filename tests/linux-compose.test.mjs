@@ -122,7 +122,8 @@ test('環境變數只有這幾個，都不是金鑰；builder 的裡面沒有別
   const names = Object.fromEntries(Object.entries(compose.services).map(([name, service]) => [name, Object.keys(service.environment ?? {})]));
   assert.deepEqual(names, { prepare: [], tailscale: ['HOME', 'ISTOCK_NAME'], forward: ['HOME'], istock: ['HOME', 'TZ', 'ISTOCK_SOURCE', 'ISTOCK_REF', 'ISTOCK_API', 'ISTOCK_TAR', 'ISTOCK_BOOT_WAIT'], builder: ['HOME', 'ISTOCK_TAR'] });
   const { istock, builder } = compose.services;
-  assert.equal(istock.environment.ISTOCK_SOURCE, 'sim');
+  assert.equal(istock.environment.ISTOCK_SOURCE, 'sinopac');
+  assert.equal(compose.services.tailscale.environment.ISTOCK_NAME, 'istock-server');
   assert.equal(istock.environment.ISTOCK_API, 'https://api.github.com/repos/kuohappiness/istock');
   assert.equal(istock.environment.ISTOCK_TAR, 'https://codeload.github.com/kuohappiness/istock/tar.gz');
   assert.equal(builder.environment.ISTOCK_TAR, istock.environment.ISTOCK_TAR);
