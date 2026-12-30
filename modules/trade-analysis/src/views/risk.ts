@@ -2,6 +2,7 @@
 import { lineChart } from '../chart.ts';
 import { fallsOf, longDay, lowest, pct, plain, rollingAcross, share, shown } from '../core.ts';
 import { COLOR, h, swatch, table, value } from '../dom.ts';
+import { sheet } from '../shape.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
 import { lastYear } from './profit.ts';
 import { waiting } from './wait.ts';
@@ -31,12 +32,12 @@ const drawdown: View = {
     const [first] = d.top;
     const at = (day: string): number => Math.max(0, curve.days.indexOf(day));
     const chart = lineChart({
-      days: curve.days, width: env.width, height: 290, zero: true, text: pct, axis: (n) => pct(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0), tips: env.tips,
+      days: curve.days, width: env.width, height: env.tall(290), zero: true, text: pct, axis: (n) => pct(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0), tips: env.tips,
       series: [{ name: '大盤', values: fallsOf(curve.market), color: COLOR.market, width: 1.5 }, { name: '我', values: env.now.drawdown, color: COLOR.down, area: true }],
       ...(first ? { shade: { from: at(first.from), to: first.recovered ? at(first.recovered) : curve.days.length - 1 }, notes: [{ at: at(first.trough), value: -first.depth, text: `最大回撤 ${pct(-first.depth)}`, color: COLOR.down }] } : {}),
       summary: first ? `回撤：最深 ${pct(-first.depth)}，在 ${longDay(first.trough)}` : '這段期間沒有掉過',
     });
-    return [h('div', {}, chart), d.top.length ? table(['前三大回撤', '高點', '低點', '回到高點', '幅度', '歷時'], d.top.map((t, i) => [
+    return [h('div', {}, chart), d.top.length ? sheet(env.shape, ['前三大回撤', '高點', '低點', '回到高點', '幅度', '歷時'], d.top.map((t, i) => [
       `第 ${i + 1} 大`, longDay(t.from), longDay(t.trough), t.recovered ? longDay(t.recovered) : h('span', { class: 'ta-none' }, '還沒回來'), h('span', { class: 'down' }, pct(-t.depth)), `${t.days} 個交易日`,
     ])) : undefined];
   },
@@ -61,7 +62,7 @@ const rolling: View = {
     const row = (title: string, i: number) => [title, longDay(curve.days[i]!), text(own[i]!), market[i] === null ? '—' : text(market[i]!)];
     return [
       h('div', {}, lineChart({
-        days: curve.days, width: env.width, height: 290, text, axis: (n) => share(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0), tips: env.tips,
+        days: curve.days, width: env.width, height: env.tall(290), text, axis: (n) => share(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0), tips: env.tips,
         series: [{ name: '大盤', values: market, color: COLOR.market, label: true }, { name: '我', values: own, color: COLOR.own, width: 2.5, label: true }],
         summary: `滾動波動率：現在 ${text(last.v)}，最高 ${text(top.v)}`,
       })),
@@ -72,7 +73,7 @@ const rolling: View = {
 
 const concentration: View = {
   id: 'concentration', term: '持股集中度',
-  how: () => ['越集中，一檔出事就越痛。左邊看這段期間變得更集中還是更分散，右邊是期末每一檔各佔多少。'],
+  how: ({ shape }) => [`越集中，一檔出事就越痛。${shape === 'phone' ? '上' : '左'}邊看這段期間變得更集中還是更分散，${shape === 'phone' ? '下' : '右'}邊是期末每一檔各佔多少。`],
   draw(env) {
     const { concentration: c, curve, to } = env.now.report;
     if (!c.daily.some((v) => v > 0)) return [h('p', { class: 'ta-empty' }, '這段期間沒有買進的部位。')];
@@ -80,7 +81,7 @@ const concentration: View = {
     const wide = env.width >= 720;
     return [h('div', { class: 'ta-two ta-even' },
       h('div', {}, h('h2', {}, '這段期間的變化'), lineChart({
-        days: curve.days, width: wide ? Math.floor((env.width - 40) * 0.6) : env.width, height: 290, low: 0, high: 1, text: share, tips: env.tips,
+        days: curve.days, width: wide ? Math.floor((env.width - 40) * 0.6) : env.width, height: env.tall(290), low: 0, high: 1, text: share, tips: env.tips,
         series: [{ name: '前三大', values: c.daily3.map((v) => (v > 0 ? v : null)), color: COLOR.market, label: true }, { name: '最大一檔', values: c.daily.map((v) => (v > 0 ? v : null)), color: COLOR.own, width: 2.5, label: true }],
         summary: c.holdings.length ? `最大一檔現在佔 ${share(max)}，前三大合計 ${share(c.daily3.at(-1) ?? 0)}` : '期末沒有持股',
       })),

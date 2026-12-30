@@ -4,6 +4,7 @@ import { dividendWord, longDay, longTotal, pct, shown, toneOf } from '../core.ts
 import { amount, COLOR, gain, h, link, swatch, table, term, value } from '../dom.ts';
 import { lineChart } from '../chart.ts';
 import type { Env, Fact } from '../env.ts';
+import { sheet } from '../shape.ts';
 import { busy, save, savingLine } from './save.ts';
 import { waiting } from './wait.ts';
 
@@ -54,7 +55,7 @@ export function drawLong(env: Env, whole: AnalysisReport, factsRow: (facts: Fact
     h('h2', {}, env.name(id)),
     how([swatch(COLOR.own, 'dot'), '每次買進　', swatch(COLOR.own), '平均成本　', swatch(COLOR.text), '收盤價，在平均成本上面就是賺　', swatch(COLOR.dividend, 'dot'), '除息。以前的價格與成本都換成現在的一股。']),
     priceOf(env, whole, id),
-    table(['持股', '股數', '市值', term('未實現損益'), term('累計現金股利', '累計股利'), term('含息總報酬'), term('平均成本'), '下次除息', ''], rows.map((r) => {
+    sheet(env.shape, ['持股', '股數', '市值', term('未實現損益'), term('累計現金股利', '累計股利'), term('含息總報酬'), term('平均成本'), '下次除息', ''], rows.map((r) => {
       const rate = shown(r.rate, pct);
       return [
         link(`long-${r.instrument}`, env.name(r.instrument), () => { env.picked.long = r.instrument as InstrumentId; env.render(); }, { 'aria-pressed': String(r.instrument === id) }),
@@ -63,7 +64,7 @@ export function drawLong(env: Env, whole: AnalysisReport, factsRow: (facts: Fact
         r.next ? h('span', {}, longDay(r.next.day), r.next.cash === null ? h('em', {}, '金額未公告') : h('em', {}, `每股 ${r.next.cash.toFixed(2)} `, term('預計'))) : h('span', { class: 'ta-none' }, '尚未公告'),
         unmark(env, r.instrument),
       ];
-    }), 'ta-long'),
+    }), 'ta-long', true),
     others,
     marks(env),
   ];
@@ -80,7 +81,7 @@ function priceOf(env: Env, whole: AnalysisReport, instrument: InstrumentId): Nod
   const price = (n: number) => env.words.price(n);
   // 遮住時：價格的刻度、均價與成交價都不寫（AC-T-13），線的形狀照樣看得到
   return h('div', {}, lineChart({
-    days: c.days, width: env.width, height: 300, text: price, axis: masked ? null : price, tips: env.tips,
+    days: c.days, width: env.width, height: env.tall(300), text: price, axis: masked ? null : price, tips: env.tips,
     series: [{ name: '收盤', values: c.price, color: COLOR.text, width: 1.6, label: true }, { name: '均價', values: c.averageCost, color: COLOR.own, width: 2.5, label: true }],
     between: [c.price, c.averageCost],
     points: c.trades.flatMap((t) => { const i = at.get(t.day); return i === undefined ? [] : [{ at: i, value: t.price, hollow: t.side === 'sell' }]; }),

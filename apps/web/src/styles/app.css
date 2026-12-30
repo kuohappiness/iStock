@@ -88,7 +88,12 @@ input::placeholder { color: var(--muted); }
 .edit-hint { margin-right: auto; color: var(--muted); }
 .board { flex: 1; min-height: 0; position: relative; }
 .board[hidden] { display: none; }
+.page-frame { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .full-page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+/* 手機的整頁：眼睛固定在右上角 44 px 那一格，模組照 --page-corner 讓開 */
+.app-phone .page-frame { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.page-corner { --page-corner: 44px; }
+.page-eye { position: absolute; top: 0; right: env(safe-area-inset-right); z-index: 5; }
 /* 只給螢幕閱讀器念的（例如上方「提醒 N」出現時）。 */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dock-panel, .panel-body { height: 100%; width: 100%; overflow: hidden; }

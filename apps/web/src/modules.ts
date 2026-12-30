@@ -58,7 +58,7 @@ export const widgetTypes: readonly WidgetType[] = modules.flatMap(({ manifest })
   manifest.runsOn.includes('device') ? (manifest.provides.widgets ?? []).map((w) => ({ ...w, module: manifest.id })) : []);
 
 /** 整頁（交易分析第 4 段）：和看盤並排的一頁；頂端一行照這裡列入口（ui/App.svelte），內容由 layout/page.ts 放。 */
-export interface PageType { id: string; title: string; devices: readonly string[]; hidden?: boolean; module: string }
+export interface PageType { id: string; title: string; devices: readonly string[]; /** 手機快捷列那一格的字。 */ tab?: string; hidden?: boolean; module: string }
 
 export const pageTypes: readonly PageType[] = modules.flatMap(({ manifest }) =>
   manifest.runsOn.includes('device') ? (manifest.provides.pages ?? []).map((p) => ({ ...p, module: manifest.id })) : []);
