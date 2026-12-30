@@ -1,10 +1,10 @@
 // 切到「長期持有」整頁換掉：XIRR 和同期投入大盤比、價格與平均成本、每一檔、標記。數字從第一次買進算起，不看上面選的期間（總損益那一塊照期間）。
 import type { AnalysisReport, InstrumentId } from '@istock/sdk';
-import { longDay, pct, shown, toneOf } from '../core.ts';
+import { longDay, longTotal, pct, shown, toneOf } from '../core.ts';
 import { amount, COLOR, gain, h, link, swatch, table, term, value } from '../dom.ts';
 import { lineChart } from '../chart.ts';
 import type { Env, Fact } from '../env.ts';
-import { save, savingLine } from './save.ts';
+import { busy, save, savingLine } from './save.ts';
 import { waiting } from './wait.ts';
 
 type Rows = AnalysisReport['report']['longTerm'];
@@ -31,21 +31,21 @@ function facts(env: Env, whole: AnalysisReport): Fact[] {
   const paid = sum(known, (r) => r.yieldOnCost.value! * r.cost);
   const money = (n: number) => h('b', {}, amount(env.words.money(n), masked));
   const none = () => h('b', { class: 'ta-none' }, '—');
-  // 全部合起來的含息總報酬：只有一檔時就是那一檔的；很多檔各自的投入高點不同天，合計只能除以現在的成本，所以寫明
-  const total = rows.length === 1 ? rows[0]!.rate : cost > 0 ? { value: sum(rows, (r) => r.value - r.cost + r.dividends) / cost } : { value: null, why: 'none' as const };
-  const all = shown(total, pct, rows.length > 1 ? '（未實現＋股利）÷ 成本' : '');
+  const total = longTotal(rows);
+  const all = shown(total, pct);
   return [
     { term: '投入成本', value: money(cost), note: `${rows.length} 檔` },
     { term: '持股市值', value: money(market), note: cost > 0 ? `比成本 ${pct(market / cost - 1)}` : '' },
     { term: '累計現金股利', value: money(dividends), note: '估算，稅費前' },
     { term: '含息總報酬', value: value(all, toneOf(total.value)), note: all.note },
-    { term: '成本殖利率', value: known.length && cost > 0 ? h('b', {}, pct(paid / sum(known, (r) => r.cost)).replace('+', '')) : none(), note: known.length < rows.length ? `${rows.length - known.length} 檔的股利拿不到` : '最近一年的股利 ÷ 成本' },
+    { term: '成本殖利率', value: known.length && cost > 0 ? h('b', {}, pct(paid / sum(known, (r) => r.cost)).replace('+', '')) : none(), note: known.length < rows.length ? `${rows.length - known.length} 檔的股利拿不到` : '照現在的股數算' },
   ];
 }
 
 export function drawLong(env: Env, whole: AnalysisReport, factsRow: (facts: Fact[]) => Node, how: (parts: (Node | string)[]) => Node): (Node | undefined)[] {
   const rows = heldOf(whole);
-  if (!rows.length) return [h('p', { class: 'ta-empty' }, '還沒有標成長期持有的股票。標了之後，這裡看它們的成本、股利和同期投入大盤比；勝率與習慣就不會算到它們。'), marks(env)];
+  const others = gone(env, whole, rows);
+  if (!rows.length) return [h('p', { class: 'ta-empty' }, others ? '標成長期持有的，現在都沒有列得出來的持股。' : '還沒有標成長期持有的股票。標了之後，這裡看它們的成本、股利和同期投入大盤比；勝率與習慣就不會算到它們。'), others, marks(env)];
   const id = env.picked.long !== undefined && rows.some((r) => r.instrument === env.picked.long) ? env.picked.long : rows[0]!.instrument as InstrumentId;
   const masked = env.words.masked();
   const cell = (text: string) => amount(text, masked);
@@ -61,9 +61,10 @@ export function drawLong(env: Env, whole: AnalysisReport, factsRow: (facts: Fact
         cell(env.words.quantity(r.quantity)), cell(env.words.money(r.value)), gain(r.value - r.cost, env.words.gain(r.value - r.cost), masked), cell(env.words.money(r.dividends)),
         h('span', { class: rate.missing ? 'ta-none' : toneOf(r.rate.value) }, rate.text), r.averageCost.value === null ? '—' : cell(env.words.price(r.averageCost.value)),
         r.next ? h('span', {}, longDay(r.next.day), r.next.cash === null ? h('em', {}, '金額未公告') : h('em', {}, `每股 ${r.next.cash.toFixed(2)} `, term('預計'))) : h('span', { class: 'ta-none' }, '尚未公告'),
-        h('span', { class: 'ta-edit' }, link(`trade-mark-${r.instrument}`, '改算交易', () => { void mark(env, r.instrument, 'trade'); }), savingLine(env.picked, `mark|${r.instrument}`)),
+        unmark(env, r.instrument),
       ];
     }), 'ta-long'),
+    others,
     marks(env),
   ];
 }
@@ -88,15 +89,24 @@ function priceOf(env: Env, whole: AnalysisReport, instrument: InstrumentId): Nod
   }));
 }
 
+const unmark = (env: Env, id: string): Node => h('span', { class: 'ta-edit' }, link(`trade-mark-${id}`, '改算交易', () => { void mark(env, id, 'trade'); }, { disabled: busy(env.picked) }), savingLine(env.picked, `mark|${id}`));
+/** 標過、但上面的表列不出來的（賣光了、排不出每天的部位）：還是不算進勝率，所以要看得到、改得回來。 */
+function gone(env: Env, whole: AnalysisReport, rows: Rows): Node | undefined {
+  const known = new Set(whole.report.longTerm.map((r) => r.instrument));
+  const list = Object.entries(whole.marks).filter(([id, m]) => m === 'long' && !rows.some((r) => r.instrument === id)).map(([id]) => id);
+  if (!list.length) return undefined;
+  return h('section', { class: 'ta-marks' }, h('h2', {}, '也標成長期持有'), h('ul', {}, ...list.map((id) => h('li', {}, h('span', {}, env.name(id)), h('small', {}, known.has(id) ? '已經賣光' : '還排不出每天的部位'), unmark(env, id)))));
+}
+
 /** 建議標成長期持有的，與現在抱著、還算交易的。按了才算，以前的勝率會跟著變，先寫明。 */
 function marks(env: Env): Node | undefined {
   const all = env.store.get('report', { selection: 'all' });
-  if (!all.value) return undefined;
+  if (!all.value) return all.error ? waiting(env, all.error) : undefined;
   const isLong = (id: string) => all.value!.marks[id as InstrumentId] === 'long';
   const suggested = all.value.checks.suggestLong.filter((id) => !isLong(id));
   const others = all.value.report.concentration.holdings.map((x) => x.instrument).filter((id) => !isLong(id) && !suggested.includes(id));
   if (!suggested.length && !others.length) return undefined;
-  const row = (id: string, why: string) => h('li', {}, h('span', {}, env.name(id)), h('small', {}, why), h('span', { class: 'ta-edit' }, link(`long-mark-${id}`, '標成長期持有', () => { void mark(env, id, 'long'); }), savingLine(env.picked, `mark|${id}`)));
+  const row = (id: string, why: string) => h('li', {}, h('span', {}, env.name(id)), h('small', {}, why), h('span', { class: 'ta-edit' }, link(`long-mark-${id}`, '標成長期持有', () => { void mark(env, id, 'long'); }, { disabled: busy(env.picked) }), savingLine(env.picked, `mark|${id}`)));
   return h('section', { class: 'ta-marks' }, h('h2', {}, '還算「交易」的持股'),
     h('p', { class: 'ta-unit' }, '標成長期持有之後，這一檔全部的歷史都移過來，以前的勝率、習慣與成本也會跟著變；隨時可以改回來。'),
     h('ul', {}, ...suggested.map((id) => row(id, '抱超過一年、沒賣過，建議標')), ...others.map((id) => row(id, ''))));

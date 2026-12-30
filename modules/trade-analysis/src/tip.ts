@@ -44,10 +44,12 @@ export function createTips(root: HTMLElement, yours: (name: TermName) => string 
     current?.removeAttribute('aria-describedby');
     current = undefined;
     card.hidden = true;
+    card.replaceChildren();
   };
   const chart: Tips['chart'] = (at) => {
     point.hidden = at === null;
-    if (!at) return;
+    // 收起來時內容一起清掉：裡面有價格與均價，遮住金額、帳務清掉之後不能還留著
+    if (!at) { point.replaceChildren(); return; }
     point.replaceChildren(...at.rows.map((r) => (typeof r === 'string' ? h('div', {}, r) : r)));
     const [w, height] = [point.offsetWidth, point.offsetHeight];
     point.style.left = `${at.x + 14 + w + EDGE > innerWidth ? Math.max(EDGE, at.x - 14 - w) : at.x + 14}px`;

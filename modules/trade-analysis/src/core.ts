@@ -37,6 +37,9 @@ export function wordsOf(privacy: Pick<PrivacyAccess, 'masked'>): Words {
   };
 }
 
+/** 每月的格子用哪一種單位：大的寫萬元，金額小的寫元（不然整片都是 0.0）。 */
+export const moneyUnit = (words: Words, max: number): { name: string; text(n: number): string } => (max >= 100_000 ? { name: '萬元', text: (n) => words.wan(n) } : { name: '元', text: (n) => words.gain(n) });
+
 /** 沒有答案的數字寫什麼：不寫 0，下面那一行說為什麼。 */
 export const NO_VALUE: Readonly<Record<Why, { text: string; note: string }>> = {
   few: { text: '樣本不夠', note: '' }, none: { text: '—', note: '這段期間沒有' }, noLoss: { text: '—', note: '沒有賠過的' }, noWin: { text: '—', note: '沒有賺過的' },
@@ -50,6 +53,22 @@ export function shown(f: Figure, text: (n: number) => string, note = '', few: ke
   if (f.value !== null) return { text: text(f.value), note, missing: false };
   const why = NO_VALUE[f.why];
   return { text: why.text, note: f.why === 'few' ? FEW[few] : why.note, missing: true };
+}
+
+/**
+ * 長期持有好幾檔合起來的含息總報酬：損益的合計 ÷ 每一檔投入最多時的合計，會落在各檔的中間。
+ * 投入最多時的成本由那一檔的損益 ÷ 報酬率換回來；報酬率太接近 0 換不準，用現在的成本。有一檔算不出來就整個不寫。
+ */
+export function longTotal(rows: AnalysisReport['report']['longTerm']): Figure {
+  if (!rows.length) return { value: null, why: 'none' };
+  if (rows.length === 1) return rows[0]!.rate;
+  let [pnl, most] = [0, 0];
+  for (const r of rows) {
+    if (r.rate.value === null) return { value: null, why: 'noAnswer' };
+    pnl += r.pnl;
+    most += Math.abs(r.rate.value) < 1e-3 ? r.cost : r.pnl / r.rate.value;
+  }
+  return most > 0 ? { value: pnl / most } : { value: null, why: 'none' };
 }
 
 // ---- 期間 ----
@@ -231,12 +250,13 @@ export const filterTrades = (rows: readonly TradeRow[], filter: 'all' | 'win' | 
 /** 總損益下面要寫出來的：有沒有算不進去、對不起來的。空的是一切正常。 */
 export interface Notice { id: string; text: string; warn: boolean }
 export function notices(a: AnalysisReport, state: Pick<AnalysisState, 'feePlans' | 'problem'>, money: (n: number) => string): Notice[] {
-  const { totals: t, costs } = a.report;
+  const { totals: t, costs, episodes } = a.report;
   const out: Notice[] = [];
   const say = (id: string, text: string, warn = true) => { out.push({ id, text, warn }); };
   if (state.problem) say('problem', state.problem === 'database' ? '帳務資料庫打不開，看到的是上一次算好的' : '上一次沒有重算成功，看到的是再上一次的');
   if (state.feePlans.length) say('fees', '照你填的手續費折扣算，和券商 App 的損益會不一樣', false);
   if (t.coarse.items.length) say('coarse', `${t.coarse.items.length} 筆沒算進曲線與報酬率`);
+  if (a.report.selection === 'trade' && episodes.incomplete > 0) say('incomplete', `${episodes.incomplete} 段的明細不齊，沒算進勝率、盈虧比與獲利因子`);
   if (!t.check.ok) say('difference', `每天的損益加起來，和總損益差 ${money(Math.abs(t.check.difference))} 元，對不起來`);
   if (costs.unsplit > 0) say('unsplit', `有 ${money(costs.unsplit)} 元拆不出是手續費還是稅，用券商的合計`);
   if (a.checks.quantity.length) say('quantity', `${new Set(a.checks.quantity.map((q) => q.instrument)).size} 檔算出來的股數和券商的不一樣`);

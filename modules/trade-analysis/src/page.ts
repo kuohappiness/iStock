@@ -5,7 +5,7 @@ import { parseColor } from '@istock/sdk';
 import type { AnalysisReport, AnalysisState, InstrumentId, Page, PageContext, Rgba, Selection } from '@istock/sdk';
 import { askOf, before, notices, pct, periodsOf, periodText, plain, REASONS, shortDay, shown, toneOf, wordsOf } from './core.ts';
 import type { Period } from './core.ts';
-import { choices, gain, h, link, redraw, table, term, value } from './dom.ts';
+import { choices, gain, h, keepFocus, link, table, term, value } from './dom.ts';
 import type { Env, Fact, Picked, Tab } from './env.ts';
 import { createStore } from './store.ts';
 import { TERMS } from './terms.ts';
@@ -15,6 +15,7 @@ import { drawLong, longMetrics } from './views/long.ts';
 import { profit } from './views/profit.ts';
 import { risk } from './views/risk.ts';
 import { DEFAULT_TRADES } from './views/trades.ts';
+import { settle } from './views/save.ts';
 import { waiting } from './views/wait.ts';
 
 const TABS: readonly Tab[] = [profit, risk];
@@ -42,6 +43,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
   /** 同一輪的好幾個通知只畫一次。遮住金額不走這裡：要馬上重寫。 */
   const later = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
   const store = createStore(analysis, later);
+  const redraw = keepFocus(root);
 
   const tones = (): Env['tones'] => {
     const style = getComputedStyle(root);
@@ -52,11 +54,18 @@ export function createPage(context: PageContext<HTMLElement>): Page {
   function render(): void {
     if (disposed) return;
     tips.hide();
-    redraw(root, () => { body.replaceChildren(...draw()); });
+    try { redraw(() => { body.replaceChildren(...draw()); }); } catch (error) {
+      // 畫到一半出錯：舊的內容不能留著，正好在遮住金額時會留下沒遮的
+      body.replaceChildren(message('畫不出來', '這一頁出了問題，重新整理再試一次。'));
+      throw error;
+    }
   }
 
   function draw(): Node[] {
     const state = analysis.state();
+    store.begin();
+    // 沒有東西可以看的時候，手上舊的也放掉
+    if (!state?.revision) { current = undefined; picked.receiving = undefined; }
     if (state === null) return [message('還沒有交易分析', '這台伺服器沒有帳務，或還沒更新到有這個功能的版本。')];
     if (state.revision === null) return [state.problem ? message('算不出來', state.problem === 'database' ? '伺服器打不開帳務資料庫，要到伺服器那邊看。' : '伺服器算的時候出錯了，要到伺服器那邊看。') : message('正在算', '第一次要把全部的交易算一遍，算好會自己出現。')];
     const periods = periodsOf(state);
@@ -69,24 +78,26 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     current = now.value;
     const earlier = before(period, periods);
     const env: Env = {
-      now: now.value, before: earlier === undefined ? undefined : store.get('report', askOf(earlier, selection)).value, period, periods, picked, words,
+      now: now.value, fresh: now.fresh, before: earlier === undefined ? undefined : store.get('report', askOf(earlier, selection)).value, period, periods, picked, words,
       name: (id) => now.value!.names[id as InstrumentId] ?? id.slice(id.indexOf(':') + 1), store, command: (c) => analysis.command(c), tips, tones: tones(),
       width: Math.max(560, Math.floor(body.clientWidth - 56)), render,
     };
-    const old = now.error ? h('p', { class: 'ta-warn', role: 'status' }, '沒有更新成功，看到的是舊的。', link('retry', '再試一次', () => store.retry())) : undefined;
+    // 放在最上面，全部畫完才知道有沒有哪一份是舊的
+    const old = h('div', {});
+    const done = (list: Node[]): Node[] => { if (store.old()) old.append(h('p', { class: 'ta-warn', role: 'status' }, '沒有更新成功，看到的是舊的。', link('retry', '再試一次', () => store.retry()))); return list; };
     const notes = noticeRow(env, state);
     if (selection === 'long') {
       const whole = store.get('report', { selection: 'long' });
       const name = (id: string) => whole.value?.names[id as InstrumentId] ?? env.name(id);
-      return only([top, old, hero(env, longMetrics(env, whole.value)), notes, nav(env), ...(whole.value ? drawLong({ ...env, name }, whole.value, facts, (parts) => how(env, parts)) : [waiting(env, whole.error)])]);
+      return done(only([top, old, hero(env, longMetrics(env, whole.value)), notes, nav(env), ...(whole.value ? drawLong({ ...env, name }, whole.value, facts, (parts) => how(env, parts)) : [waiting(env, whole.error)])]));
     }
     const tab = TABS.find((t) => t.id === picked.tab) ?? TABS[0]!;
     const view = tab.views.find((v) => v.id === picked.view[tab.id]) ?? tab.views[0]!;
-    return only([
+    return done(only([
       top, old, hero(env, metrics(env)), notes, nav(env), facts(tab.facts(env)),
       h('div', { class: 'ta-sub' }, choices('圖', tab.views.map((v) => ({ id: v.id, title: v.term, term: v.term })), view.id, (id) => { picked.view[tab.id] = id; render(); }), view.right?.(env)),
-      view.how && how(env, view.how()), h('div', { class: 'ta-view', 'data-view': view.id }, ...only(view.draw(env))),
-    ]);
+      view.how && how(env, view.how(env)), h('div', { class: 'ta-view', 'data-view': view.id }, ...only(view.draw(env))),
+    ]));
   }
 
   // ---- 上面固定的那一塊 ----
@@ -139,7 +150,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
       picked.notes && items.length ? table(['哪一檔', '原因', '損益'], items.map((x) => [env.name(x.instrument), REASONS[x.reason], x.pnl === null ? h('span', { class: 'ta-none' }, '還不知道') : gain(x.pnl, words.gain(x.pnl), words.masked())]), 'ta-coarse') : undefined);
   }
   function nav(env: Env): Node {
-    const pick = (id: Selection) => { picked.selection = id; picked.trades = { ...picked.trades, open: undefined }; picked.saving = undefined; picked.receiving = undefined; env.render(); };
+    const pick = (id: Selection) => { picked.selection = id; picked.trades = { ...picked.trades, open: undefined }; settle(picked); picked.receiving = undefined; env.render(); };
     return h('nav', { class: 'ta-nav', 'aria-label': '交易分析' },
       ...(picked.selection === 'long' ? [] : TABS.map((t) => link(`tab-${t.id}`, t.title, () => { picked.tab = t.id; env.render(); }, { class: 'ta-tab', 'aria-current': picked.tab === t.id ? 'page' : undefined }))),
       choices('範圍', SCOPES, picked.selection, pick));
@@ -159,10 +170,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
   let width = 0;
   const size = new ResizeObserver(() => { if (Math.abs(body.clientWidth - width) > 1) { width = body.clientWidth; later(); } });
   size.observe(body);
-  render();
-  width = body.clientWidth;
-
-  return {
+  const page: Page = {
     dispose() {
       disposed = true;
       cancelAnimationFrame(frame);
@@ -175,6 +183,10 @@ export function createPage(context: PageContext<HTMLElement>): Page {
       current = undefined;
     },
   };
+  // 第一次就畫不出來：外殼拿不到 dispose，登記過的自己放掉
+  try { render(); } catch (error) { page.dispose(); throw error; }
+  width = body.clientWidth;
+  return page;
 }
 const only = (list: readonly (Node | undefined | false)[]): Node[] => list.filter((x): x is Node => !!x);
 const message = (title: string, text: string): Node => h('div', { class: 'ta-message', role: 'status' }, h('strong', {}, title), h('span', {}, text));

@@ -86,6 +86,27 @@ test('沒查成：不會自己一直重問；按「再試一次」或下一次�
   assert.deepEqual(k.report(), { fresh: true, value: '好了' });
 });
 
+test('拿舊的在畫、新的沒查成：說得出來；這一次沒用到的不算，查成就沒事', async () => {
+  const k = kit();
+  k.report();
+  await k.answer('舊');
+  k.revise('r2');
+  k.store.begin();
+  k.report();
+  assert.equal(k.store.old(), false, '還在等');
+  await k.refuse('failed');
+  k.store.begin();
+  assert.equal(k.store.old(), false, '這一次沒用到');
+  k.report();
+  assert.equal(k.store.old(), true);
+  k.store.retry();
+  k.report();
+  await k.answer('新');
+  k.store.begin();
+  k.report();
+  assert.equal(k.store.old(), false);
+});
+
 test('伺服器說沒有了：全部清掉。關掉這一頁：不再聽、晚到的不叫重畫', async () => {
   const k = kit();
   k.report();

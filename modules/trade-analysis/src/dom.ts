@@ -43,13 +43,25 @@ export const table = (heads: readonly Cell[], rows: readonly (readonly Cell[])[]
     h('thead', {}, h('tr', {}, ...heads.map((x) => h('th', { scope: 'col' }, x)))),
     h('tbody', {}, ...rows.map((r) => h('tr', {}, ...r.map((x) => h('td', {}, x))))));
 
-/** 重畫一塊而鍵盤停的地方不跑掉：記住 data-key，畫完找回來。 */
-export function redraw(box: HTMLElement, draw: () => void): void {
-  const active = document.activeElement;
-  const key = active instanceof HTMLElement && box.contains(active) ? active.dataset.key : undefined;
-  draw();
-  if (key === undefined) return;
-  for (const e of box.querySelectorAll<HTMLElement>('[data-key]')) if (e.dataset.key === key) { e.focus({ preventScroll: true }); return; }
+/** 鍵盤移到那一個 data-key；沒有就回 false。at 是輸入框裡游標的位置，沒給是全選。 */
+export function focusKey(box: ParentNode, key: string, at?: number | null): boolean {
+  for (const e of box.querySelectorAll<HTMLElement>('[data-key]')) if (e.dataset.key === key) {
+    e.focus({ preventScroll: true });
+    if (e instanceof HTMLInputElement) { if (at === undefined || at === null) e.select(); else e.setSelectionRange(at, at); }
+    return document.activeElement === e;
+  }
+  return false;
+}
+/** 重畫而鍵盤停的地方不跑掉：記住 data-key，畫完找回來；那一塊正在重拿、暫時不在時，等它回來再放（中間使用者移到別處就算了）。 */
+export function keepFocus(box: HTMLElement): (draw: () => void) => void {
+  let lost: { key: string; at: number | null } | undefined;
+  return (draw) => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && box.contains(active)) lost = active.dataset.key === undefined ? undefined : { key: active.dataset.key, at: active instanceof HTMLInputElement ? active.selectionStart : null };
+    else if (active !== null && active !== document.body) lost = undefined;
+    draw();
+    if (lost && focusKey(box, lost.key, lost.at)) lost = undefined;
+  };
 }
 
 /** 圖用的顏色：全部是樣式變數，換主題時瀏覽器自己換。 */

@@ -22,13 +22,15 @@ export interface Picked {
   trades: { filter: 'all' | 'win' | 'loss' | 'open'; sort: string; ascending: boolean; count: number; open: string | undefined };
   /** 長期持有的圖看哪一檔。 */
   long: InstrumentId | undefined;
-  /** 正在存、存好了、存不進去：一次一件。 */
+  /** 正在存、存不進去：一次一件；正在存的那一件要等到回答，換到別處也不清掉。 */
   saving: { key: string; text: string; failed: boolean } | undefined;
   /** 正在填實收的那一筆，與填到一半的字。 */
   receiving: { key: string; text: string } | undefined;
 }
 export interface Env {
   now: AnalysisReport;
+  /** 伺服器現在的就是這一份；換了新的、還沒拿到時是 false，段的 id 這時不能拿去問（3.10）。 */
+  fresh: boolean;
   before: AnalysisReport | undefined;
   period: Period;
   periods: readonly Period[];
@@ -46,5 +48,5 @@ export interface Env {
 }
 /** 五格指標的一格。 */
 export interface Fact { term: TermName; value: Node; note?: string | undefined }
-export interface View { id: string; term: TermName; how?: () => (Node | string)[]; right?: (env: Env) => Node | undefined; draw(env: Env): (Node | undefined)[] }
+export interface View { id: string; term: TermName; how?: (env: Env) => (Node | string)[]; right?: (env: Env) => Node | undefined; draw(env: Env): (Node | undefined)[] }
 export interface Tab { id: string; title: string; facts(env: Env): Fact[]; views: readonly View[] }

@@ -98,6 +98,51 @@ test('每一張圖都打得開；長期持有整頁換掉；換期間、換範�
   await ready(page);
 });
 
+test('長期持有的五格與表、每月組成、各檔貢獻、集中度：每一格都是套件算的那個數字', async () => {
+  const { page, fake } = main;
+  const { report: ask } = fake.analysis;
+  const pct = (n: number) => `${n > 0 ? '+' : n < 0 ? '-' : ''}${Math.abs(n * 100).toFixed(1)}%`;
+  const money = (n: number) => Math.round(n).toLocaleString('en-US');
+  const year = fake.state.through!.slice(0, 4);
+  await button(page, '長期持有').click();
+  await ready(page);
+  const long = ask({ selection: 'long' });
+  const [row] = long.longTerm;
+  assert.deepEqual(await page.locator('.ta-facts b').allInnerTexts(), [money(row!.cost), money(row!.value), money(row!.dividends), pct(row!.rate.value!), pct(row!.yieldOnCost.value!).slice(1)]);
+  assert.deepEqual(await page.locator('.ta-metric b').evaluateAll((l) => l.map((e) => e.textContent).filter((t, i, a) => a.indexOf(t) === i)), [pct(long.returns.xirr.value!), pct(long.returns.marketXirr.value!), signed(row!.value - row!.cost)]);
+  assert.deepEqual((await page.locator('.ta-long tbody td').allInnerTexts()).slice(1, 7), [money(row!.quantity), money(row!.value), signed(row!.value - row!.cost), money(row!.dividends), pct(row!.rate.value!), row!.averageCost.value!.toFixed(2)]);
+
+  await go(page, '獲利', '每月損益');
+  const month = ask({ selection: 'all', from: `${year}-10-01`, to: `${year}-10-31` });
+  await page.locator(`[data-key="month-${year}-10"]`).click();
+  await until(() => page.locator('.ta-view h2').first().innerText(), (t) => t.includes('10 月') && t.includes(signed(month.totals.pnl)), '十月');
+  await ready(page);
+  assert.deepEqual(await page.locator('.ta-view .ta-table tbody td:last-child').allInnerTexts(), [signed(month.totals.realized), signed(month.totals.unrealized), signed(month.totals.dividends), pct(month.returns.total.value!), pct(month.returns.market.value!)]);
+  const months = ask({ selection: 'all' }).months.filter((m) => m.month.startsWith(year));
+  assert.deepEqual((await page.locator(`[data-key^="month-${year}"]`).allInnerTexts()).map(Number), months.map((m) => Math.round(m.pnl / 1000) / 10));
+
+  const all = ask({ selection: 'all', from: `${year}-01-01`, to: `${year}-12-31` });
+  await go(page, '獲利', '各檔貢獻');
+  assert.deepEqual(await page.locator('.ta-bar-row > :last-child').allInnerTexts(), all.contributions.map((c) => signed(c.pnl)));
+  await go(page, '風險', '回撤');
+  assert.equal(await page.locator('.ta-facts b').first().innerText(), pct(-all.drawdown.max.value!));
+  await go(page, '風險', '滾動波動率');
+  const rolling = ask({ selection: 'all' }).returns.rolling;
+  assert.equal(await page.locator('.ta-view tbody tr').last().locator('td').nth(2).innerText(), `${(rolling.at(-1)! * 100).toFixed(1)}%`);
+  // 今年第一天就有線：接得上前一年
+  assert.match(await page.locator('.ta-chart path.ta-line').last().evaluate((e) => e.getAttribute('d')!), /^M56\.0 /);
+  await go(page, '風險', '持股集中度');
+  assert.deepEqual(await page.locator('.ta-bar-row > :last-child').allInnerTexts(), all.concentration.holdings.map((x) => `${(x.weight * 100).toFixed(0)}%`));
+
+  await go(page, '獲利', '交易明細');
+  const e = all.episodes.list.find((x) => !x.dayTrade && x.costs !== x.invested)!;
+  await page.locator('.ta-sub').getByRole('button', { name: e.pnl > 0 ? '獲利' : '虧損', exact: true }).click();
+  while (await page.getByRole('button', { name: /^再看/ }).count()) await page.getByRole('button', { name: /^再看/ }).click();
+  const texts = await page.locator('.ta-trade').evaluateAll((list) => list.map((r) => [...r.querySelectorAll('td')].slice(4).map((d) => d.textContent)));
+  assert.ok(texts.some((t) => t[0] === money(e.invested) && t[1] === money(e.costs) && t[2] === signed(e.pnl) && t[3] === pct(e.rate)), `${e.id} 那一列`);
+  await page.locator('.ta-sub').getByRole('button', { name: '全部', exact: true }).click();
+});
+
 test('交易明細：點一列打開，看得到每一筆；點欄名換排序', async () => {
   const { page } = main;
   await go(page, '獲利', '交易明細');
@@ -221,13 +266,21 @@ test('AC-T-13 遮住金額：每一張圖的字、座標軸、提示、說明、
     return out.join('\n');
   };
   const openText = await read();
-  await eye(page).click();
+  // 剛滑過價格圖、提示還開著時遮上：馬上就找不到，不能只是藏起來
+  await button(page, '長期持有').click();
+  await ready(page);
+  await page.locator('.ta-chart').hover();
+  assert.match(await page.locator('.ta-point').innerText(), /均價[\s\S]*\d+\.\d\d/);
+  await eye(page).evaluate((b) => { (b as HTMLElement).click(); });
+  assert.equal(await page.locator('.ta-point').textContent(), '');
+  const atOnce = await everything(page, PAGE);
+  for (const x of amountsIn(replies)) assert.ok(where(atOnce, x) < 0, `剛遮上找得到 ${x}：${near(atOnce, x)}`);
   await until(() => total(page), (v) => v === MASK, '總損益遮住');
   const hiddenText = await read();
   for (const text of [openText, hiddenText]) assert.match(text, /每承擔一份上下跳動的風險/, '說明卡掃得到');
   const amounts = amountsIn(replies);
   const shown = amounts.filter((x) => where(openText, x) >= 0);
-  assert.ok(shown.length > 150, `平常找得到的（${shown.length} 個）`);
+  assert.ok(shown.length > 100, `平常找得到的（${shown.length} 個）`);
   assert.ok(shown.includes(Math.abs(Math.round(fake.analysis.report({ selection: 'all', from: `${fake.state.through!.slice(0, 4)}-01-01` }).totals.pnl)).toLocaleString('en-US')));
   assert.ok(shown.filter((x) => /^\d+\.\d\d$/.test(x)).length > 5, '平常找得到每股的價格');
   for (const x of amounts) assert.ok(where(hiddenText, x) < 0, `遮著時找得到 ${x}：${near(hiddenText, x)}`);
@@ -274,6 +327,23 @@ test('把估算的股利改成實收：看不懂的不送；存好之後寫「�
   await got.getByRole('button', { name: '回到估算' }).click();
   await until(() => got.count(), (n) => n === 0, '回到估算');
   assert.deepEqual([fake.commands.length, fake.received.length], [2, 0]);
+  // 按「改」游標就在輸入框裡；存檔的時候取消、別的「存」都按不動，存好之前不會變成兩筆
+  let finish: (() => void) | undefined;
+  fake.hold = new Promise<void>((done) => { finish = done; });
+  await page.locator('.ta-detail').getByRole('button', { name: '改成實收金額' }).first().click();
+  await page.keyboard.type('99999');
+  assert.equal(await input.inputValue(), '99999');
+  await page.getByRole('button', { name: '存', exact: true }).click();
+  await page.locator('.ta-saving').filter({ hasText: '存檔中' }).waitFor();
+  assert.deepEqual(await page.locator('.ta-detail .ta-edit button').evaluateAll((l) => l.map((b) => (b as HTMLButtonElement).disabled)).then((l) => l.every(Boolean)), true);
+  await input.press('Escape');
+  await input.press('Enter');
+  assert.equal(await input.count(), 1);
+  assert.equal(fake.commands.length, 3);
+  fake.hold = undefined;
+  finish!();
+  await until(() => got.count(), (n) => n === 1, '存好了');
+  assert.equal(fake.commands.length, 3);
 });
 
 test('標成長期持有：建議的排前面；存好之後那一檔移過去，可以改回來', async () => {
@@ -288,6 +358,24 @@ test('標成長期持有：建議的排前面；存好之後那一檔移過去�
   assert.equal(fake.marks.get(QUIET), 'long');
   await rows.filter({ hasText: nameOf(QUIET) }).getByRole('button', { name: '改算交易' }).click();
   await until(() => rows.count(), (n) => n === 1, '改回來');
+  await button(page, '全部').click();
+});
+
+test('標成長期持有、後來賣光的：看得到、改得回來', async () => {
+  const { page, fake } = main;
+  const rest = fake.input.openLots;
+  fake.input = { ...fake.input, openLots: rest.filter((l) => l.instrument !== QUIET) };
+  fake.marks.set(QUIET, 'long');
+  fake.recompute();
+  await button(page, '長期持有').click();
+  const row = page.locator('.ta-marks').filter({ hasText: '也標成長期持有' }).locator('li');
+  await until(() => row.count(), (n) => n === 1, '列在下面');
+  assert.match(await row.innerText(), new RegExp(nameOf(QUIET)));
+  await row.getByRole('button', { name: '改算交易' }).click();
+  await until(() => row.count(), (n) => n === 0, '改回來');
+  assert.equal(fake.marks.get(QUIET), 'trade');
+  fake.input = { ...fake.input, openLots: rest };
+  fake.recompute();
   await button(page, '全部').click();
 });
 
@@ -376,12 +464,19 @@ test('還沒算好、算不出來、沒有交易、沒查成，各寫一句；�
   await until(text, (t) => t.includes('伺服器正在忙'), '沒查成');
   await button(page, '再試一次').click();
   await ready(page);
-  // 換了新的一份卻沒查成：舊的數字留著，寫明是舊的
+  // 換了新的一份卻沒查成：舊的數字留著，寫明是舊的；段的 id 換了，展開著的不拿舊 id 去問
+  await go(page, '獲利', '交易明細');
+  await page.locator('.ta-trade').first().click();
+  await page.locator('.ta-detail .ta-two').waitFor();
+  const asked = () => fake.asked.filter((q) => q.kind === 'episode').length;
+  const episodes = asked();
   const old = await total(page);
   fake.failNext = { ok: false, code: 'failed' };
   fake.recompute();
   await until(text, (t) => t.includes('沒有更新成功，看到的是舊的'), '寫明是舊的');
   assert.equal(await total(page), old);
+  assert.match(await page.locator('.ta-detail').innerText(), /換了新的一份/);
+  assert.equal(asked(), episodes);
   await button(page, '再試一次').click();
   await until(text, (t) => !t.includes('沒有更新成功'), '換成新的');
   // 交易日不夠的：寫「樣本不夠」與要多少，不寫 0

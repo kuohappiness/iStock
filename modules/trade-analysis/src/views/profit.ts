@@ -1,27 +1,30 @@
 // 獲利：累計報酬率、每月損益、各檔貢獻。交易明細在 trades.ts。
 import type { AnalysisReport, Rgba } from '@istock/sdk';
-import { inkOn, monthAsk, pct, share, shown, strength, toneOf, yearRows } from '../core.ts';
+import { inkOn, monthAsk, moneyUnit, pct, share, shown, strength, toneOf, yearRows } from '../core.ts';
 import { amount, choices, COLOR, gain, h, link, swatch, table, term, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
+import type { Answer } from '../store.ts';
 import { lineChart } from '../chart.ts';
 import { waiting } from './wait.ts';
 import { trades } from './trades.ts';
 
-export function facts({ now, before, words }: Env): Fact[] {
+export function facts({ now, before, words, period }: Env): Fact[] {
   const { returns: r, months, costs } = now.report;
   const plus = (x: AnalysisReport) => x.report.months.filter((m) => m.pnl > 0).length;
   const market = now.report.concentration.holdings.reduce((n, x) => n + x.value, 0);
   const excess = shown(r.excess, pct);
-  const vol = shown(r.volatility, (n) => share(n, 1), before ? lastYear(before.report.returns.volatility.value, (n) => share(n, 1)) : '');
+  const vol = shown(r.volatility, (n) => share(n, 1), before ? lastYear(period, before.report.returns.volatility.value, (n) => share(n, 1)) : '');
   return [
     { term: '超額報酬', value: value(excess, toneOf(r.excess.value)), note: excess.note || '和大盤同期相比' },
     { term: '年化波動率', value: value(vol), note: vol.note },
-    { term: '獲利月份', value: h('b', {}, `${plus(now)} / ${months.length}`), note: before ? `去年 ${plus(before)} / ${before.report.months.length}` : '' },
+    { term: '獲利月份', value: h('b', {}, `${plus(now)} / ${months.length}`), note: before ? `${yearBefore(period)} ${plus(before)} / ${before.report.months.length}` : '' },
     { term: '持股市值', value: h('b', {}, amount(words.money(market), words.masked())), note: `${now.report.concentration.holdings.length} 檔` },
-    { term: '手續費與稅', value: h('b', {}, amount(words.money(costs.total), words.masked())), note: before ? `去年 ${words.money(before.report.costs.total)}` : '' },
+    { term: '手續費與稅', value: h('b', {}, amount(words.money(costs.total), words.masked())), note: before ? `${yearBefore(period)} ${words.money(before.report.costs.total)}` : '' },
   ];
 }
-export const lastYear = (n: number | null, text: (n: number) => string): string => (n === null ? '' : `去年 ${text(n)}`);
+/** 拿來比的是前一年的一整年；寫年份，選的不是今年時才不會看錯。 */
+const yearBefore = (period: string): string => `${Number(period) - 1} 全年`;
+export const lastYear = (period: string, n: number | null, text: (n: number) => string): string => (n === null ? '' : `${yearBefore(period)} ${text(n)}`);
 
 const cumulative: View = {
   id: 'cumulative', term: '累計報酬率',
@@ -49,13 +52,14 @@ const SIDE = 560;
 function side(env: Env): Node {
   const months = env.now.report.months.slice(-12);
   const rate = mode(env) === 'rate';
-  const of = (m: (typeof months)[number]) => (rate ? m.rate.value : m.pnl) ?? 0;
-  const max = Math.max(...months.map((m) => Math.abs(of(m))));
+  const of = (m: (typeof months)[number]) => (rate ? m.rate.value : m.pnl);
+  const max = Math.max(...months.map((m) => Math.abs(of(m) ?? 0)));
+  const unit = moneyUnit(env.words, max);
   const { contributions: list } = env.now.report;
   const some = pickEnds(list, 5, 4);
   return h('div', {},
-    h('h2', {}, term('每月損益'), h('small', {}, `${rate ? '單位：%' : '單位：萬元'}${env.now.report.months.length > 12 ? '，最近 12 個月' : ''}`)),
-    h('div', { class: 'ta-mini-months' }, ...months.map((m) => h('div', { class: 'ta-month', style: heat(env, of(m), max) }, h('i', {}, `${Number(m.month.slice(5))}月`), rate ? pct(of(m)).replace('%', '') : env.words.wan(of(m))))),
+    h('h2', {}, term('每月損益'), h('small', {}, `${rate ? '單位：%' : `單位：${unit.name}`}${env.now.report.months.length > 12 ? '，最近 12 個月' : ''}`)),
+    h('div', { class: 'ta-mini-months' }, ...months.map((m) => h('div', { class: 'ta-month', style: heat(env, of(m) ?? 0, max) }, h('i', {}, `${Number(m.month.slice(5))}月`), of(m) === null ? '—' : rate ? pct(of(m)!).replace('%', '') : unit.text(of(m)!)))),
     h('h2', {}, term('各檔貢獻'), h('small', {}, some.length < list.length ? '前 5 名與最後 4 名' : `${list.length} 檔`)), bars(env, some));
 }
 
@@ -82,30 +86,32 @@ const monthly: View = {
     const sizes = rows.flatMap((r) => r.months.flatMap((m) => (m ? [Math.abs((rate ? m.rate : m.pnl) ?? 0)] : [])));
     // 一兩個特別大的月份不要讓其他的都看不出深淺
     const max = [...sizes].sort((a, b) => a - b)[Math.floor(sizes.length * 0.95)] || Math.max(...sizes);
+    const unit = moneyUnit(env.words, max);
     const months = rows.flatMap((r) => r.months.flatMap((m) => (m ? [m.month] : []))).sort();
     const latest = months.findLast((m) => env.period === 'all' || m.startsWith(env.period)) ?? months.at(-1)!;
     const month = env.picked.month !== undefined && months.includes(env.picked.month) ? env.picked.month : latest;
-    const text = (n: number | null) => (n === null ? '—' : rate ? pct(n).replace('%', '') : env.words.wan(n));
+    const text = (n: number | null) => (n === null ? '—' : rate ? pct(n).replace('%', '') : unit.text(n));
     const grid = h('div', { class: 'ta-months' }, h('i', {}), ...Array.from({ length: 12 }, (_, m) => h('i', {}, `${m + 1}月`)), h('i', { class: 'ta-year-head' }, '全年'),
       ...rows.flatMap((r) => [
         h('i', { class: 'ta-year' }, r.year),
         ...r.months.map((m, i) => {
           if (!m) return h('span', { class: 'ta-month-none' });
           const n = rate ? m.rate : m.pnl;
-          const b = h('button', { type: 'button', class: 'ta-month', style: heat(env, n ?? 0, max), 'data-key': `month-${m.month}`, 'aria-pressed': String(m.month === month), 'aria-label': `${r.year} 年 ${i + 1} 月 ${text(n)}${n === null ? '' : rate ? '%' : env.words.masked() ? '' : ' 萬元'}` }, text(n));
+          const b = h('button', { type: 'button', class: 'ta-month', style: heat(env, n ?? 0, max), 'data-key': `month-${m.month}`, 'aria-pressed': String(m.month === month), 'aria-label': `${r.year} 年 ${i + 1} 月 ${text(n)}${n === null ? '' : rate ? '%' : env.words.masked() ? '' : ` ${unit.name}`}` }, text(n));
           b.addEventListener('click', () => { env.picked.month = m.month; env.render(); });
           return b;
         }),
-        h('b', { class: `ta-year-total ${toneOf(rate ? r.rate : r.pnl)}` }, rate ? (r.rate === null ? '—' : pct(r.rate)) : env.words.wan(r.pnl)),
+        h('b', { class: `ta-year-total ${toneOf(rate ? r.rate : r.pnl)}` }, rate ? (r.rate === null ? '—' : pct(r.rate)) : unit.text(r.pnl)),
       ]));
-    return [grid, h('p', { class: 'ta-unit' }, rate ? '單位：%' : '單位：萬元'), oneMonth(env, month, whole.fresh)];
+    return [grid, h('p', { class: 'ta-unit' }, rate ? '單位：%' : `單位：${unit.name}`), oneMonth(env, month, whole)];
   },
 };
 
 /** 點了的那一個月：三個組成、和大盤比、哪幾檔造成的。 */
-function oneMonth(env: Env, month: string, ready: boolean): Node {
+function oneMonth(env: Env, month: string, whole: Answer<'report'>): Node {
   const title = `${Number(month.slice(0, 4))} 年 ${Number(month.slice(5))} 月`;
-  const got = ready ? env.store.get('report', monthAsk(month, env.picked.selection)) : { fresh: false };
+  // 格子還是舊的那一份時先不問：下面的數字要和格子是同一份
+  const got: Answer<'report'> = whole.fresh ? env.store.get('report', monthAsk(month, env.picked.selection)) : { fresh: false, ...(whole.error ? { error: whole.error } : {}) };
   if (!got.value) return h('div', { class: 'ta-two' }, h('div', {}, h('h2', {}, title), waiting(env, got.error)));
   const { totals: t, returns: r, contributions } = got.value.report;
   const masked = env.words.masked();

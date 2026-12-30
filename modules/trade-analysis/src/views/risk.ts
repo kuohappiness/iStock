@@ -5,10 +5,10 @@ import { COLOR, h, swatch, table, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
 import { lastYear } from './profit.ts';
 
-function facts({ now, before, name }: Env): Fact[] {
+function facts({ now, before, name, period }: Env): Fact[] {
   const { drawdown, returns: r, concentration, curve } = now.report;
   const max = shown(drawdown.max, (n) => pct(-n));
-  const sortino = shown(r.sortino, plain, before ? lastYear(before.report.returns.sortino.value, plain) : '');
+  const sortino = shown(r.sortino, plain, before ? lastYear(period, before.report.returns.sortino.value, plain) : '');
   const beta = shown(r.beta, plain, '大盤動 1% 時的幅度');
   const market = curve.market.some((v) => v !== null) ? `大盤 ${pct(lowest(fallsOf(curve.market)))}` : '';
   const top = concentration.holdings[0];
@@ -80,7 +80,7 @@ const concentration: View = {
       h('div', {}, h('h2', {}, '這段期間的變化'), lineChart({
         days: curve.days, width: wide ? Math.floor((env.width - 40) * 0.6) : env.width, height: 290, low: 0, high: 1, text: share, tips: env.tips,
         series: [{ name: '最大一檔', values: c.daily.map((v) => (v > 0 ? v : null)), color: COLOR.own, width: 2.5, label: true }],
-        summary: `最大一檔現在佔 ${share(max)}`,
+        summary: c.holdings.length ? `最大一檔現在佔 ${share(max)}` : '期末沒有持股',
       })),
       h('div', {}, h('h2', {}, '期末', to && h('small', {}, `${longDay(to)} 收盤`)),
         c.holdings.length ? h('div', { class: 'ta-bars ta-one-side' }, ...c.holdings.map((x) => h('div', { class: 'ta-bar-row' },

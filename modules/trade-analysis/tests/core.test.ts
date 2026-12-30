@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { AnalysisReport, AnalysisSpan, InstrumentId, TradingDay } from '@istock/sdk';
-import { askOf, bands, before, filterTrades, monthAsk, notices, pct, periodsOf, plain, shown, sortTrades, spread, strength, ticks, timeTicks, toneOf, tradeRows, wordsOf, yearRows } from '../src/core.ts';
+import { askOf, bands, before, filterTrades, longTotal, moneyUnit, monthAsk, notices, pct, periodsOf, plain, shown, sortTrades, spread, strength, ticks, timeTicks, toneOf, tradeRows, wordsOf, yearRows } from '../src/core.ts';
 import { TERMS } from '../src/terms.ts';
 
 const day = (d: string) => d as TradingDay;
@@ -98,6 +98,32 @@ test('AC-T-14 有沒算進去的、對不起來的，各寫一句；都正常時
   assert.deepEqual(list.map((n) => [n.id, n.warn]), [['problem', true], ['fees', false], ['coarse', true], ['difference', true], ['unsplit', true], ['quantity', true], ['jumps', true], ['received', true], ['omitted', true]]);
   assert.match(list.find((n) => n.id === 'difference')!.text, /差 12 元/);
   assert.match(list.find((n) => n.id === 'quantity')!.text, /^1 檔/);
+});
+
+test('只看「交易」時，明細不齊、不算勝負的有幾段要寫出來', () => {
+  const of = (selection: string, incomplete: number) => { const a = report([]); Object.assign(a.report, { selection }); Object.assign(a.report.episodes, { incomplete }); return notices(a, { feePlans: [] }, String).map((n) => n.text); };
+  assert.match(of('trade', 3)[0]!, /^3 段的明細不齊，沒算進勝率/);
+  assert.deepEqual([of('trade', 0), of('all', 3)], [[], []]);
+});
+
+test('長期持有的合計：落在各檔的中間；賣掉大半也不會變成好幾倍；有一檔算不出來就不寫', () => {
+  type Long = Parameters<typeof longTotal>[0][number];
+  const row = (pnl: number, most: number, cost = most) => ({ pnl, cost, rate: { value: pnl / most } }) as Long;
+  const total = (...rows: Long[]) => { const v = longTotal(rows).value; return v === null ? null : Math.round(v * 1e6) / 1e6; };
+  // 兩檔各投入過 1,000,000、賺 100,000，賣到只剩 100,000 的成本
+  assert.equal(total(row(100_000, 1_000_000, 100_000), row(100_000, 1_000_000, 100_000)), 0.1);
+  assert.equal(total(row(300, 1000), row(-100, 3000)), 0.05);
+  assert.equal(total(row(300, 1000)), 0.3);
+  assert.equal(total(row(0, 1000), row(200, 1000)), 0.1);
+  assert.equal(total(row(5, 10), { pnl: 1, cost: 1, rate: { value: null, why: 'none' } } as Long), null);
+  assert.equal(total(), null);
+});
+
+test('每月的單位：大的寫萬元；金額小的寫元，不會整片都是 0.0；遮住時都是圓點', () => {
+  const [open, masked] = [wordsOf({ masked: () => false }), wordsOf({ masked: () => true })];
+  assert.deepEqual([moneyUnit(open, 250_000).name, moneyUnit(open, 250_000).text(-123_456)], ['萬元', '-12.3']);
+  assert.deepEqual([moneyUnit(open, 800).name, moneyUnit(open, 800).text(312)], ['元', '+312']);
+  for (const max of [800, 250_000]) assert.doesNotMatch(moneyUnit(masked, max).text(312), /\d/);
 });
 
 test('座標軸：整齊的刻度都在範圍裡；時間軸越長寫得越疏', () => {

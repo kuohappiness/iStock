@@ -13,6 +13,8 @@ export function createStore(analysis: AnalysisAccess, changed: () => void) {
   const entries = new Map<string, Entry>();
   const queue: Entry[] = [];
   let busy = false;
+  /** 這一次重畫用到的。 */
+  let used = new Set<Entry>();
   let disposed = false;
 
   const pump = async (): Promise<void> => {
@@ -58,13 +60,18 @@ export function createStore(analysis: AnalysisAccess, changed: () => void) {
       if (e) entries.delete(key);
       else e = { kind, ask: asking, revision: null, fresh: false, asking: false };
       entries.set(key, e);
+      used.add(e);
       for (const [old, x] of entries) { if (entries.size <= LIMIT) break; if (x !== e && !x.asking) entries.delete(old); }
       if (!e.fresh && !e.error) ask(e);
       return { fresh: e.fresh, ...(e.value === undefined ? {} : { value: e.value as AnalysisQueries[K]['value'] }), ...(e.error ? { error: e.error } : {}) };
     },
+    /** 重畫以前叫：重新記這一次用到哪幾份。 */
+    begin(): void { used = new Set(); },
+    /** 這一次畫的裡面，有沒有換了新的卻沒查成、還拿舊的在畫的。 */
+    old(): boolean { return [...used].some((e) => e.error !== undefined && e.value !== undefined); },
     /** 再試一次：沒查成的全部重問。 */
     retry(): void { for (const e of entries.values()) delete e.error; changed(); },
-    dispose(): void { disposed = true; off(); entries.clear(); queue.length = 0; },
+    dispose(): void { disposed = true; off(); entries.clear(); used.clear(); queue.length = 0; },
   };
 }
 export type Store = ReturnType<typeof createStore>;

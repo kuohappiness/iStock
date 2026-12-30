@@ -2,10 +2,10 @@
 import type { EpisodeDetail } from '@istock/sdk';
 import { filterTrades, longDay, pct, REASONS, shortDay, sortTrades, toneOf, tradeRows } from '../core.ts';
 import type { TradeRow, TradeSort } from '../core.ts';
-import { amount, choices, gain, h, link, table, term } from '../dom.ts';
+import { amount, choices, focusKey, gain, h, link, table, term } from '../dom.ts';
 import type { Env, Picked, View } from '../env.ts';
 import type { TermName } from '../terms.ts';
-import { save, savingLine } from './save.ts';
+import { busy, save, savingLine, settle } from './save.ts';
 import { waiting } from './wait.ts';
 
 const PAGE = 50;
@@ -16,7 +16,7 @@ const HEADS: readonly { id: TradeSort; text: string; term?: TermName }[] = [
 
 export const trades: View = {
   id: 'trades', term: '交易明細',
-  how: () => ['一列是一段投資，從第一次買到全部賣光。點一列打開，看每一筆買賣、費用與股利；點欄名換排序。'],
+  how: ({ period }) => ['一列是一段投資，從第一次買到全部賣光。點一列打開，看每一筆買賣、費用與股利；點欄名換排序。', period === 'all' ? '' : '跨年的一段算在賣光的那一年、寫整段的損益，所以加起來和上面的總損益不一樣。'],
   right: ({ picked, render }) => choices('哪些', [{ id: 'all', title: '全部' }, { id: 'win', title: '獲利' }, { id: 'loss', title: '虧損' }, { id: 'open', title: '持有中' }], picked.trades.filter, (id) => { picked.trades = { ...picked.trades, filter: id, count: PAGE }; render(); }),
   draw(env) {
     const pick = env.picked.trades;
@@ -40,7 +40,7 @@ function line(env: Env, r: TradeRow, max: number): Node {
   const { words, picked, render } = env;
   const masked = words.masked();
   const open = picked.trades.open === r.key;
-  const toggle = () => { picked.trades = { ...picked.trades, open: open ? undefined : r.key }; picked.receiving = undefined; picked.saving = undefined; render(); };
+  const toggle = () => { picked.trades = { ...picked.trades, open: open ? undefined : r.key }; picked.receiving = undefined; settle(picked); render(); };
   const none = h('span', { class: 'ta-none' }, '—');
   const row = h('tr', { class: open ? 'ta-trade ta-open' : 'ta-trade' },
     h('td', {}, link(`trade-${r.key}`, env.name(r.instrument), () => {}, { 'aria-expanded': String(open) }), ...r.tags.map((t) => h('small', {}, t))),
@@ -60,6 +60,8 @@ const rateBar = (rate: number, max: number): Node => {
 };
 
 function detail(env: Env, r: TradeRow): Node {
+  // 列表還是舊的那一份：id 在新的一份裡是別一段，不能問
+  if (!env.fresh) return h('p', { class: 'ta-empty', role: 'status' }, '伺服器換了新的一份，拿到之後才看得到這一段的明細。');
   const got = env.store.get('episode', { id: r.id });
   if (got.value === undefined) return waiting(env, got.error);
   if (got.value === null) return h('p', { class: 'ta-empty' }, '找不到這一段。');
@@ -89,9 +91,10 @@ function dividend(env: Env, r: TradeRow, x: EpisodeDetail['dividends'][number]):
   if (masked) return text;
   const where = { account: r.account, instrument: r.instrument, day: x.day };
   if (picked.receiving?.key === key) {
-    const stop = () => { picked.receiving = undefined; picked.saving = undefined; render(); };
+    const stop = () => { picked.receiving = undefined; settle(picked); render(); };
+    const wait = busy(picked);
     // 填到一半的字跟著 picked 走：整頁重畫（伺服器換了新的一份、按了存）也不會不見
-    const input = h('input', { type: 'text', inputmode: 'decimal', class: 'ta-input', 'aria-label': `${longDay(x.day)} 除息的實收金額`, 'data-key': `input-${key}` });
+    const input = h('input', { type: 'text', inputmode: 'decimal', class: 'ta-input', 'aria-label': `${longDay(x.day)} 除息的實收金額`, 'data-key': `input-${key}`, readonly: wait });
     input.value = picked.receiving.text;
     input.addEventListener('input', () => { if (picked.receiving) picked.receiving.text = input.value; });
     const submit = () => {
@@ -99,12 +102,12 @@ function dividend(env: Env, r: TradeRow, x: EpisodeDetail['dividends'][number]):
       if (n === undefined) { picked.saving = { key, text: '請填 0 以上的數字', failed: true }; render(); return; }
       void save(env, key, { op: 'received', received: { ...where, amount: n } }).then((ok) => { if (ok && picked.receiving?.key === key) stop(); });
     };
-    input.addEventListener('keydown', (e) => { if (e.isComposing) return; if (e.key === 'Enter') submit(); else if (e.key === 'Escape') stop(); });
-    return h('span', { class: 'ta-edit' }, input, ' 元　', link(`ok-${key}`, '存', submit), link(`no-${key}`, '取消', stop), savingLine(picked, key));
+    input.addEventListener('keydown', (e) => { if (e.isComposing) return; if (e.key === 'Enter') submit(); else if (e.key === 'Escape' && !wait) stop(); });
+    return h('span', { class: 'ta-edit' }, input, ' 元　', link(`ok-${key}`, '存', submit, { disabled: wait }), link(`no-${key}`, '取消', stop, { disabled: wait }), savingLine(picked, key));
   }
   return h('span', { class: 'ta-edit' }, text,
-    link(`edit-${key}`, x.received ? '改' : '改成實收金額', () => { picked.receiving = { key, text: String(Math.round(x.amount)) }; picked.saving = undefined; render(); }),
-    x.received && link(`drop-${key}`, '回到估算', () => { void save(env, key, { op: 'removeReceived', received: where }); }), savingLine(picked, key));
+    link(`edit-${key}`, x.received ? '改' : '改成實收金額', () => { picked.receiving = { key, text: String(Math.round(x.amount)) }; settle(picked); render(); focusKey(document, `input-${key}`); }, { disabled: busy(picked) }),
+    x.received && link(`drop-${key}`, '回到估算', () => { void save(env, key, { op: 'removeReceived', received: where }); }, { disabled: busy(picked) }), savingLine(picked, key));
 }
 /** 填的金額：准許千分位逗號與全形數字；看不懂、負的是 undefined。 */
 export function amountOf(text: string): number | undefined {

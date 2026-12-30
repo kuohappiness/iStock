@@ -47,6 +47,8 @@ export class FakeAnalysis {
   commands: AnalysisCommand[] = [];
   /** 下一次查詢改回這個（用一次就沒了）。 */
   failNext: AnalysisReply | undefined;
+  /** 有的話，存設定等它好了才存、才回答（伺服器在排隊）。 */
+  hold: Promise<void> | undefined;
   #push: (message: ServerMessage) => void = () => undefined;
 
   constructor(days = 740) {
@@ -119,8 +121,7 @@ export class FakeAnalysis {
     }
   }
   /** 存好先推帶著新設定的狀態、再回 ok，然後重算（和真的伺服器同一個順序）。 */
-  run(command: AnalysisCommand): void {
-    this.commands.push(command);
+  #store(command: AnalysisCommand): void {
     if (command.op === 'mark') { if (command.mark === null) this.marks.delete(command.instrument); else this.marks.set(command.instrument, command.mark); }
     if (command.op === 'received') this.received = [...this.received.filter((r) => r.instrument !== command.received.instrument || r.day !== command.received.day || r.account !== command.received.account), command.received];
     if (command.op === 'removeReceived') this.received = this.received.filter((r) => r.instrument !== command.received.instrument || r.day !== command.received.day || r.account !== command.received.account);
@@ -138,9 +139,13 @@ export class FakeAnalysis {
         const reply: AnalysisReply = message.revision === this.state.revision ? this.answer(message.query) : { ok: false, code: 'stale' };
         this.#push({ type: 'analysis.reply', id: message.id, reply });
       } else if (message?.type === 'analysis.command') {
-        this.run(message.command);
-        this.#push({ type: 'analysis.result', opId: message.opId, result: { ok: true } });
-        this.recompute();
+        const store = () => {
+          this.#store(message.command);
+          this.#push({ type: 'analysis.result', opId: message.opId, result: { ok: true } });
+          this.recompute();
+        };
+        this.commands.push(message.command);
+        if (this.hold) void this.hold.then(store); else store();
       } else upstream.send(m);
     });
   }

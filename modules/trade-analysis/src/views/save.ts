@@ -9,8 +9,8 @@ const REJECT: Readonly<Record<AnalysisCommandReject, string>> = {
 };
 export async function save(env: Pick<Env, 'picked' | 'command' | 'render'>, key: string, command: AnalysisCommand): Promise<boolean> {
   const { picked } = env;
-  // 一次一件：同一個按鈕連按兩下也只送一次
-  if (picked.saving && !picked.saving.failed) return false;
+  // 一次一件：同一個按鈕連按兩下也只送一次；存的時候別的「存」都按不動（busy）
+  if (busy(picked)) return false;
   picked.saving = { key, text: '存檔中…', failed: false };
   env.render();
   const result = await env.command(command);
@@ -18,5 +18,8 @@ export async function save(env: Pick<Env, 'picked' | 'command' | 'render'>, key:
   env.render();
   return result.ok;
 }
+export const busy = (picked: Picked): boolean => picked.saving !== undefined && !picked.saving.failed;
+/** 收掉「沒有存成功」那一句；正在存的留著，等它回來。 */
+export const settle = (picked: Picked): void => { if (!busy(picked)) picked.saving = undefined; };
 export const savingLine = (picked: Picked, key: string): HTMLElement | undefined =>
   (picked.saving?.key === key ? h('span', { class: picked.saving.failed ? 'ta-saving ta-warn' : 'ta-saving', role: 'status' }, picked.saving.text) : undefined);
