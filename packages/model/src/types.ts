@@ -173,7 +173,7 @@ export interface CorporateAction extends Common {
   /** 那一天的參考價。 */
   referencePrice: number;
   /** 只從參考價看出來、不知道原因的不寫。 */
-  kind?: 'dividend' | 'capitalReduction' | 'parValue';
+  kind?: 'dividend' | 'capitalReduction' | 'parValue' | 'split';
 }
 
 /** 即時推播的資料（經過匯流排）。除權息（CorporateAction）不在這裡：它跟著日 K 一起查，換日看出來的用控制訊息送。 */

@@ -40,8 +40,8 @@ export interface PanelAction {
 }
 export type PanelActions = Readonly<Record<string, PanelAction>>;
 
-/** 准存的名稱：看盤與帳務的券商金鑰、K 棒資料模組上傳用的。別的（例如推播的私鑰）伺服器自己產生，不讓面板換。 */
-export const SECRET_NAMES: readonly string[] = ['sinopac.api-key', 'sinopac.secret-key', 'sinopac-accounting.api-key', 'sinopac-accounting.secret-key', 'github.kbars-token']; // leak-ok: 保管處裡的名稱，不是金鑰
+/** 准存的名稱：看盤與帳務的券商金鑰、K 棒資料模組上傳用的、美股歷史日 K 用的（Tiingo）。別的（例如推播的私鑰）伺服器自己產生，不讓面板換。 */
+export const SECRET_NAMES: readonly string[] = ['sinopac.api-key', 'sinopac.secret-key', 'sinopac-accounting.api-key', 'sinopac-accounting.secret-key', 'github.kbars-token', 'tiingo.api-key']; // leak-ok: 保管處裡的名稱，不是金鑰
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const isFlag = (value: unknown) => typeof value === 'boolean';

@@ -42,6 +42,8 @@ const outcome = await runServer({
   dataDir: values['data-dir']!, platform: currentPlatform(), clock, venue: 'SIM', otherVenues: ['US'],
   createAdapter: (emit) => withUs(createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: Number(values.instruments), corporateActions: true }, clock, emit }), clock, emit, Number(process.env.US_DETAILS_DELAY ?? 0)),
   calendar: createCalendar(holidayTables()), quota: DEFAULT_CONFIG.subscriptionLimit, port: Number(values.port), vault: 'memory', signals: process,
+  // THIN 當成 Tiingo 沒有的（日 K 的圖上寫原因）
+  commands: (host) => { host.dailyHistory(async (id) => (id === 'US:THIN' ? { note: 'notFound' } : undefined)); return {}; },
   webRoot: values['web-root'], echo: (line) => console.log(line),
 });
 if (!outcome.ok) process.exitCode = outcome.code;

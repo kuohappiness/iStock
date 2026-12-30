@@ -34,29 +34,31 @@ export function lastFinished(days: MarketDays, now: Micros): TradingDay {
   return day;
 }
 
+/** 有在看的美股：查過商品資料的（每天換日時只留有人要的），自選股、提醒那些有人要的在前。 */
+export function watchedUs(host: Pick<CommandHost, 'core'>): InstrumentId[] {
+  const listed = new Set(host.core.instrumentList().map((i) => i.instrument).filter((id) => parseInstrumentId(id).venue === 'US'));
+  return [...new Set([...host.core.subscriptions.demandedList().filter((id) => listed.has(id)), ...[...listed].sort()])];
+}
+
+/** 只留正規盤的 1 分 K。 */
+export function regularOnly(days: MarketDays, bars: readonly Bar[]): Bar[] {
+  const sessions = new Map([...new Set(bars.map((b) => b.tradingDay))].map((d) => [d, days.regular(d)]));
+  return bars.filter((b) => inSessions(b.start, sessions.get(b.tradingDay)!));
+}
+
 export function usHistory(host: CommandHost, options: UsHistoryOptions): MinuteHistory {
   const { days } = options;
   const market = marketOf('US').rules.id;
-  const isUs = (id: InstrumentId) => parseInstrumentId(id).venue === 'US';
-  const regularOnly = (bars: readonly Bar[]) => {
-    const sessions = new Map([...new Set(bars.map((b) => b.tradingDay))].map((d) => [d, days.regular(d)]));
-    return bars.filter((b) => inSessions(b.start, sessions.get(b.tradingDay)!));
-  };
   return minuteHistory(host, {
     name: 'us-history', stateMeta: 'us.history', autoSetting: 'us.history.auto', none: 'noUs', mayStayUnlisted: true, haltOnEmpty: false,
     chunkDays: US_CHUNK_DAYS, dayBytes: US_DAY_BYTES, extraDays: 1, market, stocks: { recentDays: US_RECENT_DAYS, recentShare: US_RECENT_SHARE },
     newest: (now) => lastFinished(days, now),
-    // 查過商品資料的（每天換日時只留有人要的）；自選股、提醒那些有人要的先補。
-    instruments() {
-      const listed = new Set(host.core.instrumentList().map((i) => i.instrument).filter(isUs));
-      const wanted = host.core.subscriptions.demandedList().filter((id) => listed.has(id));
-      return [...new Set([...wanted, ...[...listed].sort()])];
-    },
+    instruments: () => watchedUs(host),
     async store(bars, { instrument, keepFrom }) {
       const recent = bars.filter((b) => b.tradingDay >= keepFrom);
       const minute = recent.length ? (await host.storage.importMinuteBars(recent, { replaceCore: true })).written : 0;
       const whole = [...bars.filter((b) => b.tradingDay < keepFrom), ...await withStored(host.storage, days, instrument, recent)];
-      const daily = (await host.storage.importDailyBars(dailyFromMinutes(regularOnly(whole)))).written;
+      const daily = (await host.storage.importDailyBars(dailyFromMinutes(regularOnly(days, whole)))).written;
       return { days: [...new Set(bars.map((b) => b.tradingDay))].sort(), daily, minute };
     },
     // 開著的裝置重拿歷史 K

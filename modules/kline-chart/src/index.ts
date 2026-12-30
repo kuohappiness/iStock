@@ -27,7 +27,7 @@
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LineWidth, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf, shownDecimals, STROKES, volumeUnit } from '@istock/sdk';
-import type { Bar, ChartInterval, ContinuousRoll, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
+import type { Bar, ChartInterval, ContinuousRoll, DailyNote, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
 import { createStepper } from './stepper.ts';
@@ -66,6 +66,14 @@ export const DEFAULT_PINNED: readonly string[] = ['2m', '5m', '1d+adj', '1w+adj'
 export const DEFAULT_MODE = '1d+adj';
 /** 拿 K 線失敗時再試前等的時間（毫秒）；試完還不行才寫「拿不到 K 線」。 */
 const LOAD_RETRY_MS = [500, 2000];
+/** 日 K 為什麼只有最近幾個月（docs/tasks/us-stocks.md 第 4 段）。 */
+const DAILY_NOTES: Record<DailyNote, string> = {
+  noKey: '日 K 只有最近幾個月：還沒設定 Tiingo 的金鑰', // leak-ok: 畫面上的字，不是金鑰
+  badKey: '日 K 只有最近幾個月：Tiingo 說金鑰不對，要重新存一次', // leak-ok: 畫面上的字，不是金鑰
+  quota: '日 K 只有最近幾個月：Tiingo 的額度用完了，過一陣子自己補',
+  notFound: '日 K 只有最近幾個月：Tiingo 沒有這個代號',
+  failed: '日 K 只有最近幾個月：Tiingo 連不上，過一陣子自己再試',
+};
 /** 這台裝置的設定（最後選的週期、均線、釘選）；新的面板用這裡的週期。 */
 const KEY = 'istock.kline';
 /** 每個面板各自的週期（PanelContext.key → 週期），💡 最多留 20 個（最久沒用的先丟）。 */
@@ -188,6 +196,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const status = document.createElement('div');
   status.className = 'kl-status';
   holder.append(status);
+  // 日 K 只有最近幾個月時寫原因（美股；圖的左下角）
+  const dailyNote = document.createElement('div');
+  dailyNote.className = 'kl-daily-note';
+  dailyNote.setAttribute('role', 'note');
+  holder.append(dailyNote);
   // 電腦版：標題列（週期列接在它的最後）、備註那一行、圖；手機照舊只有週期列與圖（手機的標題在報價面板）
   const head = phone ? undefined : createHead(context);
   // 圖與今天那一塊的外框（版面有這個能力才有，today.ts）
@@ -1440,6 +1453,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         rolls = undefined;
         shown = '';
         timeIndex = new Map();
+        dailyNote.textContent = '';
         candles.setData([]);
         drawAxis();
         volume.setData([]);
@@ -1466,6 +1480,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     bars = result.bars;
     rolls = result.rolls;
     warm = result.warmup ?? [];
+    dailyNote.textContent = result.history?.note ? DAILY_NOTES[result.history.note] : '';
     pointed = undefined;
     applyPriceFormat();
     // 圖上原本是同一檔同一週期才留著使用者看的位置；換檔、換週期那一次沒畫出來（拿不到、被蓋掉），由重拿畫上的也捲到最新（第三輪審查 R3-S3）

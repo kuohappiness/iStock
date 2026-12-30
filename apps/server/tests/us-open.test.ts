@@ -171,6 +171,8 @@ test('正式的啟動路徑：搜尋得到 SPY、加進自選股就訂、收得�
   const { cookie, ws, hello } = await withList(s, [STOCK, TAIEX, TX, SPY]);
   assert.deepEqual((hello.others as { market: string }[] | undefined)?.map((o) => o.market), ['taifex', 'us'], '裝置看這個才會去問美股');
   assert.deepEqual(await searched(s, cookie, 'spy'), [SPY]);
+  assert.deepEqual(await json(s, cookie, `/api/actions?instrument=${SPY}`), { actions: [], note: 'noKey' }, '沒有 Tiingo 的金鑰：日 K 只有幾個月，告訴裝置原因');
+  assert.deepEqual(await json(s, cookie, `/api/actions?instrument=${STOCK}`), { actions: [] }, '台股沒有這一句');
   await settle(s, () => us.subscribed.includes('SPY|Tick') && s.core.instrument(SPY)?.name === 'FAKE SPY', '訂到、名稱查到');
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [SPY] });
   await settle(s, () => us.subscribed.includes('SPY|BidAsk'), '正在看的多訂買賣價');

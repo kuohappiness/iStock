@@ -45,6 +45,7 @@ import { createKbars } from './sources/kbars.ts';
 import { FUTURES } from '@istock/adapter-sinopac';
 import { createSiteClient } from '@istock/adapter-twse-tpex';
 import { historyJobs } from './sources/history-jobs.ts';
+import { tiingoHistory } from './sources/tiingo.ts';
 import { createSinopacServer } from './sources/sinopac.ts';
 import type { SinopacServerOptions } from './sources/sinopac.ts';
 
@@ -143,7 +144,8 @@ export function sinopacSource(options: Omit<SinopacServerOptions, 'tw' | 'future
     });
     const kbars = createKbars(host, { exchangeBusy, minuteBusy: history.busy });
     kbarsRef.busy = kbars.busy;
-    return { ...server.commands(host), ...finlab.commands, ...exchange, ...dividends, ...kbars.commands, ...history.commands };
+    const tiingo = otherVenues.includes('US') ? tiingoHistory(host, { days: calendar.days('US') }) : {};
+    return { ...server.commands(host), ...finlab.commands, ...exchange, ...dividends, ...kbars.commands, ...history.commands, ...tiingo };
   }, venue: 'TWSE', otherVenues };
 }
 

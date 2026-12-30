@@ -7,7 +7,7 @@
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
 import { addDays, currentRolls, encodeBars, kindRules, localParts, levelBar, localToMicros, MICROS_PER_MINUTE, missedText, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, provisionalInfo, rollTable, serverListed, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
-  DeviceMessage, HoldingQuote, HoldingsState, Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, ContinuousRoll, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, MarketDayInfo, Micros,
+  DeviceMessage, HoldingQuote, HoldingsState, Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, ContinuousRoll, MinuteInterval, CorporateAction, DailyHistory, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, MarketDayInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleListener, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   GroupLive, WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
 } from '@istock/sdk';
@@ -59,7 +59,7 @@ const REOPENED: unique symbol = Symbol('reopened');
 export const BOOT_SAVE_MS = 60_000;
 
 /** rolls：每次換月的價差，只有每個月換月的連續合約（期貨近月）才有；可能含還沒到的那一次（currentRolls 才是要用的）。 */
-interface DailyMemory { bars: Bar[]; actions: CorporateAction[]; rolls?: ContinuousRoll[] | undefined; tradingDay: TradingDay }
+interface DailyMemory { bars: Bar[]; actions: CorporateAction[]; rolls?: ContinuousRoll[] | undefined; history?: DailyHistory | undefined; tradingDay: TradingDay }
 /** from：向伺服器拿的起點（含），比它早的不在手上。 */
 interface MinuteMemory { bars: Bar[]; days: number; tradingDay: TradingDay; from: Micros }
 /** fetched：只有從伺服器拿到的（到拿的那一刻為止是完整的）；memory：再併進推來的（畫圖用）。 */
@@ -1594,7 +1594,7 @@ export class DataCenter implements DeviceData {
     const daily = withForming(memory.bars, this.#forming(id, today));
     void this.#options.cache?.touch(id, Date.now()).catch(() => undefined);
     const built = buildSeriesWithWarmup({ instrument: id, interval, adjusted, daily, actions: memory.actions, rolls, minute: [], today }, warmup);
-    return { bars: built.bars, ...(warmup > 0 ? { warmup: built.warmup } : {}), ...(rolls ? { rolls } : {}), origin };
+    return { bars: built.bars, ...(warmup > 0 ? { warmup: built.warmup } : {}), ...(rolls ? { rolls } : {}), ...(memory.history ? { history: memory.history } : {}), origin };
   }
 
   /** 每個月換月的連續合約（期貨近月）的換月價差；其他商品是 undefined、不用問。拿不到就丟出錯誤：不畫沒調平的分 K。 */
@@ -1796,7 +1796,8 @@ export class DataCenter implements DeviceData {
       }
       const [res, actions] = fetched;
       const merged = [...keep, ...res.bars];
-      const memory = { bars: merged, actions: actions.actions, rolls: actions.rolls, tradingDay: today };
+      const { actions: list, rolls, ...history } = actions;
+      const memory = { bars: merged, actions: list, rolls, ...(history.through || history.note ? { history } : {}), tradingDay: today };
       // 拿的時候換了日、或伺服器改過歸屬（有夜盤的市場）：不留，下一次再拿
       if (epoch !== this.#epochOf(id)) return { memory, origin: 'network' as const };
       this.#daily.set(id, memory);

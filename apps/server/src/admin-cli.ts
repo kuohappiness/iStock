@@ -25,6 +25,9 @@ import { userDataCommand } from './admin/user-data.ts';
 import type { DividendStatus } from './sources/dividends.ts';
 import { doctorExit, doctorLines } from './admin/doctor-report.ts';
 import type { DoctorCheck } from './admin/doctor-report.ts';
+import type { TiingoStatus } from './sources/tiingo.ts';
+import type { TiingoCheck } from './sources/tiingo-check.ts';
+import { tiingoCheckLines, tiingoStatusLines } from './sources/tiingo-report.ts';
 import { createContainerDeployment, currentPlatform } from './platform/index.ts';
 import type { Platform } from './platform/index.ts';
 import { checkAdminDataDir } from './storage/data-dir.ts';
@@ -77,6 +80,8 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   us-history           美股的歷史 K：台股、指數、台指期當天的收完之後，自己向來源查有在看的那幾檔的 1 分 K（四個時段）、用正規盤的合成日 K；往前補舊的排在最後，補到來源最早；這個指令看進度，不印價格
   us-history-auto <on|off> 美股的歷史 K 收盤後自己收（預設開著）
   us-history-reset     美股的歷史 K 進度從頭來；已經存的 K 棒不刪
+  tiingo-status        美股多年的日 K、配息與分割：金鑰有沒有、補了幾檔、還有幾檔在等、用了多少額度（先用 set-secret tiingo.api-key 存金鑰，15 秒內自己開始）
+  tiingo-check [代號]  核對一檔美股的歷史（預設 SPY）：只讀資料庫，只印日期、筆數與一不一樣，不印價格
   snapshot-cost        查一次全市場快照，印用掉多少流量（8-7）
   watch-top [檔數]     當天快照成交量最大的幾檔當量測用的自選股（預設 100；8-4）
   watch-status         訂到幾個、收到逐筆與五檔的有幾檔（8-4）
@@ -255,8 +260,12 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf': case 'alert-timings': case 'alert-outages':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'watchlist-probe': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars': case 'index-check': case 'index-history': case 'index-history-reset': case 'futures-history': case 'futures-history-reset': case 'us-history': case 'us-history-reset':
-    case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'dividend-sync': case 'dividend-status': case 'kbars-status': case 'minute-status': case 'minute-reset':
+    case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'dividend-sync': case 'dividend-status': case 'kbars-status': case 'minute-status': case 'minute-reset': case 'tiingo-status':
       request = { cmd: command };
+      break;
+    case 'tiingo-check':
+      if (rest.length > 1) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: rest[0] === undefined ? {} : { instrument: rest[0].toUpperCase() } };
       break;
     case 'futures-probe': case 'index-probe': case 'us-probe': case 'us-check':
       if (rest.length > 1 || (rest[0] !== undefined && (!/^[1-9]\d{0,2}$/.test(rest[0]) || Number(rest[0]) > 300))) { console.error(USAGE); return 2; }
@@ -602,6 +611,10 @@ function print(command: string, result: unknown) {
       console.log(`${f.venue}：收過 ${f.days} 天（${f.from ?? '—'}～${f.to ?? '—'}）${f.missing.length ? `｜漏了 ${f.missing.length} 個交易日：${f.missing.slice(-10).join('、')}` : ''}`);
       console.log(`  上次抓 ${fmtTime(f.lastTryAt)}：${f.result ? results[f.result] : '還沒抓過'}｜上次成功 ${fmtTime(f.lastOkAt)}${f.counts ? `｜整張表 ${f.counts.rows} 則、除權息 ${f.counts.kept} 則（有發放日 ${f.counts.payDays}）、新存 ${f.counts.added}、看不懂 ${f.counts.skipped}` : ''}`);
     }
+    return;
+  }
+  if (command.startsWith('tiingo-') && result && typeof result === 'object') {
+    console.log((command === 'tiingo-check' ? tiingoCheckLines(result as TiingoCheck) : tiingoStatusLines(result as TiingoStatus)).join('\n'));
     return;
   }
   if (command === 'status' && result && typeof result === 'object') {
