@@ -200,7 +200,7 @@ async function main(): Promise<number> {
   let parsed;
   try {
     parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, replaced: { type: 'boolean' }, newest: { type: 'string' }, discard: { type: 'boolean' },
-      // 加密的帳務備份（admin/accounting-files.ts）；vault-key-dir、key-stdin、same 是主機的管家用的。
+      // 加密的帳務備份（admin/accounting-files.ts）；vault-key-dir、key-stdin、same 是主機的管家與控制面板用的。
       from: { type: 'string' }, restore: { type: 'boolean' }, 'vault-key-dir': { type: 'string' }, 'key-stdin': { type: 'boolean' }, same: { type: 'string' } } });
   } catch {
     console.error(USAGE);
@@ -345,7 +345,12 @@ async function main(): Promise<number> {
     }
     if (command === 'accounting-export') { console.log(exportLines(await client.call(command, request.args) as ExportStatus).join('\n')); return 0; }
     if (command === 'accounting-import') return await accountingImport(client, request.args ?? {});
-    if (command.startsWith('accounting-')) { console.log(statusLines(await client.call(request.cmd, request.args) as CollectStatus).join('\n')); return 0; }
+    if (command.startsWith('accounting-')) {
+      const status = await client.call(request.cmd, request.args) as CollectStatus;
+      // 控制面板看這台有沒有帳務、要不要確認帳戶用的。
+      console.log(parsed.values.json && command === 'accounting-status' ? JSON.stringify(status) : statusLines(status).join('\n'));
+      return 0;
+    }
     if (command === 'check-secrets') {
       // 服務那邊掃完才回結果，中間沒有東西可以印：先說在掃、上次花多久（舊版的伺服器沒有這個指令，就不說多久）。
       const last = await client.call('check-secrets-last').catch(() => null) as ScanCost | null;

@@ -10,7 +10,9 @@ const PORT = '8443';
 /** 一般的回答最多多大：最大的是 K 棒的清單。 */
 const ANSWER_MAX = 8 * 1024 * 1024;
 /** 等多久沒有任何動靜就算斷了。停止要停乾淨才回答，最久約 1 分半。 */
-const QUIET_MS = { status: 10_000, stop: 150_000, standby: 150_000, 'in-use': 150_000, import: 150_000, 'import-discard': 150_000, 'use-this-data': 150_000 };
+const QUIET_MS = { status: 10_000, stop: 150_000, standby: 150_000, 'in-use': 150_000, import: 150_000, 'import-discard': 150_000, 'use-this-data': 150_000,
+  // 主機要解開、重新加密整份帳務才開始回答；管家自己最多等 10 分鐘。
+  'accounting-backup': 660_000, 'accounting-merge': 660_000, 'accounting-put': 150_000 };
 const QUIET_DEFAULT_MS = 60_000;
 
 const no = (code, error) => ({ ok: false, code, error });

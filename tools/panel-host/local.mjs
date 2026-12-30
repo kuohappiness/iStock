@@ -3,8 +3,12 @@
 // 都合在一起用一次提高權限的動作做完（elevated.mjs），使用者只要按一次「是」。
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { newBackupKey, openUserVault, readBackupKey, recoveryCode, saveBackupKey } from '../../apps/server/src/admin/backup-key.ts';
+import { AdminError } from '../../apps/server/src/admin/channel.ts';
+import { currentPlatform } from '../../apps/server/src/platform/index.ts';
 import { powershellExe, system32 } from '../../apps/server/src/platform/windows/system.ts';
 import { serviceDataDir } from '../start-server.mjs';
 
@@ -13,10 +17,13 @@ const ADMIN_CLI = join(REPO, 'apps', 'server', 'src', 'admin-cli.ts');
 
 const no = (code, error) => ({ ok: false, code, error });
 
-/** 跑一個程式，不擋住別的事；回 { code, stdout }。 */
-export function capture(file, args, { timeoutMs = 120_000 } = {}) {
+/** 跑一個程式，不擋住別的事；回 { code, stdout }。input 從它的標準輸入給。 */
+export function capture(file, args, { timeoutMs = 120_000, input } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(file, args, { cwd: REPO, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: timeoutMs });
+    const child = spawn(file, args, { cwd: REPO, windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], timeout: timeoutMs });
+    // 還沒讀就結束了：看它的結束代碼。
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input);
     const chunks = [];
     child.stdout.on('data', (chunk) => { chunks.push(chunk); });
     const done = (code) => { resolve({ code: code ?? 1, stdout: Buffer.concat(chunks).toString('utf8') }); };
@@ -41,7 +48,18 @@ export function elevatedCommand(job, node = process.execPath) {
   return Buffer.from(`& ${quote(node)} ${quote(script)} ${Buffer.from(JSON.stringify(job), 'utf8').toString('base64url')}; exit $LASTEXITCODE`, 'utf16le').toString('base64');
 }
 
-export function createLocal({ service, folder, env = process.env, run = capture, elevated = undefined }) {
+/** 這個 Windows 帳號放備份鑰匙的保管處（和 istock-admin accounting-backup-key 同一個檔）。 */
+async function userVault() {
+  const platform = currentPlatform();
+  const file = platform.userVaultFile();
+  if (!file) throw new AdminError('備份的鑰匙存在 Windows 的帳號裡，這個平台沒有地方存', 'key');
+  mkdirSync(dirname(file), { recursive: true });
+  return openUserVault(file, () => platform.createVault(file, { info() {}, warn() {} }), false);
+}
+/** 處理帳務檔最多多久：200 MB 解開、合併、核對。 */
+const BOOKS_MS = 10 * 60_000;
+
+export function createLocal({ service, folder, env = process.env, run = capture, elevated = undefined, vault = userVault }) {
   const dataDir = () => serviceDataDir(service, env);
 
   /** 跳出一次 Windows 的確認視窗，用系統管理員身分做 job。 */
@@ -67,6 +85,17 @@ export function createLocal({ service, folder, env = process.env, run = capture,
     try { return code === 0 ? JSON.parse(stdout.trim().split(/\r?\n/).at(-1)) : undefined; } catch { return undefined; }
   };
 
+  /** 帳務的指令：鑰匙從標準輸入給，不放命令列。沒做成也看得到原因。 */
+  const books = async (args, key) => {
+    const { stdout } = await run(process.execPath, [ADMIN_CLI, ...args, '--json', '--key-stdin', '--data-dir', dataDir()], { timeoutMs: BOOKS_MS, input: `${key}\n` });
+    try {
+      const answer = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+      if (answer.ok === true) return { ok: true, result: answer.result };
+      if (typeof answer.code === 'string' && typeof answer.error === 'string') return no(answer.code, answer.error);
+    } catch { /* 沒印、印到一半 */ }
+    return no('interrupted', '這台電腦上處理帳務的那一步中途停了：再試一次');
+  };
+
   /** 'running'、'off'、'starting'、'stopping'、'missing'、'unknown'。 */
   const state = async () => serviceState(await run(system32('sc.exe'), ['query', service], { timeoutMs: 10_000 }));
 
@@ -86,6 +115,23 @@ export function createLocal({ service, folder, env = process.env, run = capture,
     stop: async () => (await run(process.execPath, [join(REPO, 'tools', 'stop-server.mjs'), '--service', service, '--yes'])).code === 0,
     elevate,
     devices,
+    /** 備份的鑰匙；create：還沒有就做一把。id 分得出是哪一把，看不出內容；code 是復原碼。 */
+    backupKey: async (create = false) => {
+      try {
+        const kept = await vault();
+        let key = readBackupKey(kept);
+        if (!key && create) await saveBackupKey(kept, key = newBackupKey());
+        if (!key) return no('no-key', '這台電腦還沒有備份的鑰匙');
+        return { ok: true, result: { key: Buffer.from(key).toString('base64'), id: createHash('sha256').update('istock-backup-key\0').update(key).digest('hex').slice(0, 16), code: recoveryCode(key) } };
+      } catch (error) { return error instanceof AdminError ? no(error.code ?? 'key', error.message) : no('key', `備份的鑰匙讀不出來（${error?.code ?? error?.name ?? '不明'}）`); }
+    },
+    /** 伺服器開著才問得到：有沒有帳務、合併之後還有沒有帳戶要確認；問不到是 undefined。 */
+    books: async () => { const status = await admin(['accounting-status']); return status && { has: Boolean(status.file ?? status.dbError), confirm: status.confirm?.length > 0 }; },
+    /** 給使用者自己在 PowerShell 跑的那一行。 */
+    adminLine: (command) => `& ${quote(process.execPath)} ${quote(ADMIN_CLI)} ${command} --data-dir ${quote(dataDir())}`,
+    sealBooks: (file, key) => books(['accounting-backup', file], key),
+    checkBooks: (file, key) => books(['accounting-check', file], key),
+    mergeBooks: (file, key, same) => books(['accounting-import', file, ...(same?.length ? ['--same', same.join(',')] : [])], key),
     /** 早就撤銷了、不在清單裡的也算做到：istock-admin 對這兩種回失敗。 */
     revoke: async (id) => {
       if (await admin(['revoke', id]) !== undefined) return true;

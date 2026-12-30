@@ -9,6 +9,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { openStorage } from '../src/storage/storage.ts';
 import { exportPackage } from '../src/storage/user-package.ts';
+import { createMemoryVault } from '../src/vault/vault.ts';
 import { tempDir } from './harness.ts';
 import { group } from './manager-harness.ts';
 import { until } from './server-harness.ts';
@@ -214,4 +215,37 @@ test('看兩邊的那一次出錯：小程式不能跟著結束，後面的動�
   input.end('{"id":1,"cmd":"look"}\n');
   await done;
   assert.deepEqual([lines.length, JSON.parse(lines[0]!).ok, looks > 1], [1, true, true]);
+});
+
+test('帳務的指令：鑰匙只從標準輸入給；沒印、印到一半的說得出來；要使用者自己貼的那一行帶完整的路徑', async () => {
+  const asked: { args: string[]; input: string | undefined }[] = [];
+  let stdout = '';
+  const vault = createMemoryVault();
+  const local = createLocal({ service: 'istock', folder: '.', env: { ProgramData: 'X:' }, vault: async () => vault, run: async (_: string, args: string[], more: { input?: string }) => { asked.push({ args, input: more.input }); return { code: 1, stdout }; } });
+  assert.equal((await local.backupKey()).code, 'no-key');
+  const { result } = await local.backupKey(true);
+  assert.deepEqual((await local.backupKey(true)).result, result, '已經有的不換');
+  assert.match(result.code, /^(?:[0-9A-Z]{7}-){7}[0-9A-Z]{7}$/);
+  for (const [text, code] of [['', 'interrupted'], ['{"ok":', 'interrupted'], ['{"ok":false,"code":"damaged","error":"壞了"}\r\n', 'damaged'], ['{"ok":true,"result":{"fetches":3}}\n', undefined]] as const) {
+    stdout = text;
+    assert.equal((await local.mergeBooks('file', result.key, ['sinopac-S1', 'sinopac-F1'])).code, code);
+  }
+  assert.ok(asked.every(({ args, input }) => input === `${result.key}\n` && !args.join(' ').includes(result.key) && args.join(' ').includes('--same sinopac-S1,sinopac-F1')));
+  assert.match(local.adminLine('accounting-confirm'), /^& '.+' '.+admin-cli\.ts' accounting-confirm --data-dir 'X:.+istock'$/);
+  await vault.set('accounting.backup-key', '看不懂');
+  assert.equal((await local.backupKey()).code, 'key');
+});
+
+test('Windows：備份的鑰匙存在這個帳號、檔裡看不到；istock-admin 用的是同一把', windows, async (t) => {
+  const dir = tempDir(t);
+  const { APPDATA } = process.env;
+  t.after(() => { process.env.APPDATA = APPDATA; });
+  process.env.APPDATA = dir;
+  const local = createLocal({ service: 'istock', folder: dir });
+  assert.equal((await local.backupKey()).code, 'no-key');
+  const { result } = await local.backupKey(true);
+  assert.equal((await local.backupKey()).result.id, result.id);
+  assert.ok(!fs.readFileSync(join(dir, 'iStock', 'accounting-backup.json'), 'utf8').includes(result.key));
+  const cli = await capture(process.execPath, [fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url)), 'accounting-backup-key', '--json', '--data-dir', join(dir, 'data')]);
+  assert.deepEqual(JSON.parse(cli.stdout).result, { code: result.code, fresh: false });
 });

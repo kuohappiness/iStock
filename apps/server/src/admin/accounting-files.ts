@@ -249,7 +249,9 @@ export async function accountingFiles(command: string, rest: readonly string[], 
       default: {
         const k = await key();
         const sure = flags.same?.split(',').filter(Boolean) ?? [];
-        const done = host ? await hostFiles(deps.dataDir, host).import(file!, k, sure) : await withClient((client) => pcFiles(client).import(file!, k, deps.sameQuestion));
+        // 給程式用的（控制面板）不在這裡問：回 ask，使用者答過再帶 --same 叫一次。
+        const asked = flags.json ? async ({ ask }: { ask: { account: string }[] }) => ask.every((one) => sure.includes(one.account)) : deps.sameQuestion;
+        const done = host ? await hostFiles(deps.dataDir, host).import(file!, k, sure) : await withClient((client) => pcFiles(client).import(file!, k, asked));
         if ('ask' in done) return { result: done, lines: ['沒有匯入，什麼都沒改'], code: 1 };
         return { result: done, lines: importedLines(done) };
       }

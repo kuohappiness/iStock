@@ -1,10 +1,12 @@
 // 控制面板在「連接過主機」之後畫什麼、按了做什麼（docs/tasks/linux-host.md 3.4；畫面是使用者選的「上面兩個分頁」）。
 // 字、顏色、按鈕、要不要先確認都在這裡決定，PowerShell 那一邊（installer/istock-panel-host.ps1）只照著畫，所以每一句都測得到。
 // - view()：兩個分頁各自的樣子。每一頁只管那一台；圓點旁的小字讓人不切過去也知道另一台怎麼了。
+// - 帳務（s.books）：沒有收集帳務的人是 null，任何一頁都不提。
 // - press(act, args)：按了一個鈕。回 { page }（換一頁）、{ page: null }（回主畫面）或 { note }（留在原頁，說一句話）。
 //   要好幾分鐘的（換過來、換回）先回主畫面，做完的結果留在那一台的分頁上，按「知道了」才收掉。
 // 同時只會有一台在跑：在關著的那一頁按大開關是「換過來」，先說會停掉另一台、手機要換網址，再確認。
 import { inTradingHours } from '../update-server.mjs';
+import { bookPages, bookRows } from './ui-books.mjs';
 import { pages } from './ui-pages.mjs';
 import { BOTH_OFF, day, moment } from './ui-text.mjs';
 
@@ -19,12 +21,12 @@ const go = (text, act, args) => ({ kind: 'go', ...button(text, act, args) });
 const alt = (text, act, args) => ({ kind: 'alt', ...button(text, act, args) });
 
 const STEPS = {
-  'take-over': [['stop-host', '主機停下來待命'], ['pack', '拿主機的自選股、畫線、提醒和設定'], ['put', '放進這台電腦'], ['start-pc', '這台電腦開始']],
-  'hand-back': [['stop-host', '主機停下來待命'], ['pack', '先備份主機原本的'], ['stop-pc', '停掉這台電腦的，打包資料'], ['put', '放進主機'], ['start-host', '主機開始']],
+  'take-over': [['stop-host', '主機停下來待命'], ['pack', '拿主機的自選股、畫線、提醒和設定'], ['put', '放進這台電腦'], ['start-pc', '這台電腦開始'], ['books', '合併帳務']],
+  'hand-back': [['stop-host', '主機停下來待命'], ['pack', '先備份主機原本的'], ['books', '合併帳務'], ['stop-pc', '停掉這台電腦的，打包資料'], ['put', '放進主機'], ['start-host', '主機開始']],
 };
 const DOING = {
   'take-over': '正在換到這台電腦', 'hand-back': '正在換回主機', 'start-pc': '正在開這台電腦的', 'stop-pc': '正在關這台電腦的',
-  'start-host': '正在開主機', stop: '正在關主機', compare: '正在看兩邊的資料', update: '正在請主機更新', connect: '正在連接主機', disconnect: '正在中斷連接',
+  'start-host': '正在開主機', stop: '正在關主機', compare: '正在看兩邊的資料', update: '正在請主機更新', connect: '正在連接主機', disconnect: '正在中斷連接', 'books-host': '正在把帳務放進主機', 'books-pc': '正在把帳務放進這台電腦',
 };
 const steps = (list, now) => { const at = list.findIndex(([id]) => id === now); return { kind: 'steps', items: list.map(([, text], i) => ({ text, state: i < at ? 'ok' : i === at ? 'now' : '' })) }; };
 
@@ -137,9 +139,29 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     }
   };
 
+  /** 帳務要使用者處理的，放在那一台的分頁上。 */
+  const bookCards = ({ books, host }, side) => {
+    const { todo, held, confirm } = books;
+    const out = [];
+    const where = WHO[side];
+    if (todo?.to === side) {
+      const next = todo.code === 'no-code' ? button('收好復原碼', 'open', { page: 'books-code' }) : todo.code === 'ask' ? button('看一下', 'open', { page: 'books-ask' }) : button('再試一次', 'ask-books', { to: side });
+      out.push(card('gold', `帳務還沒合進${where}`, `${todo.error}。\n看盤不受影響，兩邊的帳務都還在。`, next));
+    }
+    if (confirm[side]) out.push(card('gold', `${where}的帳務要先確認帳戶`, '帳務合過來了。確認是哪個帳戶之前，不會再收集。', button('怎麼做', 'open', { page: 'books-confirm', side })));
+    if (held[side]) out.push(card('red', `${where}的帳務變少了`, '這次的備份比上一次少，可能是改用了比較舊的檔。之前的備份都留著，沒有刪。', button('處理', 'open', { page: 'books-held', side })));
+    if (side !== 'host') return out;
+    if (books.orphan) out.push(card('gold', '主機上沒有帳務了', '可能是刪掉了，或換了一台主機。這台電腦還留著以前的備份。', button('處理', 'open', { page: 'books-orphan' })));
+    if (books.late && host && todo?.code !== 'no-code') {
+      const { at } = books;
+      out.push(card('gold', at.host ? `帳務的備份停在 ${day(at.host)}` : '帳務還沒有備份過', at.host ? '主機壞掉時，只找得回那時候的帳務。' : '主機壞掉的話，存下來的帳務就沒有了。', books.code ? button('現在備份', 'back-up-books') : button('收好復原碼', 'open', { page: 'books-code' })));
+    }
+    return out;
+  };
+
   /** 關掉面板前要先說的；沒有就是 null。 */
   const leaving = (s) => {
-    if (s.doing === 'take-over' || s.doing === 'hand-back') return '還在換，做完才會結束。確定要關掉控制面板嗎？';
+    if (['take-over', 'hand-back', 'books-host', 'books-pc'].includes(s.doing)) return '還在換，做完才會結束。確定要關掉控制面板嗎？';
     if (!s.trial && pcOn(s)) return '現在用的是這台電腦。關掉控制面板之後，主機就不知道這台電腦還在用。\n先換回主機再關比較好。確定要關掉控制面板嗎？';
     return null;
   };
@@ -152,6 +174,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     const tabs = { host: hostTab(s), pc: pcTab(s, version) };
     for (const side of ['host', 'pc']) {
       const tab = tabs[side];
+      if (s.books && !s.trial) tab.blocks.push(...bookCards(s, side));
       if (s.revoking[side]) tab.blocks.push({ kind: 'small', text: `還有 ${s.revoking[side]} 台弄丟的裝置要在${WHO[side]}上撤銷，開之前會先做` });
       if (s.interrupted && s.pc !== 'running' && s.host?.server !== 'running') tab.blocks.unshift(card('red', '上次換到一半，控制面板被關掉了', '兩邊可能都關著，看一下要開哪一台再按。'));
       if (said?.side === side) {
@@ -162,9 +185,9 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     }
     if (s.trial) tabs.host.blocks.push({ kind: 'small', text: '主機還在用模擬行情試跑：\n兩台各開各的，還不能換來換去。' });
     if (DOING[s.doing]) {
-      const list = STEPS[s.doing]?.filter(([id]) => id !== 'pack' || s.doing === 'take-over' || s.step === 'pack');
-      const busy = { look: 'Busy', big: DOING[s.doing], blocks: list ? [steps(list, s.step)] : [], update: false, power: undefined, hint: list ? '大約 1 分鐘，這段時間手機會斷線。\n跳出 Windows 的確認視窗時按「是」。' : '' };
-      const sides = { 'take-over': ['host', 'pc'], 'hand-back': ['host', 'pc'], compare: ['host', 'pc'], 'start-pc': ['pc'], 'stop-pc': ['pc'] }[s.doing] ?? ['host'];
+      const list = STEPS[s.doing]?.filter(([id]) => (id === 'pack' ? s.doing === 'take-over' || s.step === 'pack' : id !== 'books' || s.books));
+      const busy = { look: 'Busy', big: DOING[s.doing], blocks: list ? [steps(list, s.step)] : [], update: false, power: undefined, hint: list ? '大約 1 分鐘，這段時間手機會斷線。\n跳出 Windows 的確認視窗時按「是」。' : s.doing === 'books-host' ? '主機會先停一下，好了自己開回來' : '' };
+      const sides = { 'take-over': ['host', 'pc'], 'hand-back': ['host', 'pc'], compare: ['host', 'pc'], 'start-pc': ['pc'], 'stop-pc': ['pc'], 'books-pc': ['pc'] }[s.doing] ?? ['host'];
       for (const side of sides) Object.assign(tabs[side], busy, { dot: 'gold', tag: '處理中' });
     }
     const using = pcOn(s) ? 'pc' : 'host';
@@ -180,12 +203,18 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     };
   }
 
+  /** 換好之後，帳務那一半怎麼了；沒合成的有自己的一張卡，這裡不說。 */
+  const booksSaid = (books) => (books?.done ? `\n帳務也合過去了，核對過一筆不少。${restoredSaid(books)}` : '');
+  const restoredSaid = ({ restored }) => (restored ? `主機的帳務檔${restored === 'missing' ? '不見了' : '壞了'}，先改用前一晚的才合併。` : '');
+  /** 帳務會不會跟著換：還沒收好復原碼的話先說。 */
+  const booksAhead = (s, has) => (!s.books || !has ? [] : s.books.code ? ['帳務也會一起合併過去，兩邊的都留著。'] : [card('gold', '帳務不會跟著換', '還沒收好復原碼。先收好，帳務才會一起合併。', button('收好復原碼', 'open', { page: 'books-code' }))]);
+
   /** 換過來、換回做完：成功說手機要開哪一台，沒成功說原因；兩邊都改過就給他選。 */
   const finish = (name, side, answer, args) => {
     if (answer.ok) {
       say(side, undefined);
-      if (name === 'take-over') say('pc', { tone: 'gold', title: '換好了，現在用這台電腦', text: `手機和平板要改開這台電腦的網址。今天缺的 K 線明天補。${answer.result.kept === false ? '\n這台電腦原本那一份的備份沒有存好。' : ''}` });
-      if (name === 'hand-back') say('host', { tone: 'gold', title: '換好了，現在用主機', text: '手機和平板改回開主機的網址。' });
+      if (name === 'take-over') say('pc', { tone: 'gold', title: '換好了，現在用這台電腦', text: `手機和平板要改開這台電腦的網址。今天缺的 K 線明天補。${answer.result.kept === false ? '\n這台電腦原本那一份的備份沒有存好。' : ''}${booksSaid(answer.result.books)}` });
+      if (name === 'hand-back') say('host', { tone: 'gold', title: '換好了，現在用主機', text: `手機和平板改回開主機的網址。${booksSaid(answer.result.books)}` });
       return { page: null, side };
     }
     const failed = () => { say(side, { tone: 'red', title: answer.bothOff ? '沒有做成，兩邊可能都關著' : '沒有做成', text: answer.error, both: answer.bothOff }); };
@@ -210,7 +239,12 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     open: async (args) => {
       const s = state();
       if (args.page === 'devices-revoke') return { page: pages.revoke({ lists: (await run('devices')).result, side: args.side, id: args.id }) };
-      return OPEN.includes(args.page) ? { page: pages[args.page]({ s, now: now(), side: args.side }) } : { note: '沒有這一頁' };
+      if (args.page === 'books-code' || (args.page === 'books-confirm' && args.side === 'pc')) {
+        const answer = await run(args.page === 'books-code' ? 'books-code' : 'books-line');
+        return answer.ok ? { page: bookPages[args.page]({ s, ...(args.page === 'books-code' ? answer.result : { side: 'pc', line: answer.result }) }) } : { note: answer.error };
+      }
+      if (Object.hasOwn(bookPages, args.page) && s.books) return { page: bookPages[args.page]({ s, now: now(), side: args.side === 'pc' ? 'pc' : 'host' }) };
+      return OPEN.includes(args.page) ? { page: pages[args.page]({ s, now: now(), side: args.side, books: bookRows(s, now()) }) } : { note: '沒有這一頁' };
     },
 
     // 開關
@@ -235,10 +269,10 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     'take-over': async () => {
       await run('look');
       if (!state().host) return flow('take-over', 'pc');
-      return { page: pages.confirm('換到這台電腦', ['主機會先停下來待命，自選股、畫線、提醒和設定一起帶過來。', '手機和平板要改開這台電腦的網址。', '大約 1 分鐘，這段時間會斷線。Windows 跳出確認視窗時按「是」。'], go('換到這台電腦', 'take-over-now')) };
+      return { page: pages.confirm('換到這台電腦', ['主機會先停下來待命，自選股、畫線、提醒和設定一起帶過來。', ...booksAhead(state(), state().books?.host), '手機和平板要改開這台電腦的網址。', '大約 1 分鐘，這段時間會斷線。Windows 跳出確認視窗時按「是」。'], go('換到這台電腦', 'take-over-now')) };
     },
     'take-over-now': ({ choice, checks, sure }) => flow('take-over', 'pc', { choice, sure: sure === true || checks?.sure === true }),
-    'ask-hand-back': async () => ({ page: pages.confirm('換回主機', ['這台電腦會先關掉，資料一起放回主機，主機再開始。', '手機和平板改回開主機的網址。', '大約 1 分鐘，這段時間會斷線。Windows 跳出確認視窗時按「是」。'], go('換回主機', 'hand-back')) }),
+    'ask-hand-back': async () => ({ page: pages.confirm('換回主機', ['這台電腦會先關掉，資料一起放回主機，主機再開始。', ...booksAhead(state(), state().books?.pc), '手機和平板改回開主機的網址。', '大約 1 分鐘，這段時間會斷線。Windows 跳出確認視窗時按「是」。'], go('換回主機', 'hand-back')) }),
     'hand-back': ({ choice }) => flow('hand-back', 'host', { choice }),
     compare: async () => {
       const answer = await run('compare');
@@ -252,6 +286,37 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
       return finish('update', 'host', answer);
     },
     'back-up': async () => { const answer = await run('back-up'); return refresh(answer, answer.ok ? '備份好了' : undefined); },
+    // 帳務
+    'books-kept': async ({ id }) => {
+      const answer = await run('books-kept', { id });
+      if (!answer.ok) return { note: answer.error };
+      const s = state();
+      if (s.books?.todo?.code === 'no-code') return { page: bookPages['books-merge']({ s, to: s.books.todo.to }) };
+      if (s.books?.host && s.holder !== 'pc') return acts['back-up-books']();
+      return refresh({ ok: true }, '收好了。帳務換到主機時會一起合併，之後每天備份。');
+    },
+    'back-up-books': async () => { const answer = await run('back-up-books'); return refresh(answer, answer.ok ? (answer.result?.fewer ? '備份好了，但是比上一份少：回主畫面看' : '帳務備份好了') : undefined); },
+    'ask-books': async ({ to, from }) => ({ page: bookPages['books-merge']({ s: state(), to: to === 'pc' ? 'pc' : 'host', from }) }),
+    'books-merge': async ({ to, same, from }) => {
+      const side = to === 'pc' ? 'pc' : 'host';
+      said = undefined;
+      changed({ page: null, side });
+      const answer = await run('books-merge', { to: side, same, from });
+      if (!answer.ok) return finish('books-merge', side, answer);
+      // 沒合成的有自己的一張卡。
+      if (answer.result?.done) say(side, { tone: 'gold', title: `帳務合進${WHO[side]}了`, text: `和來源核對過，一筆不少。${restoredSaid(answer.result)}` });
+      if (!answer.result) say(side, { tone: 'gold', title: '沒有要合併的帳務', text: '另一邊現在沒有帳務。' });
+      return { page: null, side };
+    },
+    'books-confirmed': async ({ side }) => { await run('books-confirmed', { side }); return { page: null, side }; },
+    'books-release': async ({ side }) => { await run('books-release', { side }); return { page: null, side }; },
+    'ask-books-drop': async () => ({ page: pages.confirm('刪掉帳務的備份', ['刪掉之後，這些帳務就找不回來了。'], go('刪掉', 'books-drop')) }),
+    'books-drop': async () => {
+      const answer = await run('books-drop');
+      if (!answer.ok || answer.result.left) return { note: answer.ok ? `還有 ${answer.result.left} 份刪不掉，等一下再試` : answer.error };
+      say('host', { tone: 'gold', title: '帳務的備份刪掉了', text: '這台電腦上的備份都刪了。' });
+      return { page: null, side: 'host' };
+    },
     kbars: async ({ inputs }) => {
       const dir = inputs?.dir?.trim();
       if (!dir && !state().kbars.dir) return { page: pages.kbars({ s: state() }) };
@@ -277,7 +342,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     'keys-close': async () => { const answer = await run('keys-close'); return answer.ok ? { page: pages.keys({ s: state(), now: now() }) } : { note: answer.error }; },
     'support-ends': async ({ clear, inputs }) => {
       const answer = await run('support-ends', { day: clear ? null : inputs?.day?.trim() });
-      return answer.ok ? { page: pages.more({ s: state(), now: now(), side: 'host' }) } : { note: answer.code === 'bad-args' ? '日期要寫成 2031-06-30 這樣' : answer.error };
+      return answer.ok ? { page: pages.more({ s: state(), now: now(), side: 'host', books: bookRows(state(), now()) }) } : { note: answer.code === 'bad-args' ? '日期要寫成 2031-06-30 這樣' : answer.error };
     },
     connect: async ({ inputs }) => {
       const answer = await run('connect', { address: inputs?.address, code: inputs?.code });
@@ -303,7 +368,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     },
   };
   /** 「更多」那一頁的動作：做完重畫那一頁，結果寫在下面。 */
-  const refresh = (answer, note, folder) => ({ page: pages.more({ s: state(), now: now(), side: 'host', note: note ?? answer.error, bad: !answer.ok, folder }) });
+  const refresh = (answer, note, folder) => ({ page: pages.more({ s: state(), now: now(), side: 'host', books: bookRows(state(), now()), note: note ?? answer.error, bad: !answer.ok, folder }) });
 
   return {
     view,
