@@ -43,7 +43,7 @@ export function createAccountHub(source: AccountSource, allowed: (module: string
   };
   const analysis = createAnalysis((message) => sendAnalysis(message), notify);
   const sendAnalysis = source.takeAnalysis((message) => analysis.receive(message));
-  source.onConnection((s) => { if (s.device !== 'open') analysis.disconnected(); });
+  source.onConnection((s) => analysis.link(s.device === 'open'));
   const send = source.takeHoldings((next) => {
     const flipped = (state === null) !== (next === null);
     state = next;

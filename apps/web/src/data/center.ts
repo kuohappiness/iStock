@@ -1556,7 +1556,8 @@ export class DataCenter implements DeviceData {
     this.#drawingChannel = {
       storageName: deviceId ? drawingDatabaseName(deviceId) : undefined,
       get open() { return center.#connection.open; },
-      send: (message) => this.#connection.send(message),
+      // 每個模組都拿得到這個入口：只放行畫線的，別的（例如交易分析的查詢與設定）不從這裡送
+      send: (message) => message.type === 'drawing.command' && this.#connection.send(message),
       fetchAll: () => api.drawings(),
       fetchDeleted: () => api.deletedDrawings(),
       listen: (events) => {

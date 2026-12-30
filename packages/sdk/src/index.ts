@@ -611,10 +611,10 @@ export interface AnalysisAccess {
   state(): AnalysisState | null;
   /** 算好新的一份、正在算、清掉了。回傳取消登記的函式。revision 換了，手上的結果就是舊的：重查，段的 id 也不能再用。 */
   onChange(listener: () => void): () => void;
-  /** 照現在這一份查；斷線、還沒算好時也會回，不會一直等。 */
+  /** 照現在這一份查；斷線、還沒算好、這台伺服器沒有這個功能時馬上回，最多等 1 分鐘。 */
   query<K extends AnalysisKind>(kind: K, ask: AnalysisQueries[K]['ask']): Promise<AnalysisReply<K>>;
-  /** 存標記、實收的股利、手續費折扣。斷線時不留著等，回 disconnected。 */
-  command(command: AnalysisCommand): Promise<AnalysisCommandResult | { ok: false; code: 'disconnected' }>;
+  /** 存標記、實收的股利、手續費折扣。伺服器可能要排隊，會等很久；斷線時不留著等，回 disconnected。數字不能是 NaN、無限大（回 badCommand）。 */
+  command(command: AnalysisCommand): Promise<AnalysisCommandResult>;
 }
 /** 隱私模式（docs/tasks/accounting.md 第 3 段 3b 第 4 點）。 */
 export interface PrivacyAccess {
