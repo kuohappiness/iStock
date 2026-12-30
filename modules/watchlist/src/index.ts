@@ -423,8 +423,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const symbol = shownSymbol(row.id, info);
     const name = titleName(row.id, q, info);
     if (row.phone) updatePhoneRow(row.phone, q, alerted.has(row.id), sideName(row.id, info), name);
-    // 電腦版只寫名稱（D-020 第 6 點）；美股的代號放在滑鼠停著的說明裡
-    else updateDeskRow(row.desk!, q, alerted.has(row.id), symbol, roomy, marketTag(row.id) ? name : undefined);
+    // 電腦版的台股不寫代號；美股只看英文名認不出來，下面多一行小字寫代號
+    else updateDeskRow(row.desk!, q, alerted.has(row.id), symbol, roomy, marketTag(row.id) ? { name, code: sideName(row.id, info) } : undefined);
     // 跳價（手機與電腦一樣，第一批第 5 段、電腦版第 3 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、
     // 重新連上時重拿的整份，不是試撮）、成交價變了時；成交價底下一條細線、走勢簡圖的圓點加光環，過一下拿掉。
     // 自選股大多沒訂逐筆（fromSnapshot），價格靠伺服器由成交算出、即時推來的快照，照樣要閃（審查 S1）。

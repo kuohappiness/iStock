@@ -122,12 +122,14 @@ test('正規盤：只有一個價格，自選股不寫標籤；股名是英文�
   }
   assert.deepEqual([await desk.page.locator('.kl-name').first().textContent(), await desk.page.locator('.kl-code').first().textContent()], ['Sample Chip', 'NVDA']);
   assert.deepEqual([await phone.page.locator('.phone-stock .qt-name').textContent(), await phone.page.locator('.phone-stock .qt-symbol').textContent()], ['Sample Chip', 'NVDA']);
-  // 自選股：寫英文名；手機的代號在下面，電腦版只寫名稱、滑鼠停著看得到整個與代號，每列和台股一樣高
+  // 自選股：粗的是英文名，代號寫在下面；電腦版的名稱滑鼠停著看得到整個，台股的列沒有多一行
   const listed = (page: Page, name: string, code: string) => row(page).evaluate((tr, [n, c]) => [tr.querySelector(n!)?.textContent, tr.querySelector(c!)?.textContent?.replace('試撮', '')], [name, code]);
-  assert.deepEqual([await listed(phone.page, '.wl-name', '.wl-code'), await listed(desk.page, '.wl-name-text', '.wl-code')], [['Sample Chip', 'NVDA'], ['Sample Chip', undefined]]);
-  assert.equal(await row(desk.page).locator('.wl-name-text').getAttribute('title'), 'Sample Chip NVDA');
-  const [us, tw] = await Promise.all([row(desk.page), row(desk.page, TW)].map(async (e) => (await e.boundingBox())!.height));
-  assert.equal(us, tw);
+  assert.deepEqual([await listed(phone.page, '.wl-name', '.wl-code'), await listed(desk.page, '.wl-name-text', '.wl-side')], [['Sample Chip', 'NVDA'], ['Sample Chip', 'NVDA']]);
+  assert.equal(await row(desk.page).locator('.wl-name-text').getAttribute('title'), 'Sample Chip');
+  const [name, code, us, tw] = await Promise.all([row(desk.page).locator('.wl-name-text'), row(desk.page).locator('.wl-side'), row(desk.page), row(desk.page, TW)].map(async (e) => (await e.boundingBox())!));
+  assert.ok(code!.y >= name!.y + name!.height - 2, '代號在名稱下面那一行');
+  assert.ok(us!.height >= 40 && us!.height < 43, `兩行的列高 ${us!.height}`);
+  assert.ok(us!.height > tw!.height && await row(desk.page, TW).locator('.wl-sub').count() === 0, '台股的列和以前一樣高');
   await showTab(desk.page, '五檔');
   await desk.page.waitForFunction(() => /\d\.\d\d/.test(document.querySelector('[data-panel="book"]')?.textContent ?? ''));
   const shown = () => desk.page.locator('[data-panel="book"] .bk-row').evaluateAll((list) => list.filter((e) => e.getClientRects().length).length);

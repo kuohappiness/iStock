@@ -6,7 +6,7 @@
 // - 橫式（每檔一欄、左右捲動）用的是同一份表格，由樣式把每一列轉成一欄（style.css 的 .wl-h），不另外建一份。
 // 欄的順序固定（名稱、走勢、成交、漲跌、幅度、量），編輯時的把手與 × 由 index.ts 接在後面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { formatChange, formatPct, formatPrice, formatQuoteVolume, nameAndCode, quoteChange } from '@istock/sdk';
+import { formatChange, formatPct, formatPrice, formatQuoteVolume, quoteChange } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 import { snapText } from './live.ts';
 import { isReference, lastText } from './price-cell.ts';
@@ -28,8 +28,8 @@ export interface DeskRow {
   note: HTMLElement;
   /** 「試撮」小標籤（最後一筆是試撮時才出現）。 */
   trial: HTMLElement;
-  /** 有盤外時段的市場：名稱右邊的「夜盤」「盤前」「盤後」「休市」；其他市場的列沒有。 */
-  hours?: HTMLElement;
+  /** 美股的列名稱下面那一行小字：代號，與「夜盤」「盤前」「盤後」「休市」；其他市場的列沒有。 */
+  sub?: { code: HTMLElement; hours: HTMLElement };
   lastCell: HTMLTableCellElement;
   /** 成交價的字（跳價的細線畫在它底下）。 */
   last: HTMLElement;
@@ -140,22 +140,27 @@ export function deskRow(id: InstrumentId, intraday: (id: InstrumentId) => Promis
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
 const setData = (el: HTMLElement, key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
 
-/** 把報價寫進一列（roomy：比較寬的一塊，漲跌用三角形標方向、後面只寫數字，草稿 P08；字、漲跌色、漲跌停的底色、快照的小字）；named：不等報價就有名稱的（美股）；圖交給 mini（最多一秒畫一次）。 */
-export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: boolean, symbol: string, roomy = false, named?: string): void {
+/** 把報價寫進一列（roomy：比較寬的一塊，漲跌用三角形標方向、後面只寫數字，草稿 P08；字、漲跌色、漲跌停的底色、快照的小字）；named：要多一行寫代號的（美股），名稱與代號；圖交給 mini（最多一秒畫一次）。 */
+export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: boolean, symbol: string, roomy = false, named?: { name: string; code: string }): void {
   const decimals = q?.priceDecimals ?? 2;
   const c = quoteChange(q);
   // 名稱：商品清單比自選股晚到時，列先建好、名稱之後才有
   // 報價還沒到（沒有名稱）時先寫代號：電腦版不放代號欄，不寫就認不出是哪一檔（第 3 段第 1 輪查核 S8）
-  setText(row.name, named || q?.name || symbol);
-  // 美股：名稱太長會省略，滑鼠停著看得到整個與代號
+  setText(row.name, named?.name || q?.name || symbol);
+  // 美股才加這一行：台股、台指期的列和以前一樣
   if (named) {
-    const full = nameAndCode(named, symbol);
-    if (row.name.title !== full) row.name.title = full;
-  }
-  const hours = q?.outside?.now ?? '';
-  if (hours || row.hours) {
-    if (!row.hours) { row.hours = document.createElement('span'); row.hours.className = 'wl-hours'; row.bell.after(row.hours); }
-    setText(row.hours, hours);
+    if (!row.sub) {
+      const span = (cls: string) => { const e = document.createElement('span'); e.className = cls; return e; };
+      row.sub = { code: span('wl-side'), hours: span('wl-hours') };
+      const box = span('wl-sub');
+      box.append(row.sub.code, row.sub.hours);
+      row.bell.after(box);
+      row.tr.classList.add('wl-two');
+    }
+    setText(row.sub.code, named.code);
+    setText(row.sub.hours, q?.outside?.now ?? '');
+    // 名稱太長會省略，滑鼠停著看得到整個
+    if (row.name.title !== named.name) row.name.title = named.name;
   }
   setText(row.last, lastText(q));
   row.lastCell.classList.toggle('ref', isReference(q));

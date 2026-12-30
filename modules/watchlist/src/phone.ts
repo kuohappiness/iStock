@@ -123,7 +123,7 @@ export function phoneRow(id: InstrumentId, symbol: string, intraday: (id: Instru
   const tr = document.createElement('tr');
   tr.dataset.instrument = id;
   // 美股的英文名比中文股名長：字小一點，多放幾個字母
-  tr.classList.toggle('wl-en', marketTag(id) !== '');
+  tr.classList.toggle('wl-two', marketTag(id) !== '');
   const nameCell = document.createElement('td');
   nameCell.className = 'wl-c-name';
   const mini = createRowMini(id, intraday);
