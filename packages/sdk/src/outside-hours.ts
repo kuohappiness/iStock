@@ -20,7 +20,7 @@ const MAYBE_SPLIT = 0.15;
  * 上一個正規盤那天的漲跌：最近兩根日 K 的收盤相比。bars 照日期排，可以含今天的；不確定的不猜，是 undefined：
  * - 兩根要剛好是今天之前連著的兩個交易日。
  * - 兩根都是歷史來源的（history.through 到得了最後一根）：最後一根的收盤和參考價差一點點可以；那天分割的不寫，配息的照寫（漲跌不扣配息）。
- * - 都不是的：最後一根的收盤要剛好是參考價。只有前一根是的（來源不同，收盤的算法不一樣）不寫。
+ * - 都不是的：最後一根的收盤要剛好是參考價。只有一根是的（來源不同，收盤的算法不一樣；history.gap 是它缺了前一根）不寫。
  */
 export function lastSessionChange(q: Known, bars: readonly Pick<Bar, 'tradingDay' | 'close'>[], history: DailyHistory = {}, actions: readonly Pick<CorporateAction, 'tradingDay' | 'kind'>[] = []): Change | undefined {
   const { tradingDay: day, referencePrice } = q;
@@ -32,8 +32,8 @@ export function lastSessionChange(q: Known, bars: readonly Pick<Bar, 'tradingDay
   if (last.tradingDay !== days.previous(day) || before.tradingDay !== days.previous(last.tradingDay)) return undefined;
   const moved = change(last.close, before.close);
   if (!moved) return undefined;
-  const { through } = history;
-  if (through !== undefined && through >= last.tradingDay) {
+  const { through, gap } = history;
+  if (through !== undefined && through >= last.tradingDay && !gap) {
     const split = actions.some((a) => a.tradingDay === last.tradingDay && a.kind === 'split');
     return !split && Math.abs(last.close / referencePrice - 1) <= SAME_CLOSE ? moved : undefined;
   }

@@ -42,6 +42,8 @@ test('兩根都是歷史來源的：和參考價差幾分錢照寫；漲跌只�
 test('兩根的來源不同（歷史來源還沒有昨天的）：不寫，剛好等於參考價也一樣；歷史來源更早就停了的照沒有的算', () => {
   const bars = [bar('2026-12-22', 590), bar('2026-12-23', 594), bar('2026-12-24', 600)];
   assert.equal(diff(q('2026-12-28', 600), bars, { through: '2026-12-23' }), undefined);
+  assert.equal(diff(q('2026-12-28', 600), bars, { through: '2026-12-24', gap: true }), undefined, '它缺了前一根');
+  assert.equal(diff(q('2026-12-28', 600), bars, { through: '2026-12-23', gap: true }), undefined, '缺了再前一天、昨天的還沒補上');
   assert.equal(diff(q('2026-12-28', 600), bars, { through: '2026-12-22' }), 6);
   assert.equal(diff(q('2026-12-28', 600), bars, { note: 'noKey' }), 6);
 });

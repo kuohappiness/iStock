@@ -254,9 +254,9 @@ export interface ActionsResponse extends DailyHistory { actions: CorporateAction
 
 /**
  * 日 K 有另一個歷史來源的市場（美股的 Tiingo）才有。through：到這一天（含）為止的日 K 與價格調整都是那個來源給的；
- * note：還沒有它的、日 K 只有最近幾個月的原因。
+ * gap：through 的前一個交易日它沒有（那天是別的來源的）；note：還沒有它的、日 K 只有最近幾個月的原因。
  */
-export interface DailyHistory { through?: TradingDay; note?: DailyNote }
+export interface DailyHistory { through?: TradingDay; gap?: boolean; note?: DailyNote }
 
 /** noKey 沒設金鑰、badKey 金鑰不對、quota 額度用完（晚點自己補）、notFound 沒有這個代號、failed 連不上或看不懂（晚點自己再試）。 */
 export type DailyNote = 'noKey' | 'badKey' | 'quota' | 'notFound' | 'failed';

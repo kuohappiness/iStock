@@ -300,8 +300,7 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
     if (parseInstrumentId(id).venue !== 'US') return undefined;
     await loaded;
     const { through, gap } = entries[id] ?? {};
-    // 前一天不是它的：只說到前一天，裝置就不會拿兩個來源的收盤相減
-    if (through) return { through: gap ? days.previous(through) : through };
+    if (through) return { through, ...(gap ? { gap } : {}) };
     const note = noteOf(id);
     return note && { note };
   });
