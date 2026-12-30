@@ -311,6 +311,10 @@ test('repo 上的公告壞了、不見了：K 棒照拿、結果寫出來；之�
   const s = await next.run('kbars-restore');
   assert.deepEqual([s.job.error, s.restore.state, (await next.days(A)).length], [undefined, 'done', 2]);
   assert.match(s.job.result.dividends, /讀不懂.*damaged/);
+  // 這一台的檔接著也不見了、資料庫重建過：repo 上沒有能拿的，直接出新的，不叫人再去拿。
+  unlinkSync(join(next.dir, 'kbars', FILE));
+  wipe(next);
+  await collect(next, '2026-12-20');
   assert.equal((await next.run('kbars-publish')).job.result.published.uploaded, 1);
   assert.deepEqual([(await status(next)).uploaded, manifestOf(hub).dividends!.files[0]!.notices], [true, 1]);
 
@@ -330,6 +334,34 @@ test('repo 上的公告壞了、不見了：K 棒照拿、結果寫出來；之�
   assert.match(gone.job.result.dividends, /找不到/);
   assert.equal((await empty.run('kbars-publish')).job.result.published.failed, undefined);
   assert.equal(manifestOf(hub).dividends, undefined, '一則都沒有的，清單不寫');
+});
+
+test('用不認得公告的舊版接回來、換成新版再收：不拿比較短的蓋掉 repo 上的，說要怎麼做；再拿一次就合在一起', async (t) => {
+  const { clock, hub } = await seeded(t);
+  const next = await machine(t, clock, hub);
+  await next.run('kbars-restore', { repo: REPO });
+  // 舊版拿回來的樣子：清單有這一段，沒有抓檔，也沒記它拿過。
+  const forget = async () => {
+    unlinkSync(join(next.dir, 'kbars', FILE));
+    const done = JSON.parse((await next.storage.getSetting('kbars.published'))!) as string[];
+    await next.storage.setSetting('kbars.published', JSON.stringify(done.filter((key) => !key.startsWith(FILE))));
+    wipe(next);
+  };
+  await forget();
+  const before = hub.files()[FILE];
+  await collect(next, '2026-12-19');
+  for (const more of [[], ['2026-12-20', '2026-12-21']]) {
+    // 這一台收的比 repo 上的多也一樣：不是同樣的那幾天。
+    for (const day of more) await collect(next, day);
+    await next.storage.importDailyBars([daily(A, more.length ? '2026-12-04' : '2026-12-03')]);
+    const s = await next.run('kbars-export');
+    assert.match(s.job.result.published.failed, /先不蓋掉.*kbars-restore.*K 棒傳好了/);
+    assert.deepEqual([hub.files()[FILE], manifestOf(hub).dividends!.files[0]!.notices, (await status(next)).uploaded], [before, 2, false]);
+  }
+  assert.ok(Object.keys(hub.files()).some((n) => n.includes('2026-12-04')), 'K 棒照傳');
+  assert.equal((await next.run('kbars-restore')).job.error, undefined);
+  await next.run('kbars-publish');
+  assert.deepEqual([await days(next), manifestOf(hub).dividends!.files[0]!.notices, (await status(next)).uploaded], [['2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21'], 5, true]);
 });
 
 test('本機的檔壞了、不見了，資料庫裡都還在：直接重出，不會把壞的傳上去；換一個空的 repo 也放得上去', async (t) => {

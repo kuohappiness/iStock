@@ -126,6 +126,8 @@ export interface KbarsOptions {
 /** 放在哪個私人 repo（owner/name），與上傳過的檔名。 */
 const REPO_SETTING = 'kbars.repo';
 const PUBLISHED_SETTING = 'kbars.published';
+/** 上傳過的裡面的一筆：拿回來時 repo 上的除權息公告不見了或壞了，之後這一台的可以蓋掉它。 */
+const DIVIDENDS_LOST = `${DIVIDENDS_FILE}#lost`;
 const TOKEN_NAME = 'github.kbars-token';
 /** 同步的資料夾，與上一次同步確認過的檔（{ dir, files: 檔名 → sha256, last }）。 */
 const MIRROR_SETTING = 'kbars.mirror';
@@ -585,6 +587,10 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     };
     for (const item of items) await send(item);
     // 除權息公告最後才傳，緊接著清單：傳到一半停掉時，清單和它對不上的時間最短。傳不上去也不擋 K 棒的清單。
+    // 清單上有公告、這一台卻從來沒拿過也沒傳過（用不認得公告的舊版接回來的）：手上的多半比較少，不能蓋掉 repo 上的。
+    const listedThere = there === undefined ? undefined : (JSON.parse(there) as KbarsManifest).dividends;
+    const unseen = !!listedThere?.files.length && ![...done].some((key) => key.startsWith(`${DIVIDENDS_FILE}#`));
+    if (unseen) for (const f of m.dividends?.files ?? []) if (!broken.includes(f.name)) broken.push(f.name);
     for (const f of (m.dividends?.files ?? []).filter((x) => !broken.includes(x.name))) {
       try {
         await send({ key: keyOf(f), f, note: `除權息公告｜到 ${f.through}｜${f.notices} 則、收過 ${f.days} 天｜sha256 ${f.sha256}`, again: true });
@@ -597,8 +603,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     let [text, textSha] = [json, sha];
     if (broken.length) {
       const { dividends: _, ...rest } = m;
-      const kept = there === undefined ? undefined : (JSON.parse(there) as KbarsManifest).dividends;
-      text = JSON.stringify({ ...rest, ...(kept ? { dividends: kept } : {}) }, null, 2);
+      text = JSON.stringify({ ...rest, ...(listedThere ? { dividends: listedThere } : {}) }, null, 2);
       textSha = sha256Of(text);
     }
     if (uploaded || (await host.storage.getSetting(PUBLISHED_MANIFEST)) !== textSha) {
@@ -607,11 +612,12 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       await host.storage.setSetting(PUBLISHED_MANIFEST, textSha);
     }
     host.log.info('kbars.published', { uploaded });
+    if (unseen && broken.length) return { uploaded, failed: '這一台還沒拿回 repo 上的除權息公告，先不蓋掉：跑 istock-admin kbars-restore；K 棒傳好了' };
     return { uploaded, ...(broken.length ? { failed: '除權息公告沒有傳上去（檔不見了、壞了或傳到一半斷線），之後會再試；K 棒傳好了' } : {}) };
   };
   /** 除權息公告沒出成：💡 這個時刻之前不再自己試（每 10 分鐘試一次沒有用）。 */
   let dividendsRetry = 0;
-  const repoHasDividends = async () => (await host.storage.getSetting(REPO_SETTING)) !== undefined && (JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]).some((key) => key.startsWith(`${DIVIDENDS_FILE}#`));
+  const repoHasDividends = async () => (await host.storage.getSetting(REPO_SETTING)) !== undefined && (JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]).some((key) => key.startsWith(`${DIVIDENDS_FILE}#`) && key !== DIVIDENDS_LOST);
   /** 同步的資料夾（能用的話）。 */
   const mirrorPlace = async () => {
     const dest = await host.storage.getSetting(MIRROR_SETTING);
@@ -750,7 +756,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     for (const entry of readdirSync(dir)) if (/^kbars-(?!dividends-damaged-).+\.sqlite$/.test(entry) && !names.has(entry)) removeFile(join(dir, entry));
     try { for (const entry of readdirSync(box)) removeFile(join(box, entry)); rmdirSync(box); } catch { /* 沒有這個資料夾 */ }
     await host.storage.setSetting(REPO_SETTING, repo);
-    await host.storage.setSetting(PUBLISHED_SETTING, JSON.stringify([...(m.full ? [m.full] : []), ...m.updates].map((f) => f.name).concat(changing(m).filter((f) => f.name !== DIVIDENDS_FILE || !dividends?.failed).map(keyOf))));
+    await host.storage.setSetting(PUBLISHED_SETTING, JSON.stringify([...(m.full ? [m.full] : []), ...m.updates].map((f) => f.name).concat(changing(m).filter((f) => f.name !== DIVIDENDS_FILE || !dividends?.failed).map(keyOf), dividends?.failed ? [DIVIDENDS_LOST] : [])));
     await host.storage.setSetting(PUBLISHED_MANIFEST, sha256Of(text));
     await host.storage.setSetting(RESTORED_SETTING, JSON.stringify({ at: now(), files: total.files }));
     await host.storage.setSetting(RESTORE_SETTING, undefined);
