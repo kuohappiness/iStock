@@ -19,7 +19,7 @@ import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
 import { createPublisher, isRepoName, PublishError } from './kbars-publish.ts';
 import type { PublishFetch } from './kbars-publish.ts';
-import { exportMinuteMonth, importMinuteFile, isMonth, MINUTE_FORMAT, MINUTE_FORMAT_VERSION, MinuteExportError, minuteKeepFrom } from './kbars-minute.ts';
+import { exportMinuteMonth, fileMinuteBars, importMinuteFile, isMonth, MINUTE_FORMAT, MINUTE_FORMAT_VERSION, MinuteExportError, minuteFileName, minuteKeepFrom } from './kbars-minute.ts';
 import type { MinuteFile } from './kbars-minute.ts';
 import { checkMirrorDir, listedFiles, MirrorError, mirrorFiles, removeFile, sha256File } from './kbars-mirror.ts';
 import { fetchFile } from './kbars-restore.ts';
@@ -126,6 +126,8 @@ const PUBLISHED_MANIFEST = 'kbars.publishedManifest';
 const PUBLISHING_MANIFEST = 'kbars.publishingManifest';
 /** 從 repo 拿回來還沒做完：{ repo, imported: 寫進資料庫的檔的 sha256 }。 */
 const RESTORE_SETTING = 'kbars.restore';
+/** 上一次拿完了：{ at, files }。 */
+const RESTORED_SETTING = 'kbars.restored';
 const sha256Of = (text: string) => createHash('sha256').update(text).digest('hex');
 /** 官方日 K 還沒公布、這次沒出完的 1 分 K 月份，與當時交易所最後補完的時間：交易所又補完一次才再出（不每 10 分鐘整個月重出）。 */
 const MINUTE_PENDING = 'kbars.minutePending';
@@ -208,7 +210,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     job = { what, startedAt: now() };
     const j = job;
     current = fn().then((result) => { j.result = result; }, (error: unknown) => {
-      j.error = isOurError(error) ? (error as Error).message : error instanceof Error ? error.name : 'unknown';
+      j.error = isOurError(error) ? (error as Error).message : (error as { code?: unknown }).code === 'ENOSPC' ? '空間滿了：清出空間再跑一次' : error instanceof Error ? error.name : 'unknown';
       host.log.warn('kbars.failed', { what, kind: error instanceof Error ? error.name : 'unknown' });
     }).finally(() => { running = false; });
     return 'started';
@@ -382,6 +384,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
 
   /**
    * 上一次出的那個月的檔裡有、今天的商品清單沒有的（下市的）：照舊放進去，重出時不會默默少掉。讀不到舊檔就算了。
+   * 檔是從私人 repo 拿回來的話，資料庫裡沒有它們的 K（匯入時略過），從舊檔照抄（carried）。
    */
   const delisted = (previous: MinuteFile | undefined, list: readonly Instrument[]): Instrument[] => {
     if (!previous || !existsSync(join(dir, previous.name))) return [];
@@ -393,6 +396,11 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
         .filter((r) => !have.has(String(r.instrument)) && VENUES.has(String(r.venue)))
         .map((r) => ({ type: 'instrument', v: 0, ts: 0, instrument: String(r.instrument), venue: String(r.venue), symbol: String(r.symbol), name: String(r.name), kind: String(r.kind), priceDecimals: Number(r.price_decimals) }) as unknown as Instrument);
     } catch { return []; } finally { try { db?.close(); } catch { /* 已經關了 */ } }
+  };
+
+  const carried = (previous: MinuteFile, inst: Instrument): Bar[] => {
+    const db = new DatabaseSync(join(dir, previous.name), { readOnly: true });
+    try { return fileMinuteBars(db, inst); } finally { db.close(); }
   };
 
   /** 交易所最後補完的時間（exchange.status 的 lastSuccessAt；沒有是 0）。 */
@@ -448,8 +456,9 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       const manifest = loadManifest();
       const files = manifest.minute?.files ?? [];
       const previous = files.find((f) => f.month === month);
+      const gone = delisted(previous, list);
       const r = await exportMinuteMonth({
-        storage: host.storage, instruments: [...list, ...delisted(previous, list)], dir, month, now: now(), previous, stopping: () => stopping,
+        storage: host.storage, instruments: [...list, ...gone], carried: (inst) => (gone.includes(inst) ? carried(previous!, inst) : []), dir, month, now: now(), previous, stopping: () => stopping,
         progress: (d, total) => { job!.done = d; job!.total = total; },
       });
       pending += r.pending;
@@ -526,7 +535,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const sha = sha256Of(json);
     const there = await pub.manifest();
     if (there !== undefined && ![sha, await host.storage.getSetting(PUBLISHED_MANIFEST), await host.storage.getSetting(PUBLISHING_MANIFEST)].includes(sha256Of(there)))
-      throw new KbarsError('repo 上的 K 棒是別台放的，不蓋掉：先跑 istock-admin kbars-restore 拿回來接著做，或換一個 repo');
+      throw new KbarsError('repo 上的 K 棒不是這一台上次放的（是別台放的，或中間換過 repo），不蓋掉：先跑 istock-admin kbars-restore 拿回來接著做，或換一個 repo');
     // 日 K 的檔出了就不變，記檔名；1 分 K 的檔名不變、內容會變（當月每天重出），記「檔名#sha256」。
     const items = [
       ...daily.map((f) => ({ key: f.name, f, note: `${f.kind === 'full' ? '完整檔' : '更新檔'}｜到 ${f.through}｜${f.bars} 根日 K、${f.actions} 筆事件｜sha256 ${f.sha256}` })),
@@ -578,6 +587,11 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     if (!listed?.files.length) throw new KbarsError('repo 上的清單看不懂，沒有拿');
     const m = JSON.parse(text) as KbarsManifest;
     if (m.formatVersion > KBARS_FORMAT_VERSION || (m.minute?.formatVersion ?? 0) > MINUTE_FORMAT_VERSION) throw new KbarsError('清單的格式比這版伺服器新：先更新伺服器');
+    // 之後從清單寫的日子接著出：寫到未來的話，會永遠以為沒有新的。
+    const today = localParts(now(), 'TWSE').day;
+    const days = [...(m.full ? [m.full] : []), ...m.updates].flatMap((f) => [f.through, ...Object.values(f.throughByVenue ?? {})]);
+    if (!days.every((day) => typeof day === 'string' && isTradingDayText(day) && day <= today) || !(m.minute?.files ?? []).every((f) => isMonth(f.month) && f.name === minuteFileName(f.month)))
+      throw new KbarsError('repo 上的清單裡有不對的日期，沒有拿');
     // 還沒登入行情時商品清單是空的，檔裡的會全部被略過。
     const venues = new Set(instruments().map((i) => i.venue as string));
     if (![...VENUES].every((venue) => venues.has(venue))) throw new KbarsError('股票清單還沒拿到：等行情登入好了再跑');
@@ -606,10 +620,11 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       state.imported.push(file.sha256);
       await save();
     }
-    // 這一台出過、repo 上沒有的月份：接上之後重出。
+    // 這一台出過、repo 上沒有或內容不一樣的月份（例如這裡多幾天、還沒傳上去）：接上之後重出。
     let own: MinuteFile[] = [];
     try { own = loadManifest().minute?.files ?? []; } catch { /* 不見了或壞了：就是要換掉它 */ }
-    const extra = own.map((f) => f.month).filter((month) => ![...months.values()].includes(month));
+    const same = new Set((m.minute?.files ?? []).map((f) => `${f.month}#${f.contentSha256}`));
+    const extra = own.filter((f) => !same.has(`${f.month}#${f.contentSha256}`)).map((f) => f.month);
     if (extra.length) await markMinuteDirty(host.storage, extra);
     const names = new Set(listed.files.map((f) => f.name));
     for (const [n, file] of listed.files.entries()) if (places[n] !== join(dir, file.name)) renameSync(places[n]!, join(dir, file.name));
@@ -619,6 +634,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     await host.storage.setSetting(REPO_SETTING, repo);
     await host.storage.setSetting(PUBLISHED_SETTING, JSON.stringify([...(m.full ? [m.full] : []), ...m.updates].map((f) => f.name).concat((m.minute?.files ?? []).map((f) => `${f.name}#${f.sha256}`))));
     await host.storage.setSetting(PUBLISHED_MANIFEST, sha256Of(text));
+    await host.storage.setSetting(RESTORED_SETTING, JSON.stringify({ at: now(), files: total.files }));
     await host.storage.setSetting(RESTORE_SETTING, undefined);
     host.log.info('kbars.restored', { files: total.files, bars: total.bars, actions: total.actions, skippedInstruments: total.skippedInstruments });
     return total;
@@ -704,6 +720,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     },
     'kbars-publish': async (args) => {
       if (args.repo !== undefined && !isRepoName(args.repo)) throw new AdminError('repo 的寫法是 帳號/名稱');
+      if (await host.storage.getSetting(STANDBY_SETTING)) await allowed();
       // 換一個 repo：不等拿回來了。
       if (args.repo !== undefined && !running && (await loadRestore()) && (await loadRestore())!.repo !== args.repo) await host.storage.setSetting(RESTORE_SETTING, undefined);
       await allowed();
@@ -753,9 +770,10 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     },
     'kbars-status': async () => {
       const mirror = await loadMirrorState();
+      const restored = await host.storage.getSetting(RESTORED_SETTING);
       const dest = await host.storage.getSetting(MIRROR_SETTING);
       return {
-        running, job: job ?? null, standby: (await host.storage.getSetting(STANDBY_SETTING)) !== undefined, restoring: (await loadRestore()) !== undefined,
+        running, job: job ?? null, standby: (await host.storage.getSetting(STANDBY_SETTING)) !== undefined, restore: (await loadRestore()) ? { state: 'unfinished' } : restored ? { state: 'done', ...JSON.parse(restored) as object } : { state: 'never' },
         publish: { repo: (await host.storage.getSetting(REPO_SETTING)) ?? null, token: host.vault().get(TOKEN_NAME) !== undefined, files: (JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]).length },
         mirror: { set: !!dest, files: dest ? Object.keys(mirror.files).length : 0, last: mirror.last ?? null },
         minuteDirty: await minuteDirty(host.storage),

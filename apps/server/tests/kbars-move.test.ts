@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Bar, Instrument } from '@istock/sdk';
 import { localToMicros } from '@istock/sdk';
 import type { CommandHost } from '../src/server.ts';
@@ -29,7 +30,7 @@ const minutes = (day: string) => [[9, 0, 1000, 1010, 995, 1005], [13, 29, 1005, 
   return { type: 'bar', v: 0, instrument: A.instrument, source: 'sinopac', interval: '1m', start, ts: start + 60_000_000, tradingDay: day, open: open!, high: high!, low: low!, close: close!, volume: 1000, final: true };
 });
 
-type Status = { running: boolean; standby: boolean; restoring: boolean; job: { what: string; file?: string; error?: string; result: any }; manifest: { full: { name: string }; updates: { name: string }[]; minute?: { files: { month: string }[] } } | null };
+type Status = { running: boolean; standby: boolean; restore: { state: string; files?: number }; job: { what: string; file?: string; error?: string; result: any }; manifest: { full: { name: string }; updates: { name: string }[]; minute?: { files: { month: string }[] } } | null };
 
 async function machine(t: TestContext, clock: { now: number }, hub: ReturnType<typeof fakeGitHub>, list = [A, B], minuteBusy = () => false) {
   const dir = tempDir(t);
@@ -132,7 +133,7 @@ test('kbars-restore：拿回來的和原本那一台一樣，之後從那裡接�
   const s = await next.run('kbars-restore', { repo: REPO });
   assert.equal(s.job.error, undefined);
   assert.deepEqual(s.job.result, { files: 3, imported: 3, bars: 6, actions: 0, skippedInstruments: 0 });
-  assert.deepEqual([s.restoring, next.kbars(), s.manifest], [false, old.kbars(), (await old.settle()).manifest]);
+  assert.deepEqual([s.restore, next.kbars(), s.manifest], [{ state: 'done', at: clock.now, files: 3 }, old.kbars(), (await old.settle()).manifest]);
   for (const name of next.kbars()) assert.equal(await sha256File(join(next.dir, 'kbars', name)), await sha256File(join(old.dir, 'kbars', name)), name);
   assert.deepEqual([await next.days(A), await next.days(B)], [['2026-12-01', '2026-12-02'], ['2026-12-01', '2026-12-02']]);
   assert.equal((await next.storage.readBars({ instrument: A.instrument, interval: '1m', from: 0, to: Number.MAX_SAFE_INTEGER })).bars.length, 2);
@@ -165,7 +166,7 @@ test('kbars-restore 停在一半：做完之前不匯出、不上傳，再跑一
   hub.hooks.download = (name, data) => (name === broken ? (async function* cut() { yield data.subarray(0, 100); throw new TypeError('terminated at https://example.invalid/'); })() : undefined);
   const s = await next.run('kbars-restore', { repo: REPO });
   assert.equal(s.job.error, `抓 ${broken} 時斷線了`);
-  assert.deepEqual([s.restoring, s.manifest, s.job.file], [true, null, `2/3 ${broken}`]);
+  assert.deepEqual([s.restore.state, s.manifest, s.job.file], ['unfinished', null, `2/3 ${broken}`]);
   for (const [name, args] of [['kbars-export', { full: true }], ['kbars-publish', {}], ['kbars-publish', { repo: REPO }], ['kbars-minute-export', {}], ['kbars-mirror', { dir: next.dir }]] as const)
     await assert.rejects(async () => next.commands[name]!(args), /還沒做完/, name);
   await next.tick();
@@ -179,7 +180,7 @@ test('kbars-restore 停在一半：做完之前不匯出、不上傳，再跑一
   broken = '';
   hub.calls.length = 0;
   const done = await next.run('kbars-restore');
-  assert.deepEqual([done.job.error, done.job.result.imported, done.restoring], [undefined, 2, false]);
+  assert.deepEqual([done.job.error, done.job.result.imported, done.restore.state], [undefined, 2, 'done']);
   assert.ok(!hub.calls.some((call) => call.includes('kbars-full')), '第一個檔不重抓');
   assert.ok(!existsSync(join(next.dir, 'kbars', 'restore')));
   assert.equal(readFileSync(join(next.dir, 'kbars', 'manifest.json'), 'utf8'), Buffer.from(hub.manifest()!, 'base64').toString());
@@ -189,24 +190,32 @@ test('kbars-restore：股票清單還沒拿到、repo 是空的、清單看不�
   const { clock, hub } = await published(t);
   const next = await machine(t, clock, hub, [A]);
   assert.match((await next.run('kbars-restore', { repo: REPO })).job.error!, /股票清單還沒拿到/);
-  assert.equal((await next.settle()).restoring, false);
+  assert.equal((await next.settle()).restore.state, 'never');
   const empty = await machine(t, clock, fakeGitHub('0000-token'));
   assert.match((await empty.run('kbars-restore', { repo: REPO })).job.error!, /還沒有 K 棒的清單/);
 
   next.instruments.push(B);
   const manifest = hub.releases.find((r) => r.tag === 'manifest')!.assets[0]!;
   const good = manifest.data;
-  for (const [text, says] of [['{', /看不懂/], [good.toString().replaceAll('kbars-full-', '../kbars-full-'), /看不懂/], [good.toString().replace('"formatVersion": 1', '"formatVersion": 2'), /比這版伺服器新/]] as const) {
+  for (const [text, says] of [['{', /看不懂/], [good.toString().replaceAll('kbars-full-', '../kbars-full-'), /看不懂/], [good.toString().replace('"formatVersion": 1', '"formatVersion": 2'), /比這版伺服器新/],
+    [good.toString().replace(/("TWSE": )"[^"]+"/, '$1"9999-12-31"'), /不對的日期/], [good.toString().replace(/("TWSE": )"[^"]+"/, '$1"2026-02-30"'), /不對的日期/], [good.toString().replace('"month": "2026-12"', '"month": "2026-11"'), /不對的日期/]] as const) {
     manifest.data = Buffer.from(text);
     assert.match((await next.run('kbars-restore', { repo: REPO })).job.error!, says);
   }
-  assert.equal((await next.settle()).restoring, false);
+  assert.equal((await next.settle()).restore.state, 'never');
   manifest.data = good;
   hub.hooks.download = (name) => (name.startsWith('kbars-') ? (async function* cut() { throw new Error('x'); })() : undefined);
   await next.run('kbars-restore', { repo: REPO });
-  assert.equal((await next.settle()).restoring, true);
+  assert.equal((await next.settle()).restore.state, 'unfinished');
+  hub.hooks.download = (name) => (name.startsWith('kbars-') ? (async function* full() { throw Object.assign(new Error('x'), { code: 'ENOSPC' }); })() : undefined);
+  assert.match((await next.run('kbars-restore', { repo: REPO })).job.error!, /空間滿了/);
+  // 是備援的時候不換 repo，也不能把「還沒拿完」弄丟。
+  await next.commands['kbars-standby']!({ on: true });
+  await assert.rejects(async () => next.commands['kbars-publish']!({ repo: 'owner0000/other' }), /主機的備援/);
+  assert.equal((await next.settle()).restore.state, 'unfinished');
+  await next.commands['kbars-standby']!({ on: false });
   await next.commands['kbars-publish']!({ repo: 'owner0000/other' });
-  assert.equal((await next.settle()).restoring, false);
+  assert.equal((await next.settle()).restore.state, 'never');
 });
 
 test('kbars-restore：這一台自己出過的換成 repo 上的；只有這裡有的月份、還有沒出過的改動的月份，接上之後重出', async (t) => {
@@ -230,6 +239,33 @@ test('kbars-restore：這一台自己出過的換成 repo 上的；只有這裡�
   assert.deepEqual(next.kbars(), old.kbars());
   assert.equal(await sha256File(join(next.dir, 'kbars', name)), await sha256File(join(old.dir, 'kbars', name)));
   assert.deepEqual((await minuteDirty(next.storage)).toSorted(), ['2026-11', '2026-12']);
+});
+
+test('kbars-restore 之後重出：檔裡有、商品清單沒有的（下市的）照舊在；這裡比較完整、還沒傳上去的月份重出', async (t) => {
+  const { clock, hub, old } = await published(t);
+  // 原本那一台：B 也有 1 分 K，傳上去了。
+  await old.storage.importMinuteBars(minutes('2026-12-01').map((b) => ({ ...b, instrument: B.instrument })));
+  await old.run('kbars-minute-export', { month: '2026-12' });
+  const symbols = (dir: string) => { const db = new DatabaseSync(join(dir, 'kbars', 'kbars-1m-2026-12.sqlite'), { readOnly: true }); try { return db.prepare('SELECT instrument, trading_day AS day, count(*) AS n, sum(volume) AS v FROM bar_1m GROUP BY 1, 2 ORDER BY 1, 2').all().map((r) => Object.values(r).join(' ')); } finally { db.close(); } };
+  // 上櫃的清單裡還有別檔，B 下市了。
+  const next = await machine(t, clock, hub, [A, instrument('TPEX', '000066')]);
+  const s = await next.run('kbars-restore', { repo: REPO });
+  assert.deepEqual([s.job.error, s.job.result.skippedInstruments], [undefined, 1]);
+  await next.storage.importMinuteBars(minutes('2026-12-02'));
+  const again = await next.run('kbars-minute-export', { month: '2026-12' });
+  assert.equal(again.job.result.published.uploaded, 1);
+  assert.deepEqual(symbols(next.dir), ['TPEX:000088 2026-12-01 2 2000', 'TWSE:000077 2026-12-01 2 2000', 'TWSE:000077 2026-12-02 2 2000']);
+  // 內容沒變就不換檔。
+  assert.equal((await next.run('kbars-minute-export', { month: '2026-12' })).job.result.minute.unchanged, 1);
+
+  // 原本那一台多一天、還沒傳上去就換成 repo 上的：那個月會再出。
+  await old.storage.importDailyBars([daily(A, '2026-12-03')]);
+  await old.storage.importMinuteBars(minutes('2026-12-03'));
+  await old.run('kbars-minute-export', { month: '2026-12' });
+  assert.equal((await old.run('kbars-restore')).job.error, undefined);
+  assert.deepEqual(await minuteDirty(old.storage), ['2026-12']);
+  await old.run('kbars-minute-export');
+  assert.deepEqual(symbols(old.dir), ['TPEX:000088 2026-12-01 2 2000', ...['01', '02', '03'].map((day) => `TWSE:000077 2026-12-${day} 2 2000`)]);
 });
 
 test('repo 上的清單：傳到一半的不算，換名換到一半的認得', async (t) => {

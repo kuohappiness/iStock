@@ -75,6 +75,8 @@ export interface ExportMinuteInput {
   /** 系統時鐘，epoch 微秒。 */
   now: number;
   previous?: MinuteFile | undefined;
+  /** 上一次的檔裡這一檔的 K：資料庫沒有的那幾天照抄（下市、匯入時略過的）。 */
+  carried?: (instrument: Instrument) => readonly Bar[];
   stopping: () => boolean;
   progress?: (done: number, total: number) => void;
 }
@@ -123,10 +125,11 @@ export async function exportMinuteMonth(input: ExportMinuteInput): Promise<Expor
         if (!list2) byDay.set(b.tradingDay, (list2 = []));
         list2.push(b);
       }
-      if (!byDay.size) continue;
+      const kept = (input.carried?.(inst) ?? []).filter((b) => !byDay.has(b.tradingDay));
+      if (!byDay.size && !kept.length) continue;
       const daily = new Map((await storage.readBars({ instrument: inst.instrument, interval: '1d', from, to })).bars
         .filter((b) => OFFICIAL.has(b.source)).map((b) => [b.tradingDay, b]));
-      const rows: Bar[] = [];
+      const rows: Bar[] = [...kept];
       for (const day of [...byDay.keys()].sort()) {
         const dayBars = byDay.get(day)!;
         if (!dayBars.some((b) => b.volume > 0)) continue;
@@ -178,6 +181,20 @@ export async function exportMinuteMonth(input: ExportMinuteInput): Promise<Expor
   }
 }
 
+/** 1 分 K 的檔裡這一檔的每一根。 */
+export function fileMinuteBars(db: DatabaseSync, inst: Instrument): Bar[] {
+  const rows = db.prepare('SELECT trading_day, minute, open, high, low, close, volume, turnover FROM bar_1m WHERE instrument = ? ORDER BY trading_day, minute').all(inst.instrument);
+  return (rows as Record<string, number | string | null>[]).map((r): Bar => {
+    const minute = Number(r.minute);
+    const start = localToMicros(inst.venue, String(r.trading_day), Math.floor(minute / 60), minute % 60);
+    return {
+      type: 'bar', v: 0, instrument: inst.instrument, source: 'kbars', interval: '1m', tradingDay: String(r.trading_day), ts: start + 60_000_000, start,
+      open: Number(r.open), high: Number(r.high), low: Number(r.low), close: Number(r.close), volume: Number(r.volume), final: true,
+      ...(r.turnover === null ? {} : { turnover: Number(r.turnover) }),
+    };
+  });
+}
+
 /**
  * 匯入一個 1 分 K 的檔：記成 kbars（只補洞，同 market-db 的 FILL_ONLY）。寫之前先看整個檔：日期是真的日子、分鐘在一天之內、
  * 價格是整數而且開高低收對得上、量不是負的、每一列都屬於檔裡的某一檔；有一處不對整個檔不收。
@@ -207,7 +224,6 @@ export async function importMinuteFile(db: DatabaseSync, input: {
   }
   badRows += (db.prepare('SELECT count(*) AS n FROM bar_1m').get() as { n: number }).n - listed;
   if (badRows) throw new MinuteExportError(`檔裡有 ${badRows} 筆格式不對（日期、分鐘、價格或商品）：整個檔不收`);
-  const barsOf = db.prepare('SELECT trading_day, minute, open, high, low, close, volume, turnover FROM bar_1m WHERE instrument = ? ORDER BY trading_day, minute');
   let bars = 0;
   let skippedInstruments = 0;
   let skippedBars = 0;
@@ -216,15 +232,7 @@ export async function importMinuteFile(db: DatabaseSync, input: {
     input.progress?.(list.length + n, list.length * 2);
     const inst = input.known.get(row.instrument);
     if (!inst) { skippedInstruments++; skippedBars += count(row.instrument); continue; }
-    const out = (barsOf.all(row.instrument) as Record<string, number | string | null>[]).map((r): Bar => {
-      const minute = Number(r.minute);
-      const start = localToMicros(inst.venue, String(r.trading_day), Math.floor(minute / 60), minute % 60);
-      return {
-        type: 'bar', v: 0, instrument: inst.instrument, source: 'kbars', interval: '1m', tradingDay: String(r.trading_day), ts: start + 60_000_000, start,
-        open: Number(r.open), high: Number(r.high), low: Number(r.low), close: Number(r.close), volume: Number(r.volume), final: true,
-        ...(r.turnover === null ? {} : { turnover: Number(r.turnover) }),
-      };
-    });
+    const out = fileMinuteBars(db, inst);
     if (out.length) bars += (await input.storage.importMinuteBars(out)).written;
     await yieldNow();
   }
