@@ -981,3 +981,20 @@ test('日 K 只有最近幾個月的原因（美股第 4 段）：跟著日 K �
   assert.equal((await h.center.series(TX, '1d', true)).history?.note, undefined);
   h.center.stop();
 });
+
+test('交易分析的三種訊息原樣交給帳務的入口，只能登記一次；畫線的入口只送畫線的', async (t) => {
+  const h = await open(t, '2026-12-23T10:00:00');
+  const heard: unknown[] = [];
+  const send = h.center.takeAnalysis((m) => { heard.push(m); });
+  assert.throws(() => h.center.takeAnalysis(() => {}), /已經有人收了/);
+  const messages = [{ type: 'analysis', state: null }, { type: 'analysis.reply', id: 1, reply: { ok: false, code: 'busy' } }, { type: 'analysis.result', opId: 'a', result: { ok: true } }];
+  for (const m of messages) h.receive(m);
+  assert.deepEqual(heard, messages);
+  const command = { type: 'analysis.command', opId: 'a', command: { op: 'mark', instrument: TW, mark: null } } as const;
+  const before = h.sent.length;
+  assert.equal(h.center.drawings().send(command as never), false);
+  assert.equal(h.sent.length, before);
+  assert.equal(send(command), true);
+  assert.deepEqual(h.sent.slice(before), [command]);
+  assert.equal(h.center.drawings().send({ type: 'drawing.command', opId: 'b', command: { op: 'delete', id: 'x' } }), true);
+});
