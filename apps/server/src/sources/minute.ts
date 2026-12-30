@@ -119,6 +119,8 @@ export interface MinuteCollector {
   commands: Record<string, AdminCommand>;
   /** 正在跑一輪。 */
   busy(): boolean;
+  /** 自動收集開著、今晚（14:30 起算）還沒做完：排在它後面的（美股的歷史，us-history.ts）等它，預算先給台股用。 */
+  waiting(): boolean;
 }
 
 /**
@@ -446,9 +448,12 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
 
   /** 有事做才開始：一輪停在預算用完、做完、來源回空之後，等下一個晚上（14:30 起算）。 */
   let doneFor: string | undefined;
+  /** 上一次檢查時讀到的設定；還沒讀過當成開著（讓排在後面的多等一次）。 */
+  let autoOn = true;
   const tick = async () => {
     if (running || stopping || !inWindow() || options.exportBusy?.() || options.indexBusy?.() || options.indexFirst?.()) return;
-    if ((await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) !== 'on') return;
+    autoOn = (await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) === 'on';
+    if (!autoOn) return;
     const night = nightOf(now());
     // 讀設定的那一下，匯出或指數可能剛開始：再看一次。
     if (doneFor === night || running || stopping || options.exportBusy?.() || options.indexBusy?.() || options.indexFirst?.()) return;
@@ -459,6 +464,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
 
   return {
     busy: () => running,
+    waiting: () => !stopping && autoOn && doneFor !== nightOf(now()),
     commands: {
       'minute-run': async (args) => {
         if (options.exportBusy?.()) return { result: 'exportBusy' };
@@ -470,6 +476,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       'minute-auto': async (args) => {
         if (args.on !== true && args.on !== false) throw new AdminError('要給 on 或 off');
         await host.storage.setSetting(AUTO_SETTING, args.on ? 'on' : undefined);
+        autoOn = args.on;
         return { result: args.on ? 'on' : 'off' };
       },
       'minute-reset': async () => {

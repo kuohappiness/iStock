@@ -15,7 +15,7 @@ import type { TradingCalendar } from '../core/calendar.ts';
 import { continuousRolls, parseRolls, ROLLS_META } from '../core/rolls.ts';
 import type { RollSample, StoredRoll, StoredRolls } from '../core/rolls.ts';
 import type { CommandHost } from '../server.ts';
-import { dailyFromMinutes, minuteHistory, nightOf } from './minute-history.ts';
+import { dailyFromMinutes, minuteHistory, nightOf, withStored } from './minute-history.ts';
 import type { AskMinutes, MinuteHistory, MinuteHistoryOptions } from './minute-history.ts';
 
 /** 一次最多查幾天：永豐一次 30 天，夜盤要從前一個交易日的晚上查起（週末三天），留一點。 */
@@ -189,22 +189,6 @@ export function futuresHistory(host: CommandHost, options: FuturesHistoryOptions
     return failed;
   };
 
-  /**
-   * 最近一年：整個交易日從資料庫讀回來（來源的加核心自己合成、來源沒有的那幾分鐘）合日 K，來源少了頭尾也補得到；讀不完整就用來源給的。
-   */
-  const withStored = async (instrument: InstrumentId, recent: readonly Bar[]): Promise<readonly Bar[]> => {
-    if (!recent.length) return recent;
-    const days = new Set(recent.map((b) => b.tradingDay));
-    const market = daysOf(instrument);
-    // 表沒有的年份，那天的夜盤可能在假日前一晚：從手上最早的那一根與那天的第一段開盤，取早的
-    const from = Math.min(...recent.map((b) => b.start), ...[...days].map((d) => market.startsAt(d)));
-    const to = Math.max(...recent.map((b) => b.start + 1), ...[...days].map((d) => market.sessions(d).at(-1)!.lateEnd));
-    const read = await host.storage.readBars({ instrument, interval: '1m', from, to });
-    if (read.truncated || read.cancelled) return recent;
-    const source = recent[0]!.source;
-    return read.bars.filter((b) => days.has(b.tradingDay)).map((b) => ({ ...b, source }));
-  };
-
   /** 有日盤 K 棒的那幾天的：只有夜盤的還沒收完、或來源當天少了日盤，日 K 先不寫、下一次再查。 */
   const wholeDays = (instrument: InstrumentId, bars: readonly Bar[]): Bar[] => {
     const market = daysOf(instrument);
@@ -254,7 +238,7 @@ export function futuresHistory(host: CommandHost, options: FuturesHistoryOptions
       const fresh = recent.filter((b) => b.source !== 'core');
       const minute = fresh.length ? (await host.storage.importMinuteBars(fresh, { replaceCore: true })).written : 0;
       const older = bars.filter((b) => b.tradingDay < keepFrom);
-      const whole = wholeDays(instrument, untilClose(instrument, start, [...older, ...await withStored(instrument, recent)]));
+      const whole = wholeDays(instrument, untilClose(instrument, start, [...older, ...await withStored(host.storage, daysOf(instrument), instrument, recent)]));
       const daily = (await host.storage.importDailyBars(dailyFromMinutes(whole))).written;
       const days = dayListOf(whole);
       await noteSettlements(instrument, start, whole, days);

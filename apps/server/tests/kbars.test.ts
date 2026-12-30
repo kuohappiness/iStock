@@ -4,11 +4,13 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Bar, CorporateAction, Instrument } from '@istock/sdk';
 import { localToMicros } from '@istock/sdk';
 import { kbarsCommands, selectForPack, sha256File } from '../src/sources/kbars.ts';
 import type { PublishFetch } from '../src/sources/kbars-publish.ts';
+import { markMinuteDirty } from '../src/sources/minute-dirty.ts';
 import type { CommandHost } from '../src/server.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 
@@ -226,6 +228,20 @@ function pack(t: TestContext, edit: (db: DatabaseSync) => void): string {
   return file;
 }
 
+test('日 K 的先後：交易所、kbars ＞ Tiingo ＞ 其他來源 ＞ 伺服器自己的；一樣高的後來的蓋掉先來的，kbars 只補洞', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t) });
+  const ranks: Record<string, number> = { core: 1, sinopac: 2, finlab: 2, tiingo: 3, exchange: 4, kbars: 4 };
+  let n = 0;
+  for (const [first, a] of Object.entries(ranks)) for (const [second, b] of Object.entries(ranks)) {
+    const day = `2020-${String(1 + Math.floor(n / 28)).padStart(2, '0')}-${String(1 + (n++ % 28)).padStart(2, '0')}`;
+    await storage.importDailyBars([bar(day, 100, first)]);
+    const { written } = await storage.importDailyBars([bar(day, 200, second)]);
+    const wins = b > a || (b === a && second !== 'kbars');
+    const { bars } = await storage.readBars({ instrument: ID, interval: '1d', from: localToMicros('TWSE', day), to: localToMicros('TWSE', day) + 1 });
+    assert.deepEqual([written, bars[0]!.source, bars[0]!.close], wins ? [1, second, 200] : [0, first, 100], `${first} 之後寫 ${second}`);
+  }
+});
+
 test('匯入的檢查：清單外的商品略過並回報筆數；日期、價格或小數位數不對的整個檔不收、什麼都沒寫', async (t) => {
   const clock = { now: localToMicros('TWSE', '2026-12-04', 20, 0) };
   const s = await server(t, clock);
@@ -255,5 +271,33 @@ test('匯入的檢查：清單外的商品略過並回報筆數；日期、價�
     await c.commands['kbars-import']!({ path: pack(t, edit) });
     assert.match(String(((await c.settle()) as { job: { error?: string } }).job.error), error, name);
     assert.equal((await c.storage.readBars({ instrument: ID, interval: '1d', from: 0, to: Number.MAX_SAFE_INTEGER })).bars.length, 0, `${name}：什麼都沒寫`);
+  }
+});
+
+test('匯出擋住美股：資料庫裡有美股的日 K、1 分 K 與價格調整，日 K 與 1 分 K 的檔裡都沒有（Tiingo 的資料只准自己用）', async (t) => {
+  const US = 'US:AAA';
+  const us = { ...inst, instrument: US, symbol: 'AAA', venue: 'US', priceDecimals: 4 } as Instrument;
+  const s = await server(t, { now: localToMicros('TWSE', '2026-12-08', 20, 0) }, [inst, us]);
+  const minuteOf = (b: Bar, venue: 'TWSE' | 'US'): Bar => { const start = localToMicros(venue, b.tradingDay, 10); return { ...b, source: 'sinopac', interval: '1m', start, ts: start + 60_000_000 }; };
+  const days = ['2026-12-01', '2026-12-02'];
+  // 來源寫成官方的也一樣擋：看的是市場，不是來源
+  for (const source of ['tiingo', 'sinopac', 'exchange']) await s.storage.importDailyBars(days.map((d) => ({ ...bar(d, 100, source), instrument: US, start: localToMicros('US', d) })));
+  await s.storage.importMinuteBars(days.map((d) => minuteOf({ ...bar(d, 100, 'x'), instrument: US }, 'US')));
+  await s.storage.importCorporateActions([{ ...action('2026-12-02', 100, 90, 'exchange', 'dividend'), instrument: US }]);
+  await s.storage.importDailyBars(days.map((d) => bar(d, 1000, 'exchange')));
+  await s.storage.importMinuteBars(days.map((d) => minuteOf(bar(d, 1000, 'x'), 'TWSE')));
+  await markMinuteDirty(s.storage, ['2026-12']);
+  await s.commands['kbars-export']!({ full: true });
+  await s.settle();
+  await s.commands['kbars-minute-export']!({});
+  await s.settle();
+  const files = readdirSync(join(s.dir, 'kbars')).filter((f) => f.endsWith('.sqlite')).sort();
+  assert.equal(files.length, 2, files.join('、'));
+  for (const f of files) {
+    const db = new DatabaseSync(join(s.dir, 'kbars', f), { readOnly: true });
+    try {
+      assert.deepEqual((db.prepare('SELECT instrument FROM instrument').all() as { instrument: string }[]).map((r) => r.instrument), [ID], f);
+      assert.deepEqual((db.prepare(`SELECT DISTINCT instrument FROM ${f.includes('1m') ? 'bar_1m' : 'bar_1d'}`).all() as { instrument: string }[]).map((r) => r.instrument), [ID], f);
+    } finally { db.close(); }
   }
 });
