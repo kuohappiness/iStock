@@ -24,7 +24,7 @@ const oldViews = (db: DatabaseSync, columns: Map<string, string[]>) => VIEWS_1.m
 const columnsOf = (db: DatabaseSync) => new Map(VIEWS_1.map((v) => [v, all(db, `SELECT name FROM pragma_table_info('${v}')`).map((c) => String(c.name))]));
 
 test('原始層、標過處理的、每個舊檢視表的每個舊欄位一筆不差；多的欄位只加在最後', async () => {
-  const source = await open();
+  const source = await open(':memory:');
   loadSample(source, makeSample(3));
   rebuild(source);
   const [item] = all(source, 'SELECT item_id FROM check_item LIMIT 1');

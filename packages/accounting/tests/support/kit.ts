@@ -27,11 +27,14 @@ export const VERSION_1 = MIGRATIONS.slice(0, 1);
 /** 第 1 版的檔，內容和 from（現在的格式）一樣；使用者寫的那三張表第 1 版還沒有。 */
 export async function makeVersion1(path: string, from: DatabaseSync, key?: Uint8Array): Promise<void> {
   const { db, save } = await openAccounting(path, { now: NOW, migrations: VERSION_1, key });
+  // 一次存：一列存一次的話，Windows 上幾萬列要好幾分鐘。
+  db.exec('BEGIN');
   for (const table of [...RAW_TABLES, ...[...DERIVED_TABLES].reverse(), 'check_state']) {
     const columns = all(db, `SELECT name FROM pragma_table_info('${table}')`).map((c) => c.name);
     const put = db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`);
     for (const row of all(from, `SELECT ${columns.join(', ')} FROM ${table} ORDER BY rowid`)) put.run(...Object.values(row));
   }
+  db.exec('COMMIT');
   save();
   db.close();
 }
