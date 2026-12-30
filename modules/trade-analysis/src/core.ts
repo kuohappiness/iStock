@@ -57,7 +57,7 @@ export function shown(f: Figure, text: (n: number) => string, note = '', few: ke
 
 /**
  * 長期持有好幾檔合起來的含息總報酬：損益的合計 ÷ 每一檔投入最多時的合計，會落在各檔的中間。
- * 投入最多時的成本由那一檔的損益 ÷ 報酬率換回來；報酬率太接近 0 換不準，用現在的成本。有一檔算不出來就整個不寫。
+ * 投入最多時的成本由那一檔的損益 ÷ 報酬率換回來；報酬率太接近 0 換不準，用現在的成本，所以最後再夾回各檔的中間。有一檔算不出來就整個不寫。
  */
 export function longTotal(rows: AnalysisReport['report']['longTerm']): Figure {
   if (!rows.length) return { value: null, why: 'none' };
@@ -66,9 +66,10 @@ export function longTotal(rows: AnalysisReport['report']['longTerm']): Figure {
   for (const r of rows) {
     if (r.rate.value === null) return { value: null, why: 'noAnswer' };
     pnl += r.pnl;
-    most += Math.abs(r.rate.value) < 1e-3 ? r.cost : r.pnl / r.rate.value;
+    most += Math.abs(r.rate.value) < 1e-5 ? r.cost : r.pnl / r.rate.value;
   }
-  return most > 0 ? { value: pnl / most } : { value: null, why: 'none' };
+  const rates = rows.map((r) => r.rate.value!);
+  return most > 0 ? { value: Math.min(Math.max(...rates), Math.max(Math.min(...rates), pnl / most)) } : { value: null, why: 'none' };
 }
 
 // ---- 期間 ----
@@ -232,6 +233,8 @@ export function tradeRows(a: AnalysisReport): TradeRow[] {
     }),
   ];
 }
+/** 股利後面寫的：全部都改成實收才寫「實收」。 */
+export const dividendWord = (a: AnalysisReport): '估算' | '實收' => (a.report.dividends.length > 0 && a.report.dividends.every((d) => d.received) ? '實收' : '估算');
 export type TradeSort = 'name' | 'open' | 'close' | 'days' | 'invested' | 'costs' | 'pnl' | 'rate';
 /** 排序：沒有數字的一律在最後；還抱著的（close 是 null）當成最近。 */
 export function sortTrades(rows: readonly TradeRow[], by: TradeSort, ascending: boolean, name: (id: string) => string): TradeRow[] {

@@ -115,6 +115,9 @@ test('長期持有的合計：落在各檔的中間；賣掉大半也不會變�
   assert.equal(total(row(300, 1000), row(-100, 3000)), 0.05);
   assert.equal(total(row(300, 1000)), 0.3);
   assert.equal(total(row(0, 1000), row(200, 1000)), 0.1);
+  // 報酬率很接近 0、又賣到剩一點：不會拿剩下的成本去除
+  assert.equal(total(row(900, 1_000_000, 1000), row(800, 1_000_000, 1000)), 0.00085);
+  assert.ok(total(row(1, 1_000_000, 10), row(5000, 50_000))! <= 0.1);
   assert.equal(total(row(5, 10), { pnl: 1, cost: 1, rate: { value: null, why: 'none' } } as Long), null);
   assert.equal(total(), null);
 });

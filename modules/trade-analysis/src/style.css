@@ -1,6 +1,6 @@
 /* 交易分析（草稿 P14、P15）。只讀樣式變數；文字不加底色，選到的用重點色（使用者 2026-12-30），有底色的只有圖裡代表賺賠的格子與長條。 */
 .ta { position: absolute; inset: 0; overflow: auto; background: var(--panel); color: var(--text); font-family: var(--font-ui); font-size: var(--fs-base); line-height: 1.5; font-variant-numeric: tabular-nums; }
-.ta-body { box-sizing: border-box; max-width: 1760px; min-width: 640px; margin: 0 auto; padding: 14px 28px 40px; }
+.ta-body { box-sizing: border-box; max-width: 1760px; min-width: 900px; margin: 0 auto; padding: 14px 28px 40px; }
 .ta b, .ta strong { font-weight: var(--weight-strong); }
 .ta small, .ta em { font-size: var(--fs-sm); font-style: normal; font-weight: var(--weight-normal); color: var(--muted); }
 .ta em { margin-left: 5px; }
@@ -78,7 +78,7 @@
 .ta-months > i { color: var(--muted); font-size: var(--fs-sm); font-style: normal; text-align: center; }
 .ta-months > .ta-year { text-align: left; }
 .ta-months > .ta-year-head { text-align: right; }
-.ta-month { min-width: 0; height: 44px; padding: 0; border: none; border-radius: var(--radius-sm); background: var(--control-bg); color: var(--text); text-align: center; white-space: nowrap; overflow: hidden; }
+.ta-month { min-width: 0; height: 44px; padding: 0; border: none; border-radius: var(--radius-sm); background: var(--control-bg); color: var(--text); text-align: center; white-space: nowrap; }
 .ta-month[aria-pressed="true"] { box-shadow: 0 0 0 1px var(--panel), 0 0 0 3px var(--text); }
 .ta-year-total { text-align: right; font-size: var(--fs-md); }
 

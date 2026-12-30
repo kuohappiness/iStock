@@ -389,6 +389,70 @@ test('標成長期持有、後來賣光的：看得到、改得回來', async ()
   await button(page, '全部').click();
 });
 
+test('每月損益：最大的那個月一千多萬，窗子拉窄也放得下，不會切掉幾個字', async () => {
+  const { page, fake } = main;
+  await go(page, '獲利', '每月損益');
+  const real = fake.report.bind(fake);
+  fake.report = (ask) => { const r = real(ask); const first = r.report.months[3]; if (first) first.pnl = 12_345_678; for (const m of r.report.months.filter((x) => x !== first)) m.pnl = Math.round(m.pnl / 100); return r; };
+  fake.recompute();
+  const cells = () => page.locator('button.ta-month').evaluateAll((l) => l.map((e) => ({ text: e.textContent!, fits: e.scrollWidth <= e.clientWidth })));
+  for (const width of [700, 1024, 1400]) {
+    await page.setViewportSize({ width, height: 850 });
+    const list = await until(cells, (v) => v.some((c) => c.text === '+1234.6'), '換成萬元');
+    assert.deepEqual(list.filter((c) => !c.fits), [], `寬 ${width}`);
+  }
+  fake.report = real;
+  fake.recompute();
+  await until(cells, (v) => !v.some((c) => c.text === '+1234.6'), '換回來');
+});
+
+test('存不進去時人已經換到別處：上面寫出來；正在存別的時，填錯的那一格按 Enter 不會把它蓋掉', async () => {
+  const { page, fake } = main;
+  await button(page, '長期持有').click();
+  await ready(page);
+  let finish: (() => void) | undefined;
+  fake.hold = new Promise<void>((done) => { finish = done; });
+  fake.refuseNext = 'internal';
+  await page.locator('.ta-marks li').first().getByRole('button').click();
+  await button(page, '全部').click();
+  await go(page, '獲利', '交易明細');
+  await page.locator('.ta-trade').first().click();
+  fake.hold = undefined;
+  finish!();
+  await until(() => page.locator('.ta-body').innerText(), (t) => t.includes('剛才改的沒有存成功'), '寫在上面');
+  await button(page, '交易').click();
+  await ready(page);
+  assert.doesNotMatch(await page.locator('.ta-body').innerText(), /沒有存成功/);
+  await button(page, '全部').click();
+  await go(page, '獲利', '交易明細');
+  await page.locator('.ta-sub').getByRole('button', { name: '持有中', exact: true }).click();
+  const row = page.locator('.ta-trade');
+  for (let i = 0; i < await row.count(); i++) {
+    await row.nth(i).click();
+    await page.locator('.ta-detail .ta-two').waitFor();
+    if (await page.locator('.ta-detail').getByRole('button', { name: '改成實收金額' }).count() > 1) break;
+    await row.nth(i).click();
+  }
+  const input = page.locator('.ta-input');
+  await page.locator('.ta-detail').getByRole('button', { name: '改成實收金額' }).nth(1).click();
+  await input.fill('500');
+  await input.press('Enter');
+  await page.locator('.ta-detail').getByRole('button', { name: '回到估算' }).first().waitFor();
+  await page.locator('.ta-detail').getByRole('button', { name: '改成實收金額' }).first().click();
+  await input.fill('abc');
+  fake.hold = new Promise<void>((done) => { finish = done; });
+  const count = fake.commands.length;
+  await page.locator('.ta-detail').getByRole('button', { name: '回到估算' }).first().click();
+  await input.press('Enter');
+  assert.match(await page.locator('.ta-detail .ta-saving').innerText(), /存檔中/);
+  assert.equal(fake.commands.length, count + 1);
+  fake.hold = undefined;
+  finish!();
+  await until(() => page.locator('.ta-saving').count(), (n) => n === 0, '存好了');
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await page.locator('.ta-sub').getByRole('button', { name: '全部', exact: true }).click();
+});
+
 test('AC-T-15 換深淺色、漲跌對調不用重新整理：線、格子與字馬上換，格子上的字看得清楚', async () => {
   const { page } = main;
   await go(page, '獲利', '每月損益');
@@ -462,7 +526,7 @@ test('還沒算好、算不出來、沒有交易、沒查成，各寫一句；�
   const fake = new FakeAnalysis(120);
   const good = fake.state;
   fake.state = { ...good, revision: null, through: null, since: null, computing: true };
-  const { page, errors } = await open(fake);
+  const { page, errors, printed } = await open(fake);
   await enter(page);
   const text = () => page.locator('.ta').innerText();
   await until(text, (t) => t.startsWith('正在算'), '正在算');
@@ -491,10 +555,41 @@ test('還沒算好、算不出來、沒有交易、沒查成，各寫一句；�
   assert.equal(asked(), episodes);
   await button(page, '再試一次').click();
   await until(text, (t) => !t.includes('沒有更新成功'), '換成新的');
+  // 畫的時候出錯：舊的不留，主控台只有錯誤的種類，沒有代號；下一份正常就恢復
+  const real = fake.report.bind(fake);
+  fake.report = (ask) => ({ ...real(ask), names: undefined }) as never;
+  fake.recompute();
+  await until(text, (t) => t.startsWith('畫不出來'), '畫不出來');
+  assert.ok(printed.some((x) => x.includes('交易分析畫不出來')));
+  assert.ok(!printed.join('\n').includes('TWSE:'));
+  fake.report = real;
+  fake.recompute();
+  await ready(page);
   // 交易日不夠的：寫「樣本不夠」與要多少，不寫 0
   assert.match(await page.locator('.ta-metric').last().innerText(), /夏普值/);
   await go(page, '風險', '滾動波動率');
   fake.send(null);
   await until(text, (t) => t.startsWith('還沒有交易分析') && !/\d/.test(t), '帳務清掉了，數字都不在');
+  assert.deepEqual(errors, []);
+});
+
+test('前一年的沒查成：寫出來、能再試；滾動波動率不會說成交易日不夠', async () => {
+  const fake = new FakeAnalysis(280);
+  const last = fake.state.through!.slice(0, 4);
+  const answer = fake.answer.bind(fake);
+  let broken = true;
+  fake.answer = (query) => (broken && query.kind === 'report' && query.from === `${Number(last) - 1}-01-01` ? { ok: false, code: 'failed' } : answer(query));
+  const { page, errors } = await open(fake);
+  await enter(page);
+  const text = () => page.locator('.ta').innerText();
+  await until(text, (t) => t.includes('前一年的沒有拿到'), '寫出來');
+  await button(page, '風險').click();
+  await button(page, '滾動波動率').click();
+  await until(text, (t) => t.includes('伺服器算的時候出錯了'), '說真正的原因');
+  assert.doesNotMatch(await text(), /還不到 60 個交易日/);
+  broken = false;
+  await button(page, '再試一次').click();
+  await page.locator('.ta-chart').waitFor();
+  assert.doesNotMatch(await text(), /前一年的沒有拿到/);
   assert.deepEqual(errors, []);
 });

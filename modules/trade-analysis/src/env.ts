@@ -1,5 +1,5 @@
 // 每一張圖拿到的東西：現在的報表、比較的前一年、怎麼寫數字、去哪裡問別的。
-import type { AnalysisAccess, AnalysisReport, InstrumentId, Rgba, Selection } from '@istock/sdk';
+import type { AnalysisAccess, AnalysisQueryReject, AnalysisReport, InstrumentId, Rgba, Selection } from '@istock/sdk';
 import type { Period, Words } from './core.ts';
 import type { Store } from './store.ts';
 import type { TermName } from './terms.ts';
@@ -32,6 +32,8 @@ export interface Env {
   /** 伺服器現在的就是這一份；換了新的、還沒拿到時是 false，段的 id 這時不能拿去問（3.10）。 */
   fresh: boolean;
   before: AnalysisReport | undefined;
+  /** 前一年的那一份還沒拿到：正在拿，或沒查成的原因；拿到了、本來就沒有前一年的是 undefined。 */
+  beforeMissing: { error?: AnalysisQueryReject } | undefined;
   period: Period;
   periods: readonly Period[];
   picked: Picked;

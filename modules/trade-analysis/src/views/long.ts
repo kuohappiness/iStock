@@ -1,6 +1,6 @@
 // 切到「長期持有」整頁換掉：XIRR 和同期投入大盤比、價格與平均成本、每一檔、標記。數字從第一次買進算起，不看上面選的期間（總損益那一塊照期間）。
 import type { AnalysisReport, InstrumentId } from '@istock/sdk';
-import { longDay, longTotal, pct, shown, toneOf } from '../core.ts';
+import { dividendWord, longDay, longTotal, pct, shown, toneOf } from '../core.ts';
 import { amount, COLOR, gain, h, link, swatch, table, term, value } from '../dom.ts';
 import { lineChart } from '../chart.ts';
 import type { Env, Fact } from '../env.ts';
@@ -36,7 +36,7 @@ function facts(env: Env, whole: AnalysisReport): Fact[] {
   return [
     { term: '投入成本', value: money(cost), note: `${rows.length} 檔` },
     { term: '持股市值', value: money(market), note: cost > 0 ? `比成本 ${pct(market / cost - 1)}` : '' },
-    { term: '累計現金股利', value: money(dividends), note: '估算，稅費前' },
+    { term: '累計現金股利', value: money(dividends), note: dividendWord(whole) === '實收' ? '實收' : '估算，稅費前' },
     { term: '含息總報酬', value: value(all, toneOf(total.value)), note: all.note },
     { term: '成本殖利率', value: known.length && cost > 0 ? h('b', {}, pct(paid / sum(known, (r) => r.cost)).replace('+', '')) : none(), note: known.length < rows.length ? `${rows.length - known.length} 檔的股利拿不到` : '照現在的股數算' },
   ];

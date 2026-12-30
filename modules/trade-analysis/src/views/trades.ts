@@ -98,6 +98,7 @@ function dividend(env: Env, r: TradeRow, x: EpisodeDetail['dividends'][number]):
     input.value = picked.receiving.text;
     input.addEventListener('input', () => { if (picked.receiving) picked.receiving.text = input.value; });
     const submit = () => {
+      if (busy(picked)) return;
       const n = amountOf(input.value);
       if (n === undefined) { picked.saving = { key, text: '請填 0 以上的數字', failed: true }; render(); return; }
       void save(env, key, { op: 'received', received: { ...where, amount: n } }).then((ok) => { if (ok && picked.receiving?.key === key) stop(); });

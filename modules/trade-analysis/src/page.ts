@@ -3,7 +3,7 @@
 // 帳務只在記憶體：不存任何東西，不寫 log。遮上時馬上重寫（PrivacyAccess.onChange）。
 import { parseColor } from '@istock/sdk';
 import type { AnalysisReport, AnalysisState, InstrumentId, Page, PageContext, Rgba, Selection } from '@istock/sdk';
-import { askOf, before, notices, pct, periodsOf, periodText, plain, REASONS, shortDay, shown, toneOf, wordsOf } from './core.ts';
+import { askOf, before, dividendWord, notices, pct, periodsOf, periodText, plain, REASONS, shortDay, shown, toneOf, wordsOf } from './core.ts';
 import type { Period } from './core.ts';
 import { choices, gain, h, keepFocus, link, table, term, value } from './dom.ts';
 import type { Env, Fact, Picked, Tab } from './env.ts';
@@ -57,7 +57,8 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     try { redraw(() => { body.replaceChildren(...draw()); }); } catch (error) {
       // 畫到一半出錯：舊的內容不能留著，正好在遮住金額時會留下沒遮的
       body.replaceChildren(message('畫不出來', '這一頁出了問題，重新整理再試一次。'));
-      throw error;
+      // 只寫錯誤的種類：訊息裡可能帶到代號，不能讓它自己跑進主控台
+      console.error('交易分析畫不出來', error instanceof Error ? error.name : '');
     }
   }
 
@@ -76,15 +77,24 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const top = line(state, periods, period);
     if (!now.value) { current = undefined; return [top, waiting({ store }, now.error)]; }
     current = now.value;
-    const earlier = before(period, periods);
+    const year = before(period, periods);
+    const earlier = year === undefined ? undefined : store.get('report', askOf(year, selection));
     const env: Env = {
-      now: now.value, fresh: now.fresh, before: earlier === undefined ? undefined : store.get('report', askOf(earlier, selection)).value, period, periods, picked, words,
+      now: now.value, fresh: now.fresh, before: earlier?.value, beforeMissing: earlier && !earlier.value ? { ...(earlier.error ? { error: earlier.error } : {}) } : undefined, period, periods, picked, words,
       name: (id) => now.value!.names[id as InstrumentId] ?? id.slice(id.indexOf(':') + 1), store, command: (c) => analysis.command(c), tips, tones: tones(),
-      width: Math.max(560, Math.floor(body.clientWidth - 56)), render,
+      width: Math.max(844, Math.floor(body.clientWidth - 56)), render,
     };
     // 放在最上面，全部畫完才知道有沒有哪一份是舊的
     const old = h('div', {});
-    const done = (list: Node[]): Node[] => { if (store.old()) old.append(h('p', { class: 'ta-warn', role: 'status' }, '沒有更新成功，看到的是舊的。', link('retry', '再試一次', () => store.retry()))); return list; };
+    const done = (list: Node[]): Node[] => {
+      const say = (text: string, ...more: Node[]) => old.append(h('p', { class: 'ta-warn', role: 'status' }, text, ...more));
+      const retry = () => link('retry', '再試一次', () => store.retry());
+      if (store.old()) say('沒有更新成功，看到的是舊的。', retry());
+      else if (env.beforeMissing?.error) say('前一年的沒有拿到，和它比的數字先空著。', retry());
+      // 存不進去的時候人已經換到別處：寫在這裡，不會沒人看到
+      if (picked.saving?.failed && !list.some((n) => n instanceof Element && n.querySelector('.ta-saving'))) say(`剛才改的沒有存成功：${picked.saving.text}`);
+      return list;
+    };
     const notes = noticeRow(env, state);
     if (selection === 'long') {
       const whole = store.get('report', { selection: 'long' });
@@ -130,7 +140,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const t = now.report.totals;
     const masked = words.masked();
     const part = (name: TermName, n: number, extra?: Node) => h('span', {}, term(name), ' ', h('span', { class: masked ? 'ta-masked' : undefined }, words.gain(n)), extra);
-    const parts = [part('已實現', t.realized), part('未實現變動', t.unrealized), part('現金股利', t.dividends, t.dividends ? h('em', {}, term('估算')) : undefined), ...(t.refunds ? [part('退還股款', t.refunds)] : []), ...(t.coarse.pnl ? [h('span', {}, '沒算進曲線的 ', h('span', { class: masked ? 'ta-masked' : undefined }, words.gain(t.coarse.pnl)))] : [])];
+    const parts = [part('已實現', t.realized), part('未實現變動', t.unrealized), part('現金股利', t.dividends, t.dividends ? h('em', {}, term(dividendWord(now))) : undefined), ...(t.refunds ? [part('退還股款', t.refunds)] : []), ...(t.coarse.pnl ? [h('span', {}, '沒算進曲線的 ', h('span', { class: masked ? 'ta-masked' : undefined }, words.gain(t.coarse.pnl)))] : [])];
     return h('section', { class: 'ta-hero' },
       h('div', { class: 'ta-total' },
         h('span', {}, picked.selection === 'all' ? '' : `${picked.selection === 'long' ? '長期持有' : '交易'}　`, term('總損益'), `　${periodText(period)}`),
@@ -183,8 +193,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
       current = undefined;
     },
   };
-  // 第一次就畫不出來：外殼拿不到 dispose，登記過的自己放掉
-  try { render(); } catch (error) { page.dispose(); throw error; }
+  render();
   width = body.clientWidth;
   return page;
 }

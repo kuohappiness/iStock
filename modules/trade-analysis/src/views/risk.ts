@@ -4,6 +4,7 @@ import { fallsOf, longDay, lowest, pct, plain, rollingAcross, share, shown } fro
 import { COLOR, h, swatch, table, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
 import { lastYear } from './profit.ts';
+import { waiting } from './wait.ts';
 
 function facts({ now, before, name, period }: Env): Fact[] {
   const { drawdown, returns: r, concentration, curve } = now.report;
@@ -51,6 +52,7 @@ const rolling: View = {
     const own = rollingAcross(old?.own ?? [], curve.own);
     const market = rollingAcross(old?.market ?? [], curve.market);
     const known = own.flatMap((v, i) => (v === null ? [] : [{ v, i }]));
+    if (!known.length && env.beforeMissing) return [waiting(env, env.beforeMissing.error)];
     if (!known.length) return [h('p', { class: 'ta-empty' }, '還不到 60 個交易日，算不出來。')];
     const top = known.reduce((a, b) => (b.v > a.v ? b : a));
     const low = known.reduce((a, b) => (b.v < a.v ? b : a));

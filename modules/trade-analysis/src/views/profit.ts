@@ -86,7 +86,8 @@ const monthly: View = {
     const sizes = rows.flatMap((r) => r.months.flatMap((m) => (m ? [Math.abs((rate ? m.rate : m.pnl) ?? 0)] : [])));
     // 一兩個特別大的月份不要讓其他的都看不出深淺
     const max = [...sizes].sort((a, b) => a - b)[Math.floor(sizes.length * 0.95)] || Math.max(...sizes);
-    const unit = moneyUnit(env.words, max);
+    // 單位看真正最大的那一個月，字才放得下
+    const unit = moneyUnit(env.words, Math.max(...sizes));
     const months = rows.flatMap((r) => r.months.flatMap((m) => (m ? [m.month] : []))).sort();
     const latest = months.findLast((m) => env.period === 'all' || m.startsWith(env.period)) ?? months.at(-1)!;
     const month = env.picked.month !== undefined && months.includes(env.picked.month) ? env.picked.month : latest;
