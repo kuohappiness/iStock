@@ -24,10 +24,10 @@ const row = (day: string, close = 100, extra: Row = {}): Row => ({ date: `${day}
 const bar = (id: string, day: string, close: number, source = 'sinopac'): Bar => ({ type: 'bar', v: 0, instrument: id, source, interval: '1d', start: localToMicros('US', day), ts: localToMicros('US', day, 16), tradingDay: day, open: close, high: close, low: close, close, volume: 5, final: true });
 
 interface Ask { symbol: string; from: string; auth: string | undefined }
-type Answer = Row[] | number | 'network' | undefined;
+type Answer = Row[] | number | 'network' | 'html' | undefined;
 
 /** at 是台北時間；沒給 answer 時，網站有 2026-11-02 到 last 的每個交易日。 */
-async function setup(t: TestContext, o: { at?: string; list?: string[]; key?: string | undefined; last?: string; answer?: (ask: Ask) => Answer } = {}) {
+async function setup(t: TestContext, o: { at?: string; list?: string[]; key?: string | undefined; last?: string; gapMs?: number; answer?: (ask: Ask) => Answer } = {}) {
   const storage = await openTestStorage({ dir: tempDir(t) });
   const clock = { now: tpe(o.at ?? '2026-12-17T12:00:00') };
   const asks: Ask[] = [];
@@ -39,6 +39,7 @@ async function setup(t: TestContext, o: { at?: string; list?: string[]; key?: st
     if (site.hold) await Promise.race([site.hold, new Promise((_, reject) => { init.signal.addEventListener('abort', () => reject(init.signal.reason as Error)); })]);
     const got = site.answer?.(ask);
     if (got === 'network') throw new TypeError(`fetch failed ${init.headers.Authorization}`);
+    if (got === 'html') return new Response('<html>');
     if (typeof got === 'number') return new Response(`{"detail":"${KEY}"}`, { status: got });
     // 網站上到「現在」為止收完的
     const last = site.last < days.current(clock.now) ? site.last : days.current(clock.now);
@@ -57,7 +58,7 @@ async function setup(t: TestContext, o: { at?: string; list?: string[]; key?: st
     storage, log: { info: log, warn: log }, vault: () => ({ get: (name: string) => secrets[name] }), onStop: (fn: () => Promise<void> | void) => { stops.push(fn); }, dailyHistory: (ask: DailyHistoryOf) => { note = ask; },
     core: { instrumentList: () => list, historyChanged: (market: string) => sent.push(market), subscriptions: { demandedList: (purpose?: string) => (purpose === 'viewing' ? viewing : [...viewing, ...demanded]) } },
   } as unknown as CommandHost;
-  const open = (): Record<string, AdminCommand> => tiingoHistory(host, { days, fetch, systemNow: () => clock.now, gapMs: 0, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
+  const open = (): Record<string, AdminCommand> => tiingoHistory(host, { days, fetch, systemNow: () => clock.now, gapMs: o.gapMs ?? 0, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
   let commands = open();
   const stop = async () => { const all = stops; stops = []; for (const fn of all) await fn(); };
   t.after(stop);
@@ -219,7 +220,7 @@ test('沒有這個代號（404 或空的）：寫原因、隔一天再查，不�
   assert.equal((await s.round('2026-12-18T12:00:01')).length, 2);
 });
 
-test('連不上、看不懂：一小時後再試；連著三檔連不上就全部停一小時；資料庫裡的不動', async (t) => {
+test('連不上：一小時後再試；連著三檔連不上就全部停一小時；資料庫裡的不動', async (t) => {
   const s = await setup(t, { list: [A, B, C, 'US:DDD'], answer: () => 'network' });
   assert.equal((await s.round()).length, 3);
   assert.deepEqual([await s.note(A), await s.note('US:DDD')], ['failed', 'failed']);
@@ -229,6 +230,14 @@ test('連不上、看不懂：一小時後再試；連著三檔連不上就全�
   assert.deepEqual([(await s.entries())[A]!.failed, (await s.entries())[B]!.failed], ['format', undefined]);
   assert.equal((await s.bars()).length, 0);
   assert.equal((await s.bars(B)).length, openDays('2026-11-02', '2026-12-16').length);
+});
+
+test('看不懂的：收下來的照樣算流量，隔一天才再試', async (t) => {
+  const s = await setup(t, { answer: () => 'html' });
+  await s.round();
+  assert.deepEqual([await s.note(A), (await s.status()).used.bytes], ['failed', '<html>'.length]);
+  assert.equal((await s.round('2026-12-18T11:59:59')).length, 0);
+  assert.equal((await s.round('2026-12-18T12:00:01')).length, 1);
 });
 
 test('連不上的沒有連著：不停下全部', async (t) => {
@@ -282,6 +291,14 @@ test('電腦的時鐘跳到未來又調回來：記下的時間不會讓它永�
   assert.equal((await s.round('2026-12-17T12:00:00')).length, 0, '當成剛剛用的');
   assert.equal((await s.round('2026-12-17T13:00:01')).length, 45);
   assert.equal((await s.round('2026-12-17T14:00:02')).length, 5);
+  const future = tpe('2031-06-02T12:00:00');
+  await s.storage.setSetting('tiingo.ledger', JSON.stringify({ hits: [], symbols: Object.fromEntries(Array.from({ length: TIINGO_LIMITS.symbols }, (_, i) => [`US:K${i}`, future])), bytes: {}, total: 0 }));
+  await s.storage.setMarketMeta(TIINGO_META, JSON.stringify({ [s.list[0]!.instrument]: { through: '2026-12-16', checked: '2031-05-30' } }));
+  await s.restart();
+  s.viewing.push(s.list[0]!.instrument);
+  assert.equal((await s.round('2026-12-17T15:00:00')).length, 0, '檔數滿了');
+  assert.equal((await s.round('2027-01-18T15:00:00')).length, 45, '31 天後過期');
+  assert.notEqual(s.asks.at(-45)!.from, FULL, '查到未來的那檔照樣再查');
 });
 
 test('關機：正在問的馬上放掉，不當成失敗', async (t) => {
@@ -293,6 +310,15 @@ test('關機：正在問的馬上放掉，不當成失敗', async (t) => {
   await s.stop();
   await running;
   assert.deepEqual([await s.entries(), s.logs.some((l) => l.startsWith('tiingo.failed'))], [{}, false]);
+});
+
+test('關機在兩檔之間等的時候：下一檔不送、不記帳', async (t) => {
+  const s = await setup(t, { list: [A, B], gapMs: 60_000 });
+  const running = s.tick();
+  while (!(A in await s.entries())) await new Promise((r) => setTimeout(r, 1));
+  await s.stop();
+  await running;
+  assert.deepEqual([s.asks.length, (JSON.parse((await s.storage.getSetting('tiingo.ledger'))!) as { total: number }).total], [1, 1]);
 });
 
 test('log、存下來的進度與帳、指令的結果裡都沒有金鑰、價格', async (t) => {

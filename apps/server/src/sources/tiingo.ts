@@ -239,9 +239,10 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
         const secret = key();
         if (!secret || (refused?.key === secret && refused.until > at) || paused!?.until > at) break;
         const id = due(at).find((one) => room(one, at));
-        if (!id || abort.signal.aborted) break;
+        if (!id) break;
         // 隔一下再送下一個；關機時不等
         if (done++) await sleep(options.gapMs ?? GAP_MS, undefined, { signal: abort.signal }).catch(() => undefined);
+        if (abort.signal.aborted) break;
         try {
           if (await fetchOne(id, secret)) unsent = true;
           paused = undefined; failsInRow = 0;
