@@ -68,7 +68,7 @@ export interface MinuteHistorySpec {
    * 個股：可能停牌、下市、來源沒有，檔數也可能多到一個晚上做不完。
    * - 往後查到一整段空的，跳到最近那一段再看一次，有就把中間的留給往前補；沒寫是停在那裡，下一個晚上再查。
    * - 流量不夠一個晚上做完時輪流：往後從最久沒查的開始，往前從補得最少的開始。
-   * - 一直回空的隔幾個晚上才再查，不每晚佔掉別檔的流量；也不因為它停掉整輪。
+   * - 一直回空的排在最後，隔幾個晚上才再查：流量不夠時別檔先補。
    */
   mayPause?: boolean;
   /** 這一段寫進資料庫；keepFrom 以前的不留 1 分 K。start 是查的第一天。 */
@@ -287,7 +287,7 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
       const failed = new Set<InstrumentId>();
 
       // 往後：每一檔先做（使用者最常看的是最近的），上次有資料的那天之後到最近收完的那天，一次最多 30 天。
-      const turn = spec.mayPause ? [...list].sort((a, b) => compare(state[a]?.tried ?? '', state[b]?.tried ?? '')) : list;
+      const turn = spec.mayPause ? [...list].sort((a, b) => Number(!!state[a]?.empties) - Number(!!state[b]?.empties) || compare(state[a]?.tried ?? '', state[b]?.tried ?? '')) : list;
       for (const instrument of turn) {
         const progress = state[instrument] ?? {};
         if (progress.empties && daysBetween(progress.tried!, night) < Math.min(progress.empties, EMPTY_WAIT)) continue;
@@ -296,8 +296,10 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
         progress.cursor ??= from;
         await save(instrument, progress);
         const { through } = progress;
-        /** 跳過中間、直接看最近那一段。 */
-        let jumped = false;
+        const latest = addDays(newest, 1 - spec.chunkDays);
+        /** 跳過中間、直接看最近那一段（一直回空的一開始就這樣，一個晚上只花一個請求）。 */
+        let jumped = !!progress.empties && latest > from;
+        if (jumped) from = latest;
         let stop: string | undefined;
         while (from <= newest) {
           const to = addDays(from, spec.chunkDays - 1) < newest ? addDays(from, spec.chunkDays - 1) : newest;
@@ -307,7 +309,6 @@ export function minuteHistory(host: CommandHost, spec: MinuteHistorySpec, option
           if (!r.days.length) {
             if (!spec.mayPause || to >= newest) break;
             // 整段都沒有成交（停牌）：看最近那一段有沒有，有就從那裡接。
-            const latest = addDays(newest, 1 - spec.chunkDays);
             jumped ||= latest > addDays(to, 1);
             from = latest > to ? latest : addDays(to, 1);
             continue;
