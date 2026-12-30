@@ -286,7 +286,7 @@ test('沒有收集帳務的人：換回時問不到電腦的狀態，也不留�
 });
 
 /** 等到使用者自己停下來或太久了才回答的那一步；沒把 signal 交過去就會丟例外。 */
-const untilStopped = (...args: any[]) => new Promise((resolve) => { const signal = args.at(-1) as AbortSignal; signal.addEventListener('abort', () => { resolve(signal.reason); }); });
+const untilStopped = (...args: any[]) => new Promise((resolve) => { const signal = args.at(-1) as AbortSignal; if (signal.aborted) resolve(signal.reason); signal.addEventListener('abort', () => { resolve(signal.reason); }); });
 
 test('換的途中做帳務：30 秒一次的「在用」照樣說；最後那句「停好了」等前一句說完才說', linux, async (t) => {
   const { o } = await first(t, [D28]);
@@ -346,14 +346,21 @@ test('每一步都停得下來：核對、做一份、合併、告訴主機記�
     await swap('take-over');
     o.local.books = original.books;
   }
-  hang(o, 'accounting-merge');
+  // 前面幾步做得很快，時間都花在合併那一步。
+  local.sealBooks = (async (file: string) => { fs.writeFileSync(file, 'x'); return { ok: true, result: {} }; }) as any;
+  local.checkBooks = async () => ({ ok: true, result: { fetches: 1 } });
+  local.books = async () => ({ has: true, confirm: false });
+  o.net.fake = (name, res) => { if (name === 'accounting-put') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true,"result":null}'); } return name === 'accounting-put' || name === 'accounting-merge'; };
   assert.equal(await swap('hand-back'), false);
   late('host');
+  assert.ok(o.net.asked.includes('accounting-merge'));
   o.net.fake = undefined;
-  // 自己按的等久一點。
-  o.net.before = async (name) => { if (name === 'accounting-merge') await new Promise((resolve) => { setTimeout(resolve, 2500); }); };
-  assert.ok((await o.run('books-merge', { to: 'host' })).result.done);
-  o.net.before = undefined;
+  [local.sealBooks, local.checkBooks, local.books] = [original.sealBooks, original.checkBooks, original.books];
+  o.store.note({ books: { ...o.store.data.books, todo: undefined } });
+  // 慢的機器上，前面有做的那幾步也可能到時間就停：主機的帳務另外放好。
+  await o.power.standby();
+  await putOnHost(t, o, books);
+  await hostOn(o);
   // 主機沒回記下來了沒：檔拿到、核對過了，照樣放。
   hang(o, 'accounting-backup-done');
   const taken = await o.run('take-over');
@@ -366,6 +373,16 @@ test('每一步都停得下來：核對、做一份、合併、告訴主機記�
   late('pc');
   local.mergeBooks = original.mergeBooks;
   assert.deepEqual(onPc(books), [D28]);
+});
+
+test('自己按的那一次可以做久一點', linux, async (t) => {
+  const { o } = await first(t, [D28], { booksMs: 4000 });
+  await o.keepCode();
+  hang(o, 'accounting-put');
+  assert.equal((await o.run('hand-back')).result.books.done, false);
+  o.net.fake = undefined;
+  o.net.before = async (name) => { if (name === 'accounting-merge') await new Promise((resolve) => { setTimeout(resolve, 4500); }); };
+  assert.ok((await o.run('books-merge', { to: 'host' })).result.done);
 });
 
 test('沒合成的卡片都收得掉：答不是、刪掉或恢復輪替那些備份、另一邊沒有帳務了', linux, async (t) => {
