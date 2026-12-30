@@ -65,8 +65,10 @@ export function createTips(root: HTMLElement, yours: (name: TermName) => string 
     touched = (e as PointerEvent).pointerType !== 'mouse';
     const t = target(e);
     cancel();
-    pressed = touched ? undefined : t?.dataset.term;
-    if (!touched || !t || t === current) hide(); else show(t);
+    const button = t instanceof HTMLButtonElement;
+    pressed = !touched && button ? t.dataset.term : undefined;
+    // 手指再點一次同一個是收起來；滑鼠按名稱留著
+    if (!t || (touched ? t === current : button)) hide(); else show(t);
   });
   on('pointerover', (e) => {
     if ((e as PointerEvent).pointerType !== 'mouse') return;

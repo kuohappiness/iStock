@@ -43,8 +43,8 @@ test('AC-3-1 拿不拿得到照說明書：寫了 account.read 的才有，真�
   const dir = new URL('../../../modules/', import.meta.url);
   const manifests = readdirSync(dir).filter((d) => existsSync(new URL(`${d}/manifest.json`, dir))).map((d) => JSON.parse(readFileSync(new URL(`${d}/manifest.json`, dir), 'utf8')) as { id: string; permissions?: string[] });
   assert.ok(manifests.length > 5);
-  // 多一個拿得到帳務的模組，要在這裡加上，也要加進 AC-3-3 的掃描（e2e/holdings.e2e.ts）。
-  assert.deepEqual(manifests.filter((m) => accountReaders(manifests)(m.id)).map((m) => m.id), ['istock.holdings']);
+  // 多一個拿得到帳務的模組，要在這裡加上，也要加進 AC-3-3 的掃描（e2e/holdings.e2e.ts；整頁的在 e2e/trade-analysis.e2e.ts）。
+  assert.deepEqual(manifests.filter((m) => accountReaders(manifests)(m.id)).map((m) => m.id), ['istock.holdings', 'istock.trade-analysis']);
 });
 
 test('AC-3-5 價格一跳，那一列與合計一起變；沒變時給同一份', () => {

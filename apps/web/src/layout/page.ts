@@ -6,16 +6,6 @@ import { showLoadError } from '../load-error.ts';
 import { loadPage } from '../modules.ts';
 import type { PageType } from '../modules.ts';
 
-const PREFIX = '#/page/';
-export const pageHash = (page: PageType): string => `${PREFIX}${page.id}`;
-export const pageOf = (hash: string, pages: readonly PageType[]): PageType | undefined => (hash.startsWith(PREFIX) ? pages.find((p) => p.id === hash.slice(PREFIX.length)) : undefined);
-
-/** 頂端一行要列哪幾頁：還沒做完的（hidden）、這種畫面還沒有的、讀不到帳務的不列。 */
-export function listedPages(pages: readonly PageType[], now: { form: 'desk' | 'landscape' | 'portrait' | 'phone'; hasAccount: boolean; readsAccount: (module: string) => boolean }): PageType[] {
-  const device = now.form === 'phone' ? 'phone' : now.form === 'portrait' ? 'tablet' : 'desktop';
-  return pages.filter((p) => !p.hidden && p.devices.includes(device) && (now.hasAccount || !now.readsAccount(p.module)));
-}
-
 export type PageDeps = Omit<PageContext<HTMLElement>, 'element' | 'account' | 'settings'> & Pick<AccountHub, 'accountFor'> & { settingsFor: (module: string) => PageContext['settings'] };
 
 export function mountPage(element: HTMLElement, type: PageType, { accountFor, settingsFor, ...deps }: PageDeps, load = loadPage): { dispose(): void } {

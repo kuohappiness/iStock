@@ -20,7 +20,8 @@
   import { localParts } from '@istock/sdk';
   import type { PhonePage } from '../layout/phone.ts';
   import { groupTypes, pageTypes, panelTypes, readsAccount } from '../modules.ts';
-  import { listedPages, mountPage, pageHash, pageOf } from '../layout/page.ts';
+  import { mountPage } from '../layout/page.ts';
+  import { listedPages, pageHash, pageOf } from '../layout/pages.ts';
   import type { PageType } from '../modules.ts';
   import { LINK_GROUPS } from '../links.ts';
   import { showLoadError } from '../load-error.ts';
