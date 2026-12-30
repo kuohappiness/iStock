@@ -170,6 +170,21 @@ test('金鑰不對：停下來，隔一天才再試；換了新的馬上試', as
   assert.deepEqual([(await s.status()).key, await s.note(A)], ['ok', undefined]);
 });
 
+test('沒有多年日 K 的原因變了：叫裝置重拿；沒變不叫', async (t) => {
+  const s = await setup(t, { key: undefined, answer: ({ auth }) => (auth === 'Token good' ? 404 : 401) });
+  await s.round();
+  await s.round('2026-12-17T12:00:15');
+  assert.deepEqual(s.sent, [], '一直都沒有金鑰');
+  s.secrets[TIINGO_KEY] = 'bad';
+  await s.round('2026-12-17T12:00:30');
+  await s.round('2026-12-17T12:00:45');
+  assert.deepEqual([await s.note(A), s.sent.length], ['badKey', 1]);
+  s.secrets[TIINGO_KEY] = 'good';
+  await s.round('2026-12-17T12:01:00');
+  await s.round('2026-12-17T12:01:15');
+  assert.deepEqual([await s.note(A), s.sent.length], ['notFound', 2]);
+});
+
 test('來源說額度用完：全部停一小時，再一次加倍；過了接著做', async (t) => {
   const s = await setup(t, { answer: () => 429 });
   assert.equal((await s.round()).length, 1);

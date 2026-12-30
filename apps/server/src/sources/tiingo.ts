@@ -115,6 +115,8 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
   /** 來源說用完了、或連著幾檔連不上：停到什麼時候。 */
   let paused: { until: Micros; why: 'limited' | 'network'; times: number } | undefined;
   let failsInRow = 0;
+  /** 上一輪結束時每一檔沒有多年日 K 的原因。 */
+  let toldNotes: string | undefined;
   /** 來源說不對的那一把：換了新的就馬上再試，不然隔一天（只放在記憶體）。 */
   let refused: { key: string; until: Micros } | undefined;
 
@@ -239,7 +241,10 @@ export function tiingoHistory(host: CommandHost, options: TiingoOptions): Record
         if (unsent && host.core.subscriptions.demandedList('viewing').includes(id)) send();
       }
     } finally {
-      if (unsent) send();
+      // 原因變了（存了金鑰、額度又有了）也叫裝置重拿，圖上才不會一直寫舊的
+      const notes = JSON.stringify(watchedUs(host).filter((id) => !entries[id]?.through).map((id) => [id, noteOf(id) ?? '']).sort());
+      if (unsent || (toldNotes !== undefined && notes !== toldNotes)) send();
+      toldNotes = notes;
       if (done) host.log.info('tiingo.round', { requests: done });
     }
   };
