@@ -69,6 +69,12 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
     return r;
   };
 
+  const find = async (name: string) => {
+    const assets = (await releaseByTag(name.replace(/\.sqlite$/, '')))?.assets.filter((a) => a.state === undefined || a.state === 'uploaded') ?? [];
+    // 換到一半停掉時只剩還沒改名的新的那一份。
+    return assets.find((a) => a.name === name) ?? assets.find((a) => a.name === `${name}.new`);
+  };
+
   return {
     /** repo 上現在的 manifest.json；還沒有是 undefined。 */
     async manifest(): Promise<string | undefined> {
@@ -77,11 +83,11 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
       const asset = assets.find((a) => a.name === 'manifest.json') ?? assets.find((a) => a.name === 'manifest.json.new');
       return asset && (await download(asset)).text();
     },
+    /** repo 上有沒有這個資料檔。 */
+    async has(name: string): Promise<boolean> { return (await find(name)) !== undefined; },
     /** 一個資料檔的內容；repo 上沒有就丟錯誤。 */
     async open(name: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
-      const assets = (await releaseByTag(name.replace(/\.sqlite$/, '')))?.assets.filter((a) => a.state === undefined || a.state === 'uploaded') ?? [];
-      // 換到一半停掉時只剩還沒改名的新的那一份。
-      const asset = assets.find((a) => a.name === name) ?? assets.find((a) => a.name === `${name}.new`);
+      const asset = await find(name);
       const body = asset && (await download(asset, signal)).body;
       if (!body) throw new MissingFileError(`repo 上找不到 ${name}`);
       return body;
