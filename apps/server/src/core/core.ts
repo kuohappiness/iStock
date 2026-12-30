@@ -714,6 +714,7 @@ export function createCore(options: CoreOptions): Core {
       connected: () => sourceState === 'connected',
       ...sessionsOf(primary),
       others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, ready: () => day.ready, ...sessionsOf(day), ...extendedOf(day) })),
+      runs: (id) => allDays.some((day) => marketOf(day.venue).rules.venues.includes(id.slice(0, id.indexOf(':')))),
       outside: (trade) => dayOf(trade.instrument).days.place(trade)?.extended === true,
     },
     quota: () => subscriptions.baseLimit,
