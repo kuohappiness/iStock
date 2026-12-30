@@ -67,9 +67,9 @@ for month, currency, pnl in db.execute("""
 | `realized_id` | 這一筆的編號。券商更正了價格、股數或損益，就會換一個 |
 | `close_day` | 平倉日（成交日，不是交割日） |
 | `price` | 平倉的價格，和 `v_trade` 一樣不四捨五入 |
-| `pnl` | 券商算的損益，已經扣掉手續費、稅與利息 |
+| `pnl` | 券商算的損益，已經扣掉手續費、稅與利息。**現股的已經含抱著的期間的除權息**：另外算股利的，要扣掉裡面含的，不然會重複加一次。每筆含多少現在的檢視表沒有，在原始層 `realized_lots` 的 `ex_dividend_amt`。融資、融券有沒有含還不知道 |
 | `return_ratio` | 券商算的報酬率，是比例（`0.05` 是 5%） |
-| `close_cost` | 平倉時的手續費加稅，**是倒推出來的**：毛利 − 損益 − 明細寫的費用。算不出合理的數字就是空的，原因與算出來的數字在 `v_check_item`。**現股當沖都當成先買後賣**：券商沒有給方向，先賣後買的只有倒推不合理時才看得出來（`direction_unknown`），那時 `v_trade` 的買賣方向也是反的 |
+| `close_cost` | 平倉時的手續費加稅，**是倒推出來的**：毛利 − 損益 − 明細寫的費用，現股再加上明細寫的除權息（損益裡含的）。算不出合理的數字就是空的，原因與算出來的數字在 `v_check_item`。**現股當沖都當成先買後賣**：券商沒有給方向，先賣後買的只有倒推不合理時才看得出來（`direction_unknown`），那時 `v_trade` 的買賣方向也是反的 |
 | `day_trade_quantity` | 其中多少股是當沖 |
 | `lots_complete` | 有沒有配到的每一批（`v_closed_lot`） |
 
@@ -81,7 +81,7 @@ for month, currency, pnl in db.execute("""
 | `trade_id` | 是 `v_trade` 的哪一次買進（融券是賣出）；配股是空的 |
 | `open_day`、`close_day` | 建立日、平倉日 |
 | `open_price`、`close_price` | 建立的價格、平倉的價格，不四捨五入 |
-| `cost` | 券商給的成本，算法官方沒寫；自己算用 `open_price × quantity` |
+| `cost` | 券商給的成本，算法官方沒寫，可能已經減掉除權息；自己算用 `open_price × quantity` |
 | `interest`、`borrow_fee` | 利息、融券的借券費 |
 | `day_trade` | 這一批是不是當沖 |
 
@@ -127,7 +127,7 @@ for month, currency, pnl in db.execute("""
 | `ref_id` | 相關的 `realized_id`、`trade_id`，或原始層的哪一次查詢 |
 | `handled`、`note` | 使用者標過處理了沒、寫的備註 |
 
-`reason`：`stock_dividend` 多出來的是 0 元的批（配股）；`more`、`less` 多了、少了；`realized_missing` 那幾天的已實現沒查到；`fewer` 有一檔的筆數比之前少；`empty` 整個帳戶是空的；`too_early` 還沒收盤就查的庫存；`lot_changed` 批不見了，多半是換了價格、種類或建立日（減資、融資變現股、券商改了均價），那時 `v_trade` 會多一列；`missing` 還沒查到明細；`other_item` 明細是別檔的，或別種的（清單寫現股、明細寫融資）；`quantity` 明細的股數加起來不對；`open_day` 建立日比平倉日或庫存那天晚；`direction_unknown` 現股當沖可能是先賣後買；`negative`、`too_big`、`fee_missing`、`ex_dividend` 倒推出負的、大得不合理、明細沒寫費用、有除權息補償；`unreadable_…` 回應裡的那個欄位看不懂。
+`reason`：`stock_dividend` 多出來的是 0 元的批（配股）；`more`、`less` 多了、少了；`realized_missing` 那幾天的已實現沒查到；`fewer` 有一檔的筆數比之前少；`empty` 整個帳戶是空的；`too_early` 還沒收盤就查的庫存；`lot_changed` 批不見了，多半是換了價格、種類或建立日（減資、融資變現股、券商改了均價），那時 `v_trade` 會多一列；`missing` 還沒查到明細；`other_item` 明細是別檔的，或別種的（清單寫現股、明細寫融資）。平倉的清單寫融券、明細寫融資，可能只是券商的兩種寫法：連兩次都一樣、股數相同、只有當成融券倒推的稅費才合理，就照清單的種類採用，不列（庫存的明細照樣列）；`quantity` 明細的股數加起來不對；`open_day` 建立日比平倉日或庫存那天晚；`direction_unknown` 現股當沖可能是先賣後買；`negative`、`too_big`、`fee_missing`、`ex_dividend` 倒推出負的、大得不合理、明細沒寫費用、融資或融券有除權息（不知道損益有沒有含）；`unreadable_…` 回應裡的那個欄位看不懂。
 
 ## 底下的表
 

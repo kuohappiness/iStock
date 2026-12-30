@@ -65,7 +65,9 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, over: P
   };
   t.after(() => { for (const c of mains) if (alive(c)) c.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   const readRequests = () => (existsSync(requests) ? readFileSync(requests, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { path: string; auth: boolean }) : []);
-  return { options, dir, dirs, mains, logouts, envs, logs, port, readRequests, binary };
+  /** 開不起來的時候要印的：替身為什麼自己結束、走到哪一步。 */
+  const why = (opened: unknown) => [JSON.stringify(opened), existsSync(`${requests}.died`) ? readFileSync(`${requests}.died`, 'utf8') : '替身沒有留下原因', ...logs].join('\n');
+  return { options, dir, dirs, mains, logouts, envs, logs, port, readRequests, binary, why };
 }
 
 test('允許清單：看盤那支一條帳務路徑都不能叫；帳務那支只有查詢，沒有下單、登入登出、推播', () => {
@@ -82,7 +84,7 @@ test('允許清單：看盤那支一條帳務路徑都不能叫；帳務那支�
 test('開得起來：用帳務那把金鑰、自己的埠與資料夾、下單鎖開著；清單外的不送；關掉後程序結束、登出，再叫什麼都不送', async (t) => {
   const s = await setup(t);
   const opened = await openAccountingSession(s.options);
-  assert.ok(opened.ok, JSON.stringify(opened));
+  assert.ok(opened.ok, s.why(opened));
   const { session } = opened;
   assert.equal(s.envs.length, 1);
   const env = s.envs[0]!;

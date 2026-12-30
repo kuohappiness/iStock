@@ -19,11 +19,12 @@ test('平倉稅費不合理：是哪一種、差多少、換哪一種算法就�
   // 平常的稅費是 10.3～252 元。
   assert.deepEqual(await names({ pnl: 1230 }), [], '合理的不列');
   assert.deepEqual(await names({ pnl: 1432 }), ['kind_cash', 'size_tiny', 'fits_without_fees'].map((c) => `close_cost negative ${c} 1`), '倒推是 -3，不扣 71 是 68');
-  // 損益把 2000 元的除權息算進去了：倒推是 -1801，加回來是 199。
-  assert.deepEqual(await names({ pnl: 3230 }, [{ ex_dividend_amt: 2000 }]), ['kind_cash', 'dividend', 'size_some', 'fits_dividend_added'].map((c) => `close_cost negative ${c} 1`));
-  assert.deepEqual(await names({ pnl: 1230 }, [{ ex_dividend_amt: 2000 }]), ['kind_cash', 'dividend', 'size_fee', 'fits_as_is'].map((c) => `close_cost ex_dividend ${c} 1`));
-  assert.deepEqual(await names({ pnl: -770 }, [{ ex_dividend_amt: -2000 }]), ['kind_cash', 'dividend_negative', 'size_some', 'fits_dividend_added'].map((c) => `close_cost ex_dividend ${c} 1`));
-  assert.deepEqual(await names({ pnl: -770 }, [{ ex_dividend_amt: 2000 }]), ['kind_cash', 'dividend', 'size_some', 'fits_dividend_removed'].map((c) => `close_cost ex_dividend ${c} 1`));
+  // 現股的損益含除權息：倒推時已經加回來，合理的不列；其實沒有含的，減掉就合理。
+  assert.deepEqual(await names({ pnl: 3230 }, [{ ex_dividend_amt: 2000 }]), []);
+  assert.deepEqual(await names({ pnl: -770 }, [{ ex_dividend_amt: -2000 }]), []);
+  assert.deepEqual(await names({ pnl: 1230 }, [{ ex_dividend_amt: 2000 }]), ['kind_cash', 'dividend', 'size_some', 'fits_dividend_removed'].map((c) => `close_cost too_big ${c} 1`));
+  assert.deepEqual(await names({ pnl: 1230 }, [{ ex_dividend_amt: -2000 }]), ['kind_cash', 'dividend_negative', 'size_some', 'fits_dividend_removed'].map((c) => `close_cost negative ${c} 1`));
+  assert.equal((await names({ pnl: 5230 }, [{ ex_dividend_amt: 2000 }])).at(-1), 'close_cost negative fits_none 1', '已經加過的不再加一次');
   // 明細的成本比價格乘股數少 20,000（例如減資退了錢）。
   assert.deepEqual(await names({ pnl: 21_230 }, [{ cost: 30_000 }]), ['kind_cash', 'size_big', 'fits_lot_cost'].map((c) => `close_cost negative ${c} 1`));
   assert.deepEqual(await names({ pnl: 21_400 }, [{ cost: 29_929 }]), ['kind_cash', 'size_big', 'fits_lot_cost', 'fits_lot_cost_without_fees'].map((c) => `close_cost negative ${c} 1`));
@@ -34,6 +35,8 @@ test('平倉稅費不合理：是哪一種、差多少、換哪一種算法就�
   // 融資的當天買賣不是現股當沖：稅沒有減半，也沒有先賣後買。
   const margin = (over: Record<string, Json> = {}) => [{ cond: 'MarginTrading', date: DAY, ...over }];
   assert.deepEqual((await names({ pnl: 1229, cond: 'MarginTrading' }, margin({ ex_dividend_amt: 2000 }))).at(-1), 'close_cost ex_dividend fits_as_is 1');
+  // 融資的除權息不知道怎麼算，沒有加：加上才合理的看得出來。
+  assert.deepEqual((await names({ pnl: 3230, cond: 'MarginTrading' }, margin({ ex_dividend_amt: 2000 }))).at(-1), 'close_cost negative fits_dividend_added 1');
   assert.deepEqual((await names({ pnl: -1700, cond: 'MarginTrading' }, margin())).at(-1), 'close_cost too_big fits_none 1');
   // 融資的利息、融券、一部分當沖、0 元的批。
   assert.deepEqual(await names({ pnl: 1230, cond: 'MarginTrading' }, [{ cond: 'MarginTrading', interest: 300 }]), ['kind_margin', 'interest', 'size_fee', 'fits_without_interest'].map((c) => `close_cost negative ${c} 1`));

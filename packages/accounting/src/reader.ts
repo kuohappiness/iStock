@@ -38,8 +38,12 @@ export interface SourceReader {
   finalAt(day: string): number;
   /** 倒推的平倉稅費最多是成交金額的萬分之幾、再加多少錢；超過就不合理。每個市場的費率不一樣，加新的市場要各自定。dayTrade 是整筆都是現股當沖的。 */
   closeCostLimit: { normal: CostLimit; dayTrade: CostLimit };
-  /** 只拿來猜對不上的原因（clues.ts），不影響採不採用。 */
+  /** 猜對不上的原因（clues.ts），也決定種類和清單不同的明細採不採用（derive.ts 的 asListed）：放寬它，掛錯的明細就比較容易混進來。 */
   usualCloseCost(direction: Direction, dayTrade: boolean): UsualCost;
+  /** 這一種部位的損益有沒有把明細的除權息算進去；不確定的是 false：那一筆的平倉稅費不倒推。 */
+  dividendInPnl(kind: Kind): boolean;
+  /** 清單寫 listed、明細寫 detail，可能是同一筆的兩種寫法（不是掛錯）。 */
+  sameThing(listed: Kind, detail: Kind): boolean;
   /** 代號看起來是哪一種商品：回固定的幾個代碼（clues.ts），不回代號。 */
   symbolShape(symbol: string): string;
   positions(rows: readonly FetchRow[]): PositionRow[];
