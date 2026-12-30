@@ -250,7 +250,16 @@ export interface SearchResponse { instruments: InstrumentInfo[] }
  * GET /api/actions：一檔的價格調整。rolls 只有每個月換月的連續合約（期貨近月）才有：每次換月的價差（docs/tasks/taifex-futures.md 第 5 段），
  * 還沒有價差的 spread 是 null；可能有還沒到的那一次（先抓好的），裝置照自己的今天拿掉。
  */
-export interface ActionsResponse { actions: CorporateAction[]; rolls?: ContinuousRoll[] }
+export interface ActionsResponse extends DailyHistory { actions: CorporateAction[]; rolls?: ContinuousRoll[] }
+
+/**
+ * 日 K 有另一個歷史來源的市場（美股的 Tiingo）才有。through：到這一天（含）為止的日 K 與價格調整都是那個來源給的；
+ * note：還沒有它的、日 K 只有最近幾個月的原因。
+ */
+export interface DailyHistory { through?: TradingDay; note?: DailyNote }
+
+/** noKey 沒設金鑰、badKey 金鑰不對、quota 額度用完（晚點自己補）、notFound 沒有這個代號、failed 連不上或看不懂（晚點自己再試）。 */
+export type DailyNote = 'noKey' | 'badKey' | 'quota' | 'notFound' | 'failed';
 
 // ---- WebSocket ----
 
