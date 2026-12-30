@@ -22,8 +22,8 @@ export interface AnalysisState {
   dividendsThrough: TradingDay | null;
   /** 上一次沒算成：database 打不開帳務資料庫、failed 其他（原因看伺服器的 analysis-status）。不能當成沒有交易。 */
   problem?: 'database' | 'failed';
-  /** 有算進來的帳戶（代稱）；手續費折扣一個帳戶填一份。 */
-  accounts: { accountRef: string; at: Micros | null }[];
+  /** 有算進來的帳戶：代稱與哪一家券商（設定頁照它分）；手續費折扣一個帳戶填一份。 */
+  accounts: { accountRef: string; broker: string; at: Micros | null }[];
 }
 
 /** 期間：含頭含尾；沒給 from 是從最早，沒給 to 是到 through。 */
@@ -43,8 +43,11 @@ export type EpisodeRow = Omit<Report['episodes']['list'][number], 'trips'>;
 
 /** 一段的明細：交易明細展開、加減碼用。股數與價格照當時的，不換成現在的。 */
 export interface EpisodeDetail {
+  /** fee、tax 是扣掉折讓之後的，和 Episode.costs 一致。同一天同方向、不同價的不合併。 */
   trades: { day: TradingDay; side: 'buy' | 'sell'; quantity: number; price: number; fee: number; tax: number; /** 拆不出是稅還是手續費的，和利息、借券費。 */ other: number }[];
   dividends: { day: TradingDay; payDay: TradingDay | null; amount: number; received: boolean }[];
+  /** 不是買賣、股數自己變的：配股、分割、減資。quantity 是增減幾股（減資是負的）；refund 是退還的股款。買賣、股利加上它，才湊得到這一段的損益。 */
+  changes: { day: TradingDay; quantity: number; refund: number }[];
   /** from、to 是交易日，不是日曆上的位置。 */
   trips: (Omit<Trip, 'from' | 'to'> & { from: TradingDay; to: TradingDay })[];
 }
@@ -54,11 +57,11 @@ export type AnalysisPriceChart = NonNullable<ReturnType<Analysis['priceChart']>>
 export interface AnalysisQueries {
   report: { ask: AnalysisRange & { selection: Selection }; value: AnalysisReport };
   episode: { ask: { id: number }; value: EpisodeDetail | null };
-  /** 期間裡結束的每一段，從進場起每天收盤的累計報酬率；鍵是段的 id。 */
+  /** 從進場起每天收盤的累計報酬率；鍵是段的 id。和 report.episodes.list 同一批：只有「交易」、已經結束、算得出勝負的，不看 selection。 */
   paths: { ask: AnalysisRange; value: Record<number, number[]> };
   /** 都換成最後一天的股數，和 analyze().priceChart 一樣。 */
   priceChart: { ask: { instrument: InstrumentId }; value: AnalysisPriceChart | null };
-  /** limit：0.1 是賠 10% 就賣；大於 0、不超過 1。 */
+  /** limit：0.1 是賠 10% 就賣；大於 0、不超過 1。拉桿一直動時等上一個回來再問，中間的不問，不然會收到 busy。 */
   stopLoss: { ask: AnalysisRange & { limit: number }; value: StopLoss };
 }
 export type AnalysisKind = keyof AnalysisQueries;
@@ -72,13 +75,16 @@ export type AnalysisQuery = { [K in AnalysisKind]: { kind: K } & AnalysisQueries
 export type AnalysisQueryReject = 'notReady' | 'stale' | 'badQuery' | 'busy' | 'failed' | 'disconnected';
 export type AnalysisReply<K extends AnalysisKind = AnalysisKind> = { ok: true; value: AnalysisQueries[K]['value'] } | { ok: false; code: AnalysisQueryReject };
 
-/** 使用者自己寫的三種（3.7）。後到伺服器的算數，不帶看到的版本；存好就重算，新的一份從 analysis 推給每一台。 */
+/**
+ * 使用者自己寫的三種（3.7）。後到伺服器的算數，不帶看到的版本；存好就重算，新的一份從 analysis 推給每一台。
+ * 晚上收集時資料庫在用，要排隊，回答可能等很久：畫面寫「存檔中」。斷線時不知道存了沒有；三種都是整個蓋掉，連上後再送一次結果一樣。
+ */
 export type AnalysisCommand =
   /** null 是拿掉標記，等於「交易」，系統會再建議。 */
   | { op: 'mark'; instrument: InstrumentId; mark: Mark | null }
-  /** amount 是 null：拿掉實收，回到估算。除息日過了才能填。 */
+  /** amount 是 null：拿掉實收，回到估算；checks.unmatchedReceived 裡對不到股利的也這樣拿掉。填數字的，除息日要過了、對得到股利，不然回 unknownDividend。 */
   | { op: 'received'; received: Omit<Received, 'amount'> & { amount: number | null } }
-  /** 一個帳戶的整份換掉，照 from 先後；空的是拿掉。 */
+  /** 一個帳戶的整份換掉，照 from 先後；空的是拿掉。同一個 from 出現兩次回 badCommand。 */
   | { op: 'feePlans'; account: string; plans: Omit<FeePlan, 'account'>[] };
 export type AnalysisCommandReject = 'badOpId' | 'badCommand' | 'unknownInstrument' | 'unknownAccount' | 'unknownDividend' | 'internal';
 export type AnalysisCommandResult = { ok: true } | { ok: false; code: AnalysisCommandReject };

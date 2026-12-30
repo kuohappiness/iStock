@@ -108,7 +108,7 @@ test('眼睛圖示照這台伺服器有沒有帳務出現：只在有變沒有�
   assert.deepEqual(seen, [true, false]);
 });
 
-const analysis = (revision: string | null): AnalysisState => ({ revision, computing: false, through: '2026-03-05', since: '2026-01-02', dividendsThrough: '2026-03-04', accounts: [{ accountRef: 'acct-1', at: 1 }] });
+const analysis = (revision: string | null): AnalysisState => ({ revision, computing: false, through: '2026-03-05', since: '2026-01-02', dividendsThrough: '2026-03-04', accounts: [{ accountRef: 'acct-1', broker: '虛構證券', at: 1 }] });
 
 test('交易分析：只有寫了 account.read 的模組拿得到；沒有資料時不送查詢', async () => {
   const s = kit();
