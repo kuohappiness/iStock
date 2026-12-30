@@ -105,10 +105,13 @@ async function setup(t: TestContext, o: Setup) {
     core: { scheduler, instrumentList: () => list, snapshots: { get: (id: string) => snapshots.get(id) }, tradingDay: o.day },
   } as unknown as CommandHost;
   let tick: (() => Promise<void>) | undefined;
-  const collector = minuteCollector(host, {
+  const open = () => minuteCollector(host, {
     historyBars, usage, systemNow: () => clock.now, autoStart: o.autoStart ?? false, ...(o.indexBusy ? { indexBusy: () => o.indexBusy!.v } : {}), ...(o.indexFirst ? { indexFirst: () => o.indexFirst!.v } : {}),
     setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {},
   });
+  let collector = open();
+  /** 伺服器重開：記憶體裡的都沒了，資料庫還在。 */
+  const restart = () => { collector = open(); };
   t.after(async () => { for (const s of stops) await s(); });
   const status = async () => await collector.commands['minute-status']!({}) as unknown as Status;
   const settle = async () => {
@@ -125,7 +128,7 @@ async function setup(t: TestContext, o: Setup) {
   };
   /** 自動的那一次檢查（每 10 分鐘那一下）：等檢查看完（要先讀磁碟上的設定）再看有沒有在跑，不靠猜要等幾毫秒。 */
   const fireTick = async () => { await tick!(); return settle(); };
-  return { storage, requests, runOnce, collector, clock, scheduler, status, fireTick, used: () => used };
+  return { storage, requests, runOnce, collector, restart, clock, scheduler, status, fireTick, used: () => used };
 }
 
 test('windowOf：半個月一段，往前一段一段接得起來', () => {
@@ -362,6 +365,22 @@ test('什麼時候跑：14:30 到隔天 07:30，手動的也一樣；自動要 m
   assert.equal(s.requests.length, n, '同一個晚上停在做完之後不再開');
   s.clock.now = localToMicros('TWSE', '2026-12-09', 7, 40);
   assert.equal((await s.collector.commands['minute-run']!({}) as { result: string }).result, 'notNow');
+});
+
+test('伺服器晚上重開：今晚做完的、預算用完的不再來一輪；停在缺官方日 K 的重開就再試，隔天晚上照常', async (t) => {
+  const again = async (o: Partial<Setup>, stopped: string) => {
+    const s = await setup(t, { day: '2026-12-08', dailyFrom: '2025-12-01', autoStart: true, ...o });
+    await s.storage.setSetting('minute.auto', 'on');
+    assert.equal((await s.fireTick()).last.stopped, stopped);
+    s.restart();
+    const second = (await s.fireTick()).last;
+    s.clock.now = localToMicros('TWSE', '2026-12-09', 15, 0);
+    s.restart();
+    return [second !== null, (await s.fireTick()).last !== null];
+  };
+  assert.deepEqual(await again({ list: [A] }, 'finished'), [false, true]);
+  assert.deepEqual(await again({ limitBytes: 1_000_000 }, 'budget'), [false, true]);
+  assert.deepEqual(await again({ dailyFrom: '2026-11-16' }, 'noDaily'), [true, true]);
 });
 
 test('3.2 量流量、照預算停：讀用量算出每檔每天的流量；收集只用到預算的九成', async (t) => {
