@@ -41,13 +41,15 @@
   let droppedCount = $state(dropped());
   const refreshLook = () => { look = appearance(); theme = activeTheme(); droppedCount = dropped(); };
   const values = $derived(computeTokens(theme, look));
-  const problems = $derived(contrastProblems(values));
+  // 還沒有取色器的顏色不提醒：使用者沒有地方可以改
+  const problems = $derived(contrastProblems(values).filter((p) => !UNUSED_TOKENS.includes(p.pair.text)));
   const darkThemes = themes().filter((t) => t.scheme === 'dark');
   const lightThemes = themes().filter((t) => t.scheme === 'light');
   const themePx = (t: ThemeToken) => Number.parseFloat(theme.tokens[t] ?? TOKEN_DEFAULTS[t] ?? '');
   const label = (t: ThemeToken) => TOKEN_LABELS[t] ?? t;
   const grouped = COLOR_GROUPS.flatMap((g) => g.tokens);
-  const pickers = [{ title: '', tokens: COLOR_TOKENS.filter((t) => !UNUSED_TOKENS.includes(t) && !grouped.includes(t)) }, ...COLOR_GROUPS];
+  const pickers = [{ title: '', tokens: COLOR_TOKENS.filter((t) => !grouped.includes(t)) }, ...COLOR_GROUPS]
+    .map((g) => ({ ...g, tokens: g.tokens.filter((t) => !UNUSED_TOKENS.includes(t)) })).filter((g) => g.tokens.length);
   /** 閃色的長短（秒）：主題可能寫成 0.4s 或 400ms。 */
   const seconds = (v: string) => { const m = /^\s*(\d*\.?\d+)(m?s)\s*$/.exec(v); return m ? Number(m[1]) / (m[2] === 'ms' ? 1000 : 1) : 0; };
 

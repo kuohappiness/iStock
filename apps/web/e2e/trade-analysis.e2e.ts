@@ -61,9 +61,12 @@ after(async () => {
   await server?.dispose();
 });
 
-test('頂端還沒有入口；直接開網址看得到，總損益和套件算的一樣', async () => {
+test('頂端還沒有入口，設定頁也還沒有它的顏色；直接開網址看得到，總損益和套件算的一樣', async () => {
   const { page, fake } = main;
   assert.equal(await page.locator('.dt-pages').count(), 0);
+  await page.evaluate(() => { location.hash = '#/settings'; });
+  await page.waitForSelector('.look-color[data-token="--up"]');
+  assert.equal(await page.locator('.look-color[data-token^="--analysis-"]').count(), 0, '改了看不到變化的不列');
   await enter(page);
   await ready(page);
   const year = fake.state.through!.slice(0, 4);
