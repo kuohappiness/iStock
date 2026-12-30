@@ -215,6 +215,8 @@ test('AC-T-13 遮住金額：每一張圖的字、座標軸、提示、說明、
       if (view === '交易明細') await page.locator('.ta-trade').first().click();
     }
     for (const scope of ['交易', '長期持有']) { await button(page, scope).click(); await ready(page); await hoverAll(); }
+    // 長期持有的價格圖：遮著時左邊沒有刻度，右邊兩個名稱後面是圓點
+    if (await total(page) === MASK) assert.deepEqual(await page.locator('.ta-chart text').evaluateAll((list) => list.map((e) => e.textContent!).filter((t) => !/^(\d+月|\d{4})$/.test(t))), [`收盤 ${MASK}`, `均價 ${MASK}`]);
     await button(page, '全部').click();
     return out.join('\n');
   };
@@ -309,6 +311,17 @@ test('AC-T-15 換深淺色、漲跌對調不用重新整理：線、格子與字
   const own = await stroke();
   await page.emulateMedia({ colorScheme: 'dark' });
   await until(stroke, (v) => v !== own, '線的顏色換了');
+  // 對調與自訂的顏色：外殼把變數寫在 <html> 上（src/theme.ts），格子上的字要跟著重挑
+  await go(page, '獲利', '每月損益');
+  const set = (values: Record<string, string>) => page.evaluate((v) => { for (const [k, x] of Object.entries(v)) document.documentElement.style.setProperty(k, x); }, values);
+  const [up, down] = await page.evaluate(() => ['--up', '--down'].map((k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim()));
+  await set({ '--up': down!, '--down': up! });
+  const swapped = await until(look, (v) => v.total !== dark.total && v.worst >= 4.4, '漲跌對調');
+  assert.notDeepEqual(swapped.cells, dark.cells);
+  await set({ '--up': '#ffe9a8', '--down': '#bfe3ff' });
+  await until(look, (v) => v.total === 'rgb(255, 233, 168)' && v.worst >= 4.4, '自訂的淺色：深的格子上改用黑字');
+  await set({ '--up': up!, '--down': down! });
+  await until(look, (v) => v.total === dark.total, '換回來');
 });
 
 test('AC-T-16 換分頁 100 毫秒內畫好；看盤那一頁藏著也照樣更新，切回來是現在的價格', async () => {
@@ -363,6 +376,14 @@ test('還沒算好、算不出來、沒有交易、沒查成，各寫一句；�
   await until(text, (t) => t.includes('伺服器正在忙'), '沒查成');
   await button(page, '再試一次').click();
   await ready(page);
+  // 換了新的一份卻沒查成：舊的數字留著，寫明是舊的
+  const old = await total(page);
+  fake.failNext = { ok: false, code: 'failed' };
+  fake.recompute();
+  await until(text, (t) => t.includes('沒有更新成功，看到的是舊的'), '寫明是舊的');
+  assert.equal(await total(page), old);
+  await button(page, '再試一次').click();
+  await until(text, (t) => !t.includes('沒有更新成功'), '換成新的');
   // 交易日不夠的：寫「樣本不夠」與要多少，不寫 0
   assert.match(await page.locator('.ta-metric').last().innerText(), /夏普值/);
   await go(page, '風險', '滾動波動率');

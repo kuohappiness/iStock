@@ -1,10 +1,9 @@
 // 專有名詞的說明（使用者 2026-12-30：每個專業名稱滑鼠停上去都要有說明）：同樣的字在哪一頁都讀這裡。
-// plain 白話；how 怎麼算；yours 你的數字（算不出來時不寫）；amount 例子裡有金額，遮住時不出現。算法以 docs/tasks/trade-analysis.md 3.4～3.9 為準。
+// plain 白話；how 怎麼算；yours 你的數字（算不出來時不寫；遮住金額時照樣出現，所以只寫比率與段數，不寫金額）。算法以 docs/tasks/trade-analysis.md 3.4～3.9 為準。
 import type { AnalysisReport, Figure } from '@istock/sdk';
 import { pct, share } from './core.ts';
-import type { Words } from './core.ts';
 
-export interface Term { plain: string; how?: string; yours?: (a: AnalysisReport, words: Words) => string | undefined; amount?: true }
+export interface Term { plain: string; how?: string; yours?: (a: AnalysisReport) => string | undefined }
 const with1 = (f: Figure, text: (n: number) => string): string | undefined => (f.value === null ? undefined : text(f.value));
 const with2 = (a: Figure, b: Figure, text: (x: number, y: number) => string): string | undefined => (a.value === null || b.value === null ? undefined : text(a.value, b.value));
 

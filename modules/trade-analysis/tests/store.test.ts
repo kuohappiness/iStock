@@ -61,6 +61,16 @@ test('等的時候換了新的一份：那一次不算沒查成，再問一次',
   assert.deepEqual(k.report(), { fresh: true, value: '新' });
 });
 
+test('換了新的一份之後，舊的那一份才回來：不當成現在的，再問一次', async () => {
+  const k = kit();
+  k.report();
+  k.revise('r2');
+  await k.answer('舊');
+  assert.deepEqual(k.report(), { fresh: false, value: '舊' });
+  await k.answer('新');
+  assert.deepEqual(k.report(), { fresh: true, value: '新' });
+});
+
 test('沒查成：不會自己一直重問；按「再試一次」或下一次通知才問', async () => {
   const k = kit();
   k.report();

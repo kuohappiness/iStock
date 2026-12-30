@@ -38,7 +38,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
 
   const body = h('div', { class: 'ta-body' });
   root.append(body);
-  const tips = createTips(root, (name) => { const t = TERMS[name]; return current && t.yours && !(t.amount && words.masked()) ? t.yours(current, words) : undefined; });
+  const tips = createTips(root, (name) => (current ? TERMS[name].yours?.(current) : undefined));
   /** 同一輪的好幾個通知只畫一次。遮住金額不走這裡：要馬上重寫。 */
   const later = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
   const store = createStore(analysis, later);

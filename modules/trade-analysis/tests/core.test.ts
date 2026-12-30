@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { AnalysisReport, AnalysisSpan, InstrumentId, TradingDay } from '@istock/sdk';
-import { askOf, bands, before, filterTrades, monthAsk, notices, pct, periodsOf, plain, shown, sortTrades, spread, ticks, timeTicks, toneOf, tradeRows, wordsOf, yearRows } from '../src/core.ts';
+import { askOf, bands, before, filterTrades, monthAsk, notices, pct, periodsOf, plain, shown, sortTrades, spread, strength, ticks, timeTicks, toneOf, tradeRows, wordsOf, yearRows } from '../src/core.ts';
 import { TERMS } from '../src/terms.ts';
 
 const day = (d: string) => d as TradingDay;
@@ -110,6 +110,10 @@ test('座標軸：整齊的刻度都在範圍裡；時間軸越長寫得越疏',
   assert.equal(timeTicks(['2026-01-20', '2026-02-02'])[0]!.text, '2月', '不是從月初開始的第一格不寫');
 });
 
+test('格子的深淺：幅度越大越濃，最小的也看得出顏色，超過最大的不會更濃', () => {
+  assert.deepEqual([0, 0.5, 1, 3].map(strength), [18, 54, 90, 90]);
+});
+
 test('線右邊的字不疊在一起，也不超出下緣；順序照給的', () => {
   const at = spread([100, 98, 40], 18, 110);
   assert.deepEqual(at.map(Math.round), [110, 92, 40]);
@@ -122,10 +126,9 @@ test('成本線上下的填色：換邊的地方兩段接在一起，沒有值�
 test('AC-T-14 說明：每一個都有白話；沒有答案時不寫你的數字；程式裡用到的名稱都在表裡', () => {
   const empty = { value: null, why: 'few' as const };
   const a = { report: { returns: { total: empty, market: empty, sharpe: empty, beta: empty }, drawdown: { max: empty }, episodes: { stats: { winRate: empty, payoff: empty, profitFactor: empty } } } } as unknown as AnalysisReport;
-  const words = wordsOf({ masked: () => false });
   for (const [name, t] of Object.entries(TERMS)) {
     assert.ok(t.plain.length >= 8 && t.plain.endsWith('。'), name);
-    if (t.yours) assert.equal(t.yours(a, words), undefined, name);
+    if (t.yours) assert.equal(t.yours(a), undefined, name);
   }
   const dir = new URL('../src/', import.meta.url);
   const used = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts')).flatMap((f) => [...readFileSync(new URL(f, dir), 'utf8').matchAll(/term(?:\(|: )'([^']+)'/g)].map((m) => m[1]!));
