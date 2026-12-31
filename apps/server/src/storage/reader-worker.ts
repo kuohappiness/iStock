@@ -65,7 +65,7 @@ function barTable(query: BarQuery) {
       // 同一天的幾百列只換算一次。
       if (row[DAY_COLUMN] !== day) { day = row[DAY_COLUMN]; dayNumber = Number(String(day).replaceAll('-', '')); }
       for (let c = 0; c < COLUMNS.length; c++) columns[c]![rows] = c === DAY_COLUMN ? dayNumber : (row[c] as number | null) ?? NaN;
-      const isAdjusted = row[ADJUSTED_COLUMN] !== 0;
+      const isAdjusted = Boolean(Number(row[ADJUSTED_COLUMN]));
       if (rows === 0) { source = row[SOURCE_COLUMN]; adjusted = isAdjusted; }
       else {
         // 同一段裡有幾個來源（歷史回補的、伺服器自己合成的）時，交給裝置的那份 source 一律寫 core（伺服器合起來的）：
@@ -88,9 +88,10 @@ function barTable(query: BarQuery) {
  * 一段一段拿一列一列的陣列：每段另外查一次、從上一段最後一根的下一刻接（start 在主鍵裡，不會重複也不會漏；同一個交易裡看到的是同一份）。
  * 一次拿一段比 iterate() 一列一列拿快。
  */
-function* rowArrays(statement: StatementSync, query: BarQuery, chunkRows: number): Generator<readonly unknown[]> {
-  for (let from = query.from; ;) {
-    const page = statement.all(query.instrument, query.interval, from, query.to, chunkRows) as unknown as unknown[][];
+function* rowArrays(statement: StatementSync, query: BarQuery, chunkRows: number, limit: number): Generator<readonly unknown[]> {
+  let from = query.from;
+  for (let left = limit; left > 0; left -= chunkRows) {
+    const page = statement.all(query.instrument, query.interval, from, query.to, Math.min(chunkRows, left)) as unknown as unknown[][];
     yield* page;
     if (page.length < chunkRows) return;
     from = Number(page.at(-1)![0]) + 1;
@@ -118,7 +119,8 @@ async function read(request: ReadRequest) {
     let chunks = 0;
     let truncated = false;
     let cancelled = false;
-    const found = encoder ? rowArrays(statement, query, request.chunkRows) : statement.iterate(query.instrument, query.interval, query.from, query.to, request.maxRows + 1);
+    const limit = request.maxRows + 1;
+    const found = encoder ? rowArrays(statement, query, request.chunkRows, limit) : statement.iterate(query.instrument, query.interval, query.from, query.to, limit);
     for (const row of found) {
       if (rows === request.maxRows) { truncated = true; break; }
       if (encoder) encoder.add(row as readonly unknown[]);

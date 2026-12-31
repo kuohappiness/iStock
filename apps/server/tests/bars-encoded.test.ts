@@ -5,10 +5,12 @@ import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 import { decodeBars, encodeBars, localTextToMicros } from '@istock/model';
 import type { InstrumentId } from '@istock/model';
 import { rowToBar } from '../src/storage/market-db.ts';
 import type { BarQuery } from '../src/storage/market-db.ts';
+import type { ReaderInit, ReaderResponse, ReadRequest } from '../src/storage/protocol.ts';
 import type { StorageOptions } from '../src/storage/storage.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 
@@ -204,4 +206,32 @@ test('打開 K 線讀到一半：之後才寫進去的不會混進來；取消�
   assert.deepEqual([result.cancelled, result.rows, result.bytes], [true, 50, undefined]);
   assert.equal(s.storage.readerConnections, 0);
   assert.equal((await s.storage.checkpoint('market', 'TRUNCATE')).busy, 0);
+});
+
+test('讀 K 線一段一段算：每一段都停下來看一次取消，編成二進位的和伺服器自己用的都一樣', async (t) => {
+  const s = await open(t);
+  const start = localTextToMicros('2026-12-01T09:00:00', 'TWSE');
+  s.put(Array.from({ length: 170 }, (_, i) => row('TWSE:00002330', start + i * MINUTE)));
+  // 段數與每一段的大小在外面看不到：直接開讀取的背景執行緒。
+  const worker = new Worker(new URL('../src/storage/reader-worker.ts', import.meta.url), { workerData: { dir: s.dir, busyTimeoutMs: 5000 } satisfies ReaderInit });
+  t.after(() => worker.terminate());
+  let id = 0;
+  const ask = (chunkRows: number, maxRows: number, encoded: boolean) => new Promise<{ sizes: number[]; chunks: number; rows: number; truncated: boolean }>((resolve, reject) => {
+    const sizes: number[] = [];
+    const mine = ++id;
+    const listen = (message: ReaderResponse) => {
+      if (message.type === 'ready' || message.id !== mine) return;
+      if (message.type === 'read-chunk') { sizes.push(message.bars.length); return; }
+      worker.off('message', listen);
+      if (message.type === 'read-error') reject(new Error(message.error.message)); else resolve({ sizes, chunks: message.chunks, rows: message.rows, truncated: message.truncated });
+    };
+    worker.on('message', listen);
+    worker.postMessage({ type: 'read', id: mine, query: { instrument: 'TWSE:00002330', interval: '1m', ...ALL }, maxRows, chunkRows, cancel: new SharedArrayBuffer(4), encoded } satisfies ReadRequest);
+  });
+  for (const [chunkRows, maxRows, sizes] of [[50, 1000, [50, 50, 50, 20]], [85, 1000, [85, 85]], [50, 120, [50, 50, 20]], [50, 100, [50, 50]], [200, 1000, [170]]] as const) {
+    const rows = sizes.reduce((sum, n) => sum + n, 0);
+    const truncated = rows < 170;
+    assert.deepEqual(await ask(chunkRows, maxRows, false), { sizes, chunks: sizes.length, rows, truncated }, `一段 ${chunkRows} 根、最多 ${maxRows} 根`);
+    assert.deepEqual(await ask(chunkRows, maxRows, true), { sizes: [], chunks: sizes.length, rows, truncated }, `二進位，一段 ${chunkRows} 根、最多 ${maxRows} 根`);
+  }
 });
