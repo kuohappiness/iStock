@@ -34,7 +34,7 @@ function fakeSites() {
     etf: [] as { code: string; day: string; pay: string; cash?: string }[],
     split: [] as { code: string; day: string; prev: string; ref: string }[],
     /** 指數從哪天開始有、哪幾天漏掉。 */
-    index: { from: '2025-11-03', skip: [] as string[] },
+    index: { from: '2025-11-03', skip: [] as string[], /** OpenAPI、網頁報表最新到哪一天。 */ api: '9999', web: '9999' },
     /** 網址裡有這幾個字的，回這個。 */
     override: new Map<string, unknown>(),
   };
@@ -67,8 +67,8 @@ function fakeSites() {
     if (url.includes('TWTCAU')) { const rows = within(site.split); return rows.length ? { stat: 'OK', fields: ['恢復買賣日', '代號', '名稱', '種類', '停止買賣前收盤價', '恢復買賣參考價'], data: rows.map((p) => [roc(p.day, 'slash'), p.code, '甲', '分割', p.prev, p.ref]) } : none; }
     if (url.includes('TWTB8U')) return none;
     if (url.includes('etfDiv')) return { status: 'ok', fields: ['證券代號', '證券簡稱', '除息交易日', '收益分配基準日', '收益分配發放日', '收益分配金額 (每1受益權益單位)', '收益分配標準 (102年度起啟用)', '公告年度'], data: site.etf.map((p) => [p.code, '甲', roc(p.day, 'cjk'), '', roc(p.pay, 'cjk'), p.cash ?? null, '長文字', 115]) };
-    if (url.includes('openapi') && url.includes('MFI94U')) return months(site.today.slice(0, 7)).map((d) => ({ Date: roc(d, 'bare'), TAIEXTotalReturnIndex: value(d).replaceAll(',', '') }));
-    if (url.includes('MFI94U')) { const rows = months(iso(q.get('date')!).slice(0, 7)); return rows.length ? { stat: 'OK', fields: ['日期', '指數'], data: rows.map((d) => [` ${roc(d, 'slash')}`, value(d)]) } : none; }
+    if (url.includes('openapi') && url.includes('MFI94U')) return months([site.today, site.index.api].sort()[0]!.slice(0, 7)).filter((d) => d <= site.index.api).map((d) => ({ Date: roc(d, 'bare'), TAIEXTotalReturnIndex: value(d).replaceAll(',', '') }));
+    if (url.includes('MFI94U')) { const rows = months(iso(q.get('date')!).slice(0, 7)).filter((d) => d <= site.index.web); return rows.length ? { stat: 'OK', fields: ['日期', '指數'], data: rows.map((d) => [` ${roc(d, 'slash')}`, value(d)]) } : none; }
     if (url.includes('TWT48U_ALL')) return site.forecast.twse.map((p) => ({ Date: roc(p.day, 'bare'), Code: p.code, Name: '甲', Exdividend: kind(p, '權', '息') || '息', StockDividendRatio: p.stock ? `${Number(p.stock) / 1000}` : '', SubscriptionRatio: p.rights ?? '', CashDividend: p.cash === '?' ? '' : p.cash ?? '0' }));
     if (url.includes('exright_prepost')) return site.forecast.tpex.map((p) => ({ ExRrightsExDividendDate: roc(p.day, 'bare'), SecuritiesCompanyCode: p.code, ExRrightsExDividend: kind(p, '除權', '除息') || '除息', StockDividendRatio: p.stock ? `${Number(p.stock) / 1000}` : '0.00000000', SubscriptionRatioToNewSharesIssued: p.rights ?? '0.00000000', CashDividend: p.cash === '?' ? '尚未公告' : p.cash ?? '0.00000000' }));
     if (url.includes('exDailyQ')) return { stat: 'ok', tables: [{ fields: ['除權息日期', '代號', '名稱', '除權息前收盤價', '除權息參考價', '權值', '息值', '權值+息值', '權/息', '現金股利', '每仟股無償配股', '現金增資股數', '現金增資認購價'], data: busy(within(site.tpex)).map((p) => [roc(p.day, 'slash'), p.code, '甲  ', '50.00', '49.00', '', '', '', `除${kind(p, '權', '息')}`, p.cash ?? '0.00000000', p.stock ?? '0.00000000', p.rights ?? '0', '0.00']) }] };
@@ -478,6 +478,45 @@ test('往回補只在交易日 18:00 以後做；報酬指數排在明細前面�
   assert.deepEqual([(await s.status()).totalReturn.complete, (await s.status()).totalReturn.result], [true, 'ok']);
   const { index } = s.facts([A], '2026-03-01');
   assert.deepEqual([index.through, index.days.map((d) => [d.day, typeof d.value])], ['2026-03-03', [['2026-03-02', 'number'], ['2026-03-03', 'number']]]);
+});
+
+test('報酬指數的 OpenAPI 隔天清晨才換：當晚改問網頁報表；兩邊都還沒有就每小時再問，不當成今天做完', async (t) => {
+  const s = await setup(t);
+  s.site.index.from = '2003-01-02';
+  await s.tick();
+  const index = async () => { const { result, through } = (await s.status()).totalReturn; return [result, through]; };
+  const asked = (urls: string[]) => urls.filter((u) => u.includes('MFI94U')).map((u) => (u.includes('openapi') ? 'api' : 'web'));
+  s.site.index.api = '2026-03-03';
+  assert.deepEqual(asked(await s.tick(at('2026-03-04'))), ['api', 'web']);
+  assert.deepEqual(await index(), ['ok', '2026-03-04']);
+
+  Object.assign(s.site.index, { api: '2026-03-04', web: '2026-03-04' });
+  assert.deepEqual(asked(await s.tick(at('2026-03-05'))), ['api', 'web']);
+  assert.deepEqual(await index(), ['late', '2026-03-04']);
+  assert.deepEqual(asked(await s.tick(at('2026-03-05', 19, 30))), []);
+  assert.deepEqual(asked(await s.tick(at('2026-03-05', 20, 1))), ['api', 'web']);
+  s.site.index.api = '2026-03-05';
+  assert.deepEqual(asked(await s.tick(at('2026-03-06', 6))), ['api'], '清晨換了：OpenAPI 就有');
+  assert.deepEqual(await index(), ['ok', '2026-03-05']);
+  assert.deepEqual(asked(await s.tick(at('2026-03-06', 7, 30))), []);
+
+  s.site.index.api = '2026-03-06';
+  await s.tick(at('2026-03-06'));
+  assert.deepEqual([asked(await s.tick(at('2026-03-07'))), await index()], [['api'], ['ok', '2026-03-06']], '休市的那天不等');
+
+  // 跨月的第一個交易日：OpenAPI 還是上個月的，問這個月的網頁報表。
+  Object.assign(s.site.index, { api: '2026-03-31', web: '2026-04-01' });
+  await s.tick(at('2026-03-31'));
+  await s.tick(at('2026-04-01'));
+  assert.deepEqual([await index(), (await s.status()).totalReturn.missing], [['ok', '2026-04-01'], []]);
+});
+
+test('第一次打開時當天的指數還沒有：以前的照樣往回補', async (t) => {
+  const s = await setup(t);
+  Object.assign(s.site.index, { from: '2003-01-02', api: '2026-03-02', web: '2026-03-02' });
+  await s.tick();
+  const { result, through, complete, missing } = (await s.status()).totalReturn;
+  assert.deepEqual([result, through, complete, missing], ['late', '2026-03-02', true, []]);
 });
 
 test('往回補到一半被擋：一個小時後才再試，最近的那一段不受影響', async (t) => {

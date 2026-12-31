@@ -26,7 +26,8 @@ interface Options {
   dailyAt: () => Promise<number>;
 }
 
-type Result = 'ok' | 'empty' | 'shrunk' | 'format' | 'blocked' | 'network' | 'failed';
+/** late：來源還沒放最近一個交易日的，過一小時再問。 */
+type Result = 'ok' | 'late' | 'empty' | 'shrunk' | 'format' | 'blocked' | 'network' | 'failed';
 export interface TableStatus {
   lastTryAt: number;
   result: Result;
@@ -111,6 +112,12 @@ export function shareTables(host: CommandHost, options: Options) {
   const published = (): number => {
     const at = localToMicros('TWSE', today(), PUBLISHED_HOUR);
     return now() >= at ? at : at - DAY;
+  };
+  /** 應該已經公布的最近一個交易日。 */
+  const newest = (): string | undefined => {
+    let day = localParts(published(), 'TWSE').day;
+    for (let i = 0; i < 15; i++, day = addDays(day, -1)) if (options.isTradingDay(day) === true) return day;
+    return undefined;
   };
   const trading = () => { const { day, microsOfDay } = localParts(now(), 'TWSE'); return microsOfDay >= MARKET_HOURS[0] && microsOfDay < MARKET_HOURS[1] && options.isTradingDay(day) !== false; };
   /** 官方日 K 還沒補完，先不往回補。 */
@@ -230,16 +237,25 @@ export function shareTables(host: CommandHost, options: Options) {
     if (days.length) await host.storage.saveIndexDays(TOTAL_RETURN_INDEX, days);
     return days.at(-1)?.day;
   };
-  /** 報酬指數：當月的用 OpenAPI；上次之後跨過月底的，那幾個月先問網頁報表。 */
-  const refreshIndex = (old: TableStatus | undefined) => async (): Promise<Partial<TableStatus> | 'empty'> => {
+  /**
+   * 報酬指數：當月的先用 OpenAPI；上次之後跨過月底的，那幾個月先問網頁報表。
+   * OpenAPI 看到的是隔天清晨才換（2026-12-31 看的那一次是 05:24），18:00 問到的少當天：再問網頁報表，也沒有就過一陣子再來。
+   */
+  const refreshIndex = (status: Status, old: TableStatus | undefined) => async (): Promise<Partial<TableStatus> | 'empty' | 'late'> => {
     const at = now();
+    const want = newest();
     const month = monthOf(today());
     const start = old?.through ? monthOf(old.through) : lastMonth(month);
     for (let m = start; m < month; m = nextMonth(m)) if (!(await saveMonth(m))) return 'empty';
     const days = TOTAL_RETURN.parse(await request(TOTAL_RETURN.latest.site, { url: TOTAL_RETURN.latest.url }));
     if (!days.length) return 'empty';
     await host.storage.saveIndexDays(TOTAL_RETURN_INDEX, days);
-    return { lastOkAt: at, through: [old?.through ?? '', days.at(-1)!.day].sort().at(-1)!, from: old?.from ?? `${start}-01` };
+    let last = days.at(-1)!.day;
+    if (want && last < want) last = [last, (await saveMonth(monthOf(want))) ?? ''].sort().at(-1)!;
+    const seen = { through: [old?.through ?? '', last].sort().at(-1)!, from: old?.from ?? `${start}-01` };
+    if (!want || last >= want) return { lastOkAt: at, ...seen };
+    status[TOTAL_RETURN.id] = { ...old, lastTryAt: at, result: 'late', ...seen };
+    return 'late';
   };
 
   const pastIndex = async (status: Status): Promise<boolean> => {
@@ -275,7 +291,7 @@ export function shareTables(host: CommandHost, options: Options) {
     const tables = SHARE_TABLES.filter((t) => t.venue === venue);
     for (const t of tables) if (due(status[t.id]) && !(await attempt(status, t.id, refresh(t, status[t.id])))) return;
     if (venue === 'TWSE') {
-      if (due(status[TOTAL_RETURN.id]) && !(await attempt(status, TOTAL_RETURN.id, refreshIndex(status[TOTAL_RETURN.id])))) return;
+      if (due(status[TOTAL_RETURN.id]) && !(await attempt(status, TOTAL_RETURN.id, refreshIndex(status, status[TOTAL_RETURN.id])))) return;
       if (due(status[ETF_PAYOUTS.id]) && !(await attempt(status, ETF_PAYOUTS.id, async () => {
         const at = now();
         const notices = ETF_PAYOUTS.parse(await request('TWSE', { url: ETF_PAYOUTS.url }));

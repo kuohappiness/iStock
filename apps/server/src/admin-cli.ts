@@ -605,7 +605,7 @@ function print(command: string, result: unknown) {
   }
   if (command === 'dividend-status' && result && typeof result === 'object') {
     const r = result as DividendStatus;
-    const results = { ok: '成功', empty: '表是空的，等一下再試', shrunk: '比以前存的少太多，整批沒收', format: '格式和以前不一樣，整批沒收', blocked: '被網站擋住', network: '連不上', failed: '沒存成' };
+    const results = { ok: '成功', late: '官網還沒放最近一天的，等一下再試', empty: '表是空的，等一下再試', shrunk: '比以前存的少太多，整批沒收', format: '格式和以前不一樣，整批沒收', blocked: '被網站擋住', network: '連不上', failed: '沒存成' };
     console.log(`正在抓：${r.running ? '是' : '沒有'}｜總共存了 ${r.total} 則除權息公告`);
     for (const f of r.feeds) {
       console.log(`${f.venue}：收過 ${f.days} 天（${f.from ?? '—'}～${f.to ?? '—'}）${f.missing.length ? `｜漏了 ${f.missing.length} 個交易日：${f.missing.slice(-10).join('、')}` : ''}`);

@@ -55,7 +55,7 @@
 |---|---|---|---|
 | ETF 分配收益 | `www.twse.com.tw/rwd/zh/ETF/etfDiv` | GET，`response=json`；不給日期回今年的（529 列）；帶 `startDate`、`endDate` 問以前的年份兩次都被導到擋人的那一頁 | 證券代號、證券簡稱、除息交易日、收益分配基準日、收益分配發放日、收益分配金額（每 1 受益權單位，還沒公告的是 `null`）、收益分配標準（長文字）、公告年度。日期是 `116年01月07日` 的寫法；成功時是 `status: "ok"`，不是 `stat` |
 | 除權除息預告表 | `www.twse.com.tw/rwd/zh/exRight/TWT48U` | GET，`response=json`；OpenAPI 另有 `exchangeReport/TWT48U_ALL` | 除權除息日期、股票代號、名稱、除權息、無償配股率、現金增資配股率、現金增資認購價、現金股利、詳細資料、參考價試算…；金額還沒公告的，網頁版是一段 HTML、OpenAPI 是空字串。第 10 欄〈參考價試算〉是一段含現金等數字的文字 |
-| 發行量加權股價報酬指數 | `www.twse.com.tw/rwd/zh/TAIEX/MFI94U` | GET，`date=yyyyMMdd`、`response=json`，回那一個月；OpenAPI 另有 `indicesReport/MFI94U`（只有當月） | 日期（`115/12/01`；早年前面多一個空格，例如 `' 92/01/02'`）、指數（帶千分位逗號）。最早是 2003-01-02 |
+| 發行量加權股價報酬指數 | `www.twse.com.tw/rwd/zh/TAIEX/MFI94U` | GET，`date=yyyyMMdd`、`response=json`，回那一個月；OpenAPI 另有 `indicesReport/MFI94U`（只有當月，隔天清晨才換：2026-12-31 看到 05:24 換上前一天的） | 日期（`115/12/01`；早年前面多一個空格，例如 `' 92/01/02'`）、指數（帶千分位逗號）。最早是 2003-01-02 |
 | 上市公司股利分派情形 | `openapi.twse.com.tw/v1/opendata/t187ap45_L` | GET，一次全部 | 公司代號、股利年度、股利所屬期間、期別、盈餘與公積各配多少現金與股票；**沒有**除息日與發放日 |
 | 除權除息計算結果 | `www.twse.com.tw/rwd/zh/exRight/TWT49U` | GET，`startDate`、`endDate`、`response=json`，一次一個月讀得到 | 只有「權值＋息值」的合計；〈詳細資料〉那一欄是「代號,日期」，拿去問明細頁 `exRight/TWT49UDetail`（`STK_NO`、`T1`、`response=json`）。`T1` 照抄那一欄的日期。沒有那一筆時 `stat` 是「無相關資料」。明細的欄位：每股現金股利（`(每股配發現金股利)除息`）、每千股無償配股、員工紅利轉增資、有償現金增資、認購價與各種人認購幾股（2026-12-31 實測） |
 | 減資恢復買賣參考價 | `www.twse.com.tw/rwd/zh/reducation/TWTAUU` | GET，`startDate`、`endDate`、`response=json`，一次一年讀得到 | 減資原因分「彌補虧損」與「退還股款」；〈詳細資料〉是「代號,日期」，換發率與每股退還在明細頁 `reducation/TWTAVUDetail`（`STK_NO`、`FILE_DATE`），欄位照 `node-twstock` 的寫法讀，回應還沒親眼看過（問的時候被擋） |
