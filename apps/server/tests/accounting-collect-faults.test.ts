@@ -67,6 +67,43 @@ test('第一次先核對價格寫法：兩邊不一樣就不往回補、每天�
   assert.deepEqual([status.hold, status.accounts[0]!.backfill], [false, 'done']);
 });
 
+test('往回補完才冒出寫法不同的：那一晚重算後狀態就有，不會停下來，重開也馬上有', async (t) => {
+  const s = await collectKit(t);
+  s.fake.accounts = s.fake.accounts.filter(only('S'));
+  // 第一晚沒有兩邊都看得到的。
+  const [[row, lots], ...rest] = s.fake.closed as [(typeof s.fake.closed)[0], ...typeof s.fake.closed];
+  s.fake.closed = rest;
+  await s.on();
+  await s.until('2026-12-28T23:59', 10);
+  let status = await s.status();
+  assert.deepEqual([status.hold, status.prices, status.accounts[0]!.backfill], [false, { same: 0, near: 0, other: 0 }, 'done']);
+  s.fake.closed = [[{ ...row, date: '2026-12-29' }, [{ ...lots[0], price: 50.004 }]], ...rest];
+  s.clock.now = at('2026-12-29T20:00');
+  await s.tick();
+  status = await s.status();
+  assert.deepEqual([status.hold, status.prices], [false, { same: 0, near: 1, other: 0 }]);
+  assert.match(statusLines(status).join('\n'), /寫法不同 1/);
+  await s.restart();
+  status = await s.status();
+  assert.deepEqual([status.hold, status.prices], [false, { same: 0, near: 1, other: 0 }]);
+});
+
+test('買進的批不見了：狀態用文字寫是哪一種，不印代碼', async (t) => {
+  const s = await collectKit(t);
+  await s.on();
+  await s.tick();
+  const status = await s.status();
+  const codes = ['price_near', 'price_far', 'kind', 'matched', 'day', 'later', 'none', 'unsure', 'held', 'closed', 'both'].map((c) => `moved_${c}`)
+    .concat(['old', 'new'].flatMap((side) => [`${side}_on_tick`, `${side}_off_tick`]), 'quantity_same', 'quantity_differs', 'same_kind', 'other_kind', 'sale_that_day', 'sale_none', 'sale_known', 'sale_unclear');
+  assert.match(statusLines({ ...status, hold: true, prices: { same: 1, near: 0, other: 0 } }).join('\n'), /往回補停著：當時比到/);
+  assert.match(statusLines({ ...status, hold: true, prices: undefined }).join('\n'), /往回補停著：兩邊的價格寫法可能不一樣/);
+  const [account] = status.accounts;
+  const line = statusLines({ ...status, accounts: [{ ...account!, checks: [{ what: 'open_lots', reason: 'lot_changed', count: 1 }], clues: codes.map((clue) => ({ what: 'open_lots', reason: 'lot_changed', clue, count: 1 })) }] }).find((l) => l.includes('買進的批'))!;
+  assert.match(line, /買進的批（不見了、對不到平倉）1：變成價格很接近的一批 1、/);
+  assert.doesNotMatch(line, /其他|_/);
+  assert.equal(new Set(line.split('：')[1]!.split('、').map((part) => part.trim())).size >= codes.length, true, '每一種的字都不一樣');
+});
+
 test('往回補：券商一直拒絕更早的，三個晚上之後就當成不給了；明細沒查到的之後補', async (t) => {
   const s = await collectKit(t);
   s.fake.accounts = s.fake.accounts.filter(only('S'));

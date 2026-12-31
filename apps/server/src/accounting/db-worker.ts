@@ -54,7 +54,7 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
   symbols({ facts }) { for (const fact of facts) recordSymbol(db, fact); },
   needsLots: ({ source, account, text }) => needsLots(db, source, account, JSON.parse(text) as Record<string, unknown>[], rebuilt),
   rebuild() { rebuilt = rebuild(db); saved(undefined); },
-  progress: () => ({ accounts: readProgress(db, rebuilt), first: firstFetch(db) }),
+  progress: () => ({ accounts: readProgress(db, rebuilt), first: firstFetch(db), prices: comparePrices(db) }),
   holdings: () => readHoldings(db),
   books({ accounts: mine }) {
     const facts = readTradingFacts(db, mine);

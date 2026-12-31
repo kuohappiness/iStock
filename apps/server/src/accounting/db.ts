@@ -22,7 +22,7 @@ export interface DbCalls {
   needsLots: { args: { source: string; account: string; text: string }; result: number[] };
   rebuild: { args: undefined; result: void };
   /** first：最早那一次查詢的編號（空的資料庫沒有）。 */
-  progress: { args: undefined; result: { accounts: AccountProgress[]; first: string | undefined } };
+  progress: { args: undefined; result: { accounts: AccountProgress[]; first: string | undefined; /** comparePrices 的結果。 */ prices: { same: number; near: number; other: number } } };
   /** 每個帳戶現在的庫存（證券帳戶的）。 */
   holdings: { args: undefined; result: CurrentHoldings };
   books: { args: { accounts: string[] }; result: Books };

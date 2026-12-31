@@ -4,7 +4,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { READERS, realizedIds } from './derive.ts';
 import type { AccountType, Query } from './raw.ts';
 import type { FetchRow } from './reader.ts';
+import { isNear } from './clues.ts';
 import type { Clue } from './clues.ts';
+import type { Decimal } from './decimal.ts';
 import type { Rebuilt } from './derive.ts';
 import { Unreadable } from './reader.ts';
 
@@ -113,18 +115,26 @@ export function needsLots(db: DatabaseSync, source: string, account: string, row
   return all.filter((seq) => wanted.has(ids[seq]!.group));
 }
 
-/** 相差在萬分之幾以內、但不相等：不會是另一筆成交，是兩邊的寫法（小數位數）不一樣。 */
-const NEAR = 5 / 10_000;
-
 /**
- * 「還沒賣的批」和「平倉配到的批」價格寫法一不一樣（規格第 2 段）：同一天、同一檔、同一種，兩邊都看得到的才比。
- * same 兩邊有一樣的價格；near 很接近但不相等（寫法不同，編號會對不起來）；other 差很多（同一天在別的價位買的，不能比）。
+ * 「還沒賣的批」和「平倉配到的批」價格寫法一不一樣（規格第 2 段）：同一天、同一檔、同一種，兩邊都看得到的才比，還沒賣的一批一批比。
+ * same 平倉的裡面有一樣的價格；near 有很接近但不相等的（寫法不同，編號會對不起來）；other 其他（在別的價位買的，不能比）。
+ * 不算 near 的：那個平倉的價格已經有一樣的庫存；兩邊都落在升降單位上（差一檔的兩筆成交）。
  */
 export function comparePrices(db: DatabaseSync): { same: number; near: number; other: number } {
-  const pairs = db.prepare(`SELECT o.account || '|' || o.instrument || '|' || o.kind || '|' || o.direction || '|' || o.open_day AS key, MIN(ABS(o.price - c.price) * 1.0 / o.price) AS apart
+  const pairs = db.prepare(`SELECT DISTINCT o.account || '|' || o.instrument || '|' || o.kind || '|' || o.direction || '|' || o.open_day || '|' AS lots, a.source, i.symbol, i.price_decimals AS decimals, o.price, c.price AS closed
     FROM open_lot o JOIN realized r ON r.account = o.account AND r.instrument = o.instrument AND r.kind = o.kind AND r.direction = o.direction
-    JOIN closed_lot c ON c.realized_id = r.realized_id AND c.open_day = o.open_day WHERE o.price > 0 AND c.price > 0 GROUP BY key`).all() as { key: string; apart: number }[];
+    JOIN closed_lot c ON c.realized_id = r.realized_id AND c.open_day = o.open_day JOIN instrument i ON i.instrument = o.instrument JOIN account a ON a.account = o.account WHERE o.price > 0 AND c.price > 0`).all() as { lots: string; source: string; symbol: string; decimals: number; price: number; closed: number }[];
+  const found = new Map<string, 'same' | 'near' | 'other'>();
+  const matched = new Set(pairs.filter((p) => p.price === p.closed).map((p) => p.lots + p.closed));
+  for (const { lots, source, symbol, decimals, price, closed } of pairs) {
+    const key = lots + price;
+    const [a, b] = [price, closed].map((n) => ({ n: BigInt(n), s: decimals })) as [Decimal, Decimal];
+    const onTick = (value: Decimal) => READERS[source]?.onTick(symbol, value) === true;
+    const now = price === closed ? 'same' : isNear(a, b) && !matched.has(lots + closed) && !(onTick(a) && onTick(b)) ? 'near' : 'other';
+    const old = found.get(key);
+    if (now === 'same' || !old || (now === 'near' && old === 'other')) found.set(key, now);
+  }
   const out = { same: 0, near: 0, other: 0 };
-  for (const { apart } of pairs) out[apart === 0 ? 'same' : apart < NEAR ? 'near' : 'other']++;
+  for (const result of found.values()) out[result]++;
   return out;
 }

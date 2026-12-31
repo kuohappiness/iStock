@@ -63,3 +63,30 @@ test('價格寫法：同一天、同一檔兩邊都有的才比；一樣、差�
     assert.deepEqual(comparePrices(db), want, String(price));
   }
 });
+
+test('價格寫法：一批一批比，不拿最接近的一對代表全部；兩邊都在升降單位上的是差一檔的兩筆成交', async () => {
+  const compare = async (code: string, held: number[], closed: number[]) => {
+    const db = await open();
+    positionsRound(db, '2026-03-04', [position({ code, quantity: held.length * 1000 })], [held.map((price) => openLot({ code, price }))]);
+    realizedRound(db, ['2026-03-02', '2026-03-04'], [sale({ code, quantity: closed.length * 1000 })], [closed.map((price) => closedLot({ code, price }))]);
+    rebuild(db);
+    return Object.values(comparePrices(db));
+  };
+  assert.deepEqual(await compare('9101', [50, 51.0234], [50, 51.02]), [1, 1, 0]);
+  assert.deepEqual(await compare('9101', [50.1234], [48, 50.12, 52]), [0, 1, 0]);
+  assert.deepEqual(await compare('9101', [50.1234], [50.12, 50.1234]), [1, 0, 0]);
+  assert.deepEqual(await compare('00999', [120], [120.05]), [0, 0, 1]);
+  assert.deepEqual(await compare('00999', [120.02], [120.05]), [0, 1, 0]);
+  // 那個平倉的價格已經有一樣的庫存，就不是在說別批。
+  assert.deepEqual(await compare('9101', [100.12, 100.15], [100.15]), [1, 0, 1]);
+  // 升降單位是 1 分的，看不出是差一檔還是均價寫法不同：照樣停下來看。
+  assert.deepEqual(await compare('00999', [30.12], [30.13]), [0, 1, 0]);
+  // 萬分之五的邊界；不同買進日、不同種類的分開算。
+  assert.deepEqual(await compare('9101', [100.01], [100.0601]), [0, 0, 1]);
+  assert.deepEqual(await compare('9101', [100.01], [100.0599]), [0, 1, 0]);
+  const db = await open();
+  positionsRound(db, '2026-03-04', [position({ quantity: 2000 }), position({ id: 1, cond: 'MarginTrading' })], [[openLot(), openLot({ date: '2026-03-03' })], [openLot({ cond: 'MarginTrading' })]]);
+  realizedRound(db, ['2026-03-02', '2026-03-04'], [sale({ quantity: 2000 }), sale({ id: 1, cond: 'MarginTrading' })], [[closedLot(), closedLot({ date: '2026-03-03', price: 51 })], [closedLot({ cond: 'MarginTrading', price: 50.004 })]]);
+  rebuild(db);
+  assert.deepEqual(comparePrices(db), { same: 1, near: 1, other: 1 });
+});

@@ -15,7 +15,7 @@ export { readTradingFacts } from './analysis.ts';
 export type { TradingFacts } from './analysis.ts';
 export { comparePrices, firstFetch, needsLots, readProgress } from './progress.ts';
 export type { AccountProgress } from './progress.ts';
-export { sinopacKind } from './sinopac.ts';
+export { sinopacKind, TW_TICKS } from './sinopac.ts';
 export { clearImportLeftovers, exportCsv, exportDatabase, exportSealed, importDatabase, ImportError, openCopy, openUpgraded } from './transfer.ts';
 export type { Imported, Unrelated } from './transfer.ts';
 export { isPlain, isSealed, lastGoodOf, moveFile, reseal, sealedFormat, SealError } from './sealed.ts';
