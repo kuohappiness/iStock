@@ -21,7 +21,7 @@
   import type { PhonePage } from '../layout/phone.ts';
   import { groupTypes, pageTypes, panelTypes, readsAccount } from '../modules.ts';
   import { mountPage } from '../layout/page.ts';
-  import { listedPages, pageHash, pageOf } from '../layout/pages.ts';
+  import { listedPages, pageHash, pageOf, trialPages } from '../layout/pages.ts';
   import type { PageType } from '../modules.ts';
   import { LINK_GROUPS } from '../links.ts';
   import { showLoadError } from '../load-error.ts';
@@ -55,6 +55,7 @@
   const page = $derived(pageOf(route, pageTypes));
   const pageForm = $derived(phone ? 'phone' as const : form);
   const pages = $derived(listedPages(pageTypes, { form: pageForm, hasAccount, readsAccount }));
+  const trials = $derived(trialPages(pageTypes, { form: pageForm, hasAccount, readsAccount }));
   const fullPage = (element: HTMLElement, type: PageType) => {
     const mounted = mountPage(element, type, {
       data: center, layout: phone ? 'phone' : 'desktop', accountFor: account.accountFor, settingsFor: (module) => center.settingsFor(module),
@@ -96,8 +97,8 @@
     const pad = (n: number) => String(n).padStart(2, '0');
     clock = `${day} ${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
   };
-  /** 底部快捷列哪一格是目前的頁面：效能紀錄、關於是從設定頁進去的，算在設定。 */
-  const tab = $derived(route === '#/' ? (phonePage === 'alerts' ? 'alerts' : 'list') : page ? `page-${page.id}` : 'settings');
+  /** 底部快捷列哪一格是目前的頁面：效能紀錄、關於、試用中的頁是從設定頁進去的，算在設定。 */
+  const tab = $derived(route === '#/' ? (phonePage === 'alerts' ? 'alerts' : 'list') : page && !page.hidden ? `page-${page.id}` : 'settings');
   /** 手機的整頁讀帳務時，遮住金額的眼睛放右上角；那一格的寬度寫在 --page-corner，模組自己讓開（packages/sdk 的 PageContext）。 */
   const pageEye = (slot: HTMLElement) => { const e = createEye(privacy, 'privacy-eye-phone'); slot.append(e.element); return { destroy: () => e.dispose() }; };
 
@@ -316,7 +317,7 @@
   {#if route === '#/perf'}
     <PerfPage {center} {recorder} />
   {:else if route === '#/settings'}
-    <Settings {phone} privacy={hasAccount ? privacy : undefined} hostSupportEnds={state.hostSupportEnds} />
+    <Settings {phone} {trials} privacy={hasAccount ? privacy : undefined} hostSupportEnds={state.hostSupportEnds} />
   {:else if route === '#/about'}
     <About />
   {:else if page}

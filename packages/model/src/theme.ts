@@ -68,7 +68,7 @@ export const TOKEN_LABELS: Readonly<Partial<Record<ThemeToken, string>>> = {
 /** 設定頁〈顏色〉下面另外分組的：哪一頁用的。 */
 export const COLOR_GROUPS: readonly { title: string; tokens: readonly ThemeToken[] }[] = [{ title: '交易分析', tokens: ['--analysis-own', '--analysis-market', '--analysis-dividend'] }];
 
-/** 設定頁不列取色器的：還沒有畫面在用、改了看不到變化（審查的小 5）。交易分析的三個顏色：入口打開時拿掉。 */
+/** 設定頁不列取色器的：還沒有畫面在用，或那一頁還在試用。交易分析的三個顏色：入口打開時拿掉。 */
 export const UNUSED_TOKENS: readonly ThemeToken[] = ['--analysis-own', '--analysis-market', '--analysis-dividend'];
 
 /** 「漲紅跌綠 ⇄ 漲綠跌紅」一起對調的變數（五檔的買價用 --up、賣價用 --down，跟著換）。 */
