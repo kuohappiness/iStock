@@ -7,8 +7,8 @@
 // 看不懂、可疑、對不上的都寫一列 check_item，不默默丟掉。
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { costClues, strangerClues } from './clues.ts';
-import type { Clue } from './clues.ts';
+import { costClues, movedClues, strangerClues } from './clues.ts';
+import type { Clue, Moved } from './clues.ts';
 import { add, canonical, greater, isNegative, isZero, subtract, sum, times, toScaled, trim, ZERO } from './decimal.ts';
 import type { Decimal } from './decimal.ts';
 import { Unreadable } from './reader.ts';
@@ -626,17 +626,39 @@ function deriveTrades(ctx: Context, closings: readonly Closing[], snapshots: rea
     const proven = usable.length > 0 && usable.every((index) => total(at(index)) === total(best));
     // 批不見了：最後一次還完整的是哪天的庫存、之後第一次看得到明細的是哪天（還沒有的不知道，不算不見）。
     const later = bestAt === undefined ? undefined : seen.find((index) => index > bestAt!);
-    const gone = later === undefined ? undefined : { after: snapshots[bestAt!]!.day, until: snapshots[later]!.day, left: total(at(later)) };
-    return [{ lot, best, missing, proven, gone }];
+    const gone = later === undefined ? undefined : { from: bestAt!, to: later, after: snapshots[bestAt!]!.day, until: snapshots[later]!.day, left: total(at(later)) };
+    return [{ lot, best, missing, proven, gone, closed, held }];
   });
   // 有批不見的那一檔，那段期間建立的別的批，可能就是它換了價格、種類或建立日（減資、融資變現股、券商改了均價）：股數會重複算。更早建立的不用另外看：前一次庫存沒有它，上面就不算確定。
   const replaced = groupBy(openings.filter((o) => o.gone), (o) => o.lot.symbol);
   const doubled = (lot: LotRow): boolean => (replaced.get(lot.symbol) ?? []).some((o) => lot.openDay > o.gone!.after && lot.openDay <= o.gone!.until);
+  /** 不見的那一批可能變成了哪一批：只拿來猜原因，不影響算出來的數字。同一檔、同一段時間的一起猜一次。 */
+  const bySymbol = groupBy(openings, (o) => o.lot.symbol);
+  const guesses = new Map<string, Map<LotRow, string[]>>();
+  const movedOf = (lot: LotRow, gone: NonNullable<(typeof openings)[number]['gone']>): string[] => {
+    const key = `${lot.symbol}|${gone.from}|${gone.to}`;
+    let guess = guesses.get(key);
+    if (!guess) {
+      const between = (day: string) => day > gone.after && day <= gone.until;
+      const sales = closings.filter((c) => c.symbol === lot.symbol && between(c.closeDay));
+      guess = movedClues(bySymbol.get(lot.symbol)!.map((o): Moved => ({
+        lot: o.lot, lost: o.gone?.from === gone.from && o.gone.to === gone.to ? total(o.best) - o.gone.left : 0,
+        before: total(o.held?.get(gone.from) ?? []), held: total(o.held?.get(gone.to) ?? []), closed: total(o.closed.filter((p) => between(p.day))),
+        closedThatDay: total(o.closed.filter((p) => p.day === gone.after)),
+      })), {
+        after: gone.after, sale: !sales.length ? 'none' : sales.every((c) => c.lots) ? 'known' : 'unclear',
+        sure: [gone.from, gone.to].every((index) => snapshots[index]!.holdings.every((h) => h.symbol !== lot.symbol || h.lots)), onTick: (price) => ctx.reader.onTick(lot.symbol, price),
+      });
+      guesses.set(key, guess);
+    }
+    return guess.get(lot) ?? [];
+  };
   for (const { lot, best, missing, proven, gone } of openings) {
     const tradeId = openTradeId(account, lot);
     // 有平倉的明細還沒補到的，那一筆已經列了，補到再看。
     if (gone && !missing) {
       const checkedAll = [...daysBetween(gone.after, gone.until)].slice(1).every(isCovered);
+      if (checkedAll) ctx.clue('open_lots', 'lot_changed', movedOf(lot, gone));
       check({ what: 'open_lots', day: lot.openDay, item: lot, expected: total(best), actual: gone.left, unit: 'share', reason: checkedAll ? 'lot_changed' : 'realized_missing', ref: tradeId });
     }
     const fees = best.map((p) => p.lot.fee);

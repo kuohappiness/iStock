@@ -70,3 +70,90 @@ export function strangerClues(parent: Item, lots: readonly LotRow[], list: reado
     asked > 1 ? 'asked_again' : 'asked_once',
   ];
 }
+
+/** 相差在萬分之幾以內（相等的呼叫前先分開）：多半不是另一筆成交，是兩邊的寫法（小數位數）不一樣。ETF 差一檔也可能在裡面，要和落不落在升降單位上一起看。 */
+const NEAR = 5;
+const apart = (a: Decimal, b: Decimal): Decimal => sizeOf(subtract(a, b));
+export const isNear = (a: Decimal, b: Decimal): boolean => greater(share(a, NEAR), apart(a, b));
+
+/** 前後兩次庫存之間，一批（同一檔、同一種、同一天、同一個價格）的變化。 */
+export interface Moved {
+  lot: LotRow;
+  /** 不見了、又沒有平倉的股數。 */
+  lost: number;
+  /** 前一次庫存、後一次庫存各有幾股，這中間平掉幾股。 */
+  before: number; held: number; closed: number;
+  /** 前一次庫存那天就平掉幾股。 */
+  closedThatDay: number;
+}
+export interface MovedAround {
+  /** 還看得到不見的那幾批的庫存是哪一天。 */
+  after: string;
+  /** 這段時間同一檔有沒有平倉、明細齊不齊。 */
+  sale: 'none' | 'known' | 'unclear';
+  /** 前後兩次庫存，同一檔都有查到明細（別種的也算）：有缺的分不出是新冒出來的還是本來就在。 */
+  sure: boolean;
+  /** 價格落不落在升降單位上（均價多半不會）；看不出來的是 undefined。 */
+  onTick: (price: Decimal) => boolean | undefined;
+}
+
+/**
+ * 買進的批不見了、又沒有平倉（lot_changed）：可能變成了哪一批。all 是同一檔在同一段時間裡的每一批，不見的一起看：一批新冒出來的只當一次答案。
+ * 前一次庫存那天平掉的股數和不見的一樣，是同一批算了兩次（庫存還沒更新）。
+ * 變成 0 元的（配股）不在 all 裡，會是 moved_none。回每一批不見的各有哪幾種情況。
+ */
+export function movedClues(all: readonly Moved[], { after, sale, sure, onTick }: MovedAround): Map<LotRow, string[]> {
+  const out = new Map<LotRow, string[]>();
+  const kindOf = (m: Moved) => `${m.lot.kind}|${m.lot.direction}`;
+  const tick = (side: string, price: Decimal) => { const on = onTick(price); return on === undefined ? [] : [`${side}_${on ? 'on' : 'off'}_tick`]; };
+  const put = (m: Moved, where: string, more: readonly string[] = []) => { out.set(m.lot, [where, ...tick('old', m.lot.price), ...more, m.closedThatDay === m.lost ? 'sale_that_day' : `sale_${sale}`]); };
+  const left = () => all.filter((m) => m.lost > 0 && !out.has(m.lot));
+  if (!sure) { for (const m of left()) put(m, 'moved_unsure'); return out; }
+
+  const arrived = (m: Moved) => (m.before ? 0 : m.held + m.closed);
+  /** 前一次就有的，剩的加平掉的卻變多了：平倉的明細配到它，庫存少掉的是別批。 */
+  const over = (m: Moved) => (m.before ? Math.max(0, m.held + m.closed - m.before) : 0);
+  const used = new Set<Moved>();
+  const total = (list: readonly Moved[], of: (m: Moved) => number) => list.reduce((n, m) => n + of(m), 0);
+  const settle = (where: string, lost: readonly Moved[], found: readonly Moved[], amount: (m: Moved) => number) => {
+    const [first, ...rest] = found.filter((m) => amount(m) > 0 && !used.has(m));
+    if (!first) return;
+    found = [first, ...rest];
+    // 股數兩邊整組比：同一天的好幾批可能合成一批。
+    const quantity = total(lost, (m) => m.lost) === total(found, amount) ? 'quantity_same' : 'quantity_differs';
+    for (const m of lost) {
+      const far = (to: Moved) => apart(to.lot.price, m.lot.price);
+      const to = rest.reduce((a, b) => (greater(far(a), far(b)) ? b : a), first); // 價格最接近的那一批
+      put(m, where === 'moved_price' ? (isNear(to.lot.price, m.lot.price) ? 'moved_price_near' : 'moved_price_far') : where, [
+        ...tick('new', to.lot.price),
+        ...(where === 'moved_price' || where === 'moved_kind' ? [] : [kindOf(to) === kindOf(m) ? 'same_kind' : 'other_kind']),
+        ...(where === 'moved_matched' ? [] : [to.closed ? (to.held ? 'moved_both' : 'moved_closed') : 'moved_held']),
+        quantity,
+      ]);
+    }
+    for (const m of found) used.add(m);
+  };
+  /** 股數剛好一樣的，一件配一批。 */
+  const pairs = (where: string, amount: (m: Moved) => number, fits: (to: Moved, m: Moved) => boolean = () => true) => {
+    for (const m of left()) settle(where, [m], all.filter((to) => amount(to) === m.lost && !used.has(to) && fits(to, m)).slice(0, 1), amount);
+  };
+  // 越像的越先配；配掉的不再拿去當別件的答案。
+  for (const [where, key] of [['moved_price', (m: Moved) => `${kindOf(m)}|${m.lot.openDay}`], ['moved_kind', (m: Moved) => m.lot.openDay]] as const) {
+    for (const [group, lost] of Map.groupBy(left(), key)) settle(where, lost, all.filter((m) => key(m) === group), arrived);
+  }
+  const older = (m: Moved) => (m.lot.openDay <= after ? arrived(m) : 0);
+  pairs('moved_day', older, (to, m) => kindOf(to) === kindOf(m) && isZero(apart(to.lot.price, m.lot.price)));
+  // 平倉配錯批：配到前一次就有的，或之後才買、又平掉又留著的（後面這種也可能只是平常的當沖，股數對得上才算）。
+  const today = (m: Moved) => (!m.before && m.lot.openDay > after && m.held > 0 ? m.closed : 0);
+  const wrong = (m: Moved) => over(m) + today(m);
+  pairs('moved_matched', wrong);
+  const lost = total(left(), (m) => m.lost);
+  if (lost === total(all.filter((m) => !used.has(m)), wrong)) settle('moved_matched', left(), all, wrong);
+  settle('moved_matched', left(), all, over);
+  pairs('moved_day', older);
+  settle('moved_day', left(), all, older);
+  // 之後才買的本來就會多出來：股數剛好一樣才當成可能是它。
+  pairs('moved_later', (m) => (today(m) ? 0 : arrived(m)));
+  for (const m of left()) put(m, 'moved_none');
+  return out;
+}

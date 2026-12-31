@@ -45,7 +45,6 @@ interface Saved {
   /** 每一段（schedule.ts 的 Slot.id，往回補是「日子/backfill」）失敗幾次。 */
   tried: Record<string, Tried>;
   /** 價格寫法核對的結果。hold：不一樣，往回補停著等人看。 */
-  prices?: { same: number; near: number; other: number };
   checked?: boolean;
   hold?: boolean;
   /** 往回補被券商拒絕的：代稱 → 哪一個月、哪幾個晚上。換了月份就重新數。 */
@@ -206,7 +205,7 @@ export interface CollectStatus {
   droppedOut: boolean;
   /** 要先確認的代稱；other 是登入後看到的帳戶都不認得。 */
   confirm: string[]; other: boolean;
-  hold: boolean; prices: Saved['prices'];
+  hold: boolean; prices: BackfillResult['prices'];
   /** 最近一次往回補為什麼停下來；補完了、時間到了的不算。 */
   backfillError: string | undefined;
   changes: Saved['changes'];
@@ -282,6 +281,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   let progress: AccountProgress[] | undefined;
   /** 這份資料庫最早一次查詢的編號；和 progress 一起讀。 */
   let first: string | undefined;
+  /** 兩邊的價格寫法，每次重算之後比的：只寫進狀態，要不要停著往回補看 saved.hold。 */
+  let prices: BackfillResult['prices'];
   let dbRetryAt = 0;
   let beganAt: number | undefined;
   let dbError: string | undefined;
@@ -308,7 +309,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     try { current = await db.call('holdings', undefined); } catch (error) { current = undefined; log.warn('accounting.holdings-failed', { code: codeOf(error) }); }
     changed();
   };
-  const readProgress = async (db: AccountingDb) => { ({ accounts: progress, first } = await db.call('progress', undefined)); await readCurrent(db); };
+  const readProgress = async (db: AccountingDb) => { ({ accounts: progress, first, prices } = await db.call('progress', undefined)); await readCurrent(db); };
   /** shared：收集或「更新」開著的那一份，讀到一半可能被它關掉，那不算讀不出來。 */
   const readBooks = async (db: AccountingDb, shared = false) => {
     // 收集被停在中間的，還不知道有哪些帳戶：留著上一份。
@@ -351,7 +352,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const readDb = () => (reading ??= (async () => {
     let db: AccountingDb | undefined;
     try {
-      if (existsSync(dbFile) || existsSync(lastGoodOf(dbFile))) { db = await openDb(); await readProgress(db); await readBooks(db); asides = await db.call('aside', undefined); } else { progress = []; first = undefined; asides = []; current = undefined; dbError = undefined; noBooks(); changed(); }
+      if (existsSync(dbFile) || existsSync(lastGoodOf(dbFile))) { db = await openDb(); await readProgress(db); await readBooks(db); asides = await db.call('aside', undefined); } else { progress = []; first = prices = undefined; asides = []; current = undefined; dbError = undefined; noBooks(); changed(); }
     } catch (error) {
       cannotOpen(codeOf(error));
       changed();
@@ -562,7 +563,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (backfill) {
       // 證券停在同一個月被跳過的，還沒核對完。
       const all = backfill.end === 'done' && !mapped().some((a) => a.type === 'S' && stuckBy(a.alias) !== undefined);
-      if (backfill.prices) { saved.prices = backfill.prices; if (backfill.end !== 'prices' && (backfill.prices.same > 0 || all)) saved.checked = true; }
+      if (backfill.prices && backfill.end !== 'prices' && (backfill.prices.same > 0 || all)) saved.checked = true;
       if (backfill.end === 'prices') saved.hold = true;
       for (const { alias, month, error, lots } of backfill.failed) {
         // 被限流、看盤斷線不是那個月的問題。
@@ -916,7 +917,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     return {
       supported: options.supported, on: saved.on, hasKey: hasKey(), broken, running: job && { progress: job.progress, seconds: Math.round((performance.now() - job.startedAt) / 1000) },
       waiting: waiting && now < waiting.until ? waiting.reason : undefined, limited: saved.limited === dayOf(now), droppedOut: droppedOutAt(now),
-      confirm: toConfirm(), other: saved.other === true, hold: saved.hold === true, prices: saved.prices, backfillError: backfillError(), changes: saved.changes, last: saved.last, pressed: saved.pressed, next: nextRun(now), dbError,
+      confirm: toConfirm(), other: saved.other === true, hold: saved.hold === true, prices, backfillError: backfillError(), changes: saved.changes, last: saved.last, pressed: saved.pressed, next: nextRun(now), dbError,
       file: existsSync(dbFile) ? { bytes: statSync(dbFile).size, sealed: isSealed(dbFile) } : undefined, backedUp: backedUp(), host: options.platform.accountingHost !== undefined, restored: saved.restored, asides: asides.filter((a) => a.fetches > 0 || a.marks > 0 || a.why),
       accounts: (progress ?? []).map((p) => accountStatus(p, now)),
       notYet: progress ? mapped().filter((k) => !progressOf(k.alias)).map(({ alias, type }) => ({ alias, type })) : [],
@@ -1124,7 +1125,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
             noBooks();
             lastRefresh = null;
             changed();
-            first = undefined;
+            first = prices = undefined;
             dbError = undefined;
             dbRetryAt = 0;
             pending = undefined;

@@ -1,6 +1,6 @@
 // 永豐（shioaji）證券帳戶的回應讀成共用的形狀，給 derive.ts 算整理層。別家券商加一個同樣形狀的檔，在 derive.ts 的 READERS 登記。
 // 看不懂的（少了欄位、認不得的種類、日期或數字讀不出來）丟出 Unreadable：整次不採用、列給使用者看，不猜、不默默略過。
-import { greater, isZero, negate, subtract, toDecimal, toScaled } from './decimal.ts';
+import { greater, isNegative, isZero, negate, subtract, toDecimal, toScaled } from './decimal.ts';
 import type { Decimal } from './decimal.ts';
 import { isDay } from './raw.ts';
 import type { FetchRow, Kind, Direction, LotRow, PositionRow, RealizedRow, SourceReader } from './reader.ts';
@@ -72,6 +72,12 @@ const VOLATILE = new Set(['id', 'dseq', 'seqno']);
 /** 台北比 UTC 早幾毫秒，沒有日光節約。 */
 const TAIPEI = 8 * 3_600_000;
 
+/** 台股的升降單位（分）：從幾元起是多少。和 modules/market-tw 的表一樣（證交所營業細則第 62 條）；這個套件不引用別的套件，由伺服器的測試核對；權證與可轉債沒列。 */
+export const TW_TICKS: Readonly<Record<string, readonly (readonly [bigint, number])[]>> = {
+  symbol_stock: [[0n, 1], [10n, 5], [50n, 10], [100n, 50], [500n, 100], [1000n, 500]],
+  symbol_etf: [[0n, 1], [50n, 5]],
+};
+
 export const sinopac: SourceReader = {
   currency: 'TWD',
   // 💡 台股：手續費 0.1425%（最低 20 元）加證交稅 0.3%，留一倍多的餘裕；多出來的多半是損益裡有明細沒寫的東西。
@@ -84,6 +90,15 @@ export const sinopac: SourceReader = {
   sameThing: (listed, detail) => listed === 'short' && detail === 'margin',
   // 💡 台股的編碼習慣：00 開頭是 ETF；6 碼的 03～08 開頭是上市權證，7 開頭是上櫃權證；5 碼數字是可轉債；4 碼數字是一般股票。
   symbolShape: (symbol) => (/^00/.test(symbol) ? 'symbol_etf' : /^(0[3-8]|7\d)[0-9A-Z]{4}$/i.test(symbol) ? 'symbol_warrant' : /^\d{4}$/.test(symbol) ? 'symbol_stock' : /^\d{5}$/.test(symbol) ? 'symbol_bond' : 'symbol_other'),
+  onTick(symbol, price) {
+    const bands = TW_TICKS[this.symbolShape(symbol)];
+    if (!bands || isNegative(price) || isZero(price)) return undefined;
+    const [, tick] = bands.findLast(([from]) => !greater({ n: from, s: 0 }, price))!;
+    // 換成「分」再看除不除得盡；有比分更小的零頭就不是。
+    const cents = toScaled(price, 2);
+    if (cents === undefined || !isZero(subtract(price, { n: BigInt(cents), s: 2 }))) return false;
+    return tick === 1 ? undefined : cents % tick === 0; // 券商的均價常常只寫到分
+  },
   dayAt: (at) => new Date(at / 1000 + TAIPEI).toISOString().slice(0, 10),
   // 💡 傍晚五點起算數；更早有沒有齊還沒驗證。
   finalAt: (day) => (Date.parse(`${day}T17:00:00Z`) - TAIPEI) * 1000,
