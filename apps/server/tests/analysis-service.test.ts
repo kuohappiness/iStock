@@ -256,7 +256,9 @@ test('算好的那一份自己壞掉、一則算太久：等著的回 failed，�
   const s = live(t, market(t, pricesOf(facts)), settings(), {}, { queryMs: 1, pollMs: 100 });
   s.source.give(facts);
   const first = await s.settled();
-  assert.deepEqual(await s.ask('report', { selection: 'all' }).then((text) => [code(text), s.states.at(-1)!.problem]), ['failed', 'failed'], '先說這一份沒了，才回等著的');
+  // 機器快時一則 1 毫秒內就答完：一次問很多則、照順序答，最後一則一定等超過。
+  const [last] = (await Promise.all(Array.from({ length: 300 }, () => s.ask('report', { selection: 'all' }).then((text) => [code(text), s.states.at(-1)!.problem])))).slice(-1);
+  assert.deepEqual(last, ['failed', 'failed'], '先說這一份沒了，才回等著的');
   assert.deepEqual([s.states.at(-1)!.revision, s.states.at(-1)!.problem], [null, 'failed']);
   await until(() => { const now = s.analysis.state()!; return now.revision !== null && now.revision !== first.revision && !now.problem; }, '重算');
   // 關掉之後才問的
