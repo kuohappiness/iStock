@@ -349,8 +349,9 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     });
     proc = created;
     launched = binary.path;
-    proc.start();
-    adapter.start();
+    // 不等：清上一次留下來的可能要好幾秒，這時又停了、又開的話要能照頭再來一次。
+    const current = () => running && proc === created;
+    created.start().then(() => { if (current()) adapter.start(); }).catch(() => { if (current()) failed(); });
   };
 
   const logout = async (): Promise<LogoutResult> => {

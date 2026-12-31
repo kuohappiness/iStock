@@ -9,7 +9,7 @@ import type { DueKind } from './schedule.ts';
 import { KIND_NAMES } from './shape.ts';
 import type { AccountType } from './shape.ts';
 import { LONG_MS } from './pauses.ts';
-import type { Step } from './pauses.ts';
+import type { Pauses, Step } from './pauses.ts';
 
 /** 從備份放回去的步驟。 */
 const FROM_BACKUP = '先確認備份打得開（accounting-check），再 accounting-delete、匯入備份、重新確認帳戶';
@@ -56,7 +56,13 @@ const cluesOf = (a: AccountStatus, what: string, reason: string): string => {
   const list = a.clues.filter((c) => c.what === what && c.reason === reason).map((c) => ({ text: clueText(c.clue), count: c.count }));
   return list.length ? `：${list.map((c) => `${c.text} ${c.count}`).join('、')}` : '';
 };
-const STEPS: Readonly<Record<Step, string>> = { open: '啟動', query: '查詢', close: '關掉' };
+const STEPS: Readonly<Record<Step, string>> = { prepare: '準備', verify: '核對程式', spawn: '開程式', login: '登入', query: '查詢', close: '關掉' };
+/** 以前存的只分啟動、查詢、關掉。 */
+const stepName = (step: string): string => (Object.hasOwn(STEPS, step) ? STEPS[step as Step] : '啟動');
+const pausesText = ({ max, at, long }: Pauses): string => {
+  const steps = Object.entries(long).map(([step, n]) => `${stepName(step)}時 ${n} 次`);
+  return `伺服器最久停頓 ${max} 毫秒${at ? `（${stepName(at)}時）` : ''}；超過 ${LONG_MS} 毫秒的：${steps.length ? steps.join('、') : '沒有'}`;
+};
 const taipei = (ms: number) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 16).replace('T', ' ');
 const name = (alias: string, type: AccountType) => `${alias}（${TYPE_NAMES[type]}）`;
 
@@ -105,13 +111,11 @@ export function statusLines(s: CollectStatus): string[] {
   const l = s.last;
   if (l) {
     out.push(`上次：${taipei(l.at)}｜${reasonText(l.reason)}${l.detail && /^[\w、 ]{1,80}$/.test(l.detail) ? `（${l.detail}）` : ''}｜${l.requests} 次查詢、${l.seconds} 秒${l.marketDrops === undefined ? '' : `｜看盤斷線 ${l.marketDrops} 次`}`);
-    if (l.pauses) {
-      const long = Object.entries(l.pauses.long).map(([step, n]) => `${STEPS[step as Step]}時 ${n} 次`);
-      out.push(`  伺服器最久停頓 ${l.pauses.max} 毫秒；超過 ${LONG_MS} 毫秒的：${long.length ? long.join('、') : '沒有'}`);
-    }
+    if (l.pauses) out.push(`  ${pausesText(l.pauses)}`);
     // 金鑰過期時，shioaji 登入不了就自己結束。
     if (l.reason === 'exited' || l.reason === 'timeout') out.push('  連著好幾天都這樣的話，先看帳務的金鑰是不是過期了');
   } else out.push('還沒跑過');
+  if (s.pressed) out.push(`上次按「更新」而登入：${taipei(s.pressed.at)}｜到登出 ${s.pressed.seconds} 秒｜看盤斷線 ${s.pressed.marketDrops} 次`, `  ${pausesText(s.pressed.pauses)}`);
   if (s.file) out.push(`帳務檔：${(s.file.bytes / 1024 / 1024).toFixed(1)} MB，${s.file.sealed ? '有加密' : '沒有加密'}`);
   if (s.backedUp !== undefined) out.push(`上次備份到另一台：${taipei(s.backedUp)}`);
   else if (s.host && s.file) out.push('還沒備份到電腦：這台主機壞了，存下來的就沒有了');

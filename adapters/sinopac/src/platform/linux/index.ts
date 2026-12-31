@@ -8,7 +8,7 @@ export const linux: SinopacPlatform = {
   target: 'linux-x64',
   accountingVerified: false,
   makeExecutable(path) { chmodSync(path, 0o700); },
-  processInfo(pid) {
+  async processInfo(pid) {
     try {
       // /proc/<編號>/stat 的第 22 欄是開機後第幾個時脈開始的；程式名稱可能有空白與括號，從最後一個「)」之後算。
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');

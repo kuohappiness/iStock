@@ -426,21 +426,26 @@ test('AC-2-3 同一種的不同寫法（現股與餘額交割）不算對不上�
   assert.deepEqual(s.query('SELECT lots_complete FROM realized'), ['1']);
 });
 
-test('AC-2-4 伺服器停頓：狀態寫停在啟動、查詢還是關掉的時候', async (t) => {
+test('AC-2-4 伺服器停頓：狀態寫停在開程式、查詢還是關掉的時候，最久的是哪一次；以前存的照樣看得懂', async (t) => {
   const block = (ms: number) => { for (const until = performance.now() + ms; performance.now() < until;); };
   const s = await collectKit(t);
   const platform = s.options.session!.platform!;
-  s.options.session!.platform = { ...platform, kill: (pid) => { block(400); platform.kill(pid); } };
+  s.options.session!.platform = { ...platform, kill: (pid) => { block(400); process.kill(pid, 'SIGKILL'); } };
   s.fake.accounts = s.fake.accounts.filter(only('S'));
   s.fake.closed = [];
   await s.on();
   s.fake.override = (path) => { if (path.endsWith('/settlements')) block(400); return undefined; };
-  s.onSpawn = () => block(400);
+  s.onSpawn = () => block(1_500);
   await s.tick();
   const { last } = await s.status();
-  const { open, query, close } = last!.pauses!.long;
-  assert.ok(open! >= 1 && query! >= 1 && close! >= 1 && last!.pauses!.max >= 300, JSON.stringify(last!.pauses));
-  assert.match(statusLines(await s.status()).join('\n'), /伺服器最久停頓 \d+ 毫秒；超過 200 毫秒的：啟動時 \d+ 次、查詢時 \d+ 次、關掉時 \d+ 次/);
+  const { spawn, query, close } = last!.pauses!.long;
+  assert.ok(spawn! >= 1 && query! >= 1 && close! >= 1 && last!.pauses!.max >= 1_400, JSON.stringify(last!.pauses));
+  // 慢的機器上準備資料夾可能更久：那時最久的就不是開程式。
+  if (last!.pauses!.max < 1_700) assert.equal(last!.pauses!.at, 'spawn');
+  assert.match(statusLines(await s.status()).join('\n'), /伺服器最久停頓 \d+ 毫秒（.+?時）；超過 200 毫秒的：.*開程式時 \d+ 次、.*查詢時 \d+ 次、關掉時 \d+ 次/);
+  const old = await s.status();
+  old.last!.pauses = JSON.parse('{"max":1500,"long":{"open":1}}');
+  assert.match(statusLines(old).join('\n'), /伺服器最久停頓 1500 毫秒；超過 200 毫秒的：啟動時 1 次/);
 });
 
 test('AC-2-4 帳務被限流（429）：今天不再查，過了午夜才補', async (t) => {
