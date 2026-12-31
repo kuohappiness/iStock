@@ -1,7 +1,7 @@
 // 手續費折扣與證交稅（AC-T-7b）。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { taxRate } from '../src/index.ts';
+import { taxClassOf, taxRate } from '../src/index.ts';
 import type { FeePlan, TaxClass } from '../src/index.ts';
 import { A, closes, day, DAYS, input, near, run, sale } from './support/kit.ts';
 
@@ -94,4 +94,13 @@ test('配股進帳戶那天就賣掉的不是當沖，稅不減半', () => {
     realized: [sale(day(4), 100, [{ openDay: day(4), openPrice: 0, quantity: 100, fee: null }], { cost: 20 + 30 })], openLots: [{ account: 'sample-1', instrument: A, kind: 'cash', direction: 'long', openDay: day(1), openPrice: 100, quantity: 1000, asOf: DAYS.at(-1)!, fee: 0 }],
   }));
   assert.deepEqual([a.checks.unsplit, r.costs.tax, r.costs.fee, r.episodes.list.length], [0, 30, 20, 0]);
+});
+
+test('代號是哪一種：稅率沒有核對過的、分不出來的不猜', () => {
+  const want: Record<string, TaxClass | undefined> = {
+    1101: 'stock', '2881A': 'stock', '0050': 'etf', '006208': 'etf', '00631L': 'etf', '00632R': 'etf', '00980A': 'etf', '00679B': 'bondEtf', '00687C': undefined, '00981D': 'activeBondEtf', '00680L': 'etf',
+    // 存託憑證、可轉債、權證、ETN、指數。
+    9105: undefined, 911616: undefined, 11011: undefined, '030001': undefined, '70001P': undefined, '020011': undefined, TAIEX: undefined, '': undefined,
+  };
+  for (const [symbol, cls] of Object.entries(want)) assert.equal(taxClassOf(symbol), cls, symbol);
 });

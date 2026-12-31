@@ -46,6 +46,7 @@ import type { AccountingGate, AccountingProbe, AccountingProbeOptions } from '..
 import { ACCOUNT_PREFIX, DATABASE_NAME } from '../accounting/accounts.ts';
 import { createAccountingCollector } from '../accounting/collector.ts';
 import { createHoldingsService } from '../accounting/holdings.ts';
+import { createAnalysis } from '../analysis/service.ts';
 import { eventsSeen } from './exchange.ts';
 import type { AccountingCollector, CollectorServerOptions } from '../accounting/collector.ts';
 import { AdminError } from '../admin/channel.ts';
@@ -345,6 +346,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       const holdings = createHoldingsService({ source: daily.holdings, core: host.core, storage: host.storage, events: () => eventsSeen(host.storage), days: options.tw?.days ?? marketDays('TWSE'), log: host.log });
       host.holdings(holdings);
       host.onStop(() => holdings.close());
+      const analysis = createAnalysis({ source: daily, storage: host.storage, dataDir: options.dataDir, indexes: () => host.core.instrumentList().filter((i) => i.kind === 'index').map((i) => i.instrument), log: host.log });
+      host.onStop(() => analysis.close());
       if (keyGate) {
         // 帳務查到一半變成不准：停下、登出。
         const watch = setInterval(() => { if (gate.holder && !accountingReady()) { void daily.halt(); void probe.halt(); } }, GATE_POLL_MS);
@@ -701,6 +704,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           return probe.command(args);
         },
         ...daily.commands,
+        ...analysis.commands,
 
         'recording-summary': async (args) => {
           if (typeof args.name !== 'string') throw new AdminError('要給錄下來的檔名');

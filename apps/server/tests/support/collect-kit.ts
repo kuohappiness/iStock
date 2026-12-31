@@ -89,6 +89,7 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     commands: () => collector.commands,
     begin: () => collector.begin(),
     holdings: () => collector.holdings,
+    facts: () => collector.facts(),
     status: () => kit.call('accounting-status'),
     /** 換電腦的確認：登入、等帳戶清單出來。 */
     async confirming() {

@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { AccountingFormatError, clearImportLeftovers, comparePrices, countWritten, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, lacking, needsLots, openAccounting, openCopy, openUpgraded, parseExact, readHoldings, readProgress, rebuild, recordFetch, recordSymbol, SealError, summarize } from '@istock/accounting';
+import { AccountingFormatError, clearImportLeftovers, comparePrices, countWritten, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, lacking, needsLots, openAccounting, openCopy, openUpgraded, parseExact, readHoldings, readProgress, readTradingFacts, rebuild, recordFetch, recordSymbol, SealError, summarize } from '@istock/accounting';
 import type { Json } from '@istock/accounting';
 import type { Aside, DbCalls, DbInit, DbRequest, DbResponse, StoredFetch } from './db.ts';
 import { SEALED_MAX } from './files.ts';
@@ -56,6 +56,7 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
   rebuild() { rebuilt = rebuild(db); saved(undefined); },
   progress: () => ({ accounts: readProgress(db, rebuilt), first: firstFetch(db) }),
   holdings: () => readHoldings(db),
+  facts: ({ accounts }) => new TextEncoder().encode(JSON.stringify(readTradingFacts(db, accounts))).buffer as ArrayBuffer,
   prices: () => comparePrices(db),
   export({ dir, csv }) {
     exportDatabase(db, join(dir, 'accounting.sqlite'));
@@ -136,7 +137,7 @@ port.on('message', async ({ id, name, args }: DbRequest) => {
     if (broken !== undefined && name !== 'close') throw Object.assign(new Error(broken), { code: broken });
     reply = { id, ok: true, result: await calls[name](args as never) };
   } catch (error) { reply = { id, ok: false, code: codeOf(error) }; }
-  port.postMessage(reply);
+  port.postMessage(reply, reply.ok && reply.result instanceof ArrayBuffer ? [reply.result] : []);
   if (name === 'close') port.close();
 });
 port.postMessage({ id: 0, ok: true, result: recovered } satisfies DbResponse);

@@ -16,6 +16,7 @@
     "@istock/adapter-tiingo": "workspace:*",
     "@istock/adapter-twse-tpex": "workspace:*",
     "@istock/model": "workspace:*",
-    "@istock/sdk": "workspace:*"
+    "@istock/sdk": "workspace:*",
+    "@istock/trade-analysis": "workspace:*"
   }
 }

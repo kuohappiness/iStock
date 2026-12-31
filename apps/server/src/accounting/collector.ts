@@ -113,6 +113,8 @@ export interface HoldingsSource {
 }
 export interface AccountingCollector {
   holdings: HoldingsSource;
+  /** 交易分析要的帳務（db.ts 的 facts），只有確認過是哪個帳戶的；還沒有證券帳戶的帳務是 undefined。要排隊：正在查、還沒確認時丟 AdminError。 */
+  facts(): Promise<ArrayBuffer | undefined>;
   commands: Record<string, AdminCommand>;
   /** 伺服器起來了：開始看時間。 */
   begin(): void;
@@ -931,9 +933,10 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   };
 
   /** 匯出、匯入：和收集、探針排隊，資料庫一次只有一個在用。 */
+  const notBusy = (): void => { if (job || options.gate.holder) throw new AdminError('正在查帳務：等它跑完再試（accounting-status 看得到）'); };
   const withDb = async <T>(what: string, fn: (db: AccountingDb) => Promise<T>): Promise<T> => {
     if (closed) throw new AdminError('伺服器正在停');
-    if (job || options.gate.holder) throw new AdminError('正在查帳務：等它跑完再試（accounting-status 看得到）');
+    notBusy();
     let result: { ok: true; value: T } | { ok: false; error: unknown } = { ok: false, error: undefined };
     await start(async (_signal, say) => {
       say(what);
@@ -957,6 +960,14 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     tick,
     halt: stopJob,
     holdings,
+    async facts() {
+      // 正在用時不能自己打開：加密的檔放在記憶體，兩份都存會互相蓋掉。
+      if (!progress) { notBusy(); await readDb(); }
+      if (dbError !== undefined) throw new AdminError(`帳務資料庫打不開（${dbError}）：看 accounting-status`);
+      if (hidden()) throw new AdminError('還不知道帳務是哪個帳戶的：先跑 accounting-confirm');
+      const accounts = mapped().filter((k) => k.type === 'S' && progressOf(k.alias)).map((k) => k.alias);
+      return accounts.length ? withDb('給交易分析讀帳務', (db) => db.call('facts', { accounts })) : undefined;
+    },
     begin() { beganAt ??= nowMs(); timer ??= setInterval(() => { void safeTick(); }, options.tickMs ?? TICK_MS); timer.unref?.(); void safeTick(); },
     async close() { closed = true; clearInterval(timer); await stopJob(); await reading; },
     commands: {

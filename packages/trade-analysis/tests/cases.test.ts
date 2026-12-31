@@ -275,6 +275,28 @@ describe('AC-T-8 空的與不齊的資料', () => {
     const both = input({ bars: flat(), marks: new Map([[B, 'long']]), realized: [sale(day(3), 110, [buy(1, 100, 1000)]), sale(day(3), 90, [buy(1, 100, 1000)], { instrument: B })] });
     for (const selection of ['all', 'long', 'trade'] as const) assert.deepEqual(run(both, { selection }).r.episodes.list.map((e) => e.instrument), [A]);
   });
+  test('還沒查到有沒有公司行動的那幾天，抱著的才標；當天買的、當天以前賣的、當沖不標', () => {
+    const reason = (from: number, to: number, instrument = A) => run(input({ bars: flat(), realized: [sale(day(5), 100, [buy(3, 100, 1000)]), sale(day(4), 100, [buy(4, 100, 1000)])], unknown: [{ instrument, from: day(from), to: day(to) }] })).r.totals.coarse.items.map((x) => [x.reason, x.lots]);
+    const marked = [['eventUnknown', 1]];
+    assert.deepEqual([[4, 4], [5, 5], [0, 4], [5, 9], [0, 9]].map(([a, b]) => reason(a!, b!)), [marked, marked, marked, marked, marked]);
+    assert.deepEqual([reason(0, 3), reason(6, 9), reason(0, 9, B)], [[], [], []]);
+    // 落在休市日的順延到下一個交易日（day(4) 是週五）。
+    const weekend = (from: string) => run(input({ bars: flat(), realized: [sale(day(5), 100, [buy(4, 100, 1000)])], unknown: [{ instrument: A, from, to: from }] })).r.totals.coarse.items.length;
+    assert.deepEqual([weekend('2026-01-10'), weekend(day(4))], [1, 0]);
+  });
+  test('庫存比算到的那天新、中間還沒查到：股數和那天存下的庫存對得上才算，對不上的標待確認', () => {
+    const of = (quantity: number | null, unknown = true) => run(input({
+      through: day(3), bars: flat(), openLots: [held(day(1), 25, 4000)], unknown: unknown ? [{ instrument: A, from: day(4), to: '9999-12-31' }] : [],
+      positionDays: quantity === null ? [] : [{ account: 'sample-1', instrument: A, kind: 'cash', day: day(3), quantity }],
+    })).r.totals.coarse.items.map((x) => x.reason);
+    assert.deepEqual([of(1000), of(null), of(4000), of(1000, false)], [['eventUnknown'], ['eventUnknown'], [], []], '一股分四股還沒查到，不能拿新的股數乘舊的價格');
+    // 只標對不上、又還沒查到的那一檔；以前賣光的那一段照算。
+    const { r } = run(input({
+      through: day(3), bars: flat(), openLots: [held(day(3), 25, 4000), held(day(1), 100, 500, { instrument: B })], realized: [sale(day(2), 100, [buy(1, 100, 1000)])], unknown: [{ instrument: A, from: day(4), to: '9999-12-31' }],
+      positionDays: [{ account: 'sample-1', instrument: A, kind: 'cash', day: day(3), quantity: 1000 }, { account: 'sample-1', instrument: B, kind: 'cash', day: day(3), quantity: 1 }],
+    }));
+    assert.deepEqual([r.totals.coarse.items.map((x) => [x.instrument, x.lots]), r.episodes.list.length], [[[A, 1]], 1]);
+  });
   test('還沒平倉又算不準的寫不知道多少，不是 0', () => {
     const { r } = run(input({ openLots: [held(day(1), 100, 1000, { fee: 142 })] }));
     assert.deepEqual(r.totals.coarse, { items: [{ account: 'sample-1', instrument: A, direction: 'long', reason: 'noPrice', lots: 1, pnl: null, openCost: 100_142 }], pnl: 0, unknown: 1 });

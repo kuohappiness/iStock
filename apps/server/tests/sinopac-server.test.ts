@@ -27,6 +27,7 @@ import type { UsProbe } from '../src/sources/us-probe.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
 import { addDays, marketDays } from '@istock/model';
 import { at, DAY } from './harness.ts';
+import type { AnalysisStatus } from '../src/analysis/status.ts';
 import type { CollectStatus } from '../src/accounting/collector.ts';
 import { startFakeAccounting } from './support/fake-accounting.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
@@ -807,6 +808,9 @@ test('AC-2-4 每天的帳務收集接在伺服器上：另外開一支、只用�
   assert.deepEqual([fake.requests.filter((r) => r.path.startsWith('/api/v1/portfolio/')), books.violations], [[], []]);
   const checks = await commands['check-source']!({}) as { name: string; ok: boolean }[];
   assert.equal(checks.find((c) => c.name.startsWith('權限：帳務資料庫的資料夾'))?.ok, true);
+  // 交易分析接上了：這台還沒抓過官方的日 K，所以還不算。
+  const { state, sources } = await commands['analysis-status']!({}) as AnalysisStatus;
+  assert.deepEqual([state, sources.prices, sources.actions, sources.realized], ['notYet', null, null, '2026-12-28']);
   // 隔天收集到一半，看盤那支斷線：停下來。
   now = Date.parse('2026-12-29T20:30:00+08:00');
   books.override = (path) => { if (path.endsWith('/settlements')) { books.override = undefined; fake.dropStreams(); } return undefined; };

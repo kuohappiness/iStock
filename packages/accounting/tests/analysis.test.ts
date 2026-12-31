@@ -1,0 +1,56 @@
+// 給交易分析的帳務（src/analysis.ts）：和虛構券商自己記的帳一筆一筆比；沒配齊的、不知道的是 null；別的帳戶不給。
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readTradingFacts, rebuild, writeFeePlans, writeMark, writeReceived } from '../src/index.ts';
+import { loadSample, makeSample, SAMPLE_ACCOUNT } from '../src/sample.ts';
+import { at, closedLot, dumpDerived, dumpRaw, open, openLot, position, positionsRound, realizedRound, sale } from './support/kit.ts';
+
+const COND = { Cash: 'cash', MarginTrading: 'margin', ShortSelling: 'short' } as const;
+
+test('兩年的虛構帳務：每一筆平倉、每一批、還沒賣的、每天的庫存，都和券商記的一樣；只讀，一列都不改', async () => {
+  const sample = makeSample(1);
+  const db = await open();
+  loadSample(db, sample);
+  rebuild(db);
+  const before = [dumpRaw(db), dumpDerived(db)];
+  const facts = readTradingFacts(db, [SAMPLE_ACCOUNT, 'other']);
+  assert.deepEqual([dumpRaw(db), dumpDerived(db)], before);
+  assert.deepEqual(facts.accounts, [{ account: SAMPLE_ACCOUNT, source: 'sinopac' }]);
+  const symbol = (id: string) => id.slice(id.indexOf(':') + 1);
+  const { answers } = sample;
+  assert.ok(answers.sales.length > 100);
+  assert.deepEqual(
+    facts.realized.map((r) => [r.closeDay, symbol(r.instrument), r.kind, r.direction, r.quantity, r.price, r.pnl, r.closeCost, ...(r.lots ?? []).map((l) => [l.openDay, l.quantity, l.openPrice, l.fee].join())].join('|')).sort(),
+    answers.sales.map((s) => [s.closeDay, s.symbol, COND[s.cond], s.cond === 'ShortSelling' ? 'short' : 'long', s.quantity, s.price, s.pnl, s.closeCost, ...s.lots.map((l) => [l.openDay, l.quantity, l.price, l.fee].join())].join('|')).sort());
+  assert.deepEqual(
+    facts.openLots.map((o) => [symbol(o.instrument), o.kind, o.openDay, o.quantity, o.openPrice, o.fee, o.asOf].join('|')).sort(),
+    answers.openLots.map((o) => [o.symbol, COND[o.cond], o.openDay, o.quantity, o.price, o.fee, sample.days.at(-1)].join('|')).sort());
+  const last = [...answers.positions].at(-1)!;
+  assert.deepEqual(new Map(facts.positionDays.filter((p) => p.day === last[0]).map((p) => [`${symbol(p.instrument)}|${p.kind}`, p.quantity])), new Map([...last[1]].map(([key, n]) => { const [code, cond] = key.split('|'); return [`${code}|${COND[cond as keyof typeof COND]}`, n]; })));
+  assert.ok(facts.covered.some((c) => c.what === 'realized' && c.day === sample.days.at(-1) && c.state === 'ok'));
+  assert.deepEqual(readTradingFacts(db, ['other']), { accounts: [], realized: [], openLots: [], positionDays: [], covered: [], marks: [], received: [], feePlans: [] });
+});
+
+test('不知道的是 null，不是 0：沒配到明細的、融資的除權息、明細沒寫的手續費；使用者寫的照現在算數的那一次', async () => {
+  const db = await open();
+  positionsRound(db, '2026-03-04', [position({ cond: 'MarginTrading' })], [[openLot({ cond: 'MarginTrading', fee: null })]]);
+  realizedRound(db, ['2026-03-04', '2026-03-04'], [sale(), sale({ id: 1, code: '9102', cond: 'MarginTrading', dseq: 'D3', seqno: '3' }), sale({ id: 2, code: '9103', dseq: 'D4', seqno: '4' }), sale({ id: 3, code: '9104', dseq: 'D5', seqno: '5' })], [
+    [closedLot({ ex_dividend_amt: 300 })], [closedLot({ code: '9102', cond: 'MarginTrading', ex_dividend_amt: 300 })], undefined, [closedLot({ code: '9104', quantity: 400 })],
+  ]);
+  rebuild(db);
+  const T = at('2026-03-04');
+  writeMark(db, 'TWSE:000011', 'long', { at: T });
+  writeMark(db, 'TWSE:000012', 'long', { at: T });
+  writeMark(db, 'TWSE:000012', null, { at: T });
+  writeReceived(db, { account: 'acct-1', instrument: 'TWSE:000011', exDay: '2026-01-15' }, 1234.5, { at: T });
+  writeReceived(db, { account: 'acct-2', instrument: 'TWSE:000011', exDay: '2026-01-15' }, 9, { at: T });
+  writeFeePlans(db, 'acct-1', [{ from: '2026-01-01', discount: 0.6, minFee: 1, basis: 'auto' }], { at: T });
+  writeFeePlans(db, 'acct-2', [{ from: '2026-01-01', discount: 0.5, minFee: 1, basis: 'auto' }], { at: T });
+  const facts = readTradingFacts(db, ['acct-1']);
+  const of = (code: string) => facts.realized.find((r) => r.instrument.endsWith(`:${code}`))!;
+  assert.deepEqual([of('9101').lots!.map((l) => l.dividendInPnl), of('9102').lots!.map((l) => l.dividendInPnl), of('9103').lots, of('9104').lots], [[300], [null], null, null]);
+  assert.deepEqual(facts.openLots.map((o) => [o.kind, o.fee]), [['margin', null]]);
+  assert.deepEqual(facts.marks, [{ instrument: 'TWSE:000011', mark: 'long' }]);
+  assert.deepEqual(facts.received, [{ account: 'acct-1', instrument: 'TWSE:000011', day: '2026-01-15', amount: 1234.5 }]);
+  assert.deepEqual(facts.feePlans, [{ account: 'acct-1', from: '2026-01-01', discount: 0.6, minFee: 1, basis: 'auto' }]);
+});
