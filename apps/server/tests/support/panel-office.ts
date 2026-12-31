@@ -63,7 +63,11 @@ export async function office(t: TestContext, { source = 'sinopac', power = {}, c
       await net.before?.(name);
       if (net.mode === 'down') { req.socket.destroy(); return; }
       net.asked.push(name);
+      // 假的回答等整個請求收完才送完：沒收完就回，連線可能先被切斷，電腦看到的就變成「連不到主機」。
+      const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse;
+      if (net.fake) res.end = ((...args: unknown[]) => { if (req.readableEnded) return end(...args); req.once('end', () => { end(...args); }); return res; }) as typeof res.end;
       if (net.fake?.(name, res)) { req.resume(); return; }
+      res.end = end as typeof res.end;
       const pass = request({ socketPath: join(w.layout.sockets, 'manager.sock'), path: req.url, method: req.method, agent: false, headers: { ...req.headers, host: 'localhost', 'x-forwarded-host': `${HOST}:8443`, 'x-forwarded-for': 'device-a' } }, (answer) => {
         if (name === 'start') watch('開主機');
         if (net.mode === name) { net.mode = 'up'; req.socket.destroy(); answer.resume(); return; }
