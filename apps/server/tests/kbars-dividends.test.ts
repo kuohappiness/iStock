@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { closeSync, copyFileSync, existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { listedFiles } from '../src/sources/kbars-mirror.ts';
@@ -334,6 +335,43 @@ test('repo 上的公告壞了、不見了：K 棒照拿、結果寫出來；之�
   assert.match(gone.job.result.dividends, /找不到/);
   assert.equal((await empty.run('kbars-publish')).job.result.published.failed, undefined);
   assert.equal(manifestOf(hub).dividends, undefined, '一則都沒有的，清單不寫');
+});
+
+test('舊版重出完整檔，把 repo 清單上的這一段丟掉了：檔還在 repo 上，一樣不蓋掉；再拿一次就合在一起', async (t) => {
+  const { clock, hub, old } = await seeded(t);
+  const manifestFile = join(old.dir, 'kbars', 'manifest.json');
+  const { dividends: _, ...rest } = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  const text = JSON.stringify(rest, null, 2);
+  const asset = hub.releases.flatMap((r) => r.assets).find((a) => a.name === 'manifest.json')!;
+  [asset.data, asset.size] = [Buffer.from(text), Buffer.byteLength(text)];
+  // 舊版傳完的樣子：清單、記錄都沒有公告這一段。
+  writeFileSync(manifestFile, text);
+  unlinkSync(join(old.dir, 'kbars', FILE));
+  wipe(old);
+  const done = JSON.parse((await old.storage.getSetting('kbars.published'))!) as string[];
+  await old.storage.setSetting('kbars.published', JSON.stringify(done.filter((key) => !key.startsWith(FILE))));
+  await old.storage.setSetting('kbars.publishedManifest', createHash('sha256').update(text).digest('hex'));
+  const before = hub.files()[FILE];
+  await collect(old, '2026-12-19');
+  assert.match((await old.run('kbars-publish')).job.result.published.failed, /先不蓋掉.*kbars-restore/);
+  assert.deepEqual([hub.files()[FILE], (await status(old)).uploaded], [before, false]);
+  assert.equal((await old.run('kbars-restore')).job.error, undefined);
+  assert.equal((await old.run('kbars-publish')).job.result.published.failed, undefined);
+  assert.deepEqual([await days(old), manifestOf(hub).dividends!.files[0]!.notices, (await status(old)).uploaded], [['2026-12-17', '2026-12-18', '2026-12-19'], 3, true]);
+  assert.equal((await machine(t, clock, hub).then((m) => m.run('kbars-restore', { repo: REPO }))).job.error, undefined);
+});
+
+test('第一次放公告，傳完還沒記好就停掉：下一次認得是自己放的，接著傳', async (t) => {
+  const { hub, old } = await published(t);
+  await collect(old, '2026-12-17');
+  const set = old.storage.setSetting.bind(old.storage);
+  old.storage.setSetting = async (key, value) => { if (key === 'kbars.published' && /dividends\.sqlite#[0-9a-f]{64}/.test(value ?? '')) throw new Error('停電'); return set(key, value); };
+  await old.run('kbars-publish');
+  assert.ok(hub.files()[FILE]);
+  old.storage.setSetting = set;
+  await collect(old, '2026-12-18');
+  assert.equal((await old.run('kbars-publish')).job.result.published.failed, undefined);
+  assert.deepEqual([(await status(old)).uploaded, manifestOf(hub).dividends!.files[0]!.notices], [true, 2]);
 });
 
 test('用不認得公告的舊版接回來、換成新版再收：不拿比較短的蓋掉 repo 上的，說要怎麼做；再拿一次就合在一起', async (t) => {

@@ -55,13 +55,13 @@
 |---|---|---|---|
 | ETF 分配收益 | `www.twse.com.tw/rwd/zh/ETF/etfDiv` | GET，`response=json`；不給日期回今年的（529 列）；帶 `startDate`、`endDate` 問以前的年份兩次都被導到擋人的那一頁 | 證券代號、證券簡稱、除息交易日、收益分配基準日、收益分配發放日、收益分配金額（每 1 受益權單位，還沒公告的是 `null`）、收益分配標準（長文字）、公告年度。日期是 `116年01月07日` 的寫法；成功時是 `status: "ok"`，不是 `stat` |
 | 除權除息預告表 | `www.twse.com.tw/rwd/zh/exRight/TWT48U` | GET，`response=json`；OpenAPI 另有 `exchangeReport/TWT48U_ALL` | 除權除息日期、股票代號、名稱、除權息、無償配股率、現金增資配股率、現金增資認購價、現金股利、詳細資料、參考價試算…；金額還沒公告的，網頁版是一段 HTML、OpenAPI 是空字串。第 10 欄〈參考價試算〉是一段含現金等數字的文字 |
-| 發行量加權股價報酬指數 | `www.twse.com.tw/rwd/zh/TAIEX/MFI94U` | GET，`date=yyyyMMdd`、`response=json`，回那一個月；OpenAPI 另有 `indicesReport/MFI94U`（只有當月） | 日期（`115/12/01`；早年前面多一個空格，例如 `' 92/01/02'`）、指數（帶千分位逗號）。2003-01 查得到，更早沒確認 |
+| 發行量加權股價報酬指數 | `www.twse.com.tw/rwd/zh/TAIEX/MFI94U` | GET，`date=yyyyMMdd`、`response=json`，回那一個月；OpenAPI 另有 `indicesReport/MFI94U`（只有當月，隔天清晨才換：2026-12-31 看到 05:24 換上前一天的） | 日期（`115/12/01`；早年前面多一個空格，例如 `' 92/01/02'`）、指數（帶千分位逗號）。最早是 2003-01-02 |
 | 上市公司股利分派情形 | `openapi.twse.com.tw/v1/opendata/t187ap45_L` | GET，一次全部 | 公司代號、股利年度、股利所屬期間、期別、盈餘與公積各配多少現金與股票；**沒有**除息日與發放日 |
-| 除權除息計算結果 | `www.twse.com.tw/rwd/zh/exRight/TWT49U` | GET，`startDate`、`endDate`、`response=json`，一次一個月讀得到 | 只有「權值＋息值」的合計；〈詳細資料〉那一欄是「代號,日期」，拿去問明細頁 `exRight/TWT49UDetail`（`STK_NO`、`T1`、`response=json`）。明細頁回得了 JSON，問的那一筆是「無相關資料」，有資料時的欄位還沒看到 |
-| 減資恢復買賣參考價 | `www.twse.com.tw/rwd/zh/reducation/TWTAUU` | GET，`startDate`、`endDate`、`response=json`，一次一年讀得到 | 減資原因分「彌補虧損」與「退還股款」；〈詳細資料〉是「代號,日期」，換發率與每股退還在明細頁，還沒讀到 |
+| 除權除息計算結果 | `www.twse.com.tw/rwd/zh/exRight/TWT49U` | GET，`startDate`、`endDate`、`response=json`，一次一個月讀得到 | 只有「權值＋息值」的合計；〈詳細資料〉那一欄是「代號,日期」，拿去問明細頁 `exRight/TWT49UDetail`（`STK_NO`、`T1`、`response=json`）。`T1` 照抄那一欄的日期。沒有那一筆時 `stat` 是「無相關資料」。明細的欄位：每股現金股利（`(每股配發現金股利)除息`）、每千股無償配股、員工紅利轉增資、有償現金增資、認購價與各種人認購幾股（2026-12-31 實測） |
+| 減資恢復買賣參考價 | `www.twse.com.tw/rwd/zh/reducation/TWTAUU` | GET，`startDate`、`endDate`、`response=json`，一次一年讀得到 | 減資原因分「彌補虧損」與「退還股款」；〈詳細資料〉是「代號,日期」，換發率與每股退還在明細頁 `reducation/TWTAVUDetail`（`STK_NO`、`FILE_DATE`），欄位照 `node-twstock` 的寫法讀，回應還沒親眼看過（問的時候被擋） |
 | 上市公司每日重大訊息 | `openapi.twse.com.tw/v1/opendata/t187ap04_L` | GET，一次全部公司、**只有當天** | 出表日期、發言日期、公司代號、主旨、說明…；除權息公告的「說明」裡有一行「普通股現金股利發放日期」 |
 | 櫃買除權除息計算結果 | 同上面的 `bulletin/exDailyQ` | POST `startDate`、`endDate`、`response=json` | 權值、息值分開，另有現金股利、每仟股無償配股、現金增資股數與認購價；含債券 ETF。早年 22 欄（多「員工紅利轉增資」），現在 21 欄：照欄名找，不照位置 |
-| 櫃買除權除息預告 | `www.tpex.org.tw/openapi/v1/tpex_exright_prepost` | GET，一次全部 | 除權息日、代號、名稱、現金股利、配股率… |
+| 櫃買除權除息預告 | `www.tpex.org.tw/openapi/v1/tpex_exright_prepost` | GET，一次全部 | 英文欄名，日期欄是 `ExRrightsExDividendDate`（官方就是這樣拼）；代號、現金股利、無償配股率（每股配幾股，不是每仟股）、現金增資… |
 | 櫃買報酬指數 | `www.tpex.org.tw/openapi/v1/tpex_reward_index` | GET，**只有當月** | 日期、櫃買指數、櫃買報酬指數；過去的沒找到網址 |
 | 上櫃公司每日重大訊息、股利分派 | `www.tpex.org.tw/openapi/v1/` 的 `mopsfin_t187ap04_O`、`mopsfin_t187ap39_O` | GET，一次全部 | 重大訊息和上市的一樣、只有當天；股利分派**沒有**發放日 |
 
@@ -69,4 +69,6 @@
 - 公開資訊觀測站〈除權息公告〉（`mops.twse.com.tw/mops/web/t108sb27`）從雲端讀，回「因為安全性考量」的頁面；同一天連著問幾次之後，證交所的網站也回同一頁（HTTP 200、內容是 HTML，要當成失敗）。
 - **速度**：證交所的網站（`www.twse.com.tw`）每 7 秒問一次，第 4～5 次就回 HTTP 307、導到「因為安全性考量」那一頁；停 12 分鐘再問一次還是一樣。停一小時、改成一分鐘問一題後，兩題讀得到、第三題又被導走。那一題是 ETF 分配收益帶日期區間，前後問兩次都被導走，沒辦法分辨是問太快，還是那個問法不讓讀。櫃買中心每 6～8 秒一次沒有被擋，偶爾要等一分鐘以上或回 HTTP 525，重試就好；兩邊的 OpenAPI 都沒有被擋。
 - **使用條款**：兩邊的網站都禁止沒經同意用自動程式下載網站上的資料（證交所的[使用條款](https://www.twse.com.tw/zh/terms/use.html)第 6 條、櫃買的[使用條款](https://www.tpex.org.tw/zh-tw/gtsm_disclaimer.html)第 5 點；櫃買那一頁是從搜尋摘錄看的）。證交所第 8 條講智慧財產權，寫「已授權政府資料開放平臺的不在此限」，第 6 條沒有寫例外。上表網址是 `openapi.twse.com.tw` 與 `www.tpex.org.tw/openapi/` 的是官方提供給程式用的介面，其他的是網頁報表。
+- **參考價的進位**：證交所的除息參考價捨去到分（2026 年 7 月 390 筆），櫃買四捨五入到分（除息與 2026 年的 25 筆減資）。減資的參考價＝（停止前收盤 − 退還 − 息值）÷ 換發率；減資同時除息的，不會出現在除權息的結果表。
+- 櫃買的減資表從 2013 年 1 月起才有（2005～2012 年問了是空的），變更面額在 2018 年以前是空的（2026-12-31 實測）。
 - 每張表每天幾點更新：沒有量。

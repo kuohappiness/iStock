@@ -3,6 +3,7 @@ import type { AlertEvent, AlertPushState, Bar, CorporateAction, InstrumentId, Mi
 import type { BarQuery, BarRow, DaySpan, GapRecord, InstrumentCache } from './market-db.ts';
 import type { DrawingEnvelope } from './drawings-db.ts';
 import type { NoticeRow } from './notices-db.ts';
+import type { IndexValue, ShareRange, ShareRowInput } from './shares-db.ts';
 import type { AlertCommit, AlertRecord, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord } from './userdata-db.ts';
 
 export interface WriterInit {
@@ -42,6 +43,11 @@ export type WriterRequest = { id: number } & (
   | { type: 'notices.digest' }
   | { type: 'notices.export'; path: string }
   | { type: 'notices.import'; path: string }
+  | { type: 'shares.save'; source: string; venue: string; rows: ShareRowInput[]; range: ShareRange | undefined; sure: boolean | undefined; now: Micros }
+  | { type: 'shares.pending'; source: string; before: Micros }
+  | { type: 'shares.summary' }
+  | { type: 'index.save'; index: string; days: IndexValue[]; now: Micros }
+  | { type: 'index.read'; index: string; from: string }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }
   | { type: 'journal-mode'; which: Which }
   | { type: 'watchlist.get' }

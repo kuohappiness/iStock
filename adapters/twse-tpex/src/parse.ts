@@ -88,10 +88,10 @@ export function parsePrice(text: unknown, decimals: number): number | undefined 
   return Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-const NO_DATA = /沒有符合條件|查無資料|無資料/;
+const NO_DATA = /沒有符合條件|查無資料|無資料|無相關資料/;
 
 /** 拿出表格的列與欄位名稱。查無資料回空陣列；形狀不對丟 FormatError。 */
-function tableOf(report: Report, body: unknown): { rows: unknown[][]; fields?: unknown[] } {
+export function tableOf(report: Pick<Report, 'id' | 'venue'>, body: unknown): { rows: unknown[][]; fields?: unknown[] } {
   if (!isRecord(body)) throw new FormatError(`${report.id}：回應不是 JSON 物件`);
   if (typeof body.stat === 'string' && body.stat.toUpperCase() !== 'OK') {
     if (NO_DATA.test(body.stat)) return { rows: [] };

@@ -137,8 +137,8 @@ FinLab 的帳號（docs/tasks/finlab-adapter.md；不印憑證）：
   exchange-sync        現在就在背景補一次：官方的事件表與日 K（第一次約 3 小時；抓過的不再抓，重開接著抓；平常每天 18:00 後自動補）
   exchange-status      事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數
   exchange-audit       官方沒有、我們有的事件分類數一數（不印代號）
-  dividend-sync        現在就把最近一天的除權息公告存下來（docs/tasks/trade-analysis.md；平常伺服器開著時自己抓）
-  dividend-status      公告收到哪一天、存了幾則、漏了哪幾天（漏掉的補不回來）
+  dividend-sync        現在就把最近一天的除權息公告、每股股利與報酬指數抓下來（docs/tasks/trade-analysis.md；平常伺服器開著時自己抓）
+  dividend-status      公告收到哪一天、存了幾則、漏了哪幾天（漏掉的補不回來）；每股股利與報酬指數補到哪裡
 
 K 棒資料模組（docs/tasks/twse-tpex-adapter.md 3.10；只收官方有或對得上官方的，檔裡沒有來源欄）：
   kbars-export [full]  在背景匯出到資料夾的 kbars/：full 是完整檔，不加是上次之後的更新檔（交易所的資料每天補完後也會自己出）
@@ -605,12 +605,17 @@ function print(command: string, result: unknown) {
   }
   if (command === 'dividend-status' && result && typeof result === 'object') {
     const r = result as DividendStatus;
-    const results = { ok: '成功', empty: '表是空的，等一下再試', format: '格式和以前不一樣，整批沒收', blocked: '被網站擋住', network: '連不上', failed: '沒存成' };
+    const results = { ok: '成功', late: '官網還沒放最近一天的，等一下再試', empty: '表是空的，等一下再試', shrunk: '比以前存的少太多，整批沒收', format: '格式和以前不一樣，整批沒收', blocked: '被網站擋住', network: '連不上', failed: '沒存成' };
     console.log(`正在抓：${r.running ? '是' : '沒有'}｜總共存了 ${r.total} 則除權息公告`);
     for (const f of r.feeds) {
       console.log(`${f.venue}：收過 ${f.days} 天（${f.from ?? '—'}～${f.to ?? '—'}）${f.missing.length ? `｜漏了 ${f.missing.length} 個交易日：${f.missing.slice(-10).join('、')}` : ''}`);
       console.log(`  上次抓 ${fmtTime(f.lastTryAt)}：${f.result ? results[f.result] : '還沒抓過'}｜上次成功 ${fmtTime(f.lastOkAt)}${f.counts ? `｜整張表 ${f.counts.rows} 則、除權息 ${f.counts.kept} 則（有發放日 ${f.counts.payDays}）、新存 ${f.counts.added}、看不懂 ${f.counts.skipped}` : ''}`);
     }
+    const { tables, totalReturn: index } = r.tables;
+    const last = (t: { lastTryAt?: number; lastOkAt?: number; result?: keyof typeof results }) => `上次抓 ${fmtTime(t.lastTryAt)}：${t.result ? results[t.result] : '還沒抓過'}${t.result === 'ok' ? '' : `｜上次成功 ${fmtTime(t.lastOkAt)}`}`;
+    console.log(`每股股利與換發率：${r.tables.running ? '正在抓' : '沒有在抓'}`);
+    for (const t of tables) console.log(`  ${t.id}：${t.rows} 筆${t.from ? `｜抓過 ${t.from}～${t.through ?? '—'}${t.complete ? '（補到最早了）' : '（還在往回補）'}` : ''}${t.past && t.past !== 'ok' ? `｜往回補：${results[t.past]}` : ''}${t.gaps?.length ? `｜讀不懂先跳過 ${t.gaps.map((g) => `${g.from}～${g.to}`).join('、')}` : ''}${t.revisions ? `｜改過 ${t.revisions} 次` : ''}${t.details ? `｜還有 ${t.details} 筆的明細沒有答案` : ''}｜${last(t)}`);
+    console.log(`  報酬指數：${index.days} 天${index.from ? `（${index.from}～${index.through ?? '—'}）${index.complete ? '' : '（還在往回補）'}` : ''}${index.missing.length ? `｜少了 ${index.missing.length} 個交易日：${index.missing.slice(-10).join('、')}` : ''}｜${last(index)}`);
     return;
   }
   if (command.startsWith('tiingo-') && result && typeof result === 'object') {
