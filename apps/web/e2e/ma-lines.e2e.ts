@@ -44,6 +44,11 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: str
 
 interface Drawn { label: string; width: number; color: string; firstIndex: number; first: number | null; last: number | null; points: number; expectLast: number | null; expectPoints: number }
 const drawn = async (panel: Locator): Promise<Drawn[]> => JSON.parse(await panel.locator('.kl-chart').getAttribute('data-lines') ?? '[]');
+/**
+ * 面板裡那一個元素的字色。左上角每次有新價格就整排重建：先找到元素再另外問顏色，中間被換掉就讀到空字串（2026-12-31 CI 紅過一次），
+ * 所以找元素和讀顏色在頁面裡一次做完。
+ */
+const colorIn = (panel: Locator, selector: string) => panel.evaluate((e, s) => getComputedStyle(e.querySelector(s)!).color, selector);
 const legend = (panel: Locator) => panel.locator('.kl-legend-item').allTextContents();
 /** 等圖上畫的線是這幾條（照順序）。 */
 const waitLines = (panel: Locator, labels: string[]) =>
@@ -144,9 +149,8 @@ test('MA-3、MA-5 預設、每個週期各一組、重新整理還在、同一�
   // 藏起來：不畫、不列，顏色不讓出去（第 3 條還是第 3 個顏色）
   await p.locator('.kl-line-row[data-line="1"] .kl-line-hide').click();
   await waitLines(p, ['MA5', 'MA60', 'MA89', 'MA240']);
-  const colorOf = (n: number) => p.locator(`.kl-line-row[data-line="${n}"] .kl-line-swatch`).evaluate((e) => getComputedStyle(e).color);
-  const third = await colorOf(2);
-  assert.equal(await p.locator('.kl-legend-item').nth(1).evaluate((e) => getComputedStyle(e).color), third, '左上角第二個是第 3 條，顏色是第 3 個');
+  const third = await colorIn(p, '.kl-line-row[data-line="2"] .kl-line-swatch');
+  assert.equal(await colorIn(p, '.kl-legend-item:nth-child(2)'), third, '左上角第二個是第 3 條，顏色是第 3 個');
   await p.locator('.kl-line-row[data-line="1"] .kl-line-hide').click();
   await waitLines(p, daily);
   // 根數不合：寫出原因、不存
@@ -345,8 +349,7 @@ test('每條線自己挑顏色與粗細：預設 0.5，改了圖上、左上角�
   await want(k, next);
   assert.equal(await k.locator('.kl-line-widths button[aria-label="1.5 點"]').getAttribute('aria-pressed'), 'true');
   assert.ok(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === '1.5 點'), '焦點留在剛按的那一顆');
-  const css = (s: string) => k.locator(s).evaluate((e) => getComputedStyle(e).color);
-  assert.equal(await css('.kl-legend-item:nth-child(2)'), await css('.kl-line-row[data-line="1"] .kl-line-swatch'), '左上角的字跟著換');
+  assert.equal(await colorIn(k, '.kl-legend-item:nth-child(2)'), await colorIn(k, '.kl-line-row[data-line="1"] .kl-line-swatch'), '左上角的字跟著換');
   // 關掉面板再打開：顏色與粗細那一塊收著，按第一下就打開
   await toggleLines(k);
   await toggleLines(k);
