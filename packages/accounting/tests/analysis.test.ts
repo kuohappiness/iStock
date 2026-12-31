@@ -15,7 +15,9 @@ test('兩年的虛構帳務：每一筆平倉、每一批、還沒賣的、每�
   const before = [dumpRaw(db), dumpDerived(db)];
   const facts = readTradingFacts(db, [SAMPLE_ACCOUNT, 'other']);
   assert.deepEqual([dumpRaw(db), dumpDerived(db)], before);
-  assert.deepEqual(facts.accounts, [{ account: SAMPLE_ACCOUNT, source: 'sinopac' }]);
+  assert.deepEqual(facts.accounts, [{ account: SAMPLE_ACCOUNT, source: 'sinopac', at: Date.parse('2025-12-31T20:30:00+08:00') * 1000 }]);
+  assert.deepEqual(facts.names.map((n) => n.instrument), [...new Set([...facts.realized, ...facts.openLots].map((r) => r.instrument))].sort());
+  assert.ok(facts.names.every((n) => n.name.length > 0));
   const symbol = (id: string) => id.slice(id.indexOf(':') + 1);
   const { answers } = sample;
   assert.ok(answers.sales.length > 100);
@@ -28,7 +30,7 @@ test('兩年的虛構帳務：每一筆平倉、每一批、還沒賣的、每�
   const last = [...answers.positions].at(-1)!;
   assert.deepEqual(new Map(facts.positionDays.filter((p) => p.day === last[0]).map((p) => [`${symbol(p.instrument)}|${p.kind}`, p.quantity])), new Map([...last[1]].map(([key, n]) => { const [code, cond] = key.split('|'); return [`${code}|${COND[cond as keyof typeof COND]}`, n]; })));
   assert.ok(facts.covered.some((c) => c.what === 'realized' && c.day === sample.days.at(-1) && c.state === 'ok'));
-  assert.deepEqual(readTradingFacts(db, ['other']), { accounts: [], realized: [], openLots: [], positionDays: [], covered: [], marks: [], received: [], feePlans: [] });
+  assert.deepEqual(readTradingFacts(db, ['other']), { accounts: [], names: [], realized: [], openLots: [], positionDays: [], covered: [], marks: [], received: [], feePlans: [] });
 });
 
 test('不知道的是 null，不是 0：沒配到明細的、融資的除權息、明細沒寫的手續費；使用者寫的照現在算數的那一次', async () => {
@@ -50,6 +52,11 @@ test('不知道的是 null，不是 0：沒配到明細的、融資的除權息�
   const of = (code: string) => facts.realized.find((r) => r.instrument.endsWith(`:${code}`))!;
   assert.deepEqual([of('9101').lots!.map((l) => l.dividendInPnl), of('9102').lots!.map((l) => l.dividendInPnl), of('9103').lots, of('9104').lots], [[300], [null], null, null]);
   assert.deepEqual(facts.openLots.map((o) => [o.kind, o.fee]), [['margin', null]]);
+  assert.deepEqual(facts.accounts, [{ account: 'acct-1', source: 'sinopac', at: at('2026-03-04') }], '庫存 20:30、已實現 20:31：取比較早的');
+  const half = await open();
+  positionsRound(half, '2026-03-04', [position()], [[openLot()]]);
+  rebuild(half);
+  assert.deepEqual(readTradingFacts(half, ['acct-1']).accounts.map((a) => a.at), [null], '已實現還沒查成過');
   assert.deepEqual(facts.marks, [{ instrument: 'TWSE:000011', mark: 'long' }]);
   assert.deepEqual(facts.received, [{ account: 'acct-1', instrument: 'TWSE:000011', day: '2026-01-15', amount: 1234.5 }]);
   assert.deepEqual(facts.feePlans, [{ account: 'acct-1', from: '2026-01-01', discount: 0.6, minFee: 1, basis: 'auto' }]);

@@ -40,7 +40,7 @@ const total = (values: Float64Array): number => values.reduce((n, v) => n + v, 0
 const cents = (n: number): number => Math.round(n * 100) / 100 + 0;
 
 /** 一段投入最多時的成本：收盤後還抱著的那幾批；當沖收盤都是 0，用當天建立的合計。 */
-export const investedPeak = (unit: Unit): number => (unit.kind === 'dayTrade' ? total(unit.daily!.open) + total(unit.daily!.openCost) : unit.daily!.invested.reduce((a, b) => Math.max(a, b), 0));
+export const investedPeak = (unit: Unit, /** 只看前幾天。 */ days?: number): number => (unit.kind === 'dayTrade' ? total(unit.daily!.open) + total(unit.daily!.openCost) : unit.daily!.invested.subarray(0, days).reduce((a, b) => Math.max(a, b), 0));
 
 function averagedDown(unit: Unit): boolean {
   if (unit.kind !== 'episode') return false;
@@ -73,6 +73,80 @@ export function episodeOf(unit: Unit, m: Market): Episode | null {
     id: unit.id, account: unit.account, instrument: unit.instrument, direction: unit.direction, dayTrade: unit.kind === 'dayTrade', open, close, calendarDays: calendarDays(open, close), tradingDays: unit.end - unit.start,
     pnl, dividends: total(d.dividend), costs: unit.lots.reduce((n, l) => n + openCost(l) + closeCost(l), 0), invested, rate: pnl / invested,
     mfe: cents(high), mae: cents(low), giveback: cents(Math.max(0, high - level)), averagedDown: averagedDown(unit), trips: unit.kind === 'dayTrade' ? [] : trips(unit),
+  };
+}
+
+/** 一段的明細：每次買賣、配股換發與股利。買的金額、費用、賣的金額、股利與退還的股款合起來，就是這一段的損益。 */
+export interface EpisodeDetail {
+  /** 股數與價格照當時的，不換成現在的。同一天、同方向、同價的合成一筆。 */
+  trades: { day: string; side: 'buy' | 'sell'; quantity: number; price: number; /** 扣掉折讓之後的。 */ fee: number; tax: number; /** 拆不出是稅還是手續費的，和利息、借券費。 */ other: number }[];
+  /** 不是買賣，股數卻變了的：配股、分割、減資。 */
+  changes: { day: string; /** 多了幾股（負的是變少）。 */ quantity: number; /** 減資退還的股款。 */ refund: number }[];
+  dividends: { day: string; payDay: string | null; amount: number; received: boolean }[];
+  /** 中途加減碼；當沖沒有。 */
+  trips: DatedTrip[];
+}
+export type DatedTrip = Omit<Trip, 'from' | 'to'> & { from: string; to: string };
+
+/** 排得出每天部位的才有；還沒結束的也可以查。 */
+export function detailOf(unit: Unit, m: Market): EpisodeDetail | null {
+  if (!unit.daily) return null;
+  const day = (at: number): string => m.cal.days[at]!;
+  const trades = new Map<string, EpisodeDetail['trades'][number]>();
+  const changes = new Map<number, { quantity: number; refund: number }>();
+  const dividends = new Map<string, EpisodeDetail['dividends'][number]>();
+  const trade = (at: number, side: 'buy' | 'sell', quantity: number, amount: number, fee: number, tax: number, other: number): void => {
+    const price = Math.round((amount / quantity) * 1e8) / 1e8;
+    const key = `${day(at)}|${side}|${price}`;
+    const row = trades.get(key);
+    if (row) { row.quantity += quantity; row.fee += fee; row.tax += tax; row.other += other; } else trades.set(key, { day: day(at), side, quantity, price, fee, tax, other });
+  };
+  const change = (at: number, quantity: number, refund: number): void => {
+    const row = changes.get(at);
+    if (row) { row.quantity += quantity; row.refund += refund; } else changes.set(at, { quantity, refund });
+  };
+  for (const l of unit.lots) {
+    const [first, last] = l.direction === 'long' ? ['buy', 'sell'] as const : ['sell', 'buy'] as const;
+    if (l.gift) change(l.open, l.quantity, 0); else trade(l.open, first, l.quantity, l.openAmount, l.openFee - l.openRebate, l.openTax, 0);
+    let quantity = l.quantity;
+    for (const c of l.changes) { change(c.at, quantity * (c.ratio - 1), quantity * c.refund); quantity *= c.ratio; }
+    if (l.close !== null) trade(l.close, last, l.closeQuantity, l.closeAmount, l.closeFee - l.closeRebate, l.closeTax, l.closeOther + l.interest + l.borrowFee);
+    for (const x of l.dividends) {
+      const row = dividends.get(x.day);
+      if (row) row.amount += x.amount; else dividends.set(x.day, { day: x.day, payDay: m.of(l.instrument).events.find((e) => e.at === x.at)?.payDay ?? null, amount: x.amount, received: x.received });
+    }
+  }
+  const byDay = (x: { day: string }, y: { day: string }): number => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0);
+  return {
+    trades: [...trades.values()].sort((x, y) => byDay(x, y) || (x.side === y.side ? x.price - y.price : x.side < y.side ? -1 : 1)),
+    changes: [...changes].sort(([x], [y]) => x - y).map(([at, c]) => ({ day: day(at), ...c })),
+    dividends: [...dividends.values()].sort(byDay),
+    trips: unit.kind === 'dayTrade' ? [] : trips(unit).map((t) => ({ ...t, from: day(t.from), to: day(t.to) })),
+  };
+}
+
+/** 不在勝負裡的一段：從買進算到賣光，還抱著的算到 last（日曆上的位置）那天。 */
+export interface Span {
+  id: number; account: string; instrument: string; direction: Unit['direction']; dayTrade: boolean; mark: Unit['mark']; dust: boolean;
+  /** 不在交易日曆上的是 null。 */
+  open: string | null;
+  /** last 那天還抱著的是 null，就算之後賣光了。 */
+  close: string | null;
+  /** 不知道的是 null；排不出每天部位的，全部賣光了才有（券商給的）。 */
+  pnl: number | null;
+  rate: number | null;
+  reason: Unit['reason'];
+}
+export function spanOf(unit: Unit, m: Market, last: number): Span {
+  const { daily: d } = unit;
+  const closed = unit.closed && unit.end <= last;
+  const n = last - unit.start + 1;
+  const day = (at: number): string | null => m.cal.days[at] ?? null;
+  const pnl = d ? total(d.pnl.subarray(0, n)) : closed ? unit.lots.reduce((sum, l) => sum + l.brokerPnl, 0) : null;
+  const invested = d ? investedPeak(unit, n) : 0;
+  return {
+    id: unit.id, account: unit.account, instrument: unit.instrument, direction: unit.direction, dayTrade: unit.kind === 'dayTrade', mark: unit.mark, dust: unit.kind === 'dust',
+    open: day(unit.start), close: closed ? day(unit.end) : null, pnl: pnl === null ? null : cents(pnl), rate: pnl !== null && invested > 0 ? pnl / invested : null, reason: unit.reason,
   };
 }
 

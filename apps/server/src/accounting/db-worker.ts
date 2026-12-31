@@ -4,9 +4,9 @@
 import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { AccountingFormatError, clearImportLeftovers, comparePrices, countWritten, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, lacking, needsLots, openAccounting, openCopy, openUpgraded, parseExact, readHoldings, readProgress, readTradingFacts, rebuild, recordFetch, recordSymbol, SealError, summarize } from '@istock/accounting';
+import { AccountingFormatError, clearImportLeftovers, comparePrices, countWritten, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, lacking, needsLots, openAccounting, openCopy, openUpgraded, parseExact, readHoldings, readProgress, readTradingFacts, rebuild, recordFetch, recordSymbol, SealError, summarize, writeEdit } from '@istock/accounting';
 import type { Json } from '@istock/accounting';
-import type { Aside, DbCalls, DbInit, DbRequest, DbResponse, StoredFetch } from './db.ts';
+import type { Aside, Books, DbCalls, DbInit, DbRequest, DbResponse, StoredFetch } from './db.ts';
 import { SEALED_MAX } from './files.ts';
 
 const port = parentPort!;
@@ -56,7 +56,14 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
   rebuild() { rebuilt = rebuild(db); saved(undefined); },
   progress: () => ({ accounts: readProgress(db, rebuilt), first: firstFetch(db) }),
   holdings: () => readHoldings(db),
-  facts: ({ accounts }) => new TextEncoder().encode(JSON.stringify(readTradingFacts(db, accounts))).buffer as ArrayBuffer,
+  books({ accounts: mine }) {
+    const facts = readTradingFacts(db, mine);
+    const { accounts, feePlans } = facts;
+    // 查成的時間不放進去：只有它變的話，不用重算一次。
+    const same = { ...facts, accounts: accounts.map((a) => ({ ...a, at: null })) };
+    return { accounts, feePlans, bytes: new TextEncoder().encode(JSON.stringify(same)).buffer as ArrayBuffer };
+  },
+  edit({ edit, accounts, at }) { const done = writeEdit(db, edit, accounts, { at }); return done === 'ok' ? saved(done) : done; },
   prices: () => comparePrices(db),
   export({ dir, csv }) {
     exportDatabase(db, join(dir, 'accounting.sqlite'));
@@ -137,7 +144,8 @@ port.on('message', async ({ id, name, args }: DbRequest) => {
     if (broken !== undefined && name !== 'close') throw Object.assign(new Error(broken), { code: broken });
     reply = { id, ok: true, result: await calls[name](args as never) };
   } catch (error) { reply = { id, ok: false, code: codeOf(error) }; }
-  port.postMessage(reply, reply.ok && reply.result instanceof ArrayBuffer ? [reply.result] : []);
+  // 位元組直接交過去，不多抄一份。
+  port.postMessage(reply, name === 'books' && reply.ok ? [(reply.result as Books).bytes] : []);
   if (name === 'close') port.close();
 });
 port.postMessage({ id: 0, ok: true, result: recovered } satisfies DbResponse);

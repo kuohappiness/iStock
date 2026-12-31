@@ -5,77 +5,26 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { openAccounting, readTradingFacts, rebuild } from '@istock/accounting';
 import type { TradingFacts } from '@istock/accounting';
-import { addDays, localToMicros } from '@istock/model';
-import type { Bar } from '@istock/model';
+import { addDays } from '@istock/model';
 import { analyze } from '@istock/trade-analysis';
-import { loadSample, makeSample, SAMPLE_ACCOUNT } from '../../../packages/accounting/src/sample.ts';
+import { SAMPLE_ACCOUNT } from '../../../packages/accounting/src/sample.ts';
 import { saveAccount } from '../src/accounting/accounts.ts';
 import { buildInput, calendarOf, lastSeen, sameInstrument, traded } from '../src/analysis/input.ts';
 import { readMarketFacts } from '../src/analysis/market-facts.ts';
 import { createAnalysis } from '../src/analysis/service.ts';
 import { analysisLines, booksThrough, summarizeAnalysis } from '../src/analysis/status.ts';
-import type { AnalysisStatus } from '../src/analysis/status.ts';
 import { dailyThrough } from '../src/sources/exchange.ts';
-import { initMarket, marketWriter } from '../src/storage/market-db.ts';
 import { tempDir } from './harness.ts';
+import * as kit from './support/analysis-kit.ts';
+import type { Row } from './support/analysis-kit.ts';
 import { collected } from './support/books-kit.ts';
 import { collectKit } from './support/collect-kit.ts';
 
-const sample = makeSample(1);
-const LAST = sample.days.at(-1)!;
+const { sample, LAST } = kit;
+const { books, market, pricesOf, settings, booksOf, service } = kit;
 const SEEN = { through: '9999-12-30', missing: { unread: {}, unknown: {} }, booked: new Map<string, string>() };
-let made: Promise<TradingFacts> | undefined;
-/** 兩年的虛構帳務：真的存進資料庫再讀出來。虛構的代號是 91xx，照編碼會當成存託憑證、不拆稅；換成像一般股票的。 */
-const books = () => (made ??= (async () => {
-  const { db } = await openAccounting(':memory:', { now: () => 1 });
-  loadSample(db, sample);
-  rebuild(db);
-  const facts = readTradingFacts(db, [SAMPLE_ACCOUNT]);
-  db.close();
-  return JSON.parse(JSON.stringify(facts).replace(/(TWSE|TPEX):91/g, '$1:12')) as TradingFacts;
-})());
-
-type Row = [id: string, day: string, close: number, more?: { volume?: number; high?: number; low?: number }];
-const barOf = ([instrument, day, close, more]: Row): Bar => {
-  const start = localToMicros(instrument.slice(0, instrument.indexOf(':')), day);
-  return { type: 'bar', v: 0, instrument, source: 'exchange', interval: '1d', start, ts: start, tradingDay: day, open: close, high: more?.high ?? close, low: more?.low ?? close, close, volume: more?.volume ?? 1000, final: true } as Bar;
-};
-/** 收盤價是分。actions：哪一檔、哪一天、參考價、哪一種。 */
-function market(t: TestContext, rows: readonly Row[], actions: readonly [string, string, number, string | null][] = []): string {
-  const dir = tempDir(t);
-  const db = new DatabaseSync(join(dir, 'market.sqlite'));
-  initMarket(db);
-  marketWriter(db).writeBars(rows.map((r) => ({ table: 'bar', bar: barOf(r) })));
-  for (const [id, day, reference, kind] of actions) db.prepare('INSERT INTO corporate_action (instrument, trading_day, prev_close, reference_price, kind, source, ts) VALUES (?, ?, ?, ?, ?, ?, 0)').run(id, day, reference, reference, kind, 'exchange');
-  db.close();
-  return dir;
-}
-/** 每一檔每天都有收盤價：那天有成交的照成交價，沒有的沿用。 */
-function pricesOf(facts: TradingFacts): Row[] {
-  const seen = new Map<string, number>();
-  for (const r of facts.realized) { seen.set(`${r.instrument}|${r.closeDay}`, r.price); for (const l of r.lots ?? []) seen.set(`${r.instrument}|${l.openDay}`, l.openPrice); }
-  for (const o of facts.openLots) seen.set(`${o.instrument}|${o.openDay}`, o.openPrice);
-  return traded(facts)!.instruments.flatMap((id) => { let price = 30; return sample.days.map((day): Row => { price = seen.get(`${id}|${day}`) ?? price; return [id, day, Math.round(price * 100)]; }); });
-}
-const settings = (through = LAST) => {
-  const done: string[] = [];
-  for (let day = addDays(through, -60); day <= through; day = addDays(day, 1)) done.push(day);
-  return { 'exchange.daily': JSON.stringify({ done: { TWSE: done, TPEX: done } }), 'exchange.status': JSON.stringify({ eventsThrough: through, eventsAt: localToMicros('TWSE', through, 19) }) } as Record<string, string>;
-};
-function service(t: TestContext, dataDir: string, facts: TradingFacts | undefined, stored = settings(), more: { timeoutMs?: number } = {}) {
-  const logs: string[] = [];
-  const write = (event: string, fields?: unknown) => { logs.push(JSON.stringify([event, fields])); };
-  const analysis = createAnalysis({
-    source: { facts: async () => facts && new TextEncoder().encode(JSON.stringify(facts)).buffer as ArrayBuffer }, storage: { getSetting: async (key) => stored[key] }, dataDir, indexes: () => ['TWSE:0000IX'],
-    log: { info: write, warn: write, error: write, flush: async () => {}, close: async () => {} }, ...more,
-  });
-  t.after(() => analysis.close());
-  return { logs, status: () => analysis.commands['analysis-status']!({}) as Promise<AnalysisStatus>, close: () => analysis.close() };
-}
 
 test('兩年的虛構帳務從頭跑到尾：每一段都算得出來，已實現和券商記的一樣，股數和每天的庫存一樣；印出來的沒有代號與金額', async (t) => {
   const facts = await books();
@@ -164,7 +113,7 @@ test('每一格都接到計算套件：標記、實收、折扣、庫存、參�
   const day = facts.openLots[0]!.openDay;
   const id = facts.openLots[0]!.instrument;
   const more: TradingFacts = {
-    ...facts, accounts: [...facts.accounts, { account: 'other', source: 'x' }], covered: [...facts.covered, ...(['positions', 'realized'] as const).map((what) => ({ account: 'other', what, day: sample.days.at(-3)!, state: 'ok' }))],
+    ...facts, accounts: [...facts.accounts, { account: 'other', source: 'x', at: null }], covered: [...facts.covered, ...(['positions', 'realized'] as const).map((what) => ({ account: 'other', what, day: sample.days.at(-3)!, state: 'ok' }))],
     marks: [{ instrument: id, mark: 'long' }], received: [{ account: SAMPLE_ACCOUNT, instrument: id, day, amount: 3 }], feePlans: [{ account: SAMPLE_ACCOUNT, from: day, discount: 0.5, minFee: 1, basis: 'auto' }],
   };
   const events = [{ instrument: id, day, reference: 9, cash: null }];
@@ -173,7 +122,7 @@ test('每一格都接到計算套件：標記、實收、折扣、庫存、參�
   const input = buildInput(more, { days: sample.days, bars, events, unknown }, [LAST])!;
   assert.equal(input.through, sample.days.at(-3));
   assert.deepEqual([input.marks, input.received, input.feePlans, input.positionDays, input.events, input.unknown, input.bars, input.realized, input.openLots, input.taxClass!.get(id)], [new Map([[id, 'long']]), more.received, more.feePlans, facts.positionDays, events, unknown, bars, facts.realized, facts.openLots, 'stock']);
-  assert.deepEqual([booksThrough(more), booksThrough({ ...more, accounts: [...more.accounts, { account: 'new', source: 'x' }] })], [{ positions: sample.days.at(-3), realized: sample.days.at(-3) }, { positions: null, realized: null }]);
+  assert.deepEqual([booksThrough(more), booksThrough({ ...more, accounts: [...more.accounts, { account: 'new', source: 'x', at: null }] })], [{ positions: sample.days.at(-3), realized: sample.days.at(-3) }, { positions: null, realized: null }]);
 });
 
 test('庫存是分割以後的、公司行動還沒更新到那天：和那天存下的庫存對不上，標待確認', async (t) => {
@@ -231,17 +180,20 @@ test('同一時間問兩次只算一次；算太久就放棄；關掉伺服器�
   const slow = service(t, dir, facts, settings(), { timeoutMs: 1 });
   await assert.rejects(slow.status(), /沒有算成（timeout）/);
   const closing = service(t, dir, facts);
-  const pending = assert.rejects(closing.status(), /沒有算成（exited）/);
+  const pending = assert.rejects(closing.status(), /正在停/);
   // 等到真的在算了才關。
-  for (let i = 0; i < 5; i++) await setImmediate();
+  while (!closing.analysis.state()?.computing) await setImmediate();
+  for (let i = 0; i < 20; i++) await setImmediate();
   await closing.close();
   await pending;
-  let give = (_: ArrayBuffer | undefined): void => {};
-  const late = createAnalysis({ source: { facts: () => new Promise((resolve) => { give = resolve; }) }, storage: { getSetting: async () => undefined }, dataDir: dir, indexes: () => [], log: { info() {}, warn() {}, error() {}, flush: async () => {}, close: async () => {} } });
+  let read = (): void => {};
+  const books2 = booksOf(facts, { read: () => new Promise((resolve) => { read = resolve; }) });
+  const late = createAnalysis({ source: books2, storage: { getSetting: async () => undefined }, dataDir: dir, indexes: () => [], log: { info() {}, warn() {}, error() {}, flush: async () => {}, close: async () => {} } });
   const waiting = assert.rejects(Promise.resolve(late.commands['analysis-status']!({})), /正在停/);
   for (let i = 0; i < 5; i++) await setImmediate();
   const stopped = late.close();
-  give(new TextEncoder().encode(JSON.stringify(facts)).buffer as ArrayBuffer);
+  books2.give(facts);
+  read();
   await Promise.all([waiting, stopped]);
   const broken = service(t, dir, { ...facts, realized: [{ ...facts.realized[0]!, lots: 5 as never }] });
   await assert.rejects(broken.status(), (e: Error) => e.message === '沒有算成（TypeError）');
@@ -276,7 +228,7 @@ test('交易日曆：行情以前與以後的用帳務的日子補，中間沒�
   const lot = { tradeId: null, openPrice: 1, quantity: 1, fee: 1, tax: 0, interest: 0, borrowFee: 0, dividendInPnl: 0 };
   const of = { account: 'a', instrument: 'TWSE:000021', kind: 'cash', direction: 'long' } as const;
   const facts: TradingFacts = {
-    accounts: [], positionDays: [], marks: [], received: [], feePlans: [],
+    accounts: [], names: [], positionDays: [], marks: [], received: [], feePlans: [],
     realized: [{ ...of, id: 'r', closeDay: '2026-01-10', price: 1, quantity: 1, pnl: 0, closeCost: 0, lots: [{ ...lot, openDay: '2025-12-30' }] }],
     openLots: [{ ...of, tradeId: null, openDay: '2026-01-13', openPrice: 1, quantity: 1, asOf: '2026-01-14', fee: 1 }],
     covered: [{ account: 'a', what: 'positions', day: '2026-01-14', state: 'ok' }, { account: 'a', what: 'positions', day: '2026-01-15', state: 'suspicious' }, { account: 'a', what: 'realized', day: '2026-01-17', state: 'ok' }],
@@ -302,7 +254,7 @@ test('帳務只給確認過的證券帳戶：還沒確認、打不開的說原�
   const s = await collectKit(t);
   assert.equal(await s.facts(), undefined);
   await collected(s, '2026-12-28');
-  const facts = JSON.parse(new TextDecoder().decode((await s.facts())!)) as TradingFacts;
+  const facts = (await s.facts())!;
   assert.deepEqual(facts.accounts.map((a) => a.account), ['sinopac-S1']);
   assert.ok(facts.covered.length > 0);
   assert.equal((await s.status()).running, undefined);
@@ -316,7 +268,7 @@ test('帳務只給確認過的證券帳戶：還沒確認、打不開的說原�
   // 另一個帳戶有帳務，但使用者說這台沒有它。
   s.fake.accounts.push({ ...s.fake.accounts[0]!, account_id: '7654399' });
   await collected(s, '2026-12-29');
-  const names = async () => (JSON.parse(new TextDecoder().decode((await s.facts())!)) as TradingFacts).accounts.map((a) => a.account);
+  const names = async () => (await s.facts())!.accounts.map((a) => a.account);
   assert.deepEqual(await names(), ['sinopac-S1', 'sinopac-S2']);
   await saveAccount(s.vault, 'sinopac-S2', undefined);
   assert.deepEqual(await names(), ['sinopac-S1']);

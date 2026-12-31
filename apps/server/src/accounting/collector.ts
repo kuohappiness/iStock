@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { ACCOUNTING_SECRETS, cleanupAccounting, openAccountingSession } from '@istock/adapter-sinopac';
 import type { AccountingOpenFailure, AccountingSession, AccountingSessionOptions } from '@istock/adapter-sinopac';
 import { isSealed, lastGoodOf } from '@istock/accounting';
-import type { AccountHoldings, AccountProgress, CurrentHoldings } from '@istock/accounting';
+import type { AccountHoldings, AccountProgress, CurrentHoldings, UserEdit } from '@istock/accounting';
 import type { HoldingsRefresh, HoldingsState, Instrument, RefreshReason } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
@@ -24,7 +24,7 @@ import type { Account, BackfillResult, Collect, FieldChange, StopReason } from '
 import { accountingPlace, removeLeft, wait } from './command.ts';
 import type { AccountingGate, MarketState } from './command.ts';
 import { AccountingDbError, openAccountingDb } from './db.ts';
-import type { AccountingDb, Aside } from './db.ts';
+import type { AccountingDb, Aside, Books, DbCalls } from './db.ts';
 import { dropFileKey, fileKey } from './file-key.ts';
 import { ACCOUNTING_FOLDER, BACKED_UP_FILE, DATABASE_FILE, SETTINGS_FILE, TRANSFER_FOLDER } from './files.ts';
 import { watchPauses } from './pauses.ts';
@@ -111,10 +111,20 @@ export interface HoldingsSource {
   refresh(): void;
   cancel(): void;
 }
+/** 給交易分析的（../analysis/service.ts）：只有這台確認過是哪個帳戶的。 */
+export interface BooksSource {
+  /** 最近一次讀好的，留在記憶體：開檔的時候（收集、按「更新」、存設定、伺服器剛開）順便讀。沒有證券帳戶的帳務、還沒確認、刪掉了是 undefined；problem 是帳務檔打不開。 */
+  view(): { books?: Books | undefined; problem?: 'database' } | undefined;
+  /** 有新的、清掉了、打不開。 */
+  onChange(fn: () => void): void;
+  /** 現在就打開來讀一次（analysis-status）。要排隊：正在查、還沒確認時丟 AdminError。 */
+  read(): Promise<void>;
+  /** 存一次使用者自己寫的。收集正開著檔的時候就寫進那一份，別的在用就等它用完；存好、view 換成新的才回來。 */
+  write(edit: UserEdit): Promise<DbCalls['edit']['result']>;
+}
 export interface AccountingCollector {
   holdings: HoldingsSource;
-  /** 交易分析要的帳務（db.ts 的 facts），只有確認過是哪個帳戶的；還沒有證券帳戶的帳務是 undefined。要排隊：正在查、還沒確認時丟 AdminError。 */
-  facts(): Promise<ArrayBuffer | undefined>;
+  books: BooksSource;
   commands: Record<string, AdminCommand>;
   /** 伺服器起來了：開始看時間。 */
   begin(): void;
@@ -144,6 +154,10 @@ const REFRESH_WATCH_MS = 500;
 /** 整理層還沒做的帳戶種類：合計裡沒有它們。 */
 const NOT_COVERED = [{ type: 'F', name: 'futures' }, { type: 'H', name: 'foreign' }] as const;
 const DB_RETRY_MS = 5 * MINUTE;
+/** 要存使用者寫的、帳務檔正在用：多久看一次用完了沒。 */
+const WRITE_WAIT_MS = 200;
+/** 寫好了、但檔正要關掉或正在重算，讀不到新的：最多再看幾次。 */
+const WRITE_READS = 300;
 /** 登出後多久看連線退回去了沒。 */
 const CONNECTIONS_AFTER_MS = 30_000;
 /** 💡 往回補一個晚上最多跑多久、失敗了最多試幾次、隔多久、同一個月幾天都被拒絕就當成券商不給更早的。 */
@@ -272,6 +286,13 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   let confirmError: string | undefined;
   /** 每個帳戶現在的庫存；和 progress 一起讀。 */
   let current: CurrentHoldings | undefined;
+  /** 給交易分析的；和 current 一樣，檔開著的時候讀。due：帳戶的對照改了，或上次沒讀成，下次看時間時補。 */
+  let books: Books | undefined;
+  let booksDue = false;
+  /** 讀不出來的，什麼時候再試；讀得出來是 undefined。 */
+  let booksRetryAt: number | undefined;
+  /** 收集或「更新」正開著的那一份：這時要存使用者寫的，寫進這一份就好。 */
+  let live: AccountingDb | undefined;
   const listeners = new Set<() => void>();
   const changed = () => { for (const fn of listeners) fn(); };
 
@@ -284,13 +305,35 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     changed();
   };
   const readProgress = async (db: AccountingDb) => { ({ accounts: progress, first } = await db.call('progress', undefined)); await readCurrent(db); };
+  /** shared：收集或「更新」開著的那一份，讀到一半可能被它關掉，那不算讀不出來。 */
+  const readBooks = async (db: AccountingDb, shared = false) => {
+    // 收集被停在中間的，還不知道有哪些帳戶：留著上一份。
+    if (!progress) { booksDue = true; return; }
+    const accounts = mapped().filter((k) => k.type === 'S' && progressOf(k.alias)).map((k) => k.alias);
+    try {
+      books = accounts.length ? await db.call('books', { accounts }) : undefined;
+      booksDue = false;
+      booksRetryAt = undefined;
+    } catch (error) {
+      booksDue = true;
+      if (shared && live !== db) return;
+      booksRetryAt = nowMs() + DB_RETRY_MS;
+      log.warn('accounting.books-failed', { code: codeOf(error) });
+    }
+    changed();
+  };
+  const noBooks = () => { books = undefined; booksDue = false; booksRetryAt = undefined; };
   const progressOf = (alias: string) => progress?.find((p) => p.account === alias);
   const codeOf = (error: unknown): string => (error instanceof AccountingDbError ? error.code : 'error');
 
   const backedUp = (): number | undefined => { try { return Number(readFileSync(join(dir, BACKED_UP_FILE), 'utf8')) || undefined; } catch { return undefined; } };
+  /** 打不開：過一會兒看時間時再試，不用等下一次收集或有人按。 */
+  const cannotOpen = (code: string) => { dbError = code; dbRetryAt = nowMs() + DB_RETRY_MS; };
   /** 打開資料庫的地方只有這裡，而且一次只有一個（readDb 與 start 排隊）：加密的檔放在記憶體，兩份都存就會互相蓋掉。 */
   const openDb = async (): Promise<AccountingDb> => {
     const db = await openAccountingDb(dbFile, options.platform.preparePrivateDir, await fileKey(options.vault(), dir, dbFile, options.platform.accountingHost !== undefined));
+    dbError = undefined;
+    dbRetryAt = 0;
     if (db.recovered) {
       log.warn('accounting.db-restored', { why: db.recovered });
       saved.restored = { at: nowMs(), why: db.recovered };
@@ -304,11 +347,9 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const readDb = () => (reading ??= (async () => {
     let db: AccountingDb | undefined;
     try {
-      if (existsSync(dbFile) || existsSync(lastGoodOf(dbFile))) { db = await openDb(); await readProgress(db); asides = await db.call('aside', undefined); } else { progress = []; first = undefined; asides = []; current = undefined; changed(); }
-      dbError = undefined;
+      if (existsSync(dbFile) || existsSync(lastGoodOf(dbFile))) { db = await openDb(); await readProgress(db); await readBooks(db); asides = await db.call('aside', undefined); } else { progress = []; first = undefined; asides = []; current = undefined; dbError = undefined; noBooks(); changed(); }
     } catch (error) {
-      dbError = codeOf(error);
-      dbRetryAt = nowMs() + DB_RETRY_MS;
+      cannotOpen(codeOf(error));
       changed();
       log.warn('accounting.db-failed', { code: dbError });
     } finally { await db?.close(); reading = undefined; }
@@ -552,8 +593,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const pauses = watchPauses();
     try {
       say('打開資料庫');
-      db = await openDb();
-      dbError = undefined;
+      db = live = await openDb();
       await readProgress(db);
       // 檔案可能在上次看過之後被換掉：登入以前再確認一次是不是同一份。
       blocked = toConfirm().length > 0;
@@ -562,7 +602,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       pauses.step('query');
       if (opened.ok) { session = opened.session; outcome = await work(plan, session, db, signal, () => dropped() > 0, say); } else outcome = { ...outcome, reason: opened.reason, ...('detail' in opened && opened.detail ? { detail: opened.detail } : {}) };
     } catch (error) {
-      if (error instanceof AccountingDbError) { dbError = error.code; outcome = { ...outcome, reason: 'db', detail: error.code }; }
+      if (error instanceof AccountingDbError) { cannotOpen(error.code); outcome = { ...outcome, reason: 'db', detail: error.code }; }
       // 只記種類：訊息可能帶內容。
       else log.warn('accounting.collect-error', { name: error instanceof Error ? error.name : 'unknown' });
     } finally {
@@ -571,6 +611,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       pauses.step('close');
       await session?.close();
       if (!(await removeLeft(shioajiDir, scratchDir))) log.warn('accounting.remove-failed');
+      if (db) await readBooks(db);
+      live = undefined;
       await db?.close();
       pauses.stop();
     }
@@ -699,8 +741,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     let session: AccountingSession | undefined;
     const because = (reason: RefreshReason): RefreshReason => (dropped() ? 'dropped' : signal.aborted ? 'cancelled' : reason);
     try {
-      db = await openDb();
-      dbError = undefined;
+      db = live = await openDb();
       await readProgress(db);
       if (hidden()) return 'confirm';
       const opened = await open(stop.signal);
@@ -714,7 +755,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       return await queryHoldings(collect, matched.accounts, db);
     } catch (error) {
       if (error instanceof Stop) return because(stopped(error));
-      if (error instanceof AccountingDbError) dbError = error.code;
+      if (error instanceof AccountingDbError) cannotOpen(error.code);
       else log.warn('accounting.refresh-error', { name: error instanceof Error ? error.name : 'unknown' });
       return because('failed');
     } finally {
@@ -722,6 +763,8 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       signal.removeEventListener('abort', abort);
       await session?.close();
       if (!(await removeLeft(shioajiDir, scratchDir))) log.warn('accounting.remove-failed');
+      if (db) await readBooks(db);
+      live = undefined;
       await db?.close();
       if (dropped()) { today.drops++; saved.quietUntil = nowMs() + MARKET_DROPPED_MS; log.warn('accounting.market-dropped', { times: today.drops, refresh: true }); }
       save();
@@ -764,7 +807,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     cancel() { if (wanted) { wanted = undefined; pressedAt = undefined; changed(); } },
   };
 
-  const tick = async (): Promise<void> => {
+  const collectDue = async (): Promise<void> => {
     // 庫存的畫面不管每天的收集開了沒都看得到以前的。
     if (!closed && !job && !progress && nowMs() >= dbRetryAt) await readDb();
     if (closed || !saved.on || !options.supported || job || !hasKey()) return;
@@ -780,6 +823,11 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (options.gate.holder) { waitFor('probe', MINUTE, plan); return; }
     if (options.marketLimited()) { waitFor('marketLimited', CONNECTIONS_WAIT_MS, plan); return; }
     await start((signal, say) => run(plan, signal, say));
+  };
+  const tick = async (): Promise<void> => {
+    await collectDue();
+    // 收集過的已經順便讀了；沒有收集的、上次打不開的才另外打開。
+    if ((booksDue || dbError !== undefined) && !closed && !reserved && !options.gate.holder && nowMs() >= Math.max(dbRetryAt, booksRetryAt ?? 0)) await readDb();
   };
   const safeTick = () => tick().catch((error: unknown) => { log.warn('accounting.collect-error', { name: error instanceof Error ? error.name : 'unknown' }); });
 
@@ -923,6 +971,9 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     pending = undefined;
     delete saved.other;
     save();
+    // 以前讀的是照舊的對照，不能再拿出來。
+    noBooks();
+    booksDue = true;
     changed();
   };
 
@@ -950,23 +1001,53 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     if (!got.ok) throw got.error;
     return got.value;
   };
+  const hasBooks = () => existsSync(dbFile) || existsSync(lastGoodOf(dbFile));
+  const write = async (edit: UserEdit): Promise<DbCalls['edit']['result']> => {
+    const writeTo = async (db: AccountingDb, shared = false) => {
+      const accounts = mapped().filter((k) => k.type === 'S').map((k) => k.alias);
+      const done = await db.call('edit', { edit, accounts, at: Math.round(nowMs() * 1000) });
+      if (done === 'ok') await readBooks(db, shared);
+      return done;
+    };
+    for (let reads = 0; ; ) {
+      if (closed) throw new AdminError('伺服器正在停');
+      if (hidden()) throw new AdminError('還不知道帳務是哪個帳戶的');
+      const db = live;
+      if (db) try {
+        const done = await writeTo(db, true);
+        // 真的讀不出來的（不是剛好在關檔），畫面已經說了打不開，不用再等。
+        if (done !== 'ok' || !booksDue || booksRetryAt !== undefined || ++reads > WRITE_READS) return done;
+      } catch (error) { if (live === db) throw error; }
+      // 寫到一半剛好關掉了、寫好了但還讀不到新的：等一下換一份再做一次，寫過的再寫一次不會多一筆。
+      if (db || job || options.gate.holder || reserved || reading) { await new Promise((resolve) => { setTimeout(resolve, WRITE_WAIT_MS); }); continue; }
+      // 剛好刪掉了：不要因為存設定又生出一份空的。
+      if (!hasBooks()) throw new AdminError('沒有帳務');
+      return withDb('存交易分析的設定', writeTo);
+    }
+  };
   const transfer = createTransfer({
     dataDir: options.dataDir, dir, dbFile, platform: options.platform, vault: options.vault, log, nowMs, withDb, reserve,
     asides: () => asides.filter((a) => !a.why).map((a) => a.file), sealedOnly: options.platform.accountingHost !== undefined,
-    imported: async (db) => { pending = undefined; await readProgress(db); asides = await db.call('aside', undefined); return toConfirm(); },
+    imported: async (db) => { pending = undefined; await readProgress(db); await readBooks(db); asides = await db.call('aside', undefined); return toConfirm(); },
   });
 
   return {
     tick,
     halt: stopJob,
     holdings,
-    async facts() {
-      // 正在用時不能自己打開：加密的檔放在記憶體，兩份都存會互相蓋掉。
-      if (!progress) { notBusy(); await readDb(); }
-      if (dbError !== undefined) throw new AdminError(`帳務資料庫打不開（${dbError}）：看 accounting-status`);
-      if (hidden()) throw new AdminError('還不知道帳務是哪個帳戶的：先跑 accounting-confirm');
-      const accounts = mapped().filter((k) => k.type === 'S' && progressOf(k.alias)).map((k) => k.alias);
-      return accounts.length ? withDb('給交易分析讀帳務', (db) => db.call('facts', { accounts })) : undefined;
+    books: {
+      view: () => ((!hasKey() && !books) || hidden() ? undefined : { books, ...(dbError === undefined && booksRetryAt === undefined ? {} : { problem: 'database' as const }) }),
+      onChange(fn) { listeners.add(fn); },
+      async read() {
+        // 正在用時不能自己打開：加密的檔放在記憶體，兩份都存會互相蓋掉。
+        const fresh = !progress || dbError !== undefined;
+        if (fresh) { notBusy(); await readDb(); }
+        if (dbError !== undefined) throw new AdminError(`帳務資料庫打不開（${dbError}）：看 accounting-status`);
+        if (hidden()) throw new AdminError('還不知道帳務是哪個帳戶的：先跑 accounting-confirm');
+        if (!fresh && hasBooks()) await withDb('給交易分析讀帳務', readBooks);
+        if (booksDue) throw new AdminError('帳務資料庫讀不出來：看 accounting-status');
+      },
+      write,
     },
     begin() { beganAt ??= nowMs(); timer ??= setInterval(() => { void safeTick(); }, options.tickMs ?? TICK_MS); timer.unref?.(); void safeTick(); },
     async close() { closed = true; clearInterval(timer); await stopJob(); await reading; },
@@ -1028,6 +1109,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
             broken = false;
             progress = undefined;
             current = undefined;
+            noBooks();
             lastRefresh = null;
             changed();
             first = undefined;

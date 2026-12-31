@@ -4,7 +4,7 @@ import { h } from '../dom.ts';
 import type { Env, Picked } from '../env.ts';
 
 const REJECT: Readonly<Record<AnalysisCommandReject, string>> = {
-  notReady: '伺服器還沒有這個功能，沒有存。', disconnected: '斷線了，不知道存了沒有；連上之後請再存一次。', badOpId: '沒有存成功，請再試一次。', badCommand: '伺服器不收這個數字。',
+  notReady: '伺服器還沒準備好，沒有存。', disconnected: '斷線了，不知道存了沒有；連上之後請再存一次。', badOpId: '沒有存成功，請再試一次。', badCommand: '伺服器不收這個數字。',
   unknownInstrument: '帳務裡找不到這一檔。', unknownAccount: '找不到這個帳戶。', unknownDividend: '對不到這一次的股利，沒有存。', internal: '伺服器存的時候出錯了，沒有存。',
 };
 export async function save(env: Pick<Env, 'picked' | 'command' | 'render'>, key: string, command: AnalysisCommand): Promise<boolean> {

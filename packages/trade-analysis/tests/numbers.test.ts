@@ -1,6 +1,7 @@
 // 每一個數字用手算得出來的小例子（AC-T-5）。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { underwater } from '../src/index.ts';
 import { A, B, closes, day, DAYS, held, input, list, near, run, sale, why } from './support/kit.ts';
 
 test('報酬率、波動率、夏普值、索提諾值、Beta、回撤', () => {
@@ -200,4 +201,19 @@ test('每月、各檔、集中度', () => {
   near(r.concentration.daily.at(-1)!, 120 / 210);
   const four = run(input({ openLots: [40, 30, 20, 10].map((price, i) => held(day(1), price, 1000, { instrument: `TWSE:00000${i + 1}` })), bars: Object.fromEntries([40, 30, 20, 10].map((price, i) => [`TWSE:00000${i + 1}`, closes([price])])) })).r.concentration;
   assert.deepEqual([four.daily[0], four.daily3[0]], [0.4, 0.9], '最大一檔、前三大合計');
+});
+
+test('回撤從期間開始前算起；期間裡還抱著的那一段只看到期間的最後一天', () => {
+  list(underwater([null, -0.1, -0.05, 0.2, 0.08]).slice(1), [-0.1, -0.05, 0, -0.1], '一開始就賠也算');
+  assert.equal(underwater([null, 0])[0], null);
+  // 第 1 天買 1,000 股 100 元，第 5 天在 110 元加買 1,000 股。
+  const { a } = run(input({ bars: { [A]: closes([100, 100, 100, 100, 110]) }, openLots: [held(day(1), 100, 1000), held(day(5), 110, 1000)] }));
+  const of = (to: number) => a.spans({ to: day(to) }).map((s) => [s.open, s.close, s.pnl, s.rate]);
+  assert.deepEqual([of(0), of(1), of(4)], [[], [[day(1), null, 0, 0]], [[day(1), null, 10_000, 0.1]]], '之後才加買的不算進成本；最後一天買的也在');
+});
+
+test('一段的明細：配股是股數變動，不是 0 元買進', () => {
+  const { a } = run(input({ bars: { [A]: closes([100, 100, 100, 50]) }, events: [{ instrument: A, day: day(3), stock: 1 }], realized: [sale(day(6), 50, [{ openDay: day(1), openPrice: 100, quantity: 1000 }, { openDay: day(3), openPrice: 0, quantity: 1000, fee: null }])] }));
+  const { trades, changes } = a.episode(0)!;
+  assert.deepEqual([trades.map((x) => [x.day, x.side, x.quantity, x.price]), changes], [[[day(1), 'buy', 1000, 100], [day(6), 'sell', 2000, 50]], [{ day: day(3), quantity: 1000, refund: 0 }]]);
 });

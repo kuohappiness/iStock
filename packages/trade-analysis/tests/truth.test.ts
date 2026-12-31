@@ -1,7 +1,7 @@
 // 用虛構券商自己記的帳核對：每天的損益、市值、股利與費用，都要算回一樣的數字（AC-T-4、AC-T-7、AC-T-7b）。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { analyze } from '../src/index.ts';
+import { analyze, underwater } from '../src/index.ts';
 import { makeSample } from '../src/sample.ts';
 
 const near = (actual: number, expected: number, within: number, what: string): void => assert.ok(Math.abs(actual - expected) <= within, `${what}：算出 ${actual}，應該是 ${expected}`);
@@ -56,6 +56,55 @@ test('任選期間都加得起來，分成交易與長期持有加起來等於�
     near(sum(all.months.map((x) => x.pnl)), all.totals.pnl, 0.01, '每月加起來');
     near(sum(all.contributions.map((x) => x.pnl)), all.totals.pnl, 0.01, '各檔加起來');
   }
+});
+
+test('一段的明細：買賣、股利與退還的股款合起來是那一段的損益，股數買進加變動等於賣出', () => {
+  for (const seed of [1, 2, 3]) {
+    const { input } = makeSample({ seed });
+    const a = analyze(input);
+    const { list } = a.report().episodes;
+    assert.ok(list.some((e) => a.episode(e.id)!.changes.some((c) => c.refund > 0)) && list.some((e) => a.episode(e.id)!.dividends.length), '樣本裡要有減資與股利');
+    for (const e of list) {
+      const d = a.episode(e.id)!;
+      const side = (s: 'buy' | 'sell'): typeof d.trades => d.trades.filter((t) => t.side === s);
+      const amount = (s: 'buy' | 'sell'): number => sum(side(s).map((t) => t.price * t.quantity));
+      const costs = sum(d.trades.map((t) => t.fee + t.tax + t.other));
+      near(costs, e.costs, 0.01, '費用');
+      near(amount('sell') - amount('buy') - costs + sum(d.dividends.map((x) => x.amount)) + sum(d.changes.map((c) => c.refund)), e.pnl, 0.02, `第 ${e.id} 段的損益`);
+      const sign = e.direction === 'short' ? -1 : 1;
+      near(sum(side('buy').map((t) => t.quantity)) + sign * sum(d.changes.map((c) => c.quantity)), sum(side('sell').map((t) => t.quantity)), 1e-6, `第 ${e.id} 段的股數`);
+      near(a.path(e.id)!.at(-1)!, e.rate, 1e-4, '最後一天的累計報酬率');
+      assert.deepEqual(d.trips.map((t) => [t.kind, t.from, t.to]), e.trips.map((t) => [t.kind, input.days[t.from], input.days[t.to]]));
+    }
+  }
+});
+
+test('抱著過的每一段都列得到、不重複：任選期間，賺賠加起來是總數；還抱著的看到期間的最後一天', () => {
+  const { input } = makeSample({ seed: 4 });
+  const marks = new Map([[input.realized[0]!.instrument, 'long' as const]]);
+  const a = analyze({ ...input, marks });
+  const at = (day: string): number => input.days.indexOf(day);
+  for (const [from, to] of [[0, input.days.length - 1], [120, 260]] as const) {
+    const period = { from: input.days[from]!, to: input.days[to]! };
+    const { list } = a.report(period).episodes;
+    const spans = a.spans(period);
+    const ids = [...list, ...spans].map((x) => x.id);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.deepEqual(ids.sort((x, y) => x - y), a.units.filter((u) => u.start <= to && u.end >= from).map((u) => u.id));
+    for (const s of spans) {
+      const u = a.units[s.id]!;
+      assert.equal(s.close, u.closed && u.end <= to ? input.days[u.end] : null);
+      assert.equal(at(s.open!), u.start);
+      if (s.close !== null && !s.dust && s.mark === 'trade') assert.fail('結束了、算得出來的交易在 list');
+      if (s.close === null) near(s.pnl!, sum([...u.daily!.pnl].slice(0, to - u.start + 1)), 0.01, '算到期間的最後一天');
+    }
+    assert.ok(spans.some((s) => s.mark === 'long') && spans.some((s) => s.close === null) && (from > 0 || spans.every((s) => s.rate !== null)));
+    if (from === 0) near(sum([...list, ...spans].map((x) => x.pnl!)), a.report().totals.pnl, 1, '總損益');
+    assert.deepEqual([...a.spans({ ...period, selection: 'long' }), ...a.spans({ ...period, selection: 'trade' })].map((s) => s.id).sort((x, y) => x - y), spans.map((s) => s.id));
+  }
+  assert.deepEqual(a.spans({ from: '2020-01-01', to: '2020-02-01' }), []);
+  const { curve, drawdown } = a.report();
+  near(Math.min(...underwater(curve.own).map((v) => v ?? 0)), -(drawdown.max.value ?? 0), 1e-9, '最大回撤');
 });
 
 test('同樣的輸入每次都一樣，順序不同也一樣', () => {

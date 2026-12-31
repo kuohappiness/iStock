@@ -134,6 +134,6 @@ export type AnalysisCommand =
   | { op: 'removeReceived'; received: Omit<Received, 'amount'> }
   /** 一個帳戶的整份換掉，照 from 先後；空的是拿掉。discount 大於 0、不超過 1（六折是 0.6），minFee 是 0 以上；不合的、同一個 from 出現兩次的回 badCommand。 */
   | { op: 'feePlans'; account: string; plans: Omit<FeePlan, 'account'>[] };
-/** notReady、disconnected 是裝置自己回的：這台伺服器還沒有這個功能、斷線了。 */
+/** disconnected 是裝置自己回的：斷線了。notReady：這台伺服器還沒有這個功能，或還沒算好（存實收時，要先看得到有哪些股利）。 */
 export type AnalysisCommandReject = 'notReady' | 'disconnected' | 'badOpId' | 'badCommand' | 'unknownInstrument' | 'unknownAccount' | 'unknownDividend' | 'internal';
 export type AnalysisCommandResult = { ok: true } | { ok: false; code: AnalysisCommandReject };

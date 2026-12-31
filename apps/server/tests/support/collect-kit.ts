@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isSealed, openAccounting, openReadOnly } from '@istock/accounting';
+import type { TradingFacts } from '@istock/accounting';
 import { ACCOUNTING_SECRETS, accountingDirs, SINOPAC_SECRETS, sinopacPlatform } from '@istock/adapter-sinopac';
 import type { ShioajiPin } from '@istock/adapter-sinopac';
 import { marketDays } from '@istock/model';
@@ -89,7 +90,9 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     commands: () => collector.commands,
     begin: () => collector.begin(),
     holdings: () => collector.holdings,
-    facts: () => collector.facts(),
+    books: () => collector.books,
+    /** 給交易分析的帳務：現在就讀一次。 */
+    async facts() { await collector.books.read(); const { books } = collector.books.view()!; return books && JSON.parse(new TextDecoder().decode(books.bytes)) as TradingFacts; },
     status: () => kit.call('accounting-status'),
     /** 換電腦的確認：登入、等帳戶清單出來。 */
     async confirming() {

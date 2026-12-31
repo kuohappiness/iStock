@@ -31,7 +31,8 @@ test('從另一台匯入、只多了使用者寫的一筆：匯入前留一份�
   const from = await collected(await collectKit(t), D28);
   const s = await collectKit(t);
   const file = join(tempDir(t), 'sent');
-  const send = async () => { rmSync(file, { force: true }); await from.restart(); await pc(from).backup(file, KEY); const got = done(await pc(s).import(file, KEY, async () => true)); await from.restart(); await s.restart(); return got; };
+  let given: { bytes: ArrayBuffer } | undefined;
+  const send = async () => { rmSync(file, { force: true }); await from.restart(); await pc(from).backup(file, KEY); const got = done(await pc(s).import(file, KEY, async () => true)); given = s.books().view()?.books; await from.restart(); await s.restart(); return got; };
   await send();
   await confirmed(s);
   await s.restart();
@@ -41,6 +42,7 @@ test('從另一台匯入、只多了使用者寫的一筆：匯入前留一份�
   const got = await send();
   assert.deepEqual([got.fetches, got.rows, got.marks, got.confirm, got.checked!.missing, got.checked!.same], [0, 0, 1, [], 0, true]);
   assert.equal(got.checked!.summary.marks, 1);
+  assert.match(new TextDecoder().decode(given!.bytes), /"mark":"long"/, '給交易分析的也換成新的');
   const said = importedLines(got).join('\n');
   assert.match(said, /^匯入好了：加了 1 筆你自己寫的，整理層重算過了\n核對：檔裡的每一筆這裡都找得到，兩份內容完全一樣\n/);
   assert.doesNotMatch(said, /沒有加東西|accounting-confirm|只能有一台/);

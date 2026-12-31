@@ -49,7 +49,8 @@ export function run(of: AnalysisInput, period: Period = {}): { a: Analysis; r: R
   }
   finite(a.checks, 'checks');
   finite(a.stopLoss(0.1, period), 'stopLoss');
-  for (const u of a.units) { finite(a.path(u.id), `path(${u.id})`); finite(a.afterPath(u.id), `afterPath(${u.id})`); }
+  for (const u of a.units) { finite(a.path(u.id), `path(${u.id})`); finite(a.afterPath(u.id), `afterPath(${u.id})`); finite(a.episode(u.id), `episode(${u.id})`); }
+  finite(a.spans(period), 'spans');
   for (const name of new Set(a.units.map((u) => u.instrument))) finite(a.priceChart(name), 'priceChart');
   return { a, r: a.report(period) };
 }

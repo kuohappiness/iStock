@@ -45,6 +45,16 @@ export function drawdowns(daily: readonly number[]): Drawdown[] {
   return out.sort((a, b) => b.depth - a.depth || a.peak - b.peak);
 }
 
+/** 每一天比之前的最高點（從期間開始前的 0 算起）低多少：0 或負的。levels 是累計報酬率；還沒開始的 null 照樣 null。 */
+export function underwater(levels: readonly (number | null)[]): (number | null)[] {
+  let high = 1;
+  return levels.map((v) => {
+    if (v === null) return null;
+    high = Math.max(high, 1 + v);
+    return Math.min(0, (1 + v) / high - 1);
+  });
+}
+
 export function volatility(daily: readonly number[], options: Options): Figure {
   return daily.length < Math.max(2, options.minDays) ? missing('few') : figure(sampleDeviation(daily) * Math.sqrt(options.yearDays));
 }
