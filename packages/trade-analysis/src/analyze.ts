@@ -25,7 +25,7 @@ export function throughDay(input: { days: readonly string[]; accounts: readonly 
 }
 
 /** 只有總數的一項；pnl 是 null 的不知道多少。 */
-export interface Coarse { account: string; instrument: string; direction: Unit['direction']; reason: Reason; lots: number; pnl: number | null; /** 還沒平倉的那幾批的成本。 */ openCost: number }
+export interface Coarse { account: string; instrument: string; direction: Unit['direction']; reason: Reason; lots: number; pnl: number | null; /** 還沒平倉的那幾批的成本；價格不對的不知道，是 null。 */ openCost: number | null }
 export interface Totals {
   /** 已實現（扣掉含的除權息、加回折讓）＋未實現變動＋股利＋退還的股款，兩塊合計；不知道多少的不在裡面，看 coarse。 */
   pnl: number;
@@ -110,6 +110,8 @@ export interface Checks {
   jumps: { instrument: string; day: string; change: number }[];
   unmatchedReceived: Received[];
   unsplit: number;
+  /** 買進價、平倉價和那天的最高最低比過的結果，還沒賣的與平倉的分開數。 */
+  prices: Lots['prices'];
   plans: readonly Plan[];
   /** 可以標成長期持有的：抱超過一年、沒賣過、還沒標。 */
   suggestLong: string[];
@@ -249,7 +251,7 @@ export function analyze(input: AnalysisInput): Analysis {
       if (!closed.length && !open.length) continue;
       const known = closed.length ? add(closed.map((l) => l.brokerPnl)) : null;
       if (known !== null) { items.push({ account: u.account, instrument: u.instrument, direction: u.direction, reason: u.reason, lots: closed.length, pnl: known, openCost: 0 }); contributions.set(u.instrument, (contributions.get(u.instrument) ?? 0) + known); }
-      if (open.length) items.push({ account: u.account, instrument: u.instrument, direction: u.direction, reason: u.reason, lots: open.length, pnl: null, openCost: add(open.map((l) => l.openAmount + l.openFee + l.openTax)) });
+      if (open.length) items.push({ account: u.account, instrument: u.instrument, direction: u.direction, reason: u.reason, lots: open.length, pnl: null, openCost: open.some((l) => l.priceFar) ? null : add(open.map((l) => l.openAmount + l.openFee + l.openTax)) });
     }
     for (const lump of built.lumps) {
       if (selection !== 'all' && markOf(lump.instrument) !== selection) continue;
@@ -517,7 +519,8 @@ function checks(input: AnalysisInput, m: Market, built: Lots, units: readonly Un
     if (seen) seen.days++; else quantity.set(key, { account: p.account, instrument: p.instrument, kind: p.kind, day: p.day, expected: p.quantity, actual, days: 1 });
   }
   const jumps: Checks['jumps'] = [];
-  const spans = Map.groupBy(units.filter((u) => u.daily && u.kind !== 'dayTrade'), (u) => u.instrument);
+  // 價格差很多的也看：可能是漏了一次分割。
+  const spans = Map.groupBy(units.filter((u) => (u.daily || u.lots.some((l) => l.priceFar && l.reason !== 'badDay')) && u.kind !== 'dayTrade'), (u) => u.instrument);
   for (const [instrument, list] of spans) {
     const inst = m.of(instrument);
     const events = new Set(inst.events.map((e) => e.at));
@@ -533,5 +536,5 @@ function checks(input: AnalysisInput, m: Market, built: Lots, units: readonly Un
     if (marks.has(u.instrument) || sold.has(u.instrument) || u.direction !== 'long' || u.closed || u.kind !== 'episode' || u.start < 0) continue;
     if (calendarDays(m.cal.days[u.start]!, m.cal.days[m.last]!) > 365) suggest.add(u.instrument);
   }
-  return { quantity: [...quantity.values()], jumps, unmatchedReceived: built.unmatchedReceived, unsplit: built.unsplit, plans: built.fees.plans, suggestLong: [...suggest].sort() };
+  return { quantity: [...quantity.values()], jumps, unmatchedReceived: built.unmatchedReceived, unsplit: built.unsplit, prices: built.prices, plans: built.fees.plans, suggestLong: [...suggest].sort() };
 }

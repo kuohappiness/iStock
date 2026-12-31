@@ -1,6 +1,7 @@
 // 把帳務的每一批換成算得出每天部位的樣子（docs/tasks/trade-analysis.md 3.2、3.9）：
 // - 股數一律是平倉那天（還沒賣的是庫存那天）的，照換發率往回換成買進當時的；價格是換發前還是換發後，用買進那天的最高最低認。
 // - 平倉的費用用券商的損益回推，所以每一批加起來等於券商的數字；損益裡含的除權息拿掉，股利另外從除息日算。
+// - 每一批的買進價、平倉價都和那天的最高最低比；差兩倍以上的當成價格不知道，不照算。
 // - 算不準的寫上原因，整段移到只有總數的那一塊，不猜。
 import { feeBook, floor, taxRate } from './fees.ts';
 import type { FeeBook, Opening } from './fees.ts';
@@ -46,6 +47,8 @@ export interface Lot {
   /** 抱著的期間遇到的換發與退還股款（到算到的那天為止）。 */
   changes: { at: number; ratio: number; refund: number }[];
   dividends: LotDividend[];
+  /** 買進價或平倉價差兩倍以上，或同一筆平倉裡有一批是：金額不能用。原因可能寫成別的。 */
+  priceFar: boolean;
   reason: Reason | null;
 }
 
@@ -70,8 +73,11 @@ const dayTradeLimit = (amount: number): number => amount * 0.005 + 50;
 /** 明細不齊的一筆平倉：只有總數。 */
 export interface Lump { realizedId: string; account: string; instrument: string; direction: Direction; close: number; pnl: number; reason: Reason }
 
+/** 價格和那天的最高最低比過的批數：near 差一點（零股、盤後，照算），far 差兩倍以上（不照算），unseen 沒有那天的日 K、比不了。 */
+export interface PriceCheck { lots: number; near: number; far: number; unseen: number }
 export interface Lots {
   lots: Lot[];
+  prices: { open: PriceCheck; closed: PriceCheck };
   lumps: Lump[];
   fees: FeeBook;
   /** 拆不出稅與手續費的平倉筆數。 */
@@ -88,17 +94,32 @@ const BASES: readonly Basis[] = ['traded', 'whole', 'net'];
 /** 照其中一種，換回買進當時的價格。 */
 const originalPrice = (price: number, resized: readonly Event[], basis: Basis): number =>
   (basis === 'traded' ? price : resized.reduceRight((n, e) => n * e.ratio! + (basis === 'net' ? e.refund! : 0), price));
-/** 那天可能的成交價：有最高最低就用，另外放寬 1% 給零股與盤後；沒有就用漲跌幅限制推最寬的。 */
-function fits(price: number, at: number, of: Instrument): boolean {
+/** 超出那天可能的成交價幾倍；1 是在裡面。有最高最低就用，另外放寬 1% 給零股與盤後；沒有就用漲跌幅限制推最寬的。 */
+function gap(price: number, at: number, of: Instrument): number {
   const bar = of.bar.get(at);
   const low = bar?.low !== undefined && bar.low > 0 ? bar.low * 0.99 : of.price[at]! / 1.23;
   const high = bar?.high !== undefined && bar.high > 0 ? bar.high * 1.01 : of.price[at]! * 1.23;
-  return price >= low && price <= high;
+  return price < low ? low / price : price > high ? price / high : 1;
 }
+const fits = (price: number, at: number, of: Instrument): boolean => gap(price, at, of) === 1;
+/** 差這麼多倍就不是零股或盤後的價差，是價格不對。 */
+const FAR = 2;
+const isFar = (times: number | null): boolean => times !== null && times >= FAR;
+/** 買進與平倉取差比較多的那個；都在範圍裡、但有一個比不了的，算比不了。 */
+const worse = (a: number | null, b: number | null): number | null => { const most = Math.max(a ?? 1, b ?? 1); return most > 1 || (a !== null && b !== null) ? most : null; };
 const resizedOf = (inst: Instrument, open: number, end: number): Event[] | null => {
   const crossing = inst.events.filter((e) => e.at > open && e.at <= end);
   return crossing.some((e) => e.ratio === null || e.refund === null) ? null : crossing.filter((e) => e.ratio !== 1 || e.refund !== 0);
 };
+/** 一批的買進價超出那天幾倍；遇到換發的，每一種寫法都換回買進當時的，取最接近的。沒有那天的日 K、或換幾股不知道的比不了，是 null；配股沒有價格，不用比。 */
+function openGap(m: Market, instrument: string, lot: { openDay: string; openPrice: number }, end: number): number | null {
+  if (!(lot.openPrice > 0)) return 1;
+  const open = m.cal.at(lot.openDay);
+  const inst = m.of(instrument);
+  const resized = inst.bar.has(open) ? resizedOf(inst, open, end) : null;
+  return resized && Math.min(...(resized.length ? BASES : BASES.slice(0, 1)).map((basis) => gap(originalPrice(lot.openPrice, resized, basis), open, inst)));
+}
+
 /** 同一個帳戶的同一檔，券商的寫法只有一種：留下每一批都說得通的那幾種。 */
 function readBases(input: AnalysisInput, m: Market): (account: string, instrument: string) => readonly Basis[] {
   const left = new Map<string, Set<Basis>>();
@@ -107,7 +128,8 @@ function readBases(input: AnalysisInput, m: Market): (account: string, instrumen
     if (!(lot.openPrice > 0) || open < 0 || open > m.last || end < open) return;
     const inst = m.of(instrument);
     const resized = resizedOf(inst, open, end);
-    if (!resized?.length || Number.isNaN(inst.price[open]!)) return;
+    // 價格不對的那一批不能拿來認寫法，不然同一檔其他批也跟著認不出來。
+    if (!resized?.length || Number.isNaN(inst.price[open]!) || isFar(openGap(m, instrument, lot, end))) return;
     const key = `${account}|${instrument}`;
     let set = left.get(key);
     if (!set) left.set(key, set = new Set(BASES));
@@ -148,7 +170,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   const openEnd = (o: OpenLot): number => cal.onOrBefore(o.asOf);
   function* openings(): Generator<Opening> {
     const one = (of: { account: string; instrument: string; kind: Kind }, lot: ClosedLot | OpenLot, end: number): Opening[] => {
-      const o = lot.fee === null || !(lot.openPrice > 0) ? null : opened(of, lot, end);
+      const o = lot.fee === null || !(lot.openPrice > 0) || isFar(openGap(m, of.instrument, lot, end)) ? null : opened(of, lot, end);
       return o ? [{ account: of.account, instrument: of.instrument, kind: of.kind, tradeId: lot.tradeId, openDay: lot.openDay, openPrice: lot.openPrice, amount: o.price * o.quantity, fee: lot.fee! }] : [];
     };
     for (const r of input.realized) for (const lot of r.lots ?? []) yield* one(r, lot, cal.at(r.closeDay));
@@ -158,6 +180,9 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   const lots: Lot[] = [];
   const lumps: Lump[] = [];
   let unsplit = 0;
+  const none = (): PriceCheck => ({ lots: 0, near: 0, far: 0, unseen: 0 });
+  const prices = { open: none(), closed: none() };
+  const count = (to: PriceCheck, times: number | null): void => { to.lots++; if (times === null) to.unseen++; else if (times >= FAR) to.far++; else if (times > 1) to.near++; };
 
   const unknown = Map.groupBy(input.unknown ?? [], (u) => u.instrument);
   /** 在 after 那天收盤抱著、抱到 until 那天，中間有沒有還沒查到的日子。 */
@@ -165,7 +190,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   /** 股數是算到的那天以後的，而且中間還沒查到：和存下的庫存對過才算數。 */
   const later = new Set<Lot>();
 
-  const make = (of: Pick<Realized, 'account' | 'instrument' | 'kind' | 'direction'>, raw: Raw, end: number, sale: { id: string; at: number; price: number; pnl: number; cost: number; split: { tax: number; fee: number; rebate: number } | null; share: number } | null): Lot => {
+  const make = (of: Pick<Realized, 'account' | 'instrument' | 'kind' | 'direction'>, raw: Raw, end: number, sale: { id: string; at: number; price: number; pnl: number; cost: number; split: { tax: number; fee: number; rebate: number } | null; share: number } | null, priceFar: boolean): Lot => {
     const inst = m.of(of.instrument);
     const open = cal.at(raw.openDay);
     const gift = raw.openPrice === 0;
@@ -174,14 +199,15 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
       account: of.account, instrument: of.instrument, kind: of.kind, direction: of.direction, realizedId: closed ? sale.id : null, open, close: closed ? sale.at : null, credited: open, gift, dayTrade: !gift && sale !== null && open === sale.at,
       quantity: raw.quantity, openAmount: raw.openPrice * raw.quantity, openFee: raw.fee ?? 0, openTax: raw.tax ?? 0, openRebate: 0,
       closeQuantity: raw.quantity, closeAmount: closed ? sale.price * raw.quantity : 0, closeFee: 0, closeTax: 0, closeOther: 0, closeRebate: 0,
-      interest: closed ? raw.interest : 0, borrowFee: closed ? raw.borrowFee : 0, brokerPnl: closed ? sale.pnl : 0, included: closed ? raw.dividendInPnl ?? 0 : 0, changes: [], dividends: [], reason: null,
+      interest: closed ? raw.interest : 0, borrowFee: closed ? raw.borrowFee : 0, brokerPnl: closed ? sale.pnl : 0, included: closed ? raw.dividendInPnl ?? 0 : 0, changes: [], dividends: [], priceFar, reason: null,
     };
     if (closed) {
       if (sale.split) { lot.closeFee = sale.split.fee * sale.share; lot.closeTax = sale.split.tax * sale.share; lot.closeRebate = sale.split.rebate * sale.share; } else lot.closeOther = sale.cost;
     }
     // 庫存比算到的那天舊：中間可能賣了、分割了，不能當成那天的股數。
     if (open < 0 || end < open || (sale === null ? end < last : sale.at < open)) { lot.reason = 'badDay'; return lot; }
-    if (raw.fee === null && !gift) lot.reason = 'feeMissing';
+    if (priceFar) lot.reason = 'priceFar';
+    if (raw.fee === null && !gift) lot.reason ??= 'feeMissing';
     if (raw.fee) lot.openRebate = fees.openRebate({ ...of, ...raw, fee: raw.fee });
     if (gift) {
       // 配股從除權日起就是自己的（應收）：掛到最近的那一次除權。
@@ -216,7 +242,8 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     }
     // 券商說有除權息、我們的表卻沒有那一次：拿掉就少一筆錢，留著又不知道是哪天。
     if (closed && raw.dividendInPnl && !crossing.some((e) => e.cash !== 0 || e.stock !== 0)) lot.reason ??= 'dividendUnknown';
-    if (unseen(of.instrument, lot.open, Math.min(end, last))) lot.reason ??= 'eventUnknown';
+    // 中間有還沒查到的日子：價格差很多的，多半是那天有一次分割。
+    if (unseen(of.instrument, lot.open, Math.min(end, last)) && (lot.reason === null || lot.reason === 'priceFar')) lot.reason = 'eventUnknown';
     if (unseen(of.instrument, Math.max(open, last), end)) later.add(lot);
     return lot;
   };
@@ -227,15 +254,22 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     // 明細沒有，或加起來不是這一筆的股數。
     if (!r.lots?.length || at < 0 || Math.abs(r.lots.reduce((n, l) => n + l.quantity, 0) - r.quantity) >= 1) { lumps.push({ realizedId: r.id, account: r.account, instrument: r.instrument, direction: r.direction, close: at >= 0 ? at : cal.onOrAfter(r.closeDay), pnl: r.pnl, reason: at < 0 ? 'badDay' : 'lotsMissing' }); continue; }
     const total = r.lots.reduce((n, l) => n + l.quantity, 0);
-    const before = beforeCost(r, r.lots);
+    // 平倉價不用換：是平倉那天的。
+    const sold = at > last ? 1 : m.of(r.instrument).bar.has(at) ? gap(r.price, at, m.of(r.instrument)) : null;
+    const gaps = r.lots.map((l) => worse(openGap(m, r.instrument, l, at), sold));
+    // 有一批的價格不對，同一筆的其他批也分不出各賺多少：整筆照股數分券商的損益，不拿價格倒推費用。
+    const far = gaps.some(isFar);
+    const shareOf = (l: ClosedLot): number => (total > 0 ? l.quantity / total : 0);
+    const before = far ? r.lots.map((l) => r.pnl * shareOf(l)) : beforeCost(r, r.lots);
     const cost = before.reduce((n, v) => n + v, 0) - r.pnl;
     const dayTraded = r.lots.filter((l) => l.openDay === r.closeDay && l.openPrice > 0).reduce((n, l) => n + l.quantity, 0);
     const split = r.closeCost === null ? null : fees.splitClose({ account: r.account, instrument: r.instrument, kind: r.kind, direction: r.direction, day: r.closeDay, amount: r.price * r.quantity, dayTradeAmount: r.price * dayTraded, cost });
-    if (!split && at <= last) unsplit++;
+    if (!split && !far && at <= last) unsplit++;
     r.lots.forEach((raw, i) => {
       if (cal.at(raw.openDay) > last && at > last) return;
-      const share = total > 0 ? raw.quantity / total : 0;
-      const lot = make(r, raw, at, { id: r.id, at, price: r.price, pnl: before[i]! - cost * share, cost: cost * share, split, share });
+      count(at > last ? prices.open : prices.closed, gaps[i]!);
+      const share = shareOf(raw);
+      const lot = make(r, raw, at, { id: r.id, at, price: r.price, pnl: before[i]! - cost * share, cost: cost * share, split, share }, far);
       // 帳務倒推不出合理的稅費、或和這裡用同一批數字倒推的不一樣：損益裡有不知道的東西。
       if (at <= last && (r.closeCost === null || Math.abs(cost - r.closeCost) > 1)) lot.reason ??= 'closeCost';
       lots.push(lot);
@@ -245,7 +279,9 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     if (cal.at(o.openDay) > last) continue;
     const cls = taxClass.get(o.instrument);
     const tax = o.tax ?? (o.direction === 'short' && cls ? floor(o.openPrice * o.quantity * taxRate(cls, o.openDay, false)) : 0);
-    const made = make(o, { ...o, tax, interest: 0, borrowFee: 0, dividendInPnl: 0 }, openEnd(o), null);
+    const times = openGap(m, o.instrument, o, openEnd(o));
+    count(prices.open, times);
+    const made = make(o, { ...o, tax, interest: 0, borrowFee: 0, dividendInPnl: 0 }, openEnd(o), null, isFar(times));
     if (o.direction === 'short' && o.tax == null && !cls) made.reason ??= 'feeMissing';
     lots.push(made);
   }
@@ -255,11 +291,12 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     const stored = new Map(input.positionDays.filter((p) => p.day === cal.days[last]).map((p) => [`${p.account}|${p.instrument}|${p.kind}`, p.quantity]));
     for (const [key, group] of Map.groupBy(lots, (l) => `${l.account}|${l.instrument}|${l.kind}`)) {
       if (!group.some((l) => later.has(l)) || Math.abs(inAccount(group, last) - (stored.get(key) ?? 0)) < 1) continue;
-      for (const l of group) if (heldAt(l, last)) l.reason ??= 'eventUnknown';
+      // 價格差很多的也多半是同一個原因：還沒查到的分割，股數變多、價格變低。
+      for (const l of group) if (heldAt(l, last) && (l.reason === null || l.reason === 'priceFar')) l.reason = 'eventUnknown';
     }
   }
   const unmatchedReceived = addCashDividends(lots, lumps, m, input.received ?? []);
-  return { lots, lumps, fees, unsplit, unmatchedReceived };
+  return { lots, lumps, prices, fees, unsplit, unmatchedReceived };
 }
 
 const holdsBefore = (lot: Lot, at: number): boolean => lot.direction === 'long' && lot.open >= 0 && lot.open < at && (lot.close === null || lot.close >= at);
@@ -281,8 +318,9 @@ function addStockDividends(lots: Lot[], m: Market, options: Options): void {
     for (const e of m.of(instrument).events) {
       if (e.at > m.last || (e.stock !== null && e.stock <= 0)) continue;
       const holders = group.filter((l) => holdsBefore(l, e.at));
-      const gifts = group.filter((l) => l.gift && l.open === e.at && l.reason === null);
-      if (!holders.length) { for (const g of gifts) g.reason = 'stockDividend'; continue; }
+      // 算不準的也進帳戶了，不能再補一批應收；只有換幾股不知道的，股數不能用。
+      const gifts = group.filter((l) => l.gift && l.open === e.at && l.reason !== 'badDay' && l.reason !== 'ratioUnknown');
+      if (!holders.length) { for (const g of gifts) g.reason ??= 'stockDividend'; continue; }
       const due = e.stock === null ? null : holders.reduce((n, l) => n + quantityAt(l, e.at - 1), 0) * e.stock;
       const got = gifts.reduce((n, l) => n + l.quantity, 0);
       if (gifts.length) {
@@ -296,7 +334,7 @@ function addStockDividends(lots: Lot[], m: Market, options: Options): void {
       const made: Lot = {
         account, instrument, kind: 'cash', direction: 'long', realizedId: null, open: e.at, close: null, credited: null, gift: true, dayTrade: false, quantity, openAmount: 0, openFee: 0, openTax: 0, openRebate: 0,
         closeQuantity: quantity, closeAmount: 0, closeFee: 0, closeTax: 0, closeOther: 0, closeRebate: 0, interest: 0, borrowFee: 0, brokerPnl: 0, included: 0,
-        changes: m.of(instrument).events.filter((x) => x.at > e.at && x.at <= m.last && x.ratio !== null && x.refund !== null && (x.ratio !== 1 || x.refund !== 0)).map((x) => ({ at: x.at, ratio: x.ratio!, refund: x.refund! })), dividends: [], reason: holders.find((l) => l.reason)?.reason ?? null,
+        changes: m.of(instrument).events.filter((x) => x.at > e.at && x.at <= m.last && x.ratio !== null && x.refund !== null && (x.ratio !== 1 || x.refund !== 0)).map((x) => ({ at: x.at, ratio: x.ratio!, refund: x.refund! })), dividends: [], priceFar: false, reason: holders.find((l) => l.reason)?.reason ?? null,
       };
       group.push(made);
       lots.push(made);
