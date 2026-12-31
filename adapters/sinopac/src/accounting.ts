@@ -17,7 +17,7 @@ import type { ShioajiPin } from './pins.ts';
 import { currentPlatform } from './platform/index.ts';
 import type { SinopacPlatform } from './platform/index.ts';
 import { cleanupStale, createShioajiProcess } from './process.ts';
-import type { ExitInfo, ShioajiEnvOptions } from './process.ts';
+import type { ExitInfo, LaunchStep, ShioajiEnvOptions } from './process.ts';
 import { judgeListeners, logoutShioaji, proxyWouldIntercept, SINOPAC_SECRETS } from './source.ts';
 import type { EnvReader, LogoutResult } from './source.ts';
 import type { WireInfo } from './wire.ts';
@@ -69,6 +69,8 @@ export interface AccountingSessionOptions {
   platform?: SinopacPlatform | undefined;
   pin?: ShioajiPin | undefined;
   log?: Log | undefined;
+  /** 接下來要做哪一步（量伺服器停在哪一步用）。 */
+  onStep?: ((step: LaunchStep) => void) | undefined;
   /** 成功的回應怎麼讀（client.ts 的 parse）。 */
   parse?: ((text: string, path: string) => unknown) | undefined;
   /** 測試換掉。 */
@@ -119,8 +121,8 @@ const accountingLog = (log: Log | undefined): Log | undefined => log && {
 };
 
 /** 伺服器上次當掉時留下來的帳務程序：啟動時清掉（它的環境變數帶著金鑰，不留著）。 */
-export function cleanupAccounting(dir: string, log?: Log, platform: SinopacPlatform = currentPlatform()): void {
-  cleanupStale(accountingDirs(dir).stateFile, platform, accountingLog(log));
+export function cleanupAccounting(dir: string, log?: Log, platform: SinopacPlatform = currentPlatform()): Promise<void> {
+  return cleanupStale(accountingDirs(dir).stateFile, platform, accountingLog(log));
 }
 
 /** 開一支帳務的 `shioaji`，確認過才交出去；不成就關乾淨、說原因。同一時間只開一支由呼叫的人保證。 */
@@ -140,7 +142,7 @@ export async function openAccountingSession(options: AccountingSessionOptions): 
   if (!apiKey || !secretKey) return { ok: false, reason: 'noKey' };
   if (apiKey === options.secret(SINOPAC_SECRETS.apiKey) || secretKey === options.secret(SINOPAC_SECRETS.secretKey)) return { ok: false, reason: 'sameKey' };
 
-  cleanupStale(dirs.stateFile, platform, log);
+  await cleanupStale(dirs.stateFile, platform, log);
   for (const until = Date.now() + (options.portFreeMs ?? PORT_FREE_MS); ;) {
     const list = await platform.listeners(port);
     if (list === undefined) return { ok: false, reason: 'unreadable' };
@@ -149,6 +151,7 @@ export async function openAccountingSession(options: AccountingSessionOptions): 
     await sleep(pollMs);
   }
 
+  options.onStep?.('verify');
   const binary = await ensureBinary({ pin, dir: dirs.bin, ...(options.download ? { download: options.download } : {}) });
   if (!binary.ok) return { ok: false, reason: 'binary', detail: binary.reason };
   if (cancelled()) return { ok: false, reason: 'cancelled' };
@@ -171,10 +174,12 @@ export async function openAccountingSession(options: AccountingSessionOptions): 
       // 不自動重啟（也不等到隔天再啟動）。
       void proc.stop().catch(() => {});
     },
-    ...(options.spawn ? { spawn: options.spawn } : {}), ...(log ? { log } : {}),
+    ...(options.spawn ? { spawn: options.spawn } : {}), ...(log ? { log } : {}), ...(options.onStep ? { onStep: options.onStep } : {}),
   });
   const alive = () => !ended && !closing;
   const close = (): Promise<LogoutResult> => (closing ??= (async () => {
+    // 開不成、中途停下的也從這裡關：關程序的停頓不算到前一步。
+    options.onStep?.('close');
     // 結束失敗（例如狀態檔寫不進去）也照樣往下登出。
     await proc.stop().catch(() => {});
     if (pid === undefined) return 'skipped';
@@ -186,7 +191,7 @@ export async function openAccountingSession(options: AccountingSessionOptions): 
     return { ok: false, reason, ...(detail ? { detail } : {}), ...(exit ? { exit } : {}) };
   };
 
-  try { proc.start(); } catch (error) { return fail('process', String((error as { code?: unknown } | undefined)?.code ?? 'start')); }
+  try { await proc.start(); } catch (error) { return fail('process', String((error as { code?: unknown } | undefined)?.code ?? 'start')); }
   const deadline = Date.now() + (options.startTimeoutMs ?? START_TIMEOUT_MS);
   /** 還沒好就等一下再看；要停就回原因。 */
   const stopReason = (): AccountingOpenFailure | undefined => (cancelled() ? 'cancelled' : ended ? (failure ? 'process' : 'exited') : Date.now() >= deadline ? 'timeout' : undefined);

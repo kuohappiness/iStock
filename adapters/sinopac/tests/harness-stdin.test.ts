@@ -158,7 +158,7 @@ test('放不進去時不啟動 shioaji：記代碼、過一會兒再試、算在
   let closed = 0;
   const dirs: string[] = [];
   const platform: Pick<SinopacPlatform, 'processInfo' | 'kill' | 'oneShotStdin'> = {
-    processInfo: () => undefined, kill() {},
+    processInfo: async () => undefined, kill() {},
     oneShotStdin(text, to) { dirs.push(to); if (broken) throw Object.assign(new Error(`/private/path ${text}`), { code: 'ENOSPC' }); return { fd: 77, close: () => { closed++; } }; },
   };
   const stdio: unknown[] = [];
@@ -180,7 +180,7 @@ test('放不進去時不啟動 shioaji：記代碼、過一會兒再試、算在
 test('開不了 shioaji（spawn 丟錯）：給它的那一端照樣關掉', (t) => {
   let closed = 0;
   const { proc } = setup(t, {
-    platform: { processInfo: () => undefined, kill() {}, oneShotStdin: () => ({ fd: 77, close: () => { closed++; } }) },
+    platform: { processInfo: async () => undefined, kill() {}, oneShotStdin: () => ({ fd: 77, close: () => { closed++; } }) },
     spawn: () => { throw new Error('nope'); },
   });
   proc.start();

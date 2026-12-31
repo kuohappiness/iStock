@@ -20,8 +20,8 @@ export interface SinopacPlatform {
   readonly accountingVerified: boolean;
   /** 解開的程式設成只有自己能讀寫執行（Windows 靠資料夾的權限，這裡不用做）。 */
   makeExecutable(path: string): void;
-  /** 這個編號的程序還在的話，它的啟動時間與路徑；不在或讀不到是 undefined。 */
-  processInfo(pid: number): ProcessInfo | undefined;
+  /** 這個編號的程序還在的話，它的啟動時間與路徑；不在或讀不到是 undefined。Windows 上要開 PowerShell，約 1 秒：不能擋住主執行緒。 */
+  processInfo(pid: number): Promise<ProcessInfo | undefined>;
   /** 結束這個程序（連同它開的子程序）。 */
   kill(pid: number): void;
   /** 子程序執行需要的最少幾個環境變數（暫存資料夾放在 homeDir 裡）。 */

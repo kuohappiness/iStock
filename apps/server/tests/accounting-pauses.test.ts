@@ -6,11 +6,13 @@ import { watchPauses } from '../src/accounting/pauses.ts';
 test('停頓算在當時的那一步：同步做完馬上換步驟的，也算在前一步；停下來以前的也算；200 毫秒以內不數', () => {
   let now = 1000;
   const pauses = watchPauses(() => now);
+  now += 300;
+  pauses.step('verify');
   now += 1500;
-  pauses.step('query');
+  pauses.step('spawn');
   now += 200;
   pauses.step('close');
   now += 201;
   pauses.stop();
-  assert.deepEqual(pauses.seen, { max: 1500, long: { open: 1, close: 1 } });
+  assert.deepEqual(pauses.seen, { max: 1500, at: 'verify', long: { prepare: 1, verify: 1, close: 1 } });
 });

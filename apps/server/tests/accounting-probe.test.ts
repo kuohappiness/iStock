@@ -397,7 +397,8 @@ test('上次當掉時留下的檔與過期的雜湊：伺服器啟動時刪掉�
   // 上次留下的程序（環境變數帶著金鑰）：編號、啟動時間、路徑都對得上才結束它。
   const left = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   s.children.push(left);
-  const info = await new Promise<{ startedAt: string; path: string }>((resolve) => { const look = () => { const i = sinopacPlatform().processInfo(left.pid!); if (i) resolve(i); else setTimeout(look, 10); }; look(); });
+  let info;
+  while (!(info = await sinopacPlatform().processInfo(left.pid!))) await new Promise((r) => setTimeout(r, 10));
   writeFileSync(s.dirs.stateFile, JSON.stringify({ pid: left.pid, startedAt: info.startedAt, path: info.path }));
   const ended = new Promise((r) => left.once('exit', r));
   const next = createAccountingProbe(s.options);
