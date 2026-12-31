@@ -40,6 +40,7 @@ import type { DeviceInfo, DeviceRegistry } from './devices.ts';
 import { cookieFor, deviceLabel } from './devices.ts';
 import type { FunnelGuard } from './funnel.ts';
 import type { HoldingsService } from '../accounting/holdings.ts';
+import type { AnalysisService } from '../analysis/service.ts';
 import type { PushService } from './push.ts';
 import { createSession, DEFAULT_SESSION_LIMITS } from './session.ts';
 import type { DeviceSession, SessionLimits } from './session.ts';
@@ -113,6 +114,8 @@ export interface DeviceServerOptions {
   hostSupportEnds?: (() => string | undefined) | undefined;
   /** 庫存的服務（../accounting/holdings.ts）；只從 WebSocket 送，沒有 HTTP 的路徑。 */
   holdings?: (() => HoldingsService | undefined) | undefined;
+  /** 交易分析的服務（../analysis/service.ts）；和庫存一樣只走 WebSocket。 */
+  analysis?: (() => AnalysisService | undefined) | undefined;
   /** 每個月換月的連續合約（期貨近月）的每次換月；其他商品是 undefined。 */
   rolls?: (instrument: InstrumentId) => Promise<ContinuousRoll[] | undefined>;
   /** 日 K 的歷史來源補到哪裡、為什麼還沒有（美股）；沒有這種來源的是 undefined。 */
@@ -510,6 +513,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       ...(options.now ? { now: options.now } : {}),
       ...(options.hostSupportEnds ? { hostSupportEnds: options.hostSupportEnds } : {}),
       holdings: options.holdings?.(),
+      analysis: options.analysis?.(),
       onClose: () => sessions.delete(id),
     });
     sessions.set(id, session);

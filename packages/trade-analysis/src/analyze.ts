@@ -1,7 +1,7 @@
 // 交易分析的進入點（D-023、docs/tasks/trade-analysis.md 第 3 節）：prepare 把帳務排成每一段的每一天，report 再照期間與「全部、交易、長期持有」取數字。
 // 純函式：不讀檔、不連網；同樣的輸入每次都一樣。
-import { afterPath, afterSales, episodeOf, incompleteUnits, stopLoss, winStats } from './episodes.ts';
-import type { AfterPath, AfterSale, Episode, StopLoss, WinStats } from './episodes.ts';
+import { afterPath, afterSales, detailOf, episodeOf, incompleteUnits, investedPeak, spanOf, stopLoss, winStats } from './episodes.ts';
+import type { AfterPath, AfterSale, Episode, EpisodeDetail, Span, StopLoss, WinStats } from './episodes.ts';
 import { LIST_RATE, taxRate } from './fees.ts';
 import type { Plan } from './fees.ts';
 import { buildLots, closeCost, inAccount, openCost, quantityAt, realizedPnl, heldAt } from './lots.ts';
@@ -122,6 +122,10 @@ export interface Analysis {
   stopLoss(limit: number, period?: Period): StopLoss;
   /** 一段從進場起每天收盤的累計報酬率（除以投入最多時的成本）。 */
   path(id: number): number[] | null;
+  /** 期間裡抱著過、report().episodes.list 沒有的每一段：長期持有的、還抱著的、排不出每天部位的、零頭。 */
+  spans(period?: Period): Span[];
+  /** 一段的明細；沒有這一段、只有總數的回 null。 */
+  episode(id: number): EpisodeDetail | null;
   /** 賣光之後 60 個交易日以內每天的含息漲跌，和 report().episodes.afterSales 同一種算法；融券、還沒賣光的是 null。 */
   afterPath(id: number): AfterPath | null;
   /** 畫價格、平均成本與每次買賣：都換成最後一天的股數。 */
@@ -457,11 +461,18 @@ export function analyze(input: AnalysisInput): Analysis {
     path(id) {
       const u = units[id];
       if (!u?.daily) return null;
-      const invested = u.kind === 'dayTrade' ? add(u.daily.open) + add(u.daily.openCost) : u.daily.invested.reduce((x, y) => Math.max(x, y), 0);
+      const invested = investedPeak(u);
       if (!(invested > 0)) return null;
       let level = 0;
       return [...u.daily.pnl].map((v) => (level += v) / invested);
     },
+    spans(period = {}) {
+      const [a, b] = range(period);
+      if (b < a) return [];
+      const listed = new Set(closedTrades(a, b).filter((u) => investedPeak(u) > 0));
+      return picked(period.selection ?? 'all').filter((u) => !listed.has(u) && Math.min(u.start, u.end) <= b && Math.max(u.start, u.end) >= a).map((u) => spanOf(u, m, b));
+    },
+    episode: (id) => { const u = units[id]; return u ? detailOf(u, m) : null; },
     afterPath: (id) => { const u = units[id]; return u ? afterPath(u, m) : null; },
     priceChart(instrument) {
       const list = units.filter((u) => u.instrument === instrument && u.daily && u.direction !== 'short');

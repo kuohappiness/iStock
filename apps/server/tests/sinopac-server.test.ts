@@ -27,6 +27,7 @@ import type { UsProbe } from '../src/sources/us-probe.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
 import { addDays, marketDays } from '@istock/model';
 import { at, DAY } from './harness.ts';
+import type { AnalysisService } from '../src/analysis/service.ts';
 import type { AnalysisStatus } from '../src/analysis/status.ts';
 import type { CollectStatus } from '../src/accounting/collector.ts';
 import { startFakeAccounting } from './support/fake-accounting.ts';
@@ -39,7 +40,7 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { keyGate?: KeyGate; vaultChecks?: () => { name: string; ok: boolean; detail: string }[]; outsideLog?: string; production?: boolean; waitReady?: boolean; vaultFile?: (dataDir: string) => string; secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean; accounting?: Parameters<typeof createSinopacServer>[0]['accounting'] } = {}) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { analysis?: (service: AnalysisService) => void; keyGate?: KeyGate; vaultChecks?: () => { name: string; ok: boolean; detail: string }[]; outsideLog?: string; production?: boolean; waitReady?: boolean; vaultFile?: (dataDir: string) => string; secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core; futures?: boolean; us?: boolean; accounting?: Parameters<typeof createSinopacServer>[0]['accounting'] } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6, simulation: extra.production !== true });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = extra.repoRoot ?? mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
@@ -77,7 +78,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   });
   const emitted: MarketData[] = [];
   const adapter = server.createAdapter((d) => emitted.push(d), { secret: (n) => vault.get(n), log: quietLog });
-  const commands = server.commands({ core: extra.core ?? {} as Core, vault: () => vault, log: extra.log ?? quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, dailyHistory() {}, holdings() {}, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
+  const commands = server.commands({ core: extra.core ?? {} as Core, vault: () => vault, log: extra.log ?? quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, dailyHistory() {}, holdings() {}, analysis: extra.analysis ?? (() => {}), onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
   t.after(async () => {
     adapter.stop();
     await server.source?.close();
@@ -762,7 +763,9 @@ test('AC-2-4 每天的帳務收集接在伺服器上：另外開一支、只用�
   const binary = 'not really a program';
   let now = Date.parse('2026-12-28T20:30:00+08:00');
   let halted: { reason: string } | undefined = { reason: 'rateLimited' };
+  let analysis: AnalysisService | undefined;
   const { fake, dir, vault, server, commands, emitted, stopHooks } = await setup(t, {
+    analysis: (service) => { analysis = service; },
     core: { status: () => ({ scheduler: { halted } }), instrumentList: () => [] } as unknown as Core,
     accounting: {
       supported: true, tickMs: 3_600_000, sleep: async () => {}, nowMs: () => now,
@@ -811,6 +814,9 @@ test('AC-2-4 每天的帳務收集接在伺服器上：另外開一支、只用�
   // 交易分析接上了：這台還沒抓過官方的日 K，所以還不算。
   const { state, sources } = await commands['analysis-status']!({}) as AnalysisStatus;
   assert.deepEqual([state, sources.prices, sources.actions, sources.realized], ['notYet', null, null, '2026-12-28']);
+  const shown = analysis!.state()!;
+  assert.deepEqual([shown.revision, shown.computing, shown.problem, shown.accounts.map((a) => [a.accountRef, a.broker])], [null, false, undefined, [['sinopac-S1', '永豐']]]);
+  assert.deepEqual(await analysis!.command({ op: 'mark', instrument: 'TWSE:0000', mark: 'long' }), { ok: false, code: 'unknownInstrument' }, '存設定接到帳務那邊');
   // 隔天收集到一半，看盤那支斷線：停下來。
   now = Date.parse('2026-12-29T20:30:00+08:00');
   books.override = (path) => { if (path.endsWith('/settlements')) { books.override = undefined; fake.dropStreams(); } return undefined; };

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cacheDirFor, checkActive } from '../src/compile-cache-rules.cjs';
-import { memorySettingsText, NODE_FLAGS, semiSpaceMb, SEMI_SPACE_MB } from '../src/memory-settings.ts';
+import { memorySettingsText, NODE_FLAGS, RETURN_THREAD_MEMORY, semiSpaceMb, SEMI_SPACE_MB } from '../src/memory-settings.ts';
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 const REPO = join(dirname(MAIN), '..', '..', '..');
@@ -31,6 +31,19 @@ test('啟動參數裡的新生代上限：= 與分開兩種寫法、底線的寫
   assert.match(memorySettingsText(['--max-semi-space-size=4'], '/x/v26'), /^新生代上限 4 MB｜轉好的程式存起來重用$/);
   assert.match(memorySettingsText([], undefined), /新生代沒有設上限.*-Update/);
   assert.match(memorySettingsText([], undefined), /轉好的程式沒有存起來/);
+});
+
+test('背景執行緒關掉之後，用過的記憶體還給系統（容器的啟動參數；交易分析算好的一陣子沒人看就放掉）', { skip: process.platform !== 'linux' && '只有 Linux 主機加這個參數' }, () => {
+  const script = `
+    const { Worker } = require('node:worker_threads');
+    const mb = () => process.memoryUsage.rss() / 1048576;
+    const start = mb();
+    const worker = new Worker("const a = []; for (let i = 0; i < 1e6; i++) a.push({ i, x: i / 3, s: 's' + i }); const { parentPort } = require('node:worker_threads'); parentPort.on('message', () => a.length); parentPort.postMessage(0);", { eval: true });
+    worker.once('message', async () => { const held = mb() - start; await worker.terminate(); setTimeout(() => console.log(JSON.stringify([held, mb() - start])), 300); });`;
+  const result = spawnSync(process.execPath, [...NODE_FLAGS, RETURN_THREAD_MEMORY, '-e', script], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const [held, left] = JSON.parse(result.stdout) as [number, number];
+  assert.ok(held > 80 && left < held / 2, `用的時候多 ${Math.round(held)} MB，關掉之後多 ${Math.round(left)} MB`);
 });
 
 test('存轉好的程式的資料夾：參數給的、完整的路徑、已經存在才放（不建立）；自我檢查不放；後面的參數算', (t) => {

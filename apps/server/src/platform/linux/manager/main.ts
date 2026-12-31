@@ -16,7 +16,7 @@ import { bootId, readLaunch, writeGaveUp, writeLaunch } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { layoutArgs, parseLayout, versionDir } from './layout.ts';
 import type { Layout } from './layout.ts';
-import { NODE_FLAGS } from '../../../memory-settings.ts';
+import { NODE_FLAGS, RETURN_THREAD_MEMORY } from '../../../memory-settings.ts';
 import { prepareUntilReady } from './prepare.ts';
 import { strayProcesses } from './processes.ts';
 import { TIMES } from './supervisor.ts';
@@ -41,7 +41,7 @@ export function serverArgs(layout: Layout, source: string | undefined): string[]
   const src = join(versionDir(layout), 'apps/server/src');
   return [
     // 省記憶體的兩個設定，和 Windows 的服務一樣（memory-settings.ts、compile-cache-rules.cjs）。
-    ...NODE_FLAGS, '--require', join(src, 'compile-cache-preload.cjs'), join(src, 'main.ts'), '--deployment', 'container',
+    ...NODE_FLAGS, RETURN_THREAD_MEMORY, '--require', join(src, 'compile-cache-preload.cjs'), join(src, 'main.ts'), '--deployment', 'container',
     '--data-dir', layout.data, '--vault-key-dir', layout.keys, '--socket-dir', layout.sockets, '--serve-status-dir', layout.serveStatus,
     // 模擬行情也跟著真的時間走：重開之後時鐘不會往回，也會真的跨過換日。
     ...(source === 'sinopac' ? ['--source', 'sinopac'] : ['--source', 'sim', '--clock', 'live', '--instruments', '2800', '--subscription-limit', '200']),

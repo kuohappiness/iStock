@@ -18,6 +18,7 @@
 //   {type:'alert.mode', snapshotMode}   改用快照判斷的那幾檔（4b）
 //   {type:'setting.result', opId, result}、{type:'setting.change', change}   跟著人走的設定（docs/tasks/ma-lines.md 3.8）
 //   {type:'drawing.result', opId, result}、{type:'drawing.change', change}   畫的線（docs/tasks/drawing.md 第 2 段）
+//   {type:'analysis', state}、{type:'analysis.reply', id, reply}、{type:'analysis.result', opId, result}   交易分析（docs/tasks/trade-analysis.md 3.10）：狀態和庫存一樣，回答只給問的那一台；沒有帳務功能的伺服器不送。不寫進 log
 //   {type:'holdings', state}   庫存（docs/tasks/accounting.md 第 3 段）：連上時送一次，變了再送，整份換掉；state 是 null 就清掉畫面。不寫進 log
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
 //   {type:'watchlist.live', notRealtime:{群組 id: 檔數}, always:{count, over}}   每一組有幾檔不是即時（只要快照的組不列）、
@@ -37,6 +38,7 @@
 //   {type:'watchlist.command', opId, command}、{type:'alert.command', opId, command}、{type:'ping', t}、{type:'pong', t}
 //   {type:'alert.received', now, rtt, receipts:[{eventId, at}]}   手機收到推播的時間（4b，B1-4-10）
 //   {type:'setting.put', opId, key, value}   存一筆跟著人走的設定（value 是 null 是刪掉）
+//   {type:'analysis.query', id, revision, query}、{type:'analysis.command', opId, command}   查交易分析、存它的設定：每一則都有回答
 //   {type:'holdings.refresh'}、{type:'holdings.cancel'}   按「更新」庫存、取消排著的：沒有回應，結果看下一則 holdings
 //   {type:'drawing.command', opId, command}   改一條畫的線（同一條連線送來的照順序做；線的內容不寫進 log）
 //
@@ -55,9 +57,11 @@ import { realTimers } from '../core/scheduler.ts';
 import type { Purpose } from '../core/subscriptions.ts';
 import type { WatchlistService } from '../core/watchlist.ts';
 import type { AlertService } from '../core/alerts.ts';
-import type { AlertResult, MarketDayInfo, UserSettingResult, WatchlistAlways } from '@istock/model';
+import type { AlertResult, AnalysisCommandResult, MarketDayInfo, UserSettingResult, WatchlistAlways } from '@istock/model';
 import type { UserSettingsService } from '../core/user-settings.ts';
 import type { HoldingsService } from '../accounting/holdings.ts';
+import { refused } from '../analysis/refused.ts';
+import type { AnalysisService } from '../analysis/service.ts';
 import type { DrawingService } from '../core/drawings.ts';
 import type { DrawingResult } from '@istock/model';
 import type { CommandResult, WatchlistChange } from '../storage/userdata-db.ts';
@@ -87,6 +91,9 @@ export const DEFAULT_SESSION_LIMITS: SessionLimits = {
   maxEvents: 10_000, maxBytes: 4 * 1024 * 1024, highWaterBytes: 64 * 1024, maxInstruments: 200, maxWatchlist: WATCHLIST_STREAM_LIMIT, pingMs: 15_000, silenceMs: 30_000,
 };
 
+/** 交易分析的查詢一條連線最多排幾則，再多的回 busy；指令的編號最多幾個字。 */
+const MAX_QUESTIONS = 32;
+const MAX_OP_ID = 100;
 /** 一則 watchlist.viewing 最多幾組（自選股的群組上限）。 */
 const MAX_VIEWING_GROUPS = 50;
 
@@ -124,6 +131,8 @@ export interface SessionOptions {
   hostSupportEnds?: (() => string | undefined) | undefined;
   /** 庫存（../accounting/holdings.ts）；沒有接帳務的伺服器沒有。 */
   holdings?: Pick<HoldingsService, 'state' | 'refresh' | 'cancel'> | undefined;
+  /** 交易分析（../analysis/service.ts）；沒有接帳務的伺服器沒有。 */
+  analysis?: Pick<AnalysisService, 'state' | 'query' | 'command'> | undefined;
   /** 系統時鐘（毫秒）：ping 用。 */
   now?: () => number;
   timers?: Timers;
@@ -210,6 +219,7 @@ export function createSession(options: SessionOptions): DeviceSession {
       if (!items.length) break;
       for (const item of items) ws.send(serialize(item));
     }
+    askNext();
   }
 
   ws.onDrain(() => pump());
@@ -387,6 +397,32 @@ export function createSession(options: SessionOptions): DeviceSession {
     if (!closed) send({ type: 'drawing.result', opId, result });
   };
 
+  /** 交易分析的查詢：一次問一則，回答送得差不多了才問下一則。好幾則大的一起排，會把連線撐斷、報價跟著斷。 */
+  const questions: { id: number; revision: unknown; query: unknown }[] = [];
+  let asking = false;
+  const answer = (id: number, reply: string) => { if (!closed) { pushFront(`{"type":"analysis.reply","id":${id},"reply":${reply}}`); pump(); } };
+  const onQuestion = (message: Record<string, unknown>) => {
+    const { id, revision, query } = message;
+    if (!Number.isSafeInteger(id)) { error('badMessage', '查詢沒有編號'); return; }
+    if (questions.length >= MAX_QUESTIONS) { answer(id as number, refused('busy')); return; }
+    questions.push({ id: id as number, revision, query });
+    askNext();
+  };
+  function askNext() {
+    if (asking || closed || !questions.length || frontBytes + ws.bufferedBytes > limits.highWaterBytes) return;
+    const { id, revision, query } = questions.shift()!;
+    asking = true;
+    (options.analysis?.query(revision, query) ?? Promise.resolve(refused('notReady'))).catch(() => { log?.warn('session.analysis-failed'); return refused('failed'); })
+      .then((reply) => { asking = false; answer(id, reply); askNext(); });
+  }
+  const onAnalysis = async (message: Record<string, unknown>) => {
+    const { opId } = message;
+    if (typeof opId !== 'string' || !opId || opId.length > MAX_OP_ID) { send({ type: 'analysis.result', opId: null, result: { ok: false, code: 'badOpId' } }); return; }
+    let result: AnalysisCommandResult;
+    try { result = await options.analysis?.command(message.command) ?? { ok: false, code: 'notReady' }; } catch { log?.warn('session.analysis-failed'); result = { ok: false, code: 'internal' }; }
+    if (!closed) send({ type: 'analysis.result', opId, result });
+  };
+
   const onAlert = async (message: Record<string, unknown>) => {
     const opId = message.opId;
     let result: AlertResult;
@@ -440,6 +476,8 @@ export function createSession(options: SessionOptions): DeviceSession {
       case 'setting.put': void onSetting(m); return;
       case 'drawing.command': void onDrawing(m); return;
       case 'alert.received': onReceived(m); return;
+      case 'analysis.query': onQuestion(m); return;
+      case 'analysis.command': void onAnalysis(m); return;
       case 'holdings.refresh': options.holdings?.refresh(); return;
       case 'holdings.cancel': options.holdings?.cancel(); return;
       case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null, now: options.marketNow() }); return;
@@ -487,6 +525,8 @@ export function createSession(options: SessionOptions): DeviceSession {
   if (core.watchlistLive) send({ type: 'watchlist.live', ...core.watchlistLive() });
   // 沒有的也送：離線時清掉了，重新連上先清畫面。
   send({ type: 'holdings', state: options.holdings?.state() ?? null });
+  // 送了，裝置才會來問：退回沒有這個功能的版本時不會一直等。
+  if (options.analysis) send({ type: 'analysis', state: options.analysis.state() });
 
   return {
     id: options.id,

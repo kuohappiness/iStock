@@ -346,7 +346,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       const holdings = createHoldingsService({ source: daily.holdings, core: host.core, storage: host.storage, events: () => eventsSeen(host.storage), days: options.tw?.days ?? marketDays('TWSE'), log: host.log });
       host.holdings(holdings);
       host.onStop(() => holdings.close());
-      const analysis = createAnalysis({ source: daily, storage: host.storage, dataDir: options.dataDir, indexes: () => host.core.instrumentList().filter((i) => i.kind === 'index').map((i) => i.instrument), log: host.log });
+      const analysis = createAnalysis({ source: daily.books, storage: host.storage, dataDir: options.dataDir, indexes: () => host.core.instrumentList().filter((i) => i.kind === 'index').map((i) => i.instrument), log: host.log });
+      host.analysis(analysis);
       host.onStop(() => analysis.close());
       if (keyGate) {
         // 帳務查到一半變成不准：停下、登出。

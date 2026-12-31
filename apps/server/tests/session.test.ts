@@ -1,7 +1,7 @@
 // 第 4 段 4a 第 4 點：WebSocket 的第 0 版協定。先後順序、送不出去（測試控制的背壓）、補拿與 reset、上限、自選股、ping。
 // 對真的伺服器用真的連線測；時鐘與計時器是手動的。
 import { test } from 'node:test';
-import type { HoldingsState } from '@istock/model';
+import type { AnalysisCommandResult, AnalysisState, HoldingsState } from '@istock/model';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { at, request, startServer, until, waitUntil, wsConnect } from './server-harness.ts';
@@ -909,4 +909,104 @@ test('庫存：連上時送一份（沒有的是 null，先清畫面），變了
   const ws = await connected(plain, (await plain.pair()).cookie);
   await waitUntil(() => states(ws).length === 1, '沒有帳務的');
   assert.deepEqual(states(ws), [null]);
+});
+
+const ANALYSIS: AnalysisState = { revision: 'r1', computing: false, through: '2026-12-01', since: '2026-01-02', dividendsThrough: null, accounts: [], feePlans: [] };
+
+test('交易分析：連上時送狀態，變了送給每一台；回答只給問的那一台；撤銷的收不到；沒有這個功能的伺服器不送，問了回 notReady', async (t) => {
+  let push: (state: AnalysisState) => void = () => {};
+  const asked: unknown[] = [];
+  const s = await startServer(t, { server: { commands: (host) => {
+    host.analysis({
+      state: () => ANALYSIS, onChange: (fn) => { push = fn; }, commands: {}, close: async () => {},
+      query: async (revision, query) => { asked.push([revision, query]); return '{"ok":true,"value":null}'; },
+      command: async (command): Promise<AnalysisCommandResult> => { asked.push(command); if (command === 'boom') throw new Error('boom'); return { ok: true }; },
+    });
+    return {};
+  } } });
+  const [a, b] = [await s.pair(), await s.pair()];
+  const [first, second] = [await connected(s, a.cookie), await connected(s, b.cookie)];
+  const of = (ws: WsClient, type: string) => ws.messages.filter((m) => m.type === type);
+  await waitUntil(() => of(first, 'analysis').length === 1 && of(second, 'analysis').length === 1, '連上時各送一份');
+  assert.deepEqual(of(first, 'analysis')[0], { type: 'analysis', state: ANALYSIS });
+
+  const mark = { op: 'mark', instrument: 'TWSE:000011', mark: null };
+  first.send({ type: 'analysis.query', id: 7, revision: 'r1', query: { kind: 'episode', id: 3 } });
+  first.send({ type: 'analysis.query', revision: 'r1', query: {} });
+  first.send({ type: 'analysis.command', opId: 'op-1', command: mark });
+  first.send({ type: 'analysis.command', opId: 'op-2', command: 'boom' });
+  for (const opId of [undefined, '', 5, 'x'.repeat(101)]) first.send({ type: 'analysis.command', opId, command: mark });
+  await waitUntil(() => of(first, 'analysis.reply').length === 1 && of(first, 'analysis.result').length === 6 && of(first, 'error').length === 1, '每一則都有回答');
+  assert.deepEqual(of(first, 'analysis.reply'), [{ type: 'analysis.reply', id: 7, reply: { ok: true, value: null } }]);
+  assert.deepEqual(of(first, 'analysis.result').filter((m) => m.opId !== null), [
+    { type: 'analysis.result', opId: 'op-1', result: { ok: true } }, { type: 'analysis.result', opId: 'op-2', result: { ok: false, code: 'internal' } },
+  ]);
+  assert.deepEqual(new Set(of(first, 'analysis.result').filter((m) => m.opId === null).map((m) => (m.result as { code: string }).code)), new Set(['badOpId']));
+  assert.deepEqual(asked, [['r1', { kind: 'episode', id: 3 }], mark, 'boom'], '編號不對的不送過去');
+  assert.deepEqual([of(second, 'analysis.reply'), of(second, 'analysis.result')], [[], []], '只給問的那一台');
+
+  await s.devices.revoke(a.deviceId);
+  push({ ...ANALYSIS, revision: 'r2' });
+  await first.waitClosed('撤銷的那台斷線');
+  await waitUntil(() => of(second, 'analysis').length === 2, '沒撤銷的照收');
+  assert.deepEqual([of(first, 'analysis').length, (of(second, 'analysis')[1]!.state as AnalysisState).revision], [1, 'r2']);
+
+  const plain = await startServer(t);
+  const ws = await connected(plain, (await plain.pair()).cookie);
+  ws.send({ type: 'analysis.query', id: 1, revision: null, query: {} });
+  ws.send({ type: 'analysis.command', opId: 'op', command: mark });
+  await waitUntil(() => of(ws, 'analysis.result').length === 1 && of(ws, 'analysis.reply').length === 1, '也有回答');
+  assert.deepEqual([of(ws, 'analysis'), of(ws, 'analysis.reply')[0]!.reply, of(ws, 'analysis.result')[0]!.result], [[], { ok: false, code: 'notReady' }, { ok: false, code: 'notReady' }]);
+});
+
+test('交易分析的查詢一次問一則、照順序：前一則還沒送完不問下一則，大的不會把連線撐斷；排太多的回 busy，服務丟例外回 failed；斷線之後不再問', async (t) => {
+  const asked: number[] = [];
+  let running = 0;
+  let most = 0;
+  let commands = 0;
+  let gate: Promise<void> | undefined;
+  const big = 'x'.repeat(300_000);
+  const s = await startServer(t, { server: { commands: (host) => {
+    host.analysis({
+      state: () => ANALYSIS, onChange: () => {}, commands: {}, close: async () => {}, command: async () => { commands++; return { ok: true }; },
+      query: async (_revision, query) => {
+        const n = (query as { n: number }).n;
+        asked.push(n);
+        most = Math.max(most, ++running);
+        await gate;
+        running--;
+        if (n === 2) throw new Error('boom');
+        return JSON.stringify({ ok: true, value: big });
+      },
+    });
+    return {};
+  } }, sessionLimits: { maxBytes: 1_000_000, silenceMs: 3_600_000 } });
+  const { cookie } = await s.pair();
+  const ws = await connected(s, cookie);
+  const replies = () => ws.messages.filter((m) => m.type === 'analysis.reply') as { id: number; reply: { ok: boolean; code?: string } }[];
+  const ask = (n: number) => ws.send({ type: 'analysis.query', id: n, revision: 'r1', query: { n } });
+  // 停住不送：第一則回來之後排在佇列裡，後面的先不問。
+  const session = s.http.sessions()[0]!;
+  session.hold(true);
+  for (let n = 1; n <= 10; n++) ask(n);
+  ws.send({ type: 'analysis.command', opId: 'all-in', command: {} });
+  await waitUntil(() => commands === 1, '十則都到了');
+  await s.settle();
+  assert.deepEqual(asked, [1], '還沒送完：不問第二則');
+  session.hold(false);
+  await waitUntil(() => replies().length === 10, '十則都回來：合起來 3 MB，比上限多，連線沒斷');
+  assert.deepEqual([asked, most], [Array.from({ length: 10 }, (_, i) => i + 1), 1]);
+  assert.deepEqual(replies().map((m) => [m.id, m.reply.ok]), Array.from({ length: 10 }, (_, i) => [i + 1, i !== 1]));
+  assert.equal(replies()[1]!.reply.code, 'failed');
+
+  let open = (): void => {};
+  gate = new Promise((resolve) => { open = resolve; });
+  for (let n = 11; n <= 45; n++) ask(n);
+  await waitUntil(() => replies().length === 12, '排不下的馬上回');
+  assert.deepEqual(replies().slice(10).map((m) => [m.id, m.reply.code]), [[44, 'busy'], [45, 'busy']], '一則在算、32 則在排');
+  ws.close();
+  await waitUntil(() => s.http.sessions().length === 0, '斷線');
+  open();
+  await s.settle();
+  assert.deepEqual(asked.slice(10), [11], '斷線之後排著的不問');
 });

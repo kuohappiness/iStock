@@ -554,6 +554,7 @@ test('伺服器的參數：來源只收 sim 與 sinopac，走 Linux 部署；模
   const value = (name: string) => args[args.indexOf(name) + 1];
   assert.deepEqual(['--deployment', '--data-dir', '--vault-key-dir', '--socket-dir', '--serve-status-dir', '--source', '--clock'].map(value), ['container', '/data', '/keys', '/run/istock', '/serve-status', 'sim', 'live']);
   assert.ok(args.includes(`/app/versions/${COMMIT}/apps/server/src/main.ts`));
+  assert.ok(args.indexOf('--no-memory-pool-share-memory-on-teardown') < args.findIndex((arg) => arg.endsWith('main.ts')) && args.includes('--no-memory-pool-share-memory-on-teardown'), '關掉的執行緒把記憶體還給系統：給 node 的，放在程式前面');
   assert.ok(!args.some((arg) => ['--port', '--vault', '--tailscale'].includes(arg)));
   // 只有來源那幾個不一樣：伺服器接真的行情時看到模擬行情的參數不會啟動。
   assert.deepEqual(serverArgs(LAYOUT, 'sinopac').map((arg) => arg.replaceAll('\\', '/')), [...args.slice(0, args.indexOf('--source')), '--source', 'sinopac', ...args.slice(args.indexOf('--subscription-limit') + 2)]);

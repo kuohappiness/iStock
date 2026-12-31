@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { AccountProgress, Bytes, CurrentHoldings, FetchInput, Identity, Imported, OpenedAccounting, Recorded, Summary, SymbolFact, Unrelated } from '@istock/accounting';
+import type { writeEdit, AccountProgress, Bytes, CurrentHoldings, FetchInput, Identity, Imported, OpenedAccounting, Recorded, Summary, SymbolFact, TradingFacts, Unrelated, UserEdit } from '@istock/accounting';
 
 /** 加密的檔要給它的鑰匙（file-key.ts），沒有就是一般的檔。 */
 export interface DbInit { path: string; key?: Bytes | undefined }
@@ -10,6 +10,8 @@ export interface DbInit { path: string; key?: Bytes | undefined }
 export interface Aside { file: string; fetches: number; days: string[]; marks: number; why?: string }
 /** 匯入之後和來源比：來源有幾筆（查詢、代號、使用者自己寫的）現在還找不到；兩份的內容是不是完全一樣；現在這一份的個數與日子。 */
 export interface Checked { missing: number; same: boolean; summary: Summary }
+/** 交易分析要的帳務（@istock/accounting 的 TradingFacts）：整份寫成 JSON 的位元組，交給算的那個執行緒，不在主執行緒拆開；畫面還沒算好就要的另外拿出來。裡面的 accounts 沒有查成的時間（at）：內容一樣就不用重算。 */
+export interface Books extends Pick<TradingFacts, 'accounts' | 'feePlans'> { bytes: ArrayBuffer }
 /** 一次查詢：條件，和券商回應的原文（查失敗的沒有）。one：回應是一個物件，不是清單。 */
 export type StoredFetch = Omit<FetchInput, 'rows' | 'parent'> & { text?: string; one?: boolean };
 export interface DbCalls {
@@ -23,8 +25,9 @@ export interface DbCalls {
   progress: { args: undefined; result: { accounts: AccountProgress[]; first: string | undefined } };
   /** 每個帳戶現在的庫存（證券帳戶的）。 */
   holdings: { args: undefined; result: CurrentHoldings };
-  /** 交易分析要的（@istock/accounting 的 TradingFacts），寫成 JSON 的位元組：直接交給算的那個執行緒，不在主執行緒拆開。 */
-  facts: { args: { accounts: string[] }; result: ArrayBuffer };
+  books: { args: { accounts: string[] }; result: Books };
+  /** 存一次使用者自己寫的（長期持有的標記、實收的股利、手續費折扣）；存到硬碟了才回。 */
+  edit: { args: { edit: UserEdit; accounts: string[]; at: number }; result: ReturnType<typeof writeEdit> };
   prices: { args: undefined; result: { same: number; near: number; other: number } };
   /** 匯出到剛建好的空資料夾：完整的副本，csv 時再加每個檢視表一個 CSV。回寫了哪幾個檔。 */
   export: { args: { dir: string; csv: boolean }; result: string[] };

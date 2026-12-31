@@ -22,9 +22,10 @@ export function lastSeen(facts: TradingFacts): Map<string, string> {
 export function sameInstrument(facts: TradingFacts, latest: ReadonlyMap<string, string>): TradingFacts {
   const now = (id: string): string => {
     const at = id.indexOf(':');
-    const venue = OTHER[id.slice(0, at)];
-    const other = `${venue}${id.slice(at)}`;
-    return venue !== undefined && (latest.get(other) ?? '') > (latest.get(id) ?? '') ? other : id;
+    const venue = id.slice(0, at);
+    // 標記與實收寫的時候還找不到市場的（UNKNOWN），之後找到了就跟著過去。
+    const others = venue === 'UNKNOWN' ? Object.keys(OTHER) : OTHER[venue] === undefined ? [] : [OTHER[venue]];
+    return others.map((v) => `${v}${id.slice(at)}`).reduce((best, other) => ((latest.get(other) ?? '') > (latest.get(best) ?? '') ? other : best), id);
   };
   const moved = <T extends { instrument: string }>(rows: readonly T[]): T[] => rows.map((r) => { const instrument = now(r.instrument); return instrument === r.instrument ? r : { ...r, instrument }; });
   const own = new Set(facts.marks.map((m) => m.instrument));

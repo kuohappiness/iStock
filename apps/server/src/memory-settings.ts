@@ -9,6 +9,12 @@ export const SEMI_SPACE_MB = 8;
 /** 服務設定裡放在 main.ts 前面的 node 參數（installer/dev-service.ps1 的 $NodeFlags 要一樣，測試比對）。 */
 export const NODE_FLAGS: readonly string[] = [`--max-semi-space-size=${SEMI_SPACE_MB}`];
 
+/**
+ * 背景執行緒關掉之後，用過的記憶體真的還給系統（Node 26 預設留著給之後用，十年份的交易分析算完會一直多佔一百多 MB）。也只能在啟動 node 時給。
+ * 只有 Linux 主機的容器加（platform/linux/manager/main.ts）：Windows 的服務設定要系統管理員重跑安裝腳本，先不加。
+ */
+export const RETURN_THREAD_MEMORY = '--no-memory-pool-share-memory-on-teardown';
+
 /** 啟動參數裡的新生代上限（MB）；沒給是 undefined。 */
 export function semiSpaceMb(execArgv: readonly string[]): number | undefined {
   let found: number | undefined;
