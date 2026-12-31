@@ -6,7 +6,7 @@ import { launchBrowser, startServer } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 import { tradeRows } from '../../../modules/trade-analysis/src/core.ts';
 import { FakeAnalysis } from './analysis-kit.ts';
-import { amountsIn, button, enter, eye, MASK, openTab, signed, total } from './analysis-page.ts';
+import { amountsIn, at, button, down, enter, eye, frames, IPAD, MASK, openTab, outside, PHONE, quiet, scroll, SECTIONS, signed, tap, total, walk } from './analysis-page.ts';
 import type { Tab } from './analysis-page.ts';
 import { holdings, HOLDINGS_SERVER, position } from './holdings-kit.ts';
 import { everything, near, until, where } from './scan.ts';
@@ -15,8 +15,6 @@ let server: E2EServer;
 let browser: Browser;
 let phone: Tab;
 const OPEN: Tab[] = [];
-const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
-const IPAD = { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true };
 const open = async (screen: typeof PHONE, fake?: FakeAnalysis): Promise<Tab> => {
   const tab = await openTab(browser, server, fake, screen);
   OPEN.push(tab);
@@ -24,54 +22,6 @@ const open = async (screen: typeof PHONE, fake?: FakeAnalysis): Promise<Tab> => 
   await tab.page.locator('.ta-hero').waitFor();
   return tab;
 };
-const SECTIONS = { 獲利: 4, 風險: 3, 勝率: 3, 習慣: 5, 成本: 3 } as const;
-const scroll = (page: Page, top: number) => page.locator('.ta').evaluate((e, y) => { e.scrollTop = y; }, top);
-const at = (page: Page) => page.locator('.ta').evaluate((e) => Math.round(e.scrollTop));
-const quiet = (page: Page) => until(() => page.locator('.ta').innerText(), (t) => !t.includes('正在拿資料'), '拿好資料');
-const tap = (page: Page, name: string) => button(page, name).tap();
-/** 等畫面畫過幾次：捲動、換大小之後，瀏覽器要到下一次畫才通知頁面。 */
-const frames = (page: Page) => page.evaluate(() => new Promise<void>((done) => { let n = 4; const next = () => (n-- ? requestAnimationFrame(next) : done()); next(); }));
-/** 從頭捲到底，每一張圖都畫出來。 */
-async function down(page: Page): Promise<void> {
-  for (let y = 0; ; y += 600) {
-    await scroll(page, y);
-    await frames(page);
-    await quiet(page);
-    if (await page.locator('.ta').evaluate((e) => e.scrollTop + e.clientHeight >= e.scrollHeight - 1)) break;
-  }
-  await until(() => page.locator('.ta-section:not(:has(.ta-view))').count(), (n) => n === 0, '每一張都畫了');
-}
-/** 跑到畫面外、圖上的字跑到圖外面的：左右捲才看得到，或根本看不到。 */
-const outside = (page: Page): Promise<string[]> => page.locator('.ta').evaluate((root) => {
-  const wide = root.getBoundingClientRect();
-  const out = root.scrollWidth > root.clientWidth ? [`整頁 ${root.scrollWidth} > ${root.clientWidth}`] : [];
-  for (const e of root.querySelectorAll('.ta-body *')) {
-    const box = e.getBoundingClientRect();
-    const frame = e.tagName === 'text' ? e.closest('svg')!.getBoundingClientRect() : wide;
-    if (box.width > 0 && (box.left < frame.left - 1 || box.right > frame.right + 1)) out.push(`${e.tagName} ${e.getAttribute('class')} 「${(e.textContent ?? '').slice(0, 24)}」 ${Math.round(box.left)}～${Math.round(box.right)}`);
-    // 自己裝不下、被切掉的
-    if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX === 'hidden') out.push(`切掉 ${e.getAttribute('class')} 「${(e.textContent ?? '').slice(0, 24)}」`);
-  }
-  return out;
-});
-/** 五頁與長期持有，每一頁都捲到底。 */
-async function walk(page: Page, each: (name: string) => Promise<void>): Promise<void> {
-  for (const [tab, count] of Object.entries(SECTIONS)) {
-    await tap(page, tab);
-    await down(page);
-    assert.equal(await page.locator('.ta-section').count(), count, tab);
-    await each(tab);
-  }
-  // 換範圍的在最上面，捲下去之後那個位置寫總損益
-  await scroll(page, 0);
-  await tap(page, '長期持有');
-  await down(page);
-  await each('長期持有');
-  await scroll(page, 0);
-  await tap(page, '全部');
-  await quiet(page);
-}
-
 before(async () => {
   server = await startServer({ instruments: 20, startAt: '10:00', main: HOLDINGS_SERVER });
   await server.admin('test.holdings', { state: holdings([position('A001', 7919, 501.37, 580)]) });
