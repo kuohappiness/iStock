@@ -7,7 +7,7 @@ import { parseColor } from '@istock/sdk';
 import type { Rgba } from '@istock/sdk';
 import { analyze } from '../../../packages/trade-analysis/src/index.ts';
 import { makeSample } from '../../../packages/trade-analysis/src/sample.ts';
-import { dailyOf, fallsOf, inkOn, lowest, rollingAcross, rollingOf, strength } from '../../../modules/trade-analysis/src/core.ts';
+import { against, dailyOf, fallsOf, inkOn, lowest, rollingAcross, rollingOf, strength } from '../../../modules/trade-analysis/src/core.ts';
 import { breakdown, holds, swings } from '../../../modules/trade-analysis/src/figures.ts';
 import { collectThemes, computeTokens, DEFAULT_APPEARANCE } from '../src/appearance.ts';
 
@@ -87,4 +87,16 @@ test('習慣的分組與途中最多賺賠：和套件的段數、每一段的�
   const middle = (v: number[]) => { v.sort((a, b) => a - b); return v.length % 2 ? v[(v.length - 1) / 2]! : (v[v.length / 2 - 1]! + v[v.length / 2]!) / 2; };
   near(x.mfe.value, middle(paths.map((p) => Math.max(0, ...p))), 'MFE');
   near(x.mae.value, middle(paths.map((p) => Math.min(0, ...p))), 'MAE');
+});
+
+test('和大盤比的數字：只差最後幾天的寫大盤到哪一天，整條都沒有的寫沒有資料，別的原因照寫', () => {
+  const days = ['2025-12-29', '2025-12-30', '2025-12-31'] as never;
+  const say = (market: (number | null)[], f: Parameters<typeof against>[0] = { value: null, why: 'noIndex' }) => { const x = against(f, { days, market }, String, '和大盤同期相比'); return [x.text, x.note]; };
+  assert.deepEqual(say([0.01, 0.02, null]), ['—', '大盤只到 12/30，先不比']);
+  assert.deepEqual(say([0.01, null, null]), ['—', '大盤只到 12/29，先不比']);
+  const none = ['—', '這段期間還沒有大盤的資料'];
+  assert.deepEqual([say([null, null, null]), say([null, 0.01, 0.02])], [none, none]);
+  assert.match(against({ value: null, why: 'noIndex' }, { days: ['2024-12-31', '2025-01-02'] as never, market: [0.01, null] }, String).note, /只到 2024\/12\/31/, '不同年的寫年份');
+  assert.deepEqual(say([0.01, null, null], { value: null, why: 'few' }), ['樣本不夠', '滿 60 個交易日才算']);
+  assert.deepEqual(say([0.01, 0.02, 0.03], { value: 0.5 }), ['0.5', '和大盤同期相比']);
 });

@@ -125,6 +125,8 @@
 .ta-input { width: 8em; padding: 2px 6px; text-align: right; }
 .ta-input[type='date'] { width: 11em; text-align: left; }
 .ta-saving { font-size: var(--fs-sm); color: var(--muted); }
+/* 等很久的那一句比較長：自己換行，不擠到旁邊的股名 */
+.ta-edit > .ta-saving { max-width: 14em; }
 .ta-saving.ta-warn { color: var(--warn); }
 .ta-marks { margin-top: 28px; max-width: 720px; }
 .ta-marks ul { margin: 8px 0 0; padding: 0; list-style: none; }

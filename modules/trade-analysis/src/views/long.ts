@@ -1,6 +1,6 @@
 // 切到「長期持有」整頁換掉：XIRR 和同期投入大盤比、價格與平均成本、每一檔、標記。數字從第一次買進算起，不看上面選的期間（總損益那一塊照期間）。
 import type { AnalysisReport, InstrumentId } from '@istock/sdk';
-import { dividendWord, longDay, longTotal, pct, shown, toneOf } from '../core.ts';
+import { against, dividendWord, longDay, longTotal, pct, shown, toneOf } from '../core.ts';
 import { amount, COLOR, gain, h, link, swatch, table, term, value } from '../dom.ts';
 import { lineChart } from '../chart.ts';
 import type { Env, Fact } from '../env.ts';
@@ -16,7 +16,7 @@ export const heldOf = (a: AnalysisReport): Rows => a.report.longTerm.filter((r) 
 export function longMetrics(env: Env, whole: AnalysisReport | undefined): Fact[] {
   const none = () => h('b', { class: 'ta-none' }, '…');
   const x = whole && shown(whole.report.returns.xirr, pct);
-  const m = whole && shown(whole.report.returns.marketXirr, pct);
+  const m = whole && against(whole.report.returns.marketXirr, whole.report.curve, pct);
   const float = whole && sum(heldOf(whole), (r) => r.value - r.cost);
   return [
     { term: 'XIRR', value: x ? value(x, toneOf(whole!.report.returns.xirr.value)) : none(), note: x?.note },

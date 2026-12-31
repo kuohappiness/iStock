@@ -200,7 +200,7 @@ const spread: View = {
 const DAYS_AFTER = 60;
 const after: View = {
   id: 'after', term: '賣出後走勢',
-  how: (env) => ['每條線是一段賣光之後 60 個交易日的漲跌，含股利。粗線是平均，虛線是大盤；往上走就是賣太早，往下走就是賣得對。', onlyTrades(env)],
+  how: (env) => ['每條線是一段賣光之後 60 個交易日的漲跌，含股利。粗線是平均', env.now.report.episodes.afterSales.every((a) => a.excess.value === null && a.excess.why === 'noIndex') ? '（還沒有大盤的資料，先不比）' : '，虛線是大盤', '；往上走就是賣太早，往下走就是賣得對。', onlyTrades(env)],
   draw(env) {
     const list = recent(env.now.report.episodes.list).filter((e) => e.direction === 'long');
     if (!list.length) return [none(env)];

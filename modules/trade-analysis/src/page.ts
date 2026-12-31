@@ -121,7 +121,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const fees = (report?: AnalysisReport) => drawFees({ picked, command: (c) => analysis.command(c), render, state, shape, plans: report?.checks.plans });
     // 還沒算好也看得到折扣，填到一半的不會因為重算不見
     if (state.revision === null && picked.fees) return fees();
-    if (state.revision === null) return [state.problem ? message('算不出來', state.problem === 'database' ? '伺服器打不開帳務資料庫，要到伺服器那邊看。' : '伺服器算的時候出錯了，要到伺服器那邊看。') : message('正在算', '第一次要把全部的交易算一遍，算好會自己出現。')];
+    if (state.revision === null) return [state.problem ? message('算不出來', state.problem === 'database' ? '伺服器打不開帳務資料庫，要到伺服器那邊看。' : '伺服器算的時候出錯了，要到伺服器那邊看。') : state.computing ? message('正在算', '要把全部的交易算一遍，算好會自己出現。') : message('還沒有可以算的', '帳務裡還沒有買賣，或帳務和每天的收盤價還沒收齊；收齊了會自己出現。')];
     const periods = periodsOf(state);
     if (!periods.length) return [message('還沒有交易', '帳務裡還沒有任何一筆買賣。')];
     const period = picked.period !== undefined && periods.includes(picked.period) ? picked.period : periods[0]!;

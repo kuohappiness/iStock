@@ -1,6 +1,6 @@
 // 獲利：累計報酬率、每月損益、各檔貢獻。交易明細在 trades.ts。
 import type { AnalysisReport, Rgba } from '@istock/sdk';
-import { inkOn, monthAsk, moneyUnit, pct, share, shown, strength, toneOf, yearRows } from '../core.ts';
+import { against, hasMarket, inkOn, monthAsk, moneyUnit, pct, share, shown, strength, toneOf, yearRows } from '../core.ts';
 import { amount, choices, COLOR, gain, h, link, swatch, table, term, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
 import type { Answer } from '../store.ts';
@@ -12,7 +12,7 @@ export function facts({ now, before, words, period }: Env): Fact[] {
   const { returns: r, months, costs } = now.report;
   const plus = (x: AnalysisReport) => x.report.months.filter((m) => m.pnl > 0).length;
   const market = now.report.concentration.holdings.reduce((n, x) => n + x.value, 0);
-  const excess = shown(r.excess, pct);
+  const excess = against(r.excess, now.report.curve, pct);
   const vol = shown(r.volatility, (n) => share(n, 1), before ? lastYear(period, before.report.returns.volatility.value, (n) => share(n, 1)) : '');
   return [
     { term: '超額報酬', value: value(excess, toneOf(r.excess.value)), note: excess.note || '和大盤同期相比' },
@@ -28,10 +28,11 @@ export const lastYear = (period: string, n: number | null, text: (n: number) => 
 
 const cumulative: View = {
   id: 'cumulative', term: '累計報酬率',
-  how: () => [swatch(COLOR.own), '你買的股票　', swatch(COLOR.market), '大盤（含股利）。兩條都從 0% 開始，你的在上面就是贏過大盤。只算股票，不含戶頭裡的現金。'],
+  how: ({ now }) => [swatch(COLOR.own), ...(hasMarket(now.report.curve) ? ['你買的股票　', swatch(COLOR.market), '大盤（含股利）。兩條都從 0% 開始，你的在上面就是贏過大盤。'] : ['你買的股票，從 0% 開始；這段期間還沒有大盤的資料。']), '只算股票，不含戶頭裡的現金。'],
   draw(env) {
     const { curve, returns: r } = env.now.report;
     if (curve.own.every((v) => v === null)) return [h('p', { class: 'ta-empty' }, '這段期間沒有買進的部位，算不出報酬率。')];
+    const market = against(r.market, curve, pct);
     const at = new Map(curve.days.map((d, i) => [d, i]));
     const byDay = Map.groupBy(env.now.report.dividends, (d) => d.day);
     const dots = [...byDay].flatMap(([day, list]) => { const i = at.get(day); return i === undefined ? [] : [{ at: i, text: `${[...new Set(list.map((d) => env.name(d.instrument)))].join('、')} 除息` }]; });
@@ -41,7 +42,7 @@ const cumulative: View = {
       days: curve.days, width: wide ? env.width - SIDE - 60 : env.width, height: env.tall(340), zero: true, text: pct, axis: (n) => pct(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0), tips: env.tips,
       series: [{ name: '大盤', values: curve.market, color: COLOR.market, label: true }, { name: '我', values: curve.own, color: COLOR.own, width: 2.5, label: true }],
       ...(dots.length ? { dots: { name: '除息', at: dots } } : {}),
-      summary: `累計報酬率：我 ${shown(r.total, pct).text}，大盤 ${shown(r.market, pct).text}`,
+      summary: `累計報酬率：我 ${shown(r.total, pct).text}，大盤 ${market.missing ? market.note : market.text}`,
     });
     return [wide ? h('div', { class: 'ta-wide' }, h('div', {}, chart), side(env)) : h('div', {}, chart)];
   },
@@ -132,6 +133,7 @@ function oneMonth(env: Env, month: string, whole: Answer<'report'>): Node {
   const got: Answer<'report'> = whole.fresh ? env.store.get('report', monthAsk(month, env.picked.selection)) : { fresh: false, ...(whole.error ? { error: whole.error } : {}) };
   if (!got.value) return h('div', { class: 'ta-two' }, h('div', {}, h('h2', {}, title), waiting(env, got.error)));
   const { totals: t, returns: r, contributions } = got.value.report;
+  const late = r.market.value === null && r.market.why === 'noIndex' && against(r.market, got.value.report.curve, pct).note;
   const masked = env.words.masked();
   const cash = (n: number) => gain(n, env.words.gain(n), masked);
   const list = contributions.filter((c) => Math.abs(c.pnl) >= 0.5);
@@ -140,7 +142,7 @@ function oneMonth(env: Env, month: string, whole: Answer<'report'>): Node {
     h('div', {},
       h('h2', {}, title, ' ', cash(t.pnl)),
       table(['', '金額'], [[term('已實現'), cash(t.realized)], [term('未實現變動'), cash(t.unrealized)], [term('現金股利'), cash(t.dividends)], ...(t.refunds ? [[term('退還股款'), cash(t.refunds)]] : []), ...(t.coarse.pnl ? [['沒算進曲線的', cash(t.coarse.pnl)]] : [])]),
-      table(['', '報酬率'], [['我', figure(r.total)], ['大盤', figure(r.market)]])),
+      table(['', '報酬率'], [['我', figure(r.total)], ['大盤', h('span', {}, figure(r.market), late && h('small', {}, late))]])),
     h('div', {}, h('h2', {}, '是哪幾檔造成的', h('small', {}, some.length < list.length ? '賺最多的 5 檔與賠最多的 5 檔' : `${list.length} 檔`)), bars(env, some)));
 }
 const figure = (f: AnalysisReport['report']['returns']['total']): Node => { const x = shown(f, pct); return h('span', { class: x.missing ? 'ta-none' : toneOf(f.value) }, x.text); };

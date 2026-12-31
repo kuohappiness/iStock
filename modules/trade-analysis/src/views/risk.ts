@@ -1,6 +1,6 @@
 // 風險：回撤、滾動波動率、持股集中度。
 import { lineChart } from '../chart.ts';
-import { fallsOf, longDay, lowest, pct, plain, rollingAcross, share, shown } from '../core.ts';
+import { against, fallsOf, hasMarket, longDay, lowest, marketLate, pct, plain, rollingAcross, share, shown } from '../core.ts';
 import { COLOR, h, swatch, table, value } from '../dom.ts';
 import { sheet } from '../shape.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
@@ -11,8 +11,9 @@ function facts({ now, before, name, period }: Env): Fact[] {
   const { drawdown, returns: r, concentration, curve } = now.report;
   const max = shown(drawdown.max, (n) => pct(-n));
   const sortino = shown(r.sortino, plain, before ? lastYear(period, before.report.returns.sortino.value, plain) : '');
-  const beta = shown(r.beta, plain, '大盤動 1% 時的幅度');
-  const market = curve.market.some((v) => v !== null) ? `大盤 ${pct(lowest(fallsOf(curve.market)))}` : '';
+  const beta = against(r.beta, curve, plain, '大盤動 1% 時的幅度');
+  const late = marketLate(curve);
+  const market = hasMarket(curve) ? `大盤 ${pct(lowest(fallsOf(curve.market)))}${late ? `（到 ${late}）` : ''}` : '';
   const top = concentration.holdings[0];
   return [
     { term: '最大回撤', value: value(max, max.missing || drawdown.max.value === 0 ? '' : 'down'), note: max.note || market },
@@ -25,7 +26,7 @@ function facts({ now, before, name, period }: Env): Fact[] {
 
 const drawdown: View = {
   id: 'drawdown', term: '回撤',
-  how: () => ['線在 0% 是創新高，往下是離高點掉了多少。淡底是掉最深的那一次。　', swatch(COLOR.down), '我　', swatch(COLOR.market), '大盤'],
+  how: ({ now }) => ['線在 0% 是創新高，往下是離高點掉了多少。淡底是掉最深的那一次。　', swatch(COLOR.down), '我　', ...(hasMarket(now.report.curve) ? [swatch(COLOR.market), '大盤'] : [])],
   draw(env) {
     const { curve, drawdown: d } = env.now.report;
     if (env.now.drawdown.every((v) => v === null)) return [h('p', { class: 'ta-empty' }, '這段期間沒有買進的部位，算不出回撤。')];
@@ -45,7 +46,7 @@ const drawdown: View = {
 
 const rolling: View = {
   id: 'rolling', term: '滾動波動率',
-  how: () => ['每一天往回看 60 個交易日，算每天上下跳得多厲害。', swatch(COLOR.own), '你的股票在', swatch(COLOR.market), '大盤上面，就是比大盤顛簸。'],
+  how: ({ now }) => ['每一天往回看 60 個交易日，算每天上下跳得多厲害。', swatch(COLOR.own), ...(hasMarket(now.report.curve) ? ['你的股票在', swatch(COLOR.market), '大盤上面，就是比大盤顛簸。'] : ['你的股票，越高越顛簸。'])],
   draw(env) {
     const { curve, from } = env.now.report;
     // 前一年接得上才接：這段期間第一個交易日就有部位，中間才沒有少掉空手的日子

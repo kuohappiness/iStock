@@ -7,13 +7,17 @@ const REJECT: Readonly<Record<AnalysisCommandReject, string>> = {
   notReady: '伺服器還沒準備好，沒有存。', disconnected: '斷線了，不知道存了沒有；連上之後請再存一次。', badOpId: '沒有存成功，請再試一次。', badCommand: '伺服器不收這個數字。',
   unknownInstrument: '帳務裡找不到這一檔。', unknownAccount: '找不到這個帳戶。', unknownDividend: '對不到這一次的股利，沒有存。', internal: '伺服器存的時候出錯了，沒有存。',
 };
+/** 💡 這麼久還沒存好，就寫為什麼在等。 */
+const SLOW_MS = 5_000;
 export async function save(env: Pick<Env, 'picked' | 'command' | 'render'>, key: string, command: AnalysisCommand): Promise<boolean> {
   const { picked } = env;
   // 一次一件：同一個按鈕連按兩下也只送一次；存的時候別的「存」都按不動（busy）
   if (busy(picked)) return false;
-  picked.saving = { key, text: '存檔中…', failed: false };
+  const mine = picked.saving = { key, text: '存檔中…', failed: false };
   env.render();
+  const slow = setTimeout(() => { mine.text = '存檔中…伺服器可能正在收集帳務，要等它用完'; env.render(); }, SLOW_MS);
   const result = await env.command(command);
+  clearTimeout(slow);
   picked.saving = result.ok ? undefined : { key, text: REJECT[result.code], failed: true };
   env.render();
   return result.ok;

@@ -43,7 +43,7 @@ export const moneyUnit = (words: Words, max: number): { name: string; text(n: nu
 /** 沒有答案的數字寫什麼：不寫 0，下面那一行說為什麼。 */
 export const NO_VALUE: Readonly<Record<Why, { text: string; note: string }>> = {
   few: { text: '樣本不夠', note: '' }, none: { text: '—', note: '這段期間沒有' }, noLoss: { text: '—', note: '沒有賠過的' }, noWin: { text: '—', note: '沒有賺過的' },
-  flat: { text: '—', note: '每天都一樣，算不出來' }, noIndex: { text: '—', note: '沒有大盤的資料' }, noAnswer: { text: '—', note: '算不出答案' },
+  flat: { text: '—', note: '每天都一樣，算不出來' }, noIndex: { text: '—', note: '這段期間還沒有大盤的資料' }, noAnswer: { text: '—', note: '算不出答案' },
 };
 /** few 是哪一種不夠：段數，或交易日。 */
 export const FEW = { episodes: '滿 10 段才算', days: '滿 60 個交易日才算' } as const;
@@ -53,6 +53,21 @@ export function shown(f: Figure, text: (n: number) => string, note = '', few: ke
   if (f.value !== null) return { text: text(f.value), note, missing: false };
   const why = NO_VALUE[f.why];
   return { text: why.text, note: f.why === 'few' ? FEW[few] : why.note, missing: true };
+}
+type Curve = Pick<AnalysisReport['report']['curve'], 'days' | 'market'>;
+/** 有沒有大盤的線。 */
+export const hasMarket = (curve: Curve): boolean => curve.market.some((v) => v !== null);
+/** 和大盤比的數字：線有、只是最後幾天的指數還沒有的，寫大盤到哪一天，不寫成沒有資料。 */
+export function against(f: Figure, curve: Curve, text: (n: number) => string, note = ''): Shown {
+  const out = shown(f, text, note);
+  const late = marketLate(curve);
+  return f.value === null && f.why === 'noIndex' && late ? { ...out, note: `大盤只到 ${late}，先不比` } : out;
+}
+/** 大盤的線比這段期間早結束時，到哪一天；不同年的把年份寫出來。 */
+export function marketLate({ days, market }: Curve): string | undefined {
+  const last = days[market.findLastIndex((v) => v !== null)];
+  const end = days.at(-1);
+  return last === undefined || last === end ? undefined : last.slice(0, 4) === end!.slice(0, 4) ? shortDay(last) : longDay(last);
 }
 
 /**

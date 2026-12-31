@@ -491,6 +491,25 @@ test('AC-T-13 看過之後，裝置上與主控台都找不到任何一筆帳務
   assert.deepEqual(errors, []);
 });
 
+test('沒有大盤的資料：不寫、不畫大盤那一條，說明也不叫人和它比', async () => {
+  const fake = new FakeAnalysis();
+  const { page, errors } = await open(fake);
+  await enter(page);
+  await go(page, '獲利', '累計報酬率');
+  assert.match(await page.locator('.ta-how').innerText(), /贏過大盤/);
+  fake.input = { ...fake.input, index: [] };
+  fake.recompute();
+  await until(() => page.locator('.ta-how').innerText(), (t) => t.includes('這段期間還沒有大盤的資料') && !t.includes('贏過大盤'), '說明換了');
+  for (const [tab, view] of [['獲利', '累計報酬率'], ['風險', '回撤'], ['風險', '滾動波動率']] as const) {
+    await go(page, tab, view);
+    assert.doesNotMatch(`${await page.locator('.ta-chart').textContent()}`, /大盤/, view);
+    if (tab === '風險') assert.doesNotMatch(await page.locator('.ta-how').innerText(), /大盤/, view);
+  }
+  await go(page, '習慣', '賣出後走勢');
+  assert.match(await page.locator('.ta-how').innerText(), /粗線是平均（還沒有大盤的資料，先不比）/);
+  assert.deepEqual(errors, []);
+});
+
 test('還沒算好、算不出來、沒有交易、沒查成，各寫一句；好了自己出現', async () => {
   const fake = new FakeAnalysis(120);
   const good = fake.state;
