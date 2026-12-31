@@ -253,7 +253,6 @@ test('AC-3-11 個股頁那一行的「更新」：該重查才有；查詢中、
     return [text, warn, title, action?.label, action?.does];
   };
   assert.deepEqual(of({}), ['', false, '', '更新', 'refresh']);
-  assert.deepEqual(of({}, true, [account({ at: at(10, 20) })]), ['', false, '', undefined, undefined], '已經含今天的');
   assert.deepEqual(of({ state: 'running' }), ['', false, '', '查詢中', null]);
   assert.deepEqual(of({ state: 'queued' }), ['', false, '正在收集，可能要等幾分鐘', '排隊中', null]);
   assert.deepEqual(of({ last: { at: at(10, 25), ok: false, reason: 'timeout' } }), ['券商沒有回應', true, '', '再試一次', 'refresh']);
@@ -261,8 +260,31 @@ test('AC-3-11 個股頁那一行的「更新」：該重查才有；查詢中、
   // 剛查過一分鐘內：按鈕變淡；其他不能查的：不放按不動的按鈕，寫「未含今天」，原因在滑鼠停上去的字
   assert.deepEqual(of({ last: { at: at(10, 30), ok: false, reason: 'timeout' }, blocked: { reason: 'recent' } }), ['券商沒有回應', true, '', '再試一次', null]);
   assert.deepEqual(of({ blocked: { reason: 'market' } }), ['未含今天', false, '行情連上以後才能更新', undefined, undefined]);
+  assert.deepEqual(of({ last: { at: at(10, 25), ok: false, reason: 'timeout' }, blocked: { reason: 'market' } }), ['未含今天', false, '行情連上以後才能更新', undefined, undefined], '還沒含今天的，這一句比沒查成的原因重要');
   assert.deepEqual(of({ blocked: { reason: 'market' } }, true, [account({ at: at(10, 20) }), account({ accountRef: 'fake-S2', at: null })]).slice(0, 1), [''], '已經寫了「有帳戶未更新」');
   assert.deepEqual(of({}, false), ['未含今天', false, '連上伺服器以後才能更新', undefined, undefined]);
+});
+
+test('AC-3-11 那一行查過今天的：留一顆只有圖示的「更新」；剛查過變淡、不能查就不放；再查沒查成照樣寫出來', () => {
+  const of = (refresh: Partial<HoldingsRefresh>, online = true) => {
+    const v = view([position('9101', 1000, 50, 51)], { accounts: [account({ at: at(10, 20) })], refresh: idle(refresh) });
+    return lineRefresh(v, holdingOf(v, 'SIM:9101', NOW)!.asOf, online);
+  };
+  const quiet = { text: '', warn: false, title: '' };
+  assert.deepEqual(of({}), { ...quiet, action: { label: '更新', does: 'refresh', icon: true } });
+  assert.deepEqual(of({ last: { at: at(10, 20), ok: true }, blocked: { reason: 'recent' } }), { ...quiet, action: { label: '更新', does: null, icon: true } });
+  assert.deepEqual(of({ last: { at: at(10, 25), ok: false, reason: 'cancelled' } }), { ...quiet, action: { label: '更新', does: 'refresh', icon: true } }, '自己取消的不用寫');
+  assert.deepEqual(of({ blocked: { reason: 'market' } }), { ...quiet, action: undefined });
+  assert.deepEqual(of({}, false), { ...quiet, action: undefined });
+  // 查到一半斷線、被限流：不能再按，但不能什麼都不寫，看起來會像已經是最新的
+  const last = (reason: RefreshReason) => ({ at: at(10, 25), ok: false, reason });
+  assert.deepEqual(of({ last: last('dropped'), blocked: { reason: 'dropped', until: at(10, 40) } }), { text: '行情斷線，先停了', warn: true, title: '更新時行情斷過線，10:40 以後才能再更新', action: undefined });
+  assert.deepEqual(of({ last: last('timeout'), blocked: { reason: 'market' } }), { text: '券商沒有回應', warn: true, title: '行情連上以後才能更新', action: undefined });
+  assert.deepEqual(of({ last: last('timeout') }, false), { text: '券商沒有回應', warn: true, title: '連上伺服器以後才能更新', action: undefined });
+  assert.deepEqual(of({ last: last('cancelled'), blocked: { reason: 'market' } }), { ...quiet, action: undefined });
+  assert.deepEqual(of({ state: 'running' }).action, { label: '查詢中', does: null });
+  assert.deepEqual(of({ state: 'queued' }).action, { label: '排隊中', does: null });
+  assert.deepEqual(of({ last: { at: at(10, 25), ok: false, reason: 'timeout' } }), { text: '券商沒有回應', warn: true, title: '', action: { label: '再試一次', does: 'refresh' } });
 });
 
 test('AC-3-11 不只一個帳戶：有一個還沒重查、從沒查成過，就寫出來；查到空的還沒確認也寫', () => {

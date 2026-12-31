@@ -28,7 +28,7 @@ export function createHoldingWidget(context: WidgetContext<HTMLElement>): Widget
   const tags = el('span', 'hd-tags', now.box);
   // 電腦：幾點查的寫在「現」後面的括號裡；手機不寫時間（使用者 2026-12-30）
   const asOf = phone ? part('hd-one-at') : el('span', 'hd-one-at', now.box);
-  // 還沒含今天的交易：一顆「更新」（使用者 2026-12-30），不能查的時候寫字；電腦在括號後面、手機在損益前面
+  // 還沒含今天的交易：一顆「更新」（使用者 2026-12-30），不能查的時候寫字；查過今天的只留圖示（使用者 2026-12-31）。電腦在括號後面、手機在損益前面
   const again = part('hd-one-again');
   const reason = el('span', '', again);
   const button = refreshButton(again, account);

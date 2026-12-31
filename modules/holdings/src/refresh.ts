@@ -16,7 +16,9 @@ export function refreshButton(parent: HTMLElement, account: Pick<AccountAccess, 
     element,
     set(action) {
       does = action.does;
-      put(text, action.label);
+      put(text, action.icon ? '' : action.label);
+      const name = action.icon ? action.label : '';
+      if (element.title !== name) { element.title = name; if (name) element.setAttribute('aria-label', name); else element.removeAttribute('aria-label'); }
       // 只在真的不能按時停用；用 aria-disabled 會讓人以為按了沒反應
       if (element.disabled !== (does === null)) element.disabled = does === null;
       element.classList.toggle('hd-plain', !action.label.includes('更新'));
