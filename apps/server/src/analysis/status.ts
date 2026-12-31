@@ -6,8 +6,8 @@ import type { Analysis, Reason } from '@istock/trade-analysis';
 export interface AnalysisStatus {
   /** noAccounts 還沒有證券帳戶的帳務；empty 沒有交易也沒有庫存；notYet 還沒有一天是帳務和行情都齊的；ok 算好了。 */
   state: 'noAccounts' | 'empty' | 'notYet' | 'ok';
-  /** 日 K、公司行動、帳務各更新到哪一天；沒有的是 null。 */
-  sources: { prices: string | null; actions: string | null; /** 帳務的庫存、已實現各查到哪一天：每個帳戶都有的。 */ positions?: string | null; realized?: string | null };
+  /** 日 K、公司行動、股利、帳務各更新到哪一天；沒有的是 null。 */
+  sources: { prices: string | null; actions: string | null; /** 每股股利、換發率。 */ dividends: string | null; /** 帳務的庫存、已實現各查到哪一天：每個帳戶都有的。 */ positions?: string | null; realized?: string | null };
   through?: string;
   since?: string;
   counts?: { realized: number; openLots: number; instruments: number; closed: number; open: number };
@@ -62,7 +62,7 @@ const STATES: Readonly<Record<Exclude<AnalysisStatus['state'], 'ok'>, string>> =
   noAccounts: '還沒有證券帳戶的帳務：先照 accounting-status 收集', empty: '帳務裡還沒有平倉，也沒有哪一天買進的明細', notYet: '還沒有一天是帳務和行情都齊的，先不算',
 };
 export function analysisLines(s: AnalysisStatus): string[] {
-  const out = [`日 K 更新到 ${s.sources.prices ?? '（還沒抓過）'}｜公司行動更新到 ${s.sources.actions ?? '（還沒抓過）'}`];
+  const out = [`日 K 更新到 ${s.sources.prices ?? '（還沒抓過）'}｜公司行動更新到 ${s.sources.actions ?? '（還沒抓過）'}｜股利更新到 ${s.sources.dividends ?? '（還沒抓齊過）'}`];
   if (s.sources.positions !== undefined) out.push(`帳務的庫存查到 ${s.sources.positions ?? '（還沒查齊）'}｜已實現查到 ${s.sources.realized ?? '（還沒查齊）'}`);
   if (s.state !== 'ok') return [`還沒算：${STATES[s.state]}`, ...out];
   const { counts, coarse, checks, cost } = s;

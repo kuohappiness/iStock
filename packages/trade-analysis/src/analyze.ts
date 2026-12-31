@@ -271,13 +271,15 @@ export function analyze(input: AnalysisInput): Analysis {
     const flows: Flow[] = [];
     const marketFlows: Flow[] = [];
     const marketDaily: number[] = [];
-    const hasIndex = skip < n && a + skip > 0 && !Number.isNaN(m.index[a + skip - 1]!);
+    // 指數可能比算到的那天晚：線只畫到有的那天，整段要比的（期間最後一天還沒有）就寫沒有，不當成那幾天漲跌 0%。
+    const starts = skip < n && a + skip > 0 && !Number.isNaN(m.index[a + skip - 1]!);
+    const hasIndex = starts && !Number.isNaN(m.index[b]!);
     let before = skip === 0 ? valueBefore : 0;
     let marketUnits = 0;
     let heldDays = 0;
     if (before > 0) {
       flows.push({ day: days[a - 1]!, amount: -before });
-      if (hasIndex) { marketFlows.push({ day: days[a - 1]!, amount: -before }); marketUnits = before / m.index[a - 1]!; }
+      if (starts) { marketFlows.push({ day: days[a - 1]!, amount: -before }); marketUnits = before / m.index[a - 1]!; }
     }
     for (let i = skip; i < n; i++) {
       const base = before + long.open[i]!;
@@ -288,8 +290,8 @@ export function analyze(input: AnalysisInput): Analysis {
       const paid = long.open[i]! + long.openCost[i]!;
       const back = long.close[i]! - long.closeCost[i]! + long.income[i]!;
       if (paid !== 0 || back !== 0) flows.push({ day: days[a + i]!, amount: back - paid });
-      if (!hasIndex) continue;
       const level = m.index[a + i]!;
+      if (!starts || Number.isNaN(level)) continue;
       marketDaily.push(level / m.index[a + i - 1]! - 1);
       marketUnits += paid / level;
       // 賣掉同樣比例的部位：賣出的金額佔賣出加上剩下的多少。
@@ -312,10 +314,10 @@ export function analyze(input: AnalysisInput): Analysis {
     const falls = drawdowns(daily);
     const dayAt = (i: number): string => days[a + skip + i]!;
 
-    const months = new Map<string, { pnl: number; level: number; market: number; costs: number; fee: number; tax: number; days: number; value: number; bought: number; sold: number }>();
+    const months = new Map<string, { pnl: number; level: number; market: number; costs: number; fee: number; tax: number; days: number; value: number; bought: number; sold: number; compared: number }>();
     for (let i = shown; i < n; i++) {
       const key = days[a + i]!.slice(0, 7);
-      const month = months.get(key) ?? { pnl: 0, level: 1, market: 1, costs: 0, fee: 0, tax: 0, days: 0, value: 0, bought: 0, sold: 0 };
+      const month = months.get(key) ?? { pnl: 0, level: 1, market: 1, costs: 0, fee: 0, tax: 0, days: 0, value: 0, bought: 0, sold: 0, compared: 0 };
       month.pnl += pnl[i]!;
       if (i >= skip) {
         month.days++;
@@ -323,14 +325,15 @@ export function analyze(input: AnalysisInput): Analysis {
         month.bought += long.open[i]!;
         month.sold += long.close[i]!;
         month.level *= 1 + daily[i - skip]!;
-        month.market *= 1 + (hasIndex ? marketDaily[i - skip]! : 0);
+        const theirDay = marketDaily[i - skip];
+        if (theirDay !== undefined) { month.market *= 1 + theirDay; month.compared++; }
       }
       month.costs += costByDay[i]!;
       month.fee += byDay.fee[i]!;
       month.tax += byDay.tax[i]!;
       months.set(key, month);
     }
-    const monthRows = [...months].map(([month, x]): Month => ({ month, pnl: x.pnl, rate: x.days ? figure(x.level - 1) : missing('none'), market: !x.days ? missing('none') : hasIndex ? figure(x.market - 1) : missing('noIndex'), costs: x.costs, fee: x.fee, tax: x.tax, turnover: x.value > 0 ? figure((Math.min(x.bought, x.sold) * x.days) / x.value) : missing('none') }));
+    const monthRows = [...months].map(([month, x]): Month => ({ month, pnl: x.pnl, rate: x.days ? figure(x.level - 1) : missing('none'), market: !x.days ? missing('none') : x.compared === x.days ? figure(x.market - 1) : missing('noIndex'), costs: x.costs, fee: x.fee, tax: x.tax, turnover: x.value > 0 ? figure((Math.min(x.bought, x.sold) * x.days) / x.value) : missing('none') }));
 
     const trades = closedTrades(a, b);
     const list = trades.map((u) => episodeOf(u, m)).filter((e) => e !== null);
@@ -371,7 +374,7 @@ export function analyze(input: AnalysisInput): Analysis {
         coarse: { items, pnl: coarsePnl, unknown: items.filter((i) => i.pnl === null).length },
         check: { difference: Math.abs(difference) < 1e-6 ? 0 : difference, ok: Math.abs(difference) <= Math.max(1, closedLots) },
       },
-      curve: { days: days.slice(a + shown, b + 1), own: [...blank, ...own], market: [...blank, ...(hasIndex ? theirs : daily.map(() => null))], pnl: [...pnl.subarray(shown)], value: [...long.value.subarray(shown)] },
+      curve: { days: days.slice(a + shown, b + 1), own: [...blank, ...own], market: [...blank, ...daily.map((_, i) => theirs[i] ?? null)], pnl: [...pnl.subarray(shown)], value: [...long.value.subarray(shown)] },
       returns: {
         total: totalFigure, year: daily.length ? annualized(own.at(-1)!, daily.length, options) : missing('none'), market: marketFigure,
         excess: totalFigure.value === null ? totalFigure : marketFigure.value === null ? marketFigure : figure(totalFigure.value - marketFigure.value),

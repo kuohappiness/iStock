@@ -151,7 +151,7 @@ test('帳務讀好了就算、算好送新的一份；同一份不重算；換�
   s.source.give(facts);
   assert.deepEqual([s.states[0]!.computing, s.states[0]!.revision, s.states[0]!.accounts], [true, null, [{ accountRef: 'sample-1', broker: '永豐', at: facts.accounts[0]!.at }]]);
   const first = await s.settled();
-  assert.deepEqual([first.through, first.problem, first.dividendsThrough, first.feePlans], [LAST, undefined, null, facts.feePlans]);
+  assert.deepEqual([first.through, first.problem, first.dividendsThrough, first.feePlans], [LAST, undefined, LAST, facts.feePlans]);
   const report = value<'report'>(await s.ask('report', { selection: 'all' })) as AnalysisReport;
   assert.equal(first.since, report.report.curve.days[0]);
   assert.ok(report.report.episodes.list.length > 20 && report.report.episodes.list.every((e) => report.names[e.instrument as keyof typeof report.names]));
@@ -260,7 +260,7 @@ test('算好的那一份自己壞掉、一則算太久：等著的回 failed，�
   assert.deepEqual([s.states.at(-1)!.revision, s.states.at(-1)!.problem], [null, 'failed']);
   await until(() => { const now = s.analysis.state()!; return now.revision !== null && now.revision !== first.revision && !now.problem; }, '重算');
   // 關掉之後才問的
-  const calculator = startCalculator({ facts: new TextEncoder().encode(JSON.stringify(facts)).buffer as ArrayBuffer, market: '/nowhere', indexes: [], sources: { prices: LAST, actions: LAST }, missing: { unread: {}, unknown: {} }, busyTimeoutMs: 1 }, { compute: 60_000, query: 1_000 }, () => assert.fail('沒有算好就不算壞掉'));
+  const calculator = startCalculator({ facts: new TextEncoder().encode(JSON.stringify(facts)).buffer as ArrayBuffer, market: '/nowhere', indexes: [], sources: { prices: LAST, actions: LAST, dividends: LAST }, missing: { unread: {}, unknown: {} }, busyTimeoutMs: 1 }, { compute: 60_000, query: 1_000 }, () => assert.fail('沒有算好就不算壞掉'));
   assert.equal((await calculator.ready as { status: { state: string } }).status.state, 'notYet');
   assert.deepEqual([code(await calculator.query({ kind: 'episode', id: 1 })), await calculator.hasDividend('a', 'b', 'c')], ['failed', undefined]);
 });
@@ -268,7 +268,7 @@ test('算好的那一份自己壞掉、一則算太久：等著的回 failed，�
 test('一陣子沒人問就把算好的放掉，有人問再用同一份算一次：revision 不變、答得一樣；正在回答、正在再算的時候不放', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const log: string[] = [];
-  const ok = (market: string): Computed => ({ ok: true, status: { state: 'ok', sources: { prices: LAST, actions: LAST }, through: LAST, since: '2025-01-02' }, market });
+  const ok = (market: string): Computed => ({ ok: true, status: { state: 'ok', sources: { prices: LAST, actions: LAST, dividends: LAST }, through: LAST, since: '2025-01-02' }, market });
   const on = { dead: (code: string) => { log.push(`dead ${code}`); }, moved: (_: Calculator, reply: Computed & { ok: true }) => { log.push(`moved ${reply.market}`); } };
   let answer: ((text: string) => void) | undefined;
   /** 第幾份、算出來的是什麼；答的時候要等測試給。 */
@@ -318,7 +318,7 @@ test('一陣子沒人問就把算好的放掉，有人問再用同一份算一�
   t.mock.timers.tick(1000);
   assert.deepEqual(log.splice(0), ['stop 2']);
   // 再算不成：先說壞了才答。
-  for (const [reply, code] of [[{ ok: false, code: 'timeout' }, 'timeout'], [{ ok: true, status: { state: 'notYet', sources: { prices: null, actions: null } } }, 'notYet']] as const) {
+  for (const [reply, code] of [[{ ok: false, code: 'timeout' }, 'timeout'], [{ ok: true, status: { state: 'notYet', sources: { prices: null, actions: null, dividends: null } } }, 'notYet']] as const) {
     const asked = kept.query({});
     await tick();
     give(reply);
