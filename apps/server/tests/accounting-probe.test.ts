@@ -46,7 +46,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, keyStar
   const secrets: Record<string, string> = { [SINOPAC_SECRETS.apiKey]: 'market-key-1', [SINOPAC_SECRETS.secretKey]: 'market-secret-1', [ACCOUNTING_SECRETS.apiKey]: fake.key, [ACCOUNTING_SECRETS.secretKey]: fake.secret };
   const clock = { now: at('2026-12-28T15:00') };
   /** 帳務的 shioaji 跑的程式：和真的一樣，自己的 log 裡寫了帳號與身分證字號。 */
-  const script = `require('fs').writeFileSync(process.env.SJ_LOG_DIR + '/shioaji.log', 'login ${FAKE_PERSON.person_id} 7654321 ok'); setInterval(() => {}, 1000)`;
+  const script = `const fs = require('fs'); const log = process.env.SJ_LOG_DIR + '/shioaji.log'; fs.writeFileSync(log + '.tmp', 'login ${FAKE_PERSON.person_id} 7654321 ok'); fs.renameSync(log + '.tmp', log); setInterval(() => {}, 1000)`;
   /** 看盤那支問到的連線：自己 1 條，帳務那支開著時多 1 條。 */
   const links: { count: () => number | undefined; asked: number } = { count: () => 1 + children.filter(alive).length, asked: 0 };
   const pauses: number[] = [];
@@ -55,7 +55,11 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, keyStar
     dataDir, platform: currentPlatform(), secret: (name: string) => secrets[name], store: async (name: string, value: string) => { secrets[name] = value; }, log, market: () => ({ pid: 4321, connected: true, drops: 0 }), nowMs: () => clock.now,
     session: {
       pin, port: fake.port, pollMs: 20, portFreeMs: 200, readEnv: () => undefined, execArgv: [],
-      platform: { ...sinopacPlatform(), listeners: async () => children.filter(alive).map((c) => ({ pid: c.pid!, address: '127.0.0.1' })) },
+      platform: {
+        ...sinopacPlatform(),
+        // log 寫好了才算在聽：不然跑得太快時，結束後比對的檔還是空的。
+        listeners: async () => (existsSync(dirs.logs) && readdirSync(dirs.logs).some((f) => f.endsWith('.log')) ? children.filter(alive).map((c) => ({ pid: c.pid!, address: '127.0.0.1' })) : []),
+      },
       spawn: (_file: string, args: readonly string[], o: object) => {
         if (args[0] === 'utils') { logouts++; return nodeSpawn(process.execPath, ['-e', ''], o); }
         const child = nodeSpawn(process.execPath, ['-e', script], o);
