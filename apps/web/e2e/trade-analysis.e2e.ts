@@ -42,7 +42,7 @@ test('頂端還沒有入口，設定頁也還沒有它的顏色；直接開網�
   assert.equal(await page.locator('.dt-pages').count(), 0);
   await page.evaluate(() => { location.hash = '#/settings'; });
   await page.waitForSelector('.look-color[data-token="--up"]');
-  assert.equal(await page.locator('.look-color[data-token^="--analysis-"]').count(), 0, '改了看不到變化的不列');
+  assert.equal(await page.locator('.look-color[data-token^="--analysis-"]').count(), 0, '還在試用，先不列');
   await enter(page);
   await ready(page);
   const year = fake.state.through!.slice(0, 4);

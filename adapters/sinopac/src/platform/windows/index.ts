@@ -7,18 +7,21 @@ import type { SinopacPlatform } from '../types.ts';
 const root = () => process.env['SystemRoot'] || 'C:\\Windows';
 const system32 = (exe: string) => win32.join(root(), 'System32', exe);
 const powershell = () => win32.join(root(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+/** 跑一段 PowerShell，回印出來的字；跑不成是 undefined。非同步：開 PowerShell 約 1 秒，同步的話報價跟著停。 */
+const query = (script: string) => new Promise<string | undefined>((resolve) => {
+  execFile(powershell(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 15_000 }, (error, out) => resolve(error ? undefined : out.trim()));
+});
 
 export const windows: SinopacPlatform = {
   target: 'win32-x64',
   accountingVerified: true,
   makeExecutable() {},
-  processInfo(pid) {
+  async processInfo(pid) {
     if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
-    const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { @{ s = $p.CreationDate.ToUniversalTime().ToString('o'); p = $p.ExecutablePath } | ConvertTo-Json -Compress }`;
-    const result = spawnSync(powershell(), ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
-    if (result.status !== 0 || !result.stdout.trim()) return undefined;
+    const text = await query(`$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { @{ s = $p.CreationDate.ToUniversalTime().ToString('o'); p = $p.ExecutablePath } | ConvertTo-Json -Compress }`);
+    if (!text) return undefined;
     try {
-      const value = JSON.parse(result.stdout) as { s?: string; p?: string };
+      const value = JSON.parse(text) as { s?: string; p?: string };
       return value.s && value.p ? { startedAt: value.s, path: value.p } : undefined;
     } catch {
       return undefined;
@@ -37,12 +40,8 @@ export const windows: SinopacPlatform = {
   async listeners(port) {
     if (!Number.isInteger(port) || port <= 0 || port > 65_535) return undefined;
     const script = `@(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { @{ p = [int]$_.OwningProcess; a = [string]$_.LocalAddress } }) | ConvertTo-Json -Compress`;
-    // 非同步執行：伺服器在等 shioaji 聽埠時會查好幾次，不能卡住主執行緒。
-    const stdout = await new Promise<string | undefined>((resolve) => {
-      execFile(powershell(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 15_000 }, (error, out) => resolve(error ? undefined : out));
-    });
-    if (stdout === undefined) return undefined;
-    const text = stdout.trim();
+    const text = await query(script);
+    if (text === undefined) return undefined;
     if (!text) return [];
     try {
       const value = JSON.parse(text) as unknown;

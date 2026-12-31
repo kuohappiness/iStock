@@ -7,7 +7,7 @@
 // - 當掉時重啟：💡 從 5 秒起每次加倍，一天（系統時鐘的台北日期）最多 5 次（永豐有登入次數與連線數的限制）；超過就停下、狀態寫出來，
 //   之後每 10 分鐘看一次日期，到了隔天自己再啟動（伺服器不用重開）。次數存在狀態檔，伺服器重開也照算。
 // - 伺服器啟動時清掉上一次留下來的：狀態檔記著程序編號、啟動時間與程式的路徑，三個都和現在那個編號的程序對得上才結束它，
-//   編號被別的程式重用時不會殺錯。
+//   編號被別的程式重用時不會殺錯。剛開好、啟動時間還沒查到就被強制結束的，只比編號與路徑（cleanupStale）。
 // - 子程序的輸出不存、不寫 log、不轉給任何地方：6b 的哨兵測試看到它的標準錯誤會印出金鑰的前 10 個字（〈平台事實〉）。
 //   只在記憶體裡一行一行比對，抽出「為什麼結束」的種類（登入、網路、埠、權限、當掉）與全大寫加底線的錯誤代碼
 //   （金鑰沒有底線；和金鑰重疊的代碼也丟掉），連同結束代碼放進狀態與 log（第 8 段握手：不然看不出為什麼一直結束）。
@@ -24,7 +24,7 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { verifyBinary } from './binary.ts';
 import type { ShioajiPin } from './pins.ts';
@@ -179,6 +179,9 @@ interface StateFile {
   recycledAt?: number;
 }
 
+/** 核對程式的雜湊、開程式、等它登入、關掉與登出。 */
+export type LaunchStep = 'verify' | 'spawn' | 'login' | 'close';
+
 export interface ShioajiProcessOptions {
   pin: ShioajiPin;
   binaryPath: string;
@@ -194,6 +197,8 @@ export interface ShioajiProcessOptions {
   /** 測試換掉；預設是 node:child_process 的 spawn。 */
   spawn?: (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   onState?(state: ShioajiState): void;
+  /** 接下來要做哪一步：開程式、開好了等它登入（量主執行緒停在哪一步用；核對雜湊與關掉由開的人說）。 */
+  onStep?(step: LaunchStep): void;
   log?: { info(event: string, fields?: Record<string, unknown>): void; warn(event: string, fields?: Record<string, unknown>): void };
 }
 
@@ -207,24 +212,35 @@ const writeStateFile = (path: string, value: StateFile): void => {
   renameSync(temp, path);
 };
 
-/** 清掉上一次留下來的程序：編號、啟動時間、程式的路徑三個都對得上才結束它。帳務的那一支平常不跑，伺服器啟動時單獨叫這個。 */
-export function cleanupStale(stateFile: string, platform: Pick<SinopacPlatform, 'processInfo' | 'kill'>, log?: ShioajiProcessOptions['log']): void {
+/** 同一個檔嗎：大小寫、短檔名、連結不同的寫法算一樣。 */
+const samePath = (a: string, b: string): boolean => {
+  const real = (path: string) => { try { return realpathSync.native(path).toLowerCase(); } catch { return path.toLowerCase(); } };
+  return a === b || real(a) === real(b);
+};
+
+/**
+ * 清掉上一次留下來的程序：編號、啟動時間、程式的路徑三個都對得上才結束它。帳務的那一支平常不跑，伺服器啟動時單獨叫這個。
+ * 啟動時間是空的：剛開好、還沒查到就被強制結束的。那時看編號與路徑：那支程式在伺服器自己的資料夾裡，別的程式不會從那裡跑。
+ */
+export async function cleanupStale(stateFile: string, platform: Pick<SinopacPlatform, 'processInfo' | 'kill'>, log?: ShioajiProcessOptions['log']): Promise<void> {
   const saved = readStateFile(stateFile);
   if (saved.pid === undefined || saved.startedAt === undefined || saved.path === undefined) return;
-  const live: ProcessInfo | undefined = platform.processInfo(saved.pid);
-  if (live && live.startedAt === saved.startedAt && live.path === saved.path) {
+  const live: ProcessInfo | undefined = await platform.processInfo(saved.pid);
+  // 查的時候可能已經換了一支、啟動時間剛補上、或別的次數改過：照現在的檔比、照現在的檔改。
+  const { pid, startedAt = '', path = '', ...rest } = readStateFile(stateFile);
+  if (pid !== saved.pid) return;
+  if (live && (startedAt === '' ? samePath(live.path, path) : live.startedAt === startedAt && live.path === path)) {
     platform.kill(saved.pid);
     log?.info('sinopac.stale-killed');
   } else if (live) {
     log?.warn('sinopac.stale-mismatch');
   }
-  const { pid: _pid, startedAt: _s, path: _p, ...rest } = saved;
   writeStateFile(stateFile, rest);
 }
 
 export interface ShioajiProcess {
-  /** 清掉上一次留下來的、核對雜湊、啟動。 */
-  start(): void;
+  /** 清掉上一次留下來的、核對雜湊、啟動。沒有留下來的，叫的當下就啟動好了。 */
+  start(): Promise<void>;
   /** 結束它（不再重啟），清掉狀態檔的程序編號。 */
   stop(): Promise<void>;
   /** 今天的重啟次數歸零，沒在跑就馬上啟動（使用者要求時）。 */
@@ -247,6 +263,10 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
   let child: ChildProcess | undefined;
   let restartTimer: unknown;
   let stopping = false;
+  /** start() 正在清上一次留下來的：清完它自己會啟動。 */
+  let cleaning = false;
+  /** 第幾次 start：清的時候停了又開，前一次的不再往下做。 */
+  let turn = 0;
   let output = { kinds: new Set<string>(), codes: new Set<string>() };
   let lastExit: ExitInfo | undefined;
   const secrets = () => [options.env.credentials.apiKey, options.env.credentials.secretKey];
@@ -261,6 +281,7 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     if (!verifyBinary(options.binaryPath, options.pin)) { setState({ kind: 'failed', reason: 'binaryHash' }); return; }
     if (findDotEnv(options.workDir)) { setState({ kind: 'failed', reason: 'envFile' }); return; }
     setState({ kind: 'starting' });
+    options.onStep?.('spawn');
     let stdin: { fd: number; close(): void } | undefined;
     try {
       stdin = options.platform.oneShotStdin?.(harnessBootstrap(), dirname(options.stateFile));
@@ -304,9 +325,15 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     proc.once('close', (code: number | null, signal: string | null) => { if (child === proc) onExit(code, signal); });
     const pid = proc.pid;
     if (pid === undefined) return;
-    const info = options.platform.processInfo(pid);
-    writeState({ ...readState(), pid, startedAt: info?.startedAt ?? '', path: info?.path ?? options.binaryPath });
+    // 編號馬上存：伺服器這時被強制結束，下次也清得到。啟動時間晚一點查到才補上。
+    writeState({ ...readState(), pid, startedAt: '', path: options.binaryPath });
+    options.onStep?.('login');
     setState({ kind: 'running', pid });
+    options.platform.processInfo(pid).then((info) => {
+      // 已經結束、停下、換了一支的，狀態檔裡不是這個編號。
+      const saved = readState();
+      if (info && saved.pid === pid) writeState({ ...saved, startedAt: info.startedAt, path: info.path });
+    }).catch((error: unknown) => { options.log?.warn('sinopac.process-info-failed', { code: (error as { code?: unknown } | undefined)?.code }); });
   };
 
   /** 每 10 分鐘看一次日期，隔天自己再啟動（伺服器沒重開時）。 */
@@ -349,12 +376,17 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
   };
 
   return {
-    start() {
+    async start() {
       stopping = false;
+      const mine = ++turn;
       // shioaji 自己不建這幾個資料夾（暫存資料夾在 Windows 指到 homeDir\\temp）：沒有的話一啟動就可能結束（backlog ⑤）。
       for (const dir of [options.workDir, options.env.homeDir, join(options.env.homeDir, 'temp'), options.env.logDir]) mkdirSync(dir, { recursive: true });
       options.platform.privateDir?.(options.env.homeDir);
-      cleanupStale(options.stateFile, options.platform, options.log);
+      cleaning = readState().pid !== undefined;
+      if (cleaning) {
+        try { await cleanupStale(options.stateFile, options.platform, options.log); } finally { if (mine === turn) cleaning = false; }
+        if (mine !== turn || stopping) return;
+      }
       const saved = readState();
       const day = options.today();
       const counts = todayCounts(saved, day);
@@ -382,9 +414,9 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
         // 保底的計時取消：不然關機時 Node 要多等 5 秒才結束（補審 N9）。
         clearTimeout(wait);
       }
-      // 5 秒內沒結束：紀錄留著，下次啟動時照 pid、啟動時間、路徑找到它清掉。
+      // 5 秒內沒結束、或上一次留下來的還沒清完：紀錄留著，下次啟動時照 pid、啟動時間、路徑找到它清掉。
       const { pid: _pid, startedAt: _s, path: _p, ...rest } = readState();
-      if (exitedInTime && existsSync(options.stateFile)) writeState(rest);
+      if (exitedInTime && !cleaning && existsSync(options.stateFile)) writeState(rest);
       setState({ kind: 'stopped' });
     },
     restart() {
@@ -395,7 +427,7 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       const day = options.today();
       writeState({ ...rest, day, restarts: 0, starts: 0, ...todayRecycles(saved, day) });
       options.log?.info('sinopac.restart-requested');
-      if (!child) launch();
+      if (!child && !cleaning) launch();
     },
     recycle(nowMs, keep = 0) {
       const proc = child;

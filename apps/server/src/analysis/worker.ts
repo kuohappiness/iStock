@@ -42,7 +42,7 @@ function run({ facts: bytes, market, indexes, sources: updated, missing, busyTim
   if (!input) return { state: 'notYet', sources };
   const analysis = analyze(input);
   if (analysis.through === null) return { state: 'notYet', sources };
-  marketHash = createHash('sha256').update(JSON.stringify([input.days, [...input.bars], input.events, input.unknown])).digest('hex');
+  marketHash = createHash('sha256').update(JSON.stringify([input.days, [...input.bars], input.events, input.unknown, input.index])).digest('hex');
   answers = createAnswers(analysis, input, Object.fromEntries(facts.names.map((n) => [n.instrument, n.name])));
   return { state: 'ok', sources, through: analysis.through, ...summarizeAnalysis(facts, input.days, analysis) };
 }

@@ -99,6 +99,27 @@ test('AC-T-18 手機：五頁與長期持有從頭捲到底，沒有東西跑到
   assert.deepEqual(errors, []);
 });
 
+test('入口打開以前：手機從設定頁最下面點進去，寫明是試用的；快捷列停在「設定」，回得來；沒有帳務就不列', async () => {
+  const { page, errors } = phone;
+  await page.locator('.tabbar [data-tab="settings"]').tap();
+  const line = page.locator('.settings [data-trial="trade-analysis"]');
+  assert.equal(await line.innerText(), '交易分析　試用中，數字還沒核對過');
+  // 伺服器沒有帳務：那一行不見，其他的還在
+  await server.admin('test.holdings', { state: null });
+  await until(() => line.count(), (n) => n === 0, '沒有帳務就不列');
+  assert.equal(await page.locator('.settings-more a').count(), 2);
+  await server.admin('test.holdings', { state: holdings([position('A001', 7919, 501.37, 580)]) });
+  await line.waitFor();
+  await line.locator('a').tap();
+  await page.locator('.ta-hero').waitFor();
+  assert.equal(await page.locator('.tabbar [aria-current]').getAttribute('data-tab'), 'settings');
+  await page.locator('.tabbar [data-tab="settings"]').tap();
+  await line.waitFor();
+  await enter(page);
+  await page.locator('.ta-hero').waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test('AC-T-18 iPad：直放往下排、沒有東西跑到畫面外；轉成橫放一次一張，和電腦一樣', async () => {
   const { page, errors } = await open(IPAD);
   for (const width of [820, 744]) {

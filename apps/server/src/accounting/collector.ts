@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ACCOUNTING_SECRETS, cleanupAccounting, openAccountingSession } from '@istock/adapter-sinopac';
-import type { AccountingOpenFailure, AccountingSession, AccountingSessionOptions } from '@istock/adapter-sinopac';
+import type { AccountingOpenFailure, AccountingSession, AccountingSessionOptions, LaunchStep } from '@istock/adapter-sinopac';
 import { isSealed, lastGoodOf } from '@istock/accounting';
 import type { AccountHoldings, AccountProgress, CurrentHoldings, UserEdit } from '@istock/accounting';
 import type { HoldingsRefresh, HoldingsState, Instrument, RefreshReason } from '@istock/model';
@@ -38,6 +38,7 @@ import { createTransfer } from './transfer.ts';
 export type RunReason = 'ok' | 'some' | 'otherAccounts' | 'noAccounts' | 'accounts' | 'vault' | 'identity' | 'db' | 'error' | StopReason | AccountingOpenFailure;
 type Tried = Attempts & { /** 代稱/哪一種 → 錯誤的代碼。 */ failed?: Record<string, string> };
 interface LastRun { at: number; slot: string; reason: RunReason; detail?: string; seconds: number; requests: number; /** 這段時間（到登出後 30 秒）看盤那支斷了幾次。 */ marketDrops?: number; /** 這段時間伺服器的主執行緒停頓多久、在哪一步。 */ pauses?: Pauses }
+interface Pressed { at: number; seconds: number; marketDrops: number; pauses: Pauses }
 interface Saved {
   v: 1;
   on: boolean;
@@ -62,6 +63,8 @@ interface Saved {
   quietUntil?: number;
   /** 按「更新」：哪一天、登入了幾次、看盤斷了幾次、被限流了沒。和收集的分開算。 */
   refresh?: { day: string; n: number; drops: number; limited?: boolean };
+  /** 上一次按「更新」自己開一支查的（收集途中順便查的不算）：從準備到關好多久、看盤斷幾次、停頓多久。 */
+  pressed?: Pressed;
   /** 登入後一個認得的帳戶都沒有。 */
   other?: boolean;
   /** 加密的帳務檔不見或壞了，什麼時候改用前一晚的。 */
@@ -208,6 +211,7 @@ export interface CollectStatus {
   backfillError: string | undefined;
   changes: Saved['changes'];
   last: LastRun | undefined;
+  pressed: Pressed | undefined;
   /** 下一次什麼時候。 */
   next: number | undefined;
   /** 資料庫打不開的代碼。 */
@@ -413,10 +417,10 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     signal.addEventListener('abort', stop, { once: true });
     options.connections().then(resolve, stop).finally(() => signal.removeEventListener('abort', stop));
   });
-  const open = async (signal: AbortSignal): Promise<{ ok: true; session: AccountingSession } | { ok: false; reason: RunReason; detail?: string }> => {
+  const open = async (signal: AbortSignal, onStep?: (step: LaunchStep) => void): Promise<{ ok: true; session: AccountingSession } | { ok: false; reason: RunReason; detail?: string }> => {
     prepare(shioajiDir);
     if (scratchDir) prepare(scratchDir);
-    const opened = await openAccountingSession({ secret: (name) => options.vault().get(name), dir: shioajiDir, scratchDir, today: () => dayOf(nowMs()), log, signal, parse: parseReply, ...options.session });
+    const opened = await openAccountingSession({ secret: (name) => options.vault().get(name), dir: shioajiDir, scratchDir, today: () => dayOf(nowMs()), log, signal, parse: parseReply, onStep, ...options.session });
     if (opened.ok) {
       signal.addEventListener('abort', () => { void opened.session.close(); }, { once: true });
       return opened;
@@ -598,7 +602,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       // 檔案可能在上次看過之後被換掉：登入以前再確認一次是不是同一份。
       blocked = toConfirm().length > 0;
       say('啟動帳務的 shioaji、登入');
-      const opened = blocked ? { ok: false as const, reason: 'cancelled' as const } : await open(signal);
+      const opened = blocked ? { ok: false as const, reason: 'cancelled' as const } : await open(signal, pauses.step);
       pauses.step('query');
       if (opened.ok) { session = opened.session; outcome = await work(plan, session, db, signal, () => dropped() > 0, say); } else outcome = { ...outcome, reason: opened.reason, ...('detail' in opened && opened.detail ? { detail: opened.detail } : {}) };
     } catch (error) {
@@ -739,13 +743,17 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     const watch = setInterval(() => { if (dropped()) abort(); }, REFRESH_WATCH_MS);
     let db: AccountingDb | undefined;
     let session: AccountingSession | undefined;
+    const [at, began, pauses] = [nowMs(), performance.now(), watchPauses()];
+    let opening = false;
     const because = (reason: RefreshReason): RefreshReason => (dropped() ? 'dropped' : signal.aborted ? 'cancelled' : reason);
     try {
       db = live = await openDb();
       await readProgress(db);
       if (hidden()) return 'confirm';
-      const opened = await open(stop.signal);
+      opening = true;
+      const opened = await open(stop.signal, pauses.step);
       if (!opened.ok) return because('failed');
+      pauses.step('query');
       session = opened.session;
       const list = await accountList(session);
       if (!list || list === 'limited') return because(list ?? 'failed');
@@ -761,11 +769,15 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     } finally {
       clearInterval(watch);
       signal.removeEventListener('abort', abort);
+      pauses.step('close');
       await session?.close();
       if (!(await removeLeft(shioajiDir, scratchDir))) log.warn('accounting.remove-failed');
       if (db) await readBooks(db);
       live = undefined;
       await db?.close();
+      pauses.stop();
+      // 還沒開就停下的不記：會蓋掉上一次真的量到的。
+      if (opening) saved.pressed = { at, seconds: Math.round((performance.now() - began) / 1000), marketDrops: options.market().drops - drops, pauses: pauses.seen };
       if (dropped()) { today.drops++; saved.quietUntil = nowMs() + MARKET_DROPPED_MS; log.warn('accounting.market-dropped', { times: today.drops, refresh: true }); }
       save();
     }
@@ -904,7 +916,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     return {
       supported: options.supported, on: saved.on, hasKey: hasKey(), broken, running: job && { progress: job.progress, seconds: Math.round((performance.now() - job.startedAt) / 1000) },
       waiting: waiting && now < waiting.until ? waiting.reason : undefined, limited: saved.limited === dayOf(now), droppedOut: droppedOutAt(now),
-      confirm: toConfirm(), other: saved.other === true, hold: saved.hold === true, prices: saved.prices, backfillError: backfillError(), changes: saved.changes, last: saved.last, next: nextRun(now), dbError,
+      confirm: toConfirm(), other: saved.other === true, hold: saved.hold === true, prices: saved.prices, backfillError: backfillError(), changes: saved.changes, last: saved.last, pressed: saved.pressed, next: nextRun(now), dbError,
       file: existsSync(dbFile) ? { bytes: statSync(dbFile).size, sealed: isSealed(dbFile) } : undefined, backedUp: backedUp(), host: options.platform.accountingHost !== undefined, restored: saved.restored, asides: asides.filter((a) => a.fetches > 0 || a.marks > 0 || a.why),
       accounts: (progress ?? []).map((p) => accountStatus(p, now)),
       notYet: progress ? mapped().filter((k) => !progressOf(k.alias)).map(({ alias, type }) => ({ alias, type })) : [],
@@ -1099,7 +1111,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
           if (job) throw new AdminError('收集還沒停下來：等一下再試');
           options.gate.holder = 'delete';
           try {
-            try { cleanupAccounting(shioajiDir, log, options.session?.platform); } catch { log.warn('accounting.cleanup-failed'); }
+            try { await cleanupAccounting(shioajiDir, log, options.session?.platform); } catch { log.warn('accounting.cleanup-failed'); }
             let removed = true;
             for (const path of [dir, shioajiDir, join(options.dataDir, TRANSFER_FOLDER), ...(scratchDir ? [scratchDir] : [])]) {
               try { await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { removed = false; }

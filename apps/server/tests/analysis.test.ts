@@ -23,7 +23,9 @@ import { collected } from './support/books-kit.ts';
 import { collectKit } from './support/collect-kit.ts';
 
 const { sample, LAST } = kit;
-const { books, market, pricesOf, settings, booksOf, service } = kit;
+const { books, market, pricesOf, settings, booksOf, service, putShares, allShares } = kit;
+/** 股利的表只抓到帳務以前：這裡看公司行動自己怎麼標（兩邊都有的在 analysis-shares.test.ts）。 */
+const OLD = '2024-01-01';
 const SEEN = { through: '9999-12-30', missing: { unread: {}, unknown: {} }, booked: new Map<string, string>() };
 
 test('兩年的虛構帳務從頭跑到尾：每一段都算得出來，已實現和券商記的一樣，股數和每天的庫存一樣；印出來的沒有代號與金額', async (t) => {
@@ -38,7 +40,7 @@ test('兩年的虛構帳務從頭跑到尾：每一段都算得出來，已實�
   assert.deepEqual({ ...got.checks, jumps: 0 }, { quantity: 0, jumps: 0, unsplit: odd, unmatchedReceived: 0, totals: true, plansUnknown: 0, suggestLong: 0 });
   assert.ok(got.cost!.seconds > 0 && got.cost!.seconds < 60);
   const text = analysisLines(got).join('\n');
-  assert.match(text, /^算到 2025-12-31，從 2024-01-\d\d 起\n日 K 更新到 2025-12-31｜公司行動更新到 2025-12-31\n帳務的庫存查到 2025-12-31｜已實現查到 2025-12-31\n/);
+  assert.match(text, /^算到 2025-12-31，從 2024-01-\d\d 起\n日 K 更新到 2025-12-31｜公司行動更新到 2025-12-31｜股利更新到 2025-12-31\n帳務的庫存查到 2025-12-31｜已實現查到 2025-12-31\n/);
   assert.match(text, /每一段都算得出每天的部位\n每天加起來和總數一樣/);
   for (const said of [text, JSON.stringify(got), s.logs.join()]) assert.doesNotMatch(said, /120\d|TWSE|TPEX|sample-1/);
 
@@ -76,6 +78,7 @@ test('抱著的期間有公司行動、每股多少還不知道：那幾段只�
 test('表上有、沒存成的公司行動：抱過那天的標待確認，不說每一段都算得出來', async (t) => {
   const facts = await books();
   const dir = market(t, pricesOf(facts));
+  putShares(dir, { status: allShares(OLD) });
   const [id, day] = [facts.openLots[0]!.instrument, LAST];
   for (const missing of [{ 'exchange.eventsUnread': JSON.stringify({ [id]: [day] }) }, { 'exchange.eventsUnknown': JSON.stringify({ [id]: day }) }]) {
     const got = await service(t, dir, facts, { ...settings(), ...missing }).status();
@@ -104,7 +107,9 @@ test('換過市場的當成同一檔：抱著的那一段還沒結束；股數�
   const got = await service(t, market(t, rows), { ...facts, marks: [], received: [] }).status();
   assert.deepEqual([got.counts!.closed, got.counts!.open, got.counts!.instruments, got.checks!.quantity, got.coarse], [0, 1, 1, 0, []]);
   // 日 K 全寫在新的市場底下（以前匯入的）：舊的市場沒存成的公司行動照樣看得到。
-  const moved = await service(t, market(t, days.map((day): Row => [b, day, 1000])), { ...facts, marks: [], received: [] }, { ...settings(), 'exchange.eventsUnknown': JSON.stringify({ [a]: days[1] }) }).status();
+  const old = market(t, days.map((day): Row => [b, day, 1000]));
+  putShares(old, { status: allShares(OLD) });
+  const moved = await service(t, old, { ...facts, marks: [], received: [] }, { ...settings(), 'exchange.eventsUnknown': JSON.stringify({ [a]: days[1] }) }).status();
   assert.deepEqual(moved.coarse!.map((c) => [c.reason, c.instruments]), [['eventUnknown', 1]]);
 });
 
@@ -119,7 +124,7 @@ test('每一格都接到計算套件：標記、實收、折扣、庫存、參�
   const events = [{ instrument: id, day, reference: 9, cash: null }];
   const unknown = [{ instrument: id, from: day, to: day }];
   const bars = new Map([[id, [{ day, close: 9 }]]]);
-  const input = buildInput(more, { days: sample.days, bars, events, unknown }, [LAST])!;
+  const input = buildInput(more, { days: sample.days, bars, events, unknown, index: [] }, [LAST])!;
   assert.equal(input.through, sample.days.at(-3));
   assert.deepEqual([input.marks, input.received, input.feePlans, input.positionDays, input.events, input.unknown, input.bars, input.realized, input.openLots, input.taxClass!.get(id)], [new Map([[id, 'long']]), more.received, more.feePlans, facts.positionDays, events, unknown, bars, facts.realized, facts.openLots, 'stock']);
   assert.deepEqual([booksThrough(more), booksThrough({ ...more, accounts: [...more.accounts, { account: 'new', source: 'x', at: null }] })], [{ positions: sample.days.at(-3), realized: sample.days.at(-3) }, { positions: null, realized: null }]);
@@ -188,7 +193,7 @@ test('同一時間問兩次只算一次；算太久就放棄；關掉伺服器�
   await pending;
   let read = (): void => {};
   const books2 = booksOf(facts, { read: () => new Promise((resolve) => { read = resolve; }) });
-  const late = createAnalysis({ source: books2, storage: { getSetting: async () => undefined }, dataDir: dir, indexes: () => [], log: { info() {}, warn() {}, error() {}, flush: async () => {}, close: async () => {} } });
+  const late = createAnalysis({ source: books2, storage: { getSetting: async () => undefined, getMarketMeta: async () => undefined }, dataDir: dir, indexes: () => [], log: { info() {}, warn() {}, error() {}, flush: async () => {}, close: async () => {} } });
   const waiting = assert.rejects(Promise.resolve(late.commands['analysis-status']!({})), /正在停/);
   for (let i = 0; i < 5; i++) await setImmediate();
   const stopped = late.close();
@@ -205,21 +210,23 @@ test('行情怎麼讀：沒成交的那天不算收盤價；換過市場的接�
     ['TPEX:000021', '2025-11-05', 800], ['TPEX:000021', '2025-11-07', 900], ['TPEX:000021', '2026-01-05', 1000], ['TPEX:000021', '2026-01-06', 1100], ['TWSE:000021', '2026-01-07', 1200, { high: 1300, low: 1150 }], ['TPEX:000021', '2026-01-08', 9900],
     ['TWSE:000021', '2026-01-08', 1250, { volume: 0 }], ['TWSE:0000IX', '2026-01-09', 2_000_000, { volume: 0 }], ['TWSE:000022', '2025-10-01', 500],
   ], [['TPEX:000021', '2026-01-06', 1090, 'dividend'], ['TPEX:000021', '2026-01-08', 1, null], ['TWSE:000021', '2026-01-08', 1240, 'capitalReduction'], ['TWSE:000021', '2025-02-10', 900, 'dividend'], ['TWSE:000021', '2024-01-10', 900, 'dividend']]);
+  putShares(dir, { status: allShares(OLD) });
   const db = new DatabaseSync(join(dir, 'market.sqlite'), { readOnly: true });
   const got = readMarketFacts(db, ['TWSE:000021', 'TWSE:000022', 'UNKNOWN:000023'], '2026-01-05', ['TWSE:0000IX'], { through: '2026-01-09', missing: { unread: { 'TWSE:000021': ['2026-01-09'], 'TPEX:000021': ['2026-01-05', '2026-01-08'], 'TWSE:000031': ['2026-01-05'] }, unknown: { 'TPEX:000021': '2025-12-01', 'TWSE:000022': '2025-12-01', 'TPEX:000022': '2025-12-02' } }, booked: new Map([['TPEX:000022', '2025-12-03']]) });
   // Windows 上開著的檔刪不掉：讀完就關，不能等 t.after（資料夾先刪）。
   db.close();
   assert.deepEqual([...got.bars], [['TWSE:000021', [{ day: '2025-11-07', high: 9, low: 9, close: 9 }, { day: '2026-01-05', high: 10, low: 10, close: 10 }, { day: '2026-01-06', high: 11, low: 11, close: 11 }, { day: '2026-01-07', high: 13, low: 11.5, close: 12 }]]]);
   assert.deepEqual(got.days, ['2025-11-07', '2026-01-05', '2026-01-06', '2026-01-07', '2026-01-09']);
+  // 股利的表沒有這幾筆：每股多少還是不知道，參考價照公司行動。
   assert.deepEqual(got.events, [
-    { instrument: 'TWSE:000021', day: '2026-01-06', reference: 10.9, cash: null, stock: null },
-    { instrument: 'TWSE:000021', day: '2026-01-08', reference: 0.01, cash: null, stock: null, ratio: null, refund: null },
     { instrument: 'TWSE:000021', day: '2025-02-10', reference: 9, cash: null, stock: null },
-    { instrument: 'TWSE:000021', day: '2026-01-08', reference: 12.4, ratio: null, refund: null },
+    { instrument: 'TWSE:000021', day: '2026-01-06', reference: 10.9, cash: null, stock: null },
+    { instrument: 'TWSE:000021', day: '2026-01-08', reference: 12.4, cash: null, stock: null, ratio: null, refund: null },
   ]);
   // 還沒查到的：另一個市場的只到還在那邊的最後一天（日 K、公司行動、帳務寫的，取最晚的）；公司行動更新到的那天以後都是。
   const none = { from: '2026-01-10', to: '9999-12-31' };
-  assert.deepEqual(got.unknown.map(({ instrument, from, to }) => [instrument.slice(-2), from, to]), [
+  // 股利的表官網最早那天以前的另外看（analysis-shares.test.ts）。
+  assert.deepEqual(got.unknown.filter((u) => u.from !== '0001-01-01').map(({ instrument, from, to }) => [instrument.slice(-2), from, to]), [
     ['21', '2026-01-05', '2026-01-05'], ['21', '2026-01-08', '2026-01-08'], ['21', '2025-12-01', '2026-01-08'], ['21', '2026-01-09', '2026-01-09'], ['21', none.from, none.to], ['22', '2025-12-02', '2025-12-03'], ['22', '2025-12-01', '9999-12-31'], ['22', none.from, none.to],
   ]);
 });
