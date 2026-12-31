@@ -93,12 +93,13 @@ export function noticeDates(notice: Pick<Notice, 'text'>): { exDay?: string; pay
   const item = (label: RegExp) => {
     for (const line of notice.text.split('\n')) {
       const m = label.exec(line);
-      const day = m && parseDate(/^\s*(\d{2,4}\/\d{1,2}\/\d{1,2})/.exec(line.slice(m.index + m[0].length))?.[1]);
+      const day = m && parseDate(/^\s*(\d{2,4}[/年]\d{1,2}[/月]\d{1,2}日?)/.exec(line.slice(m.index + m[0].length))?.[1]);
       if (day) return day;
     }
     return undefined;
   };
-  const exDay = item(/^\s*\d+\s*[.、．]\s*除權\s*[(（]?\s*息\s*[)）]?\s*交易日[^:：]*[:：]/);
-  const payDay = item(/^\s*\d+\s*[.、．]\s*(?:普通股)?現金股利發放日期?[^:：]*[:：]/);
+  // 後面那一種是 ETF 的（shares.ts 的 ETF_PAYOUTS）。
+  const exDay = item(/^\s*\d+\s*[.、．]\s*除權\s*[(（]?\s*息\s*[)）]?\s*交易日[^:：]*[:：]|^除息交易日:/);
+  const payDay = item(/^\s*\d+\s*[.、．]\s*(?:普通股)?現金股利發放日期?[^:：]*[:：]|^收益分配發放日:/);
   return { ...(exDay ? { exDay } : {}), ...(payDay ? { payDay } : {}) };
 }

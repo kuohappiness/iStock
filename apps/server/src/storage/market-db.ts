@@ -17,6 +17,7 @@ import { localToMicros, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/mod
 import { dailyFromMinutes } from '../core/daily.ts';
 import { FormatTooNewError, inTransaction, readFormat } from './format.ts';
 import { initNotices } from './notices-db.ts';
+import { initShares } from './shares-db.ts';
 
 export const MARKET_FORMAT = 2;
 
@@ -133,6 +134,7 @@ export function initMarket(db: DatabaseSync): void {
     });
   }
   initNotices(db);
+  initShares(db);
 }
 
 export interface MarketWriter {

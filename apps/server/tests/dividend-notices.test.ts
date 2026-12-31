@@ -35,7 +35,7 @@ async function setup(t: TestContext, options: { holidays?: string[]; timeoutMs?:
     },
   });
   let fire = () => {};
-  const commands = dividendCommands(host, { client, systemNow: () => clock.now, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}), setTimer: (fn, ms) => { assert.ok(ms <= 60_000, '開機後很快就看第一次'); fire = fn; return 1; }, clearTimer: () => {}, isTradingDay: (day) => (day >= '2027' ? undefined : ![0, 6].includes(new Date(day).getUTCDay()) && !options.holidays?.includes(day)) });
+  const commands = dividendCommands(host, { client, busy: async () => true /* 股利的表另外測：share-tables.test.ts */, systemNow: () => clock.now, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}), setTimer: (fn, ms) => { assert.ok(ms <= 60_000, '開機後很快就看第一次'); fire = fn; return 1; }, clearTimer: () => {}, isTradingDay: (day) => (day >= '2027' ? undefined : ![0, 6].includes(new Date(day).getUTCDay()) && !options.holidays?.includes(day)) });
   const status = async () => await commands['dividend-status']!({}) as DividendStatus;
   const settle = async () => { await new Promise((r) => setTimeout(r, 30)); for (let i = 0; i < 200 && (await status()).running; i++) await new Promise((r) => setTimeout(r, 5)); return status(); };
   /** 時間到了自己看一次；回這次送了幾個請求。 */
