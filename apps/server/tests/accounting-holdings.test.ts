@@ -1,8 +1,9 @@
 // 送給裝置的庫存（src/accounting/holdings.ts；docs/tasks/accounting.md 第 3 段 AC-3-5、3-7）：部位是虛構的，行情那邊用假的。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { TW_TICKS } from '@istock/accounting';
 import type { AccountHoldings } from '@istock/accounting';
-import { localToMicros, marketDays } from '@istock/model';
+import { localToMicros, marketDays, tickRule } from '@istock/model';
 import type { Bar, CorporateAction, HoldingsState, InstrumentId, Snapshot } from '@istock/model';
 import '../src/markets.ts';
 import type { HoldingsView } from '../src/accounting/collector.ts';
@@ -254,4 +255,10 @@ test('帳務資料庫打不開：一起送給裝置', async (t) => {
   const { sent, poke } = kit(t, { accounts: [], problem: true });
   await poke();
   assert.equal(sent.at(-1)!.problem, 'database');
+});
+
+test('帳務套件自己帶的升降單位，和台股模組的一樣：交易所改了要兩邊一起改', () => {
+  for (const [name, key] of [['tw-stock', 'symbol_stock'], ['tw-etf', 'symbol_etf']] as const) {
+    assert.deepEqual(TW_TICKS[key]!.map(([from, tick]) => ({ from: Number(from) * 100, tick })), tickRule(name).bands.map(({ from, tick }) => ({ from, tick })), name);
+  }
 });

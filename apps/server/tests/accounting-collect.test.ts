@@ -511,7 +511,7 @@ test('AC-2-6 刪除：要再確認一次；帳務的檔、設定、備份與 shi
   assert.deepEqual(readdirSync(s.dataDir), []);
   assert.ok(!s.vault.values().some((v) => v.includes('7654321')));
   const status = await s.status();
-  assert.deepEqual([status.on, status.accounts, status.last], [false, [], undefined]);
+  assert.deepEqual([status.on, status.accounts, status.last, status.prices], [false, [], undefined, undefined]);
   s.install();
   await s.on();
   await s.tick();

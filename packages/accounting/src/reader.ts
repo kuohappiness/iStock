@@ -46,6 +46,8 @@ export interface SourceReader {
   sameThing(listed: Kind, detail: Kind): boolean;
   /** 代號看起來是哪一種商品：回固定的幾個代碼（clues.ts），不回代號。 */
   symbolShape(symbol: string): string;
+  /** 這個價格落不落在那種商品的升降單位上：成交價會，平均出來的多半不會。不知道那種商品的規則、或升降單位小到平均出來的也會落在上面，是 undefined。只拿來猜原因（clues.ts）。 */
+  onTick(symbol: string, price: Decimal): boolean | undefined;
   positions(rows: readonly FetchRow[]): PositionRow[];
   positionLots(rows: readonly FetchRow[]): LotRow[];
   realized(rows: readonly FetchRow[]): RealizedRow[];
