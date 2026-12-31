@@ -27,8 +27,8 @@ export function sharedFiles(dataDir: string) {
   const manifest = () => readUntrusted(join(kbars, 'manifest.json'), MANIFEST_MAX);
   /** manifest 列出來的檔名。 */
   const kbarNames = () => {
-    const { full, updates, minute } = (parseObject(manifest()) ?? {}) as { full?: unknown; updates?: unknown; minute?: { files?: unknown } };
-    const lists = [[full], updates, minute?.files].filter((list) => Array.isArray(list)).flat() as unknown[];
+    const { full, updates, minute, dividends } = (parseObject(manifest()) ?? {}) as { full?: unknown; updates?: unknown; minute?: { files?: unknown }; dividends?: { files?: unknown } };
+    const lists = [[full], updates, minute?.files, dividends?.files].filter((list) => Array.isArray(list)).flat() as unknown[];
     return lists.map((file) => (file as { name?: unknown } | undefined)?.name).filter((name): name is string => typeof name === 'string' && KBARS.test(name));
   };
   return {

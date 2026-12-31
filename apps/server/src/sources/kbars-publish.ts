@@ -12,6 +12,8 @@ const UPLOADS = 'https://uploads.github.com';
 export const MANIFEST_TAG = 'manifest';
 
 export class PublishError extends Error {}
+/** repo 上沒有這個檔。 */
+export class MissingFileError extends PublishError {}
 
 interface Asset { id: number; name: string; state?: string; size?: number }
 interface Release { id: number; body?: string | null; assets: Asset[] }
@@ -77,25 +79,34 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
     },
     /** 一個資料檔的內容；repo 上沒有就丟錯誤。 */
     async open(name: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
-      const asset = (await releaseByTag(name.replace(/\.sqlite$/, '')))?.assets.find((a) => a.name === name);
+      const assets = (await releaseByTag(name.replace(/\.sqlite$/, '')))?.assets.filter((a) => a.state === undefined || a.state === 'uploaded') ?? [];
+      // 換到一半停掉時只剩還沒改名的新的那一份。
+      const asset = assets.find((a) => a.name === name) ?? assets.find((a) => a.name === `${name}.new`);
       const body = asset && (await download(asset, signal)).body;
-      if (!body) throw new PublishError(`repo 上找不到 ${name}`);
+      if (!body) throw new MissingFileError(`repo 上找不到 ${name}`);
       return body;
     },
     /**
      * 放一個資料檔。同名的附件傳完了、大小一樣、release 的說明有同一個 sha256 才跳過。
      * 同名但內容不一樣的（1 分 K 當月每天重出、同一天重出完整檔）：先用另一個名字傳新的，傳好了才刪舊的、改名，
      * 傳到一半斷掉時 repo 上的 manifest 指的檔還在。說明最後才換成新的 sha256（中途停掉，下一次會重傳）。
+     * again：看起來一樣也重傳（repo 上那一份可能壞了，大小看不出來）。
      */
-    async publishFile(path: string, name: string, note: string, sha256: string): Promise<'uploaded' | 'exists'> {
+    async publishFile(path: string, name: string, note: string, sha256: string, again = false): Promise<'uploaded' | 'exists'> {
       await ensureCommit();
       const tag = name.replace(/\.sqlite$/, '');
       const rel = await release(tag, note);
       const bytes = statSync(path).size;
-      const old = rel.assets.find((a) => a.name === name);
-      if (old && old.state === 'uploaded' && old.size === bytes && (rel.body ?? '').includes(sha256)) return 'exists';
       const staging = `${name}.new`;
-      for (const a of rel.assets.filter((x) => x.name === staging)) await call('DELETE', `${repoUrl}/releases/assets/${a.id}`, undefined, [204]);
+      let old = rel.assets.find((a) => a.name === name);
+      // 上一次停在刪了舊的、還沒改名：先改回來，不能連這一份也刪掉。
+      const only = old ? undefined : rel.assets.find((a) => a.name === staging && a.state === 'uploaded');
+      if (only) {
+        await call('PATCH', `${repoUrl}/releases/assets/${only.id}`, { name });
+        old = { ...only, name };
+      }
+      if (!again && old && old.state === 'uploaded' && old.size === bytes && (rel.body ?? '').includes(sha256)) return 'exists';
+      for (const a of rel.assets.filter((x) => x.name === staging && x !== only)) await call('DELETE', `${repoUrl}/releases/assets/${a.id}`, undefined, [204]);
       if (!old || old.state !== 'uploaded') {
         if (old) await call('DELETE', `${repoUrl}/releases/assets/${old.id}`, undefined, [204]);
         await upload(rel.id, name, Readable.toWeb(createReadStream(path)), bytes, 'application/vnd.sqlite3');

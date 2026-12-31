@@ -56,10 +56,10 @@ async function readBars(): Promise<Record<string, string>> {
   return out;
 }
 
-/** 伺服器給的 1 分 K 裡，斷線那 20 分鐘有幾根。 */
-const filledBars = async (instrument: string) => {
+/** 伺服器給的 1 分 K 裡，這一段（沒寫就是斷線那 20 分鐘）有幾根。 */
+const filledBars = async (instrument: string, from = '10:05:00', to = '10:25:00') => {
   const body = await page.evaluate(async (id) => [...new Uint8Array(await (await fetch(`/api/bars?instrument=${encodeURIComponent(id)}&interval=1m&from=0`)).arrayBuffer())], instrument);
-  return decodeBars(Uint8Array.from(body)).filter((b) => b.start >= at('10:05:00') && b.start < at('10:25:00')).length;
+  return decodeBars(Uint8Array.from(body)).filter((b) => b.start >= at(from) && b.start < at(to)).length;
 };
 
 async function setHidden(hidden: boolean): Promise<void> {
@@ -97,7 +97,8 @@ test('GB-11 這台裝置斷線的時候伺服器才補好：連回來之後切�
   await page.waitForSelector('.status:not([data-device="open"])', { timeout: 15_000 });
   await jump('14:10:00');
   const deadline = Date.now() + 40_000;
-  while ((await filledBars('SIM:A002')) < 20) {
+  // 等一整天都補好：機器慢時，跳時鐘那一下的 10:27～13:24 寫不進去、下一次才補；只等斷線那 20 分鐘，裝置連回來拿到的就少那一段
+  while ((await filledBars('SIM:A002', '09:00:00', '13:25:00')) < 265) {
     assert.ok(Date.now() < deadline, '伺服器收盤後 40 秒內沒補好');
     await page.waitForTimeout(250);
   }

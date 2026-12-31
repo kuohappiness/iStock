@@ -12,7 +12,7 @@ import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, Ins
 import type { BarQuery, BarRow, DaySpan, GapRecord, InstrumentCache, LastClose, MinuteCoverage, ReassignResult, Watermark } from './market-db.ts';
 import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import type { DrawingApplied, DrawingEnvelope } from './drawings-db.ts';
-import type { NoticeRow, NoticeSummary } from './notices-db.ts';
+import type { NoticeDigest, NoticeImport, NoticeRow, NoticeSummary } from './notices-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
 import type { BackupResponse, ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
@@ -109,6 +109,10 @@ export interface Storage {
   /** 除權息公告的原文（notices-db.ts）：存一個市場這次抓到的，與這次看到哪幾天的；只增不改，回新存了幾則。 */
   saveNotices(venue: string, notices: readonly NoticeRow[], days: readonly string[]): Promise<number>;
   noticeSummary(): Promise<NoticeSummary>;
+  noticeDigest(): Promise<NoticeDigest>;
+  /** 全部寫成一個新的檔；從檔合回來（只補沒有的）。 */
+  exportNotices(path: string): Promise<NoticeDigest>;
+  importNotices(path: string): Promise<NoticeImport>;
   readBars(query: BarQuery, options?: { signal?: AbortSignal | undefined }): Promise<ReadResult>;
   /**
    * 讀 K 線歷史、在背景執行緒直接編成草案 6.4 的二進位（送給裝置用）：主執行緒只收一個可轉移的 ArrayBuffer，不再轉換一次。
@@ -444,6 +448,9 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     importCorporateActions: (actions) => request({ type: 'history.actions', actions: [...actions] }),
     saveNotices: (venue, notices, days) => request({ type: 'notices.save', venue, notices: [...notices], days: [...days], now: systemNow() }),
     noticeSummary: () => request({ type: 'notices.summary' }),
+    noticeDigest: () => request({ type: 'notices.digest' }),
+    exportNotices: (path) => request({ type: 'notices.export', path }),
+    importNotices: (path) => request({ type: 'notices.import', path }),
     saveSnapshots: (tradingDay, value, market) => request({ type: 'snapshots.save', market, tradingDay, value, now: systemNow() }),
     loadSnapshots: (tradingDay, market) => request({ type: 'snapshots.load', market, tradingDay }),
     readBars: async (query, readOptions) => {

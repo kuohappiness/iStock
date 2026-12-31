@@ -916,7 +916,7 @@ test('K 棒與記錄檔的邊邊角角：少一個檔時其他的照抓、換資
   const out = join(o.data, 'kbars');
   fs.mkdirSync(out);
   const put = (name: string) => { fs.writeFileSync(join(out, name), name); return { name, sha256: createHash('sha256').update(name).digest('hex'), bytes: name.length }; };
-  const [a, b, minute] = [put('kbars-day-a.sqlite'), put('kbars-day-b.sqlite'), put('kbars-1m-2026-12.sqlite')];
+  const [a, b, minute, dividends] = [put('kbars-day-a.sqlite'), put('kbars-day-b.sqlite'), put('kbars-1m-2026-12.sqlite'), put('kbars-dividends.sqlite')];
   const publish = (rest: object) => { fs.writeFileSync(join(out, 'manifest.json'), JSON.stringify({ format: 'istock-kbars', ...rest })); };
   const [dir, other] = [tempDir(t), tempDir(t)];
   publish({ updates: [a, b], minute: { files: [minute] } });
@@ -933,6 +933,11 @@ test('K 棒與記錄檔的邊邊角角：少一個檔時其他的照抓、換資
   o.net.before = undefined;
   publish({ updates: [a, b] });
   assert.deepEqual([(await o.run('kbars', { dir: other })).ok, fs.existsSync(join(other, minute.name))], [true, true]);
+  // 除權息公告的檔：清單有就拿，之後清單少了那一段（換回舊版）也不刪。
+  publish({ updates: [a, b], dividends: { files: [dividends] } });
+  assert.equal((await o.run('kbars', { dir: other })).result.copied, 1);
+  publish({ updates: [a, b] });
+  assert.deepEqual([(await o.run('kbars', { dir: other })).ok, fs.existsSync(join(other, dividends.name))], [true, true]);
   // 換到一個本來就有同名舊檔的資料夾：不是這次放的，不刪。
   const third = tempDir(t);
   fs.writeFileSync(join(third, a.name), '使用者自己的');

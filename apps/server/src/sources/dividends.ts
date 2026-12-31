@@ -113,10 +113,13 @@ export function dividendCommands(host: CommandHost, options: DividendOptions): R
         host.log.info('dividend.notices-empty', { feed: feed.id });
         return { ...last, lastTryAt: at, result: 'empty' };
       }
-      const added = await host.storage.saveNotices(feed.venue, parsed.notices, parsed.days);
+      // 日期寫到未來的：公告照存，但不算收過那一天（不然會一直以為最新的已經有了）。
+      const today = localParts(at, 'TWSE').day;
+      const days = parsed.days.filter((day) => day <= today);
+      const added = await host.storage.saveNotices(feed.venue, parsed.notices, days);
       const counts = { rows: parsed.rows, kept: parsed.notices.length, payDays: parsed.notices.filter((n) => noticeDates(n).payDay).length, added, skipped: parsed.skipped };
       host.log.info('dividend.notices', { feed: feed.id, ...counts });
-      return { lastTryAt: at, lastOkAt: at, result: 'ok', through: [last?.through ?? '', parsed.days.at(-1)!].sort().at(-1)!, counts };
+      return { lastTryAt: at, lastOkAt: at, result: 'ok', through: [last?.through ?? '', days.at(-1) ?? ''].sort().at(-1)!, counts };
     } catch (error) {
       if (stop.signal.aborted) return last;
       const result = error instanceof FormatError ? 'format' : error instanceof BlockedError ? 'blocked' : error instanceof NetworkError ? 'network' : 'failed';

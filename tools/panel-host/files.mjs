@@ -1,7 +1,7 @@
 // 從主機拿檔案到這台電腦：K 棒（使用者選的資料夾）與記錄檔（docs/tasks/linux-host.md 3.4）。
 import { mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkMirrorDir, listedFiles, MirrorError, mirrorFiles } from '../../apps/server/src/sources/kbars-mirror.ts';
+import { checkMirrorDir, keepUnlisted, listedFiles, MirrorError, mirrorFiles } from '../../apps/server/src/sources/kbars-mirror.ts';
 
 const no = (code, error) => ({ ok: false, code, error });
 const LOG_MAX = 1024 ** 3;
@@ -38,8 +38,7 @@ export async function syncKbars({ client, dir, previous, progress = () => {}, st
     copied++;
   };
   try {
-    // manifest 沒有 1 分 K 那一段時，資料夾裡的 1 分 K 檔一個都不刪。
-    const done = await mirrorFiles({ src, dest: checked.dir, files: listed.files, manifestJson: answer.result, known, ...(listed.minute ? {} : { keep: (name) => name.startsWith('kbars-1m-') }) });
+    const done = await mirrorFiles({ src, dest: checked.dir, files: listed.files, manifestJson: answer.result, known, keep: keepUnlisted(listed) });
     const result = { dir: checked.dir, files: done.failed.length ? { ...known, ...done.known } : done.known, copied: done.copied, bytes, removed: done.removed };
     return done.failed.length ? { ...no(stopped?.code ?? 'failed', `${done.failed.length} 個檔沒有同步成功：${done.failed[0]}`), result } : { ok: true, result };
   } catch (error) {
