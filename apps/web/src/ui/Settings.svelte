@@ -14,13 +14,15 @@
   import { phoneSwitchBar, setPhoneSwitchBar } from '../switch-bar-pref.ts';
   import { setTopIndex, setTopSearch, topIndex, topSearch } from '../top-prefs.ts';
   import type { Privacy } from '../privacy.ts';
+  import { pageHash } from '../layout/pages.ts';
   import { shortcutLabel } from '../palette.ts';
   import { setSoundOn, soundOn, testAlertSound } from '../alert-sound.ts';
 
   // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
   // hostSupportEnds：伺服器那台主機的作業系統哪一天停止安全更新，快到或過了才有（docs/tasks/linux-host.md 3.3）。
   // privacy：遮住金額的開關；這台伺服器有帳務才給。
-  let { phone = false, privacy, hostSupportEnds }: { phone?: boolean; privacy?: Privacy | undefined; hostSupportEnds?: string | undefined } = $props();
+  // trials：還沒公開、先試用的整頁。
+  let { phone = false, trials = [], privacy, hostSupportEnds }: { phone?: boolean; trials?: readonly { id: string; title: string }[]; privacy?: Privacy | undefined; hostSupportEnds?: string | undefined } = $props();
 
   let trades = $state(showTrades());
   let switchBar = $state(phoneSwitchBar());
@@ -233,5 +235,6 @@
   <section class="settings-more">
     <h2>其他</h2>
     <p><a href="#/perf">效能紀錄</a> · <a href="#/about">關於</a></p>
+    {#each trials as p (p.id)}<p data-trial={p.id}><a href={pageHash(p)}>{p.title}</a>　試用中，數字還沒核對過</p>{/each}
   </section>
 </main>
