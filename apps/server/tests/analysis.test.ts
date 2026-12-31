@@ -254,8 +254,9 @@ test('行情怎麼讀：沒成交的那天不算收盤價；換過市場的接�
     ['TWSE:000021', '2026-01-08', 1250, { volume: 0 }], ['TWSE:0000IX', '2026-01-09', 2_000_000, { volume: 0 }], ['TWSE:000022', '2025-10-01', 500],
   ], [['TPEX:000021', '2026-01-06', 1090, 'dividend'], ['TPEX:000021', '2026-01-08', 1, null], ['TWSE:000021', '2026-01-08', 1240, 'capitalReduction'], ['TWSE:000021', '2025-02-10', 900, 'dividend'], ['TWSE:000021', '2024-01-10', 900, 'dividend']]);
   const db = new DatabaseSync(join(dir, 'market.sqlite'), { readOnly: true });
-  t.after(() => db.close());
   const got = readMarketFacts(db, ['TWSE:000021', 'TWSE:000022', 'UNKNOWN:000023'], '2026-01-05', ['TWSE:0000IX'], { through: '2026-01-09', missing: { unread: { 'TWSE:000021': ['2026-01-09'], 'TPEX:000021': ['2026-01-05', '2026-01-08'], 'TWSE:000031': ['2026-01-05'] }, unknown: { 'TPEX:000021': '2025-12-01', 'TWSE:000022': '2025-12-01', 'TPEX:000022': '2025-12-02' } }, booked: new Map([['TPEX:000022', '2025-12-03']]) });
+  // Windows 上開著的檔刪不掉：讀完就關，不能等 t.after（資料夾先刪）。
+  db.close();
   assert.deepEqual([...got.bars], [['TWSE:000021', [{ day: '2025-11-07', high: 9, low: 9, close: 9 }, { day: '2026-01-05', high: 10, low: 10, close: 10 }, { day: '2026-01-06', high: 11, low: 11, close: 11 }, { day: '2026-01-07', high: 13, low: 11.5, close: 12 }]]]);
   assert.deepEqual(got.days, ['2025-11-07', '2026-01-05', '2026-01-06', '2026-01-07', '2026-01-09']);
   assert.deepEqual(got.events, [
