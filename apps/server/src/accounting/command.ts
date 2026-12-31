@@ -220,7 +220,7 @@ export function createAccountingProbe(options: AccountingProbeOptions): Accounti
     expiring = setInterval(tidy, options.expireEveryMs ?? EXPIRE_EVERY_MS);
     expiring.unref?.();
     if (!existsSync(dir)) return;
-    try { cleanupAccounting(dir, options.log, options.session?.platform); } catch { options.log.warn('accounting.cleanup-failed'); }
+    try { await cleanupAccounting(dir, options.log, options.session?.platform); } catch { options.log.warn('accounting.cleanup-failed'); }
     if (!(await removeLeft(dir, scratchDir))) options.log.warn('accounting.remove-failed');
     tidy();
   })());

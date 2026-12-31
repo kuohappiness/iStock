@@ -83,8 +83,10 @@ test('允許清單：看盤那支一條帳務路徑都不能叫；帳務那支�
 
 test('開得起來：用帳務那把金鑰、自己的埠與資料夾、下單鎖開著；清單外的不送；關掉後程序結束、登出，再叫什麼都不送', async (t) => {
   const s = await setup(t);
-  const opened = await openAccountingSession(s.options);
+  const steps: string[] = [];
+  const opened = await openAccountingSession({ ...s.options, onStep: (step) => { steps.push(step); } });
   assert.ok(opened.ok, s.why(opened));
+  assert.deepEqual(steps, ['verify', 'spawn', 'login']);
   const { session } = opened;
   assert.equal(s.envs.length, 1);
   const env = s.envs[0]!;
@@ -101,6 +103,7 @@ test('開得起來：用帳務那把金鑰、自己的埠與資料夾、下單�
   assert.equal(session.alive(), true);
   assert.equal(await session.close(), 'ok');
   assert.equal(await session.close(), 'ok', '叫兩次用同一個結果');
+  assert.deepEqual(steps.slice(3), ['close']);
   assert.equal(session.alive(), false);
   assert.ok(!alive(s.mains[0]!));
   assert.deepEqual(s.logouts, [{ cwd: s.dirs.work, key: OWN.key, home: s.dirs.home, mainAlive: false }]);
@@ -139,6 +142,16 @@ test('沒有帳務的金鑰、和看盤那把一樣、有代理設定、埠被�
   assert.deepEqual(await openAccountingSession(s.options), { ok: false, reason: 'portBusy' });
   holder.close();
   assert.equal(s.envs.length, 0);
+});
+
+test('啟動時出錯（資料夾建不起來）：說是程序的問題、關乾淨，不會丟出去', async (t) => {
+  const s = await setup(t);
+  mkdirSync(s.dirs.home, { recursive: true });
+  writeFileSync(join(s.dirs.home, 'temp'), '');
+  const steps: string[] = [];
+  const opened = await openAccountingSession({ ...s.options, onStep: (step) => { steps.push(step); } });
+  assert.equal(!opened.ok && opened.reason, 'process');
+  assert.deepEqual([steps, s.mains.length], [['verify', 'close'], 0]);
 });
 
 test('AC-0-2：說自己是模擬模式、或下單鎖沒開：馬上關掉、登出，一個帶金鑰的請求都沒送', async (t) => {
@@ -207,13 +220,13 @@ test('伺服器上次當掉時留下的帳務程序：啟動時清掉；編號�
   const left = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   t.after(() => { left.kill('SIGKILL'); });
   await new Promise((resolve) => left.once('spawn', resolve));
-  const info = platform.processInfo(left.pid!)!;
+  const info = (await platform.processInfo(left.pid!))!;
   const gone = new Promise((resolve) => left.once('exit', resolve));
   writeFileSync(s.dirs.stateFile, JSON.stringify({ pid: left.pid, startedAt: 'other', path: info.path }));
-  cleanupAccounting(s.dir, s.options.log, platform);
+  await cleanupAccounting(s.dir, s.options.log, platform);
   await new Promise((r) => setTimeout(r, 100));
   assert.ok(alive(left));
   writeFileSync(s.dirs.stateFile, JSON.stringify({ pid: left.pid, startedAt: info.startedAt, path: info.path }));
-  cleanupAccounting(s.dir, s.options.log, platform);
+  await cleanupAccounting(s.dir, s.options.log, platform);
   await gone;
 });

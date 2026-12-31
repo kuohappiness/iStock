@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { statusLines } from '../src/accounting/collect-report.ts';
 import { FILE_KEY } from '../src/accounting/file-key.ts';
 import { alive, at, collectKit } from './support/collect-kit.ts';
 
@@ -43,6 +44,26 @@ test('AC-3-8 每天的收集沒打開也能按：只登入一次、只查證券�
   await s.tick();
   assert.equal(quantities(s)[0]!.length, 4);
   assert.equal(s.logs.filter((l) => /880\d|57000/.test(l)).length, 0);
+});
+
+test('按「更新」也記停頓多久、停在哪一步；重開之後狀態還看得到，不動到收集自己的', async (t) => {
+  const s = await collectKit(t);
+  s.clock.now = at('2026-12-28T10:00');
+  const block = (ms: number) => { for (const until = performance.now() + ms; performance.now() < until;); };
+  const platform = s.options.session!.platform!;
+  s.options.session!.platform = { ...platform, kill: (pid) => { block(300); process.kill(pid, 'SIGKILL'); } };
+  s.fake.override = (path) => { if (path.endsWith('/position_unit')) block(300); return undefined; };
+  s.onSpawn = () => block(1_500);
+  assert.equal((await s.status()).pressed, undefined);
+  assert.equal(await press(s), 'ok');
+  await s.restart();
+  const status = await s.status();
+  const { pauses, ...rest } = status.pressed!;
+  assert.deepEqual([{ ...rest, seconds: 0 }, pauses.long.spawn, pauses.long.query! >= 1, pauses.long.close! >= 1, status.last], [{ at: s.clock.now, seconds: 0, marketDrops: 0 }, 1, true, true, undefined]);
+  assert.ok(pauses.max >= 1_400, String(pauses.max));
+  // 慢的機器上準備資料夾可能更久：那時最久的就不是開程式。
+  if (pauses.max < 1_700) assert.equal(pauses.at, 'spawn');
+  assert.match(statusLines(status).join('\n'), /還沒跑過\n上次按「更新」而登入：2026-12-28 10:00｜到登出 \d+ 秒｜看盤斷線 0 次\n {2}伺服器最久停頓 \d+ 毫秒（.+?時）/);
 });
 
 test('AC-3-8 連線快滿、問不到幾條、看盤沒連上、沒金鑰、被限流：不登入，直接說原因', async (t) => {
@@ -260,6 +281,7 @@ test('重開之後馬上按、資料庫已經換了一份：先確認，不登�
   s.clock.now += 120_000;
   assert.equal(await press(s), 'confirm');
   assert.equal(s.children.length, 1);
+  assert.equal((await s.status()).pressed!.at, at('2026-12-28T10:00'), '沒登入的不蓋掉上一次量到的');
 });
 
 test('設定存不進去：算沒查成，不會一直寫「查詢中」', async (t) => {

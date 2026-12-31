@@ -209,6 +209,44 @@ test('補審 N3：代理設定會把往 127.0.0.1 的請求送給代理時不啟
   assert.ok(emitted.some((d) => d.type === 'sourceStatus' && d.state === 'down'));
 });
 
+test('清上一次留下來的 shioaji 要等一下：這時停下就不啟動；停下又啟動照樣開得起來，只開一支；留下的都清掉', async (t) => {
+  const asked: ((error?: Error) => void)[] = [];
+  const killed: number[] = [];
+  const real = currentPlatform();
+  const old = { pid: 1, startedAt: 'x', path: 'y' };
+  const platform: SinopacPlatform = {
+    ...real,
+    processInfo: (pid) => (pid === 1 ? new Promise((resolve, reject) => { asked.push((error) => { if (error) reject(error); else resolve(old); }); }) : real.processInfo(pid)),
+    kill: (pid) => { if (pid === 1) killed.push(pid); else real.kill(pid); },
+  };
+  const { source, spawned, programDir, readRequests, emitted } = await setup(t, { platform });
+  const begin = async () => { source.start(); await until(() => asked.length > 0); };
+  const left = () => writeFileSync(join(programDir, 'shioaji-state.json'), JSON.stringify(old));
+  const release = async (error?: Error) => { for (const go of asked.splice(0)) go(error); await new Promise((r) => setTimeout(r, 300)); };
+  left();
+  await begin();
+  source.stop();
+  const before = emitted.length;
+  await release();
+  assert.deepEqual([spawned(), readRequests(), emitted.length, killed], [0, [], before, [1]]);
+  left();
+  await begin();
+  source.stop();
+  await release(new Error('查不到'));
+  assert.notEqual(source.state.kind, 'binary', '停了之後才失敗的不蓋掉狀態');
+  // 上面那次沒清成：紀錄還在，這次再清。
+  await begin();
+  source.stop();
+  source.start();
+  await until(() => asked.length === 2);
+  asked.shift()!(new Error('查不到'));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.notEqual(source.state.kind, 'binary', '前一次的失敗不算到後面那次');
+  await release();
+  await until(() => readRequests().some((r) => r.auth), 60_000);
+  assert.deepEqual([spawned(), killed], [1, [1, 1]]);
+});
+
 test('補審 N2 的再審：stop 後馬上 start、新的那次停在沒金鑰時，舊程序的「停了」不蓋掉狀態，source-restart 救得回來', async (t) => {
   const secrets: Record<string, string> = { [SINOPAC_SECRETS.apiKey]: KEY, [SINOPAC_SECRETS.secretKey]: SECRET };
   let count = 0;
