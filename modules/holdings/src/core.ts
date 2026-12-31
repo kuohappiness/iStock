@@ -78,7 +78,8 @@ function blockedText({ reason, until }: { reason: RefreshReason; until?: Micros 
   }
 }
 
-export interface Action { label: string; does: 'refresh' | 'cancel' | null }
+/** icon：只放圖示，label 是唸給螢幕閱讀器聽、滑鼠停上去看到的。 */
+export interface Action { label: string; does: 'refresh' | 'cancel' | null; icon?: true }
 export interface Summary {
   /** rows 有庫存；其他的中間寫一段話。 */
   mode: 'rows' | 'message';
@@ -197,17 +198,23 @@ export interface Holding {
   /** 損益；有一列算不出來就沒有，why 是原因。 */
   unrealized: number | undefined; ratio: number | undefined; why: string;
 }
-/** 個股頁那一行的「更新」：該重查時才有。action 沒有是現在不能查（text 或 title 寫出來）；剛查過一分鐘內的按鈕還在、只是變淡。 */
+/** 個股頁那一行的「更新」：該重查時寫字，查過今天的只留一顆圖示。action 沒有是現在不能查（該重查的、剛才沒查成的，text 或 title 寫出來）；剛查過一分鐘內的按鈕還在、只是變淡。 */
 export interface LineRefresh { text: string; warn: boolean; title: string; action: Action | undefined }
 export function lineRefresh(view: AccountView, asOf: Holding['asOf'], online: boolean): LineRefresh {
   const none = { text: '', warn: false, title: '', action: undefined };
   const { state, blocked } = view.refresh;
-  if (!asOf.due) return none;
   if (state === 'running') return { ...none, action: { label: '查詢中', does: null } };
   if (state === 'queued') return { ...none, title: '正在收集，可能要等幾分鐘', action: { label: '排隊中', does: null } };
-  if (!online || (blocked && blocked.reason !== 'recent')) return { ...none, text: asOf.note ? '' : `未含${asOf.label}`, title: online && blocked ? blockedText(blocked) : '連上伺服器以後才能更新' };
   const failed = failedOf(view);
-  return failed && failed !== 'cancelled' ? { text: FAILED[failed], warn: true, title: '', action: askAgain(view, online) } : { ...none, action: askAgain(view, online) };
+  const missed = failed && failed !== 'cancelled' ? FAILED[failed] : '';
+  if (!online || (blocked && blocked.reason !== 'recent')) {
+    // 查過今天的平常不寫；再查一次卻沒查成（例如查到一半斷線）要寫，不然像已經是最新的
+    if (!asOf.due && !missed) return none;
+    return { ...none, text: !asOf.due ? missed : asOf.note ? '' : `未含${asOf.label}`, warn: !asOf.due, title: online && blocked ? blockedText(blocked) : '連上伺服器以後才能更新' };
+  }
+  const action = askAgain(view, online);
+  if (missed) return { text: missed, warn: true, title: '', action };
+  return { ...none, action: asOf.due ? action : { ...action, label: '更新', icon: true } };
 }
 
 const shortDay = (day: string) => day.split('-').slice(1).map(Number).join('/');

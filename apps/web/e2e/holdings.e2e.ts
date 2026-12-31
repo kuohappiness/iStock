@@ -210,7 +210,7 @@ test('點一列換 K 線；K 線標題下面多一行持有多少，沒有持股
   assert.deepEqual(desk.errors, []);
 });
 
-test('AC-3-11 K 線那一行的「更新」：按了送到伺服器；查詢中、沒查成、不能查各有樣子；查到今天的就不見', async () => {
+test('AC-3-11 K 線那一行的「更新」：按了送到伺服器；查詢中、沒查成、不能查各有樣子；查到今天的只留圖示，再按一次照樣查', async () => {
   const { page } = desk;
   const line = page.locator('[data-panel="kline"] .kl-holding');
   const button = line.locator('.hd-refresh');
@@ -229,9 +229,21 @@ test('AC-3-11 K 線那一行的「更新」：按了送到伺服器；查詢中�
   assert.equal(await button.isVisible(), false);
   assert.equal(await line.locator('.hd-one-part[title]').getAttribute('title'), '不含今天的交易；行情連上以後才能更新');
   await give(traded());
-  await until(() => line.locator('.hd-one-again').isVisible(), (v) => !v, '已經是今天的');
+  const look = () => button.evaluate((e: HTMLElement) => [e.innerText, e.getAttribute('aria-label'), e.title, getComputedStyle(e.querySelector('svg')!).display !== 'none', (e as HTMLButtonElement).disabled]);
+  await until(look, (v) => JSON.stringify(v) === JSON.stringify(['', '更新', '更新', true, false]), '查過今天的只留圖示');
+  assert.equal(await button.evaluate((e: HTMLElement) => e.offsetHeight), 26, '和寫字時一樣高，按得到的範圍才夠');
+  await button.click();
+  await until(asked, (v) => v.slice(before).join() === 'refresh,refresh', '圖示也送得到伺服器');
+  const recent: HoldingsState['refresh'] = { state: 'idle', last: { at: at('10:32'), ok: true }, blocked: { reason: 'recent' } };
+  await give({ ...traded(), refresh: recent });
+  await until(look, (v) => JSON.stringify(v) === JSON.stringify(['', '更新', '更新', true, true]), '剛查過的變淡');
+  await give({ ...traded(), refresh: { state: 'idle', last: null, blocked: { reason: 'market' } } });
+  await until(() => line.locator('.hd-one-again').isVisible(), (v) => !v, '不能查的不放按不動的按鈕');
+  await give({ ...traded(), refresh: { state: 'idle', last: { at: at('10:35'), ok: false, reason: 'dropped' }, blocked: { reason: 'dropped' } } });
+  await until(() => line.locator('.hd-one-again').innerText(), (v) => v.trim() === '行情斷線，先停了', '再查一次時斷線：寫出來');
+  assert.equal(await button.isVisible(), false);
   await give(base);
-  await button.waitFor();
+  await until(look, (v) => JSON.stringify(v) === JSON.stringify(['更新', null, '', true, false]), '還沒含今天的寫字');
   assert.deepEqual(desk.errors, []);
 });
 
@@ -719,15 +731,15 @@ test('手機個股頁那一行：金額再長也不切掉（四位數股價、�
     // 模擬的股價是三位數：把價格框撐到四位數那麼寬
     await page.locator('.phone-quote .qt-left').evaluate((e) => { (e as HTMLElement).style.minWidth = '176px'; });
     for (const [gain, quantity] of [[-1_234_567, 5000], [98_765_432, 123_456], [987_654_321, 1_234_567]] as const) {
-     // 昨天查的多一顆「更新」、沒查成時更長：一樣不切掉、不蓋住
+     // 今天查的有一顆圖示、昨天查的寫「更新」、沒查成時更長：一樣不切掉、不蓋住
      const night = at('20:00', '2026-11-30');
-     for (const [asked, count, last] of [[at('10:32'), 3, null], [night, 4, null], [night, 4, { at: at('10:01'), ok: false, reason: 'connections' }]] as const) {
+     for (const [asked, count, last] of [[at('10:32'), 4, null], [night, 4, null], [night, 4, { at: at('10:01'), ok: false, reason: 'connections' }]] as const) {
       await give(long(gain, quantity, asked, last));
       await until(() => page.locator('.phone-quote .qt-holding').innerText(), (v) => v.includes(quantity.toLocaleString('en-US')), '換成新的股數');
       for (const width of [360, 375, 390]) {
         await page.setViewportSize({ width, height: 664 });
         const parts = await page.locator('.phone-quote .hd-one-row > *').evaluateAll((list) => list.filter((e) => (e as HTMLElement).offsetWidth > 0).map((e) => { const r = e.getBoundingClientRect(); return { text: e.textContent!, left: r.left, right: r.right, bottom: r.bottom }; }));
-        assert.equal(parts.length, count, '昨日、現在、（更新）、損益與百分比');
+        assert.equal(parts.length, count, '昨日、現在、更新、損益與百分比');
         const side = await page.locator('.phone-quote .qt-pct').first().evaluate((x) => x.getBoundingClientRect().right); // 不蓋到左邊的漲跌幅
         for (const p of parts) assert.ok(p.left >= side && p.right <= width, `${width} 寬時「${p.text}」超出畫面：${p.left}～${p.right}`);
         const below = await page.locator('.pp-upper').first().evaluate((e) => e.getBoundingClientRect().top);
