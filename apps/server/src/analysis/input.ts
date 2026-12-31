@@ -1,7 +1,7 @@
 // 把帳務與行情排成計算套件要的輸入（packages/trade-analysis 的 AnalysisInput）。純函式，不讀檔。
 import type { TradingFacts } from '@istock/accounting';
 import { taxClassOf, throughDay } from '@istock/trade-analysis';
-import type { AnalysisInput, TaxClass } from '@istock/trade-analysis';
+import type { AnalysisInput, ShareEvent, TaxClass } from '@istock/trade-analysis';
 import { OTHER } from './market-facts.ts';
 import type { MarketFacts } from './market-facts.ts';
 
@@ -65,11 +65,12 @@ export function buildInput(facts: TradingFacts, market: MarketFacts, sources: re
   const days = calendarOf(facts, market.days);
   const through = throughDay({ days, accounts: facts.accounts.map((a) => a.account), covered: facts.covered, sources });
   if (through === null) return undefined;
+  // 預告的數字還會改：到了、官方結果還沒公布的當成不知道多少；更後面的只拿來寫「下次除息」。
+  const events = market.events.map(({ forecast, ...e }): ShareEvent => (forecast && e.day <= through ? { ...e, cash: null, stock: null } : e));
   const taxClass = new Map<string, TaxClass>();
   for (const { instrument } of [...facts.realized, ...facts.openLots]) { const cls = taxClassOf(instrument.slice(instrument.indexOf(':') + 1)); if (cls) taxClass.set(instrument, cls); }
   return {
-    days, through, realized: facts.realized, openLots: facts.openLots, positionDays: facts.positionDays, bars: market.bars, events: market.events, unknown: market.unknown, received: facts.received,
-    // 含息的大盤還沒有來源（第 1 段）：和大盤比的那幾個寫沒有。
-    index: [], marks: new Map(facts.marks.map((m) => [m.instrument, m.mark])), feePlans: facts.feePlans, taxClass,
+    days, through, realized: facts.realized, openLots: facts.openLots, positionDays: facts.positionDays, bars: market.bars, events, unknown: market.unknown, received: facts.received,
+    index: market.index, marks: new Map(facts.marks.map((m) => [m.instrument, m.mark])), feePlans: facts.feePlans, taxClass,
   };
 }

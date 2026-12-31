@@ -82,7 +82,7 @@ const monthOf = (day: string) => day.slice(0, 7);
 const nextMonth = (month: string) => monthOf(addDays(`${month}-28`, 4));
 const lastMonth = (month: string) => monthOf(addDays(`${month}-01`, -1));
 
-const isBackfilled = (t: TableStatus | undefined, earliest: string) => t?.from !== undefined && t.from <= earliest;
+export const isBackfilled = (t: TableStatus | undefined, earliest: string) => t?.from !== undefined && t.from <= earliest;
 /** 這張表還沒抓到的日子（含頭尾）：落在裡面的，沒看到股利不等於沒有。 */
 export function unknownDays(status: Readonly<Status>, table: Pick<ShareTable, 'id' | 'earliest'>): { from: string; to: string }[] {
   const t = status[table.id];

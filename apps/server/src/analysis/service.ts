@@ -13,6 +13,8 @@ import type { AdminCommand } from '../admin/channel.ts';
 import type { BooksSource } from '../accounting/collector.ts';
 import type { Logger } from '../core/log.ts';
 import { dailyThrough, eventsMissing, eventsSeen } from '../sources/exchange.ts';
+import { sharesKey, sharesThrough } from '../sources/share-events.ts';
+import { SHARES_META } from '../sources/share-tables.ts';
 import type { Storage } from '../storage/storage.ts';
 import { refused } from './refused.ts';
 import { restWhenIdle } from './resting.ts';
@@ -22,7 +24,7 @@ import type { AnalysisStatus } from './status.ts';
 
 export interface AnalysisOptions {
   source: BooksSource;
-  storage: Pick<Storage, 'getSetting'>;
+  storage: Pick<Storage, 'getSetting' | 'getMarketMeta'>;
   dataDir: string;
   /** 伺服器收的大盤指數：拿來認交易日。 */
   indexes(): string[];
@@ -76,7 +78,7 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
   const { source, log } = options;
   const listeners = new Set<(state: AnalysisState | null) => void>();
   /** 算好的那一份。 */
-  let done: { revision: string; calculator: Calculator; through: string; since: string | null } | undefined;
+  let done: { revision: string; calculator: Calculator; through: string; since: string | null; dividends: string | null } | undefined;
   /** 正在算的。 */
   let next: Calculator | undefined;
   let failed = false;
@@ -97,8 +99,7 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     const problem = view.problem ?? (failed ? 'failed' : undefined);
     return {
       revision: done?.revision ?? null, computing: running !== undefined, through: (done?.through ?? null) as TradingDay | null, since: (done?.since ?? null) as TradingDay | null,
-      // 每股配多少還沒有來源（第 1 段的資料表）。
-      dividendsThrough: null, ...(problem ? { problem } : {}),
+      dividendsThrough: (done?.dividends ?? null) as TradingDay | null, ...(problem ? { problem } : {}),
       accounts: (view.books?.accounts ?? []).map((a) => ({ accountRef: a.account, broker: BROKERS[a.source] ?? a.source, at: a.at as Micros | null })), feePlans: view.books?.feePlans ?? [],
     };
   };
@@ -111,8 +112,8 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
   };
 
   const marketNow = async () => {
-    const [prices = null, { through: actions = null }, missing] = await Promise.all([dailyThrough(options.storage), eventsSeen(options.storage), eventsMissing(options.storage)]);
-    return { sources: { prices, actions }, missing, key: JSON.stringify([prices, actions, missing]) };
+    const [prices = null, { through: actions = null }, missing, shares] = await Promise.all([dailyThrough(options.storage), eventsSeen(options.storage), eventsMissing(options.storage), options.storage.getMarketMeta(SHARES_META)]);
+    return { sources: { prices, actions, dividends: sharesThrough(shares) ?? null }, missing, key: JSON.stringify([prices, actions, missing, sharesKey(shares)]) };
   };
   /** 換成新的一份（或沒有了）：先讓裝置知道，舊的那邊在等的才回 stale，重查時才拿得到新的 revision。 */
   const replace = (value: typeof done) => {
@@ -134,7 +135,7 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     const start = () => startCalculator({ ...job, facts: mine.bytes }, { compute: options.timeoutMs ?? TIMEOUT_MS, query: options.queryMs ?? QUERY_MS }, died);
     const keep = (calculator: Calculator, status: AnalysisStatus) => {
       kept = restWhenIdle(calculator, start, options.idleMs ?? IDLE_MS, { dead: died, moved: (fresh, reply) => { log.info('analysis.moved', {}); keep(fresh, reply.status); } });
-      replace({ revision: randomUUID(), calculator: kept, through: status.through!, since: status.since ?? null });
+      replace({ revision: randomUUID(), calculator: kept, through: status.through!, since: status.since ?? null, dividends: status.sources.dividends });
     };
     const calculator = next = start();
     const reply = await calculator.ready;

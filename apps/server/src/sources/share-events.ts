@@ -4,12 +4,12 @@
 // - 官方的事件寫那天除息、減資，表上卻沒有那一筆：標「待確認」。
 // - 減資同時除息的，除權息那張表不寫、減資的表也只有換發率與退還：用兩個價格驗算，對不起來就是還有別的錢，標「待確認」。
 // - 發放日從公告讀，同一次寫了幾次的看最後一則。
-import { matchesReference, noticeDates, SHARE_TABLES, TOTAL_RETURN } from '@istock/adapter-twse-tpex';
+import { FORECAST_TABLES, matchesReference, noticeDates, SHARE_TABLES, TOTAL_RETURN } from '@istock/adapter-twse-tpex';
 import type { DatabaseSync } from 'node:sqlite';
 import { getMarketMeta } from '../storage/market-db.ts';
 import { indexDays, readShares } from '../storage/shares-db.ts';
 import type { ShareRecord, ShareRecords } from '../storage/shares-db.ts';
-import { SHARES_META, TOTAL_RETURN_INDEX, unknownDays } from './share-tables.ts';
+import { isBackfilled, SHARES_META, TOTAL_RETURN_INDEX, unknownDays } from './share-tables.ts';
 import type { TableStatus } from './share-tables.ts';
 
 export interface SharesEvent {
@@ -92,19 +92,40 @@ export function mergeShares(records: ShareRecords, instruments: readonly string[
   });
 }
 
+const FOREVER = '9999-12-31';
+const statusOf = (text: string | undefined): Record<string, TableStatus> => JSON.parse(text ?? '{}') as Record<string, TableStatus>;
+/** 有一次整份是空的、少太多而沒收，之後還沒有成功過（中間可能又連不上）。 */
+const isOdd = (t: TableStatus | undefined): boolean => t?.shrunkSince !== undefined || t?.result === 'shrunk' || t?.result === 'empty';
+/** 每一張結果表都更新到的那天；有一張還沒抓成過就沒有。 */
+export function sharesThrough(meta: string | undefined): string | undefined {
+  const status = statusOf(meta);
+  const days = SHARE_TABLES.map((t) => status[t.id]?.through ?? '').sort();
+  return days[0] || undefined;
+}
+/** 變了就要重算：每一張各更新到哪天、哪一張補到最早了、讀不懂的那幾段、明細問過了。正在往回補的那一張先不算，免得一兩個小時裡一直重算。 */
+export function sharesKey(meta: string | undefined): string {
+  const status = statusOf(meta);
+  return JSON.stringify([
+    [...FORECAST_TABLES, ...SHARE_TABLES, TOTAL_RETURN].map(({ id }) => status[id]?.through), [...SHARE_TABLES, TOTAL_RETURN].map(({ id, earliest }) => isBackfilled(status[id], earliest)),
+    SHARE_TABLES.map(({ id }) => [isOdd(status[id]), status[id]?.gaps?.map((g) => [g.from, g.to]), status[`${id}.detail`]?.lastOkAt]),
+  ]);
+}
+
+/** tail：這張表更新到的那天以後；odd 是最近一次整份是空的、或少太多，沒有收。 */
+export interface UnknownRange { table: string; from: string; to: string; tail?: 'late' | 'odd' }
 export interface ShareFacts {
   events: SharesEvent[];
   /**
    * 每一檔有哪些日子還沒抓到（含頭尾）：落在裡面的，沒看到股利不等於沒有，要標「待確認」。
    * 事件是兩個市場的表合著看（上櫃會轉上市），所以另一個市場沒補完的也算；它開始有資料以前的那一段，看得出在那邊掛牌過才算。
    */
-  unknown: Record<string, { table: string; from: string; to: string }[]>;
+  unknown: Record<string, UnknownRange[]>;
   /** 加權股價報酬指數，照日期；through 是更新到哪一天。 */
   index: { days: { day: string; value: number }[]; through?: string };
 }
 /** 讀 market.sqlite（唯讀打開的也行）。instruments 是「市場:代號」；indexFrom 是報酬指數從哪天起。 */
 export function readShareFacts(db: DatabaseSync, instruments: readonly string[], indexFrom: string, isTradingDay: (day: string) => boolean | undefined): ShareFacts {
-  const status = JSON.parse(getMarketMeta(db, SHARES_META) ?? '{}') as Record<string, TableStatus>;
+  const status = statusOf(getMarketMeta(db, SHARES_META));
   const records = readShares(db, [...new Set(instruments.map((i) => i.slice(i.indexOf(':') + 1)))]);
   const listed = new Set(records.shares.map((r) => `${r.venue}:${r.code}`));
   const bar = db.prepare('SELECT 1 AS yes FROM bar WHERE instrument = ? LIMIT 1');
@@ -114,7 +135,7 @@ export function readShareFacts(db: DatabaseSync, instruments: readonly string[],
     return [instrument, SHARE_TABLES.flatMap((t) => {
       const [before, ...rest] = unknownDays(status, t) as [{ from: string; to: string }, ...{ from: string; to: string }[]];
       const isMissing = t.venue === venue || before.to >= t.earliest || wasOn(`${t.venue}:${code}`);
-      return [...(isMissing ? [before] : []), ...rest].map((range) => ({ table: t.id, ...range }));
+      return [...(isMissing ? [before] : []), ...rest].map((range): UnknownRange => ({ table: t.id, ...range, ...(range !== before && range.to === FOREVER ? { tail: isOdd(status[t.id]) && (t.venue === venue || wasOn(`${t.venue}:${code}`)) ? 'odd' : 'late' } : {}) }));
     })];
   }));
   const through = status[TOTAL_RETURN.id]?.through;

@@ -30,6 +30,21 @@ test('報酬率、波動率、夏普值、索提諾值、Beta、回撤', () => {
   assert.deepEqual(r.drawdown.top.map((t) => [t.from, t.trough, t.recovered, t.days]), [[day(2), day(3), day(5), 3]]);
 });
 
+test('大盤的指數比算到的那天晚：線畫到有的那天，過完的月照比，整段要比的寫沒有；中間缺的沿用前一天', () => {
+  const days = ['2026-01-29', '2026-01-30', '2026-02-02', '2026-02-03'];
+  const got = (index: (number | null)[]) => run(input({
+    days, openLots: [held(days[1]!, 100, 1000, { asOf: days[3]! })], bars: { [A]: closes([100, 100, 110, 121], days) }, options: { minDays: 1 },
+    index: index.flatMap((value, i) => (value === null ? [] : [{ day: days[i]!, value }])),
+  })).r;
+  const late = got([100, 102, 105, null]);
+  list(late.curve.market.slice(0, 2) as number[], [0.02, 0.05], '有的那幾天');
+  assert.equal(late.curve.market[2], null);
+  near(late.months[0]!.market.value, 0.02);
+  assert.deepEqual([why(late.months[1]!.market), why(late.returns.market), why(late.returns.excess), why(late.returns.beta), why(late.returns.marketXirr)], Array(5).fill('noIndex'));
+  near(late.returns.total.value, 0.21);
+  list(got([100, 102, null, 110]).curve.market as number[], [0.02, 0.02, 0.1], '中間缺一天');
+});
+
 test('XIRR 與同期投入大盤：賣掉同樣比例，不是同樣金額', () => {
   const days = ['2025-01-02', '2025-01-03', '2026-01-03', '2027-01-03'];
   const index = [100, 100, 100, 110].map((value, i) => ({ day: days[i]!, value }));

@@ -61,7 +61,7 @@ export interface Market {
   /** 算到哪一天。 */
   last: number;
   of(instrument: string): Instrument;
-  /** 含息的大盤；第一筆以前是 NaN，缺的那天沿用前一天。 */
+  /** 含息的大盤；第一筆以前、最後一筆以後是 NaN，中間缺的那天沿用前一天。 */
   index: Float64Array;
 }
 export function market(input: Pick<AnalysisInput, 'days' | 'through' | 'bars' | 'events' | 'index'>): Market {
@@ -101,6 +101,7 @@ export function market(input: Pick<AnalysisInput, 'days' | 'through' | 'bars' | 
   };
   const index = new Float64Array(Math.max(0, last + 1)).fill(Number.NaN);
   for (const p of input.index) { const at = cal.at(p.day); if (at >= 0 && at <= last && p.value > 0) index[at] = p.value; }
-  for (let i = 1; i < index.length; i++) if (Number.isNaN(index[i]!)) index[i] = index[i - 1]!;
+  const newest = index.findLastIndex((v) => !Number.isNaN(v));
+  for (let i = 1; i < newest; i++) if (Number.isNaN(index[i]!)) index[i] = index[i - 1]!;
   return { cal, last, of, index };
 }
