@@ -118,10 +118,11 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     if (!state?.revision) { current = undefined; picked.receiving = undefined; }
     if (!state) picked.fees = undefined;
     if (state === null) return [message('還沒有交易分析', '這台伺服器沒有帳務，或還沒更新到有這個功能的版本。')];
+    if (state.outdated) store.wake();
     const fees = (report?: AnalysisReport) => drawFees({ picked, command: (c) => analysis.command(c), render, state, shape, plans: report?.checks.plans });
     // 還沒算好也看得到折扣，填到一半的不會因為重算不見
     if (state.revision === null && picked.fees) return fees();
-    if (state.revision === null) return [state.problem ? message('算不出來', state.problem === 'database' ? '伺服器打不開帳務資料庫，要到伺服器那邊看。' : '伺服器算的時候出錯了，要到伺服器那邊看。') : state.computing ? message('正在算', '要把全部的交易算一遍，算好會自己出現。') : message('還沒有可以算的', '帳務裡還沒有買賣，或帳務和每天的收盤價還沒收齊；收齊了會自己出現。')];
+    if (state.revision === null) return [state.problem === 'database' || (state.problem && !state.computing && !state.outdated) ? message('算不出來', state.problem === 'database' ? '伺服器打不開帳務資料庫，要到伺服器那邊看。' : '伺服器算的時候出錯了，要到伺服器那邊看。') : state.computing || state.outdated ? message('正在算', '要把全部的交易算一遍，算好會自己出現。') : message('還沒有可以算的', '帳務裡還沒有買賣，或帳務和每天的收盤價還沒收齊；收齊了會自己出現。')];
     const periods = periodsOf(state);
     if (!periods.length) return [message('還沒有交易', '帳務裡還沒有任何一筆買賣。')];
     const period = picked.period !== undefined && periods.includes(picked.period) ? picked.period : periods[0]!;
@@ -223,7 +224,7 @@ export function createPage(context: PageContext<HTMLElement>): Page {
     const late = through !== null && (paid === null || paid < through);
     return [h('span', {}, `資料到 ${shortDay(through!)} 收盤`),
       h('span', { class: late ? 'ta-warn' : undefined }, paid === null ? '還沒有股利的資料' : late ? `股利只更新到 ${shortDay(paid)}` : `股利更新到 ${shortDay(paid)}`),
-      state.computing && h('span', { role: 'status' }, '正在重算…'), link('fees', '手續費折扣', () => { picked.fees = {}; settle(picked); picked.receiving = undefined; render(); if (shape !== 'wide') root.scrollTop = 0; focusKey(root, 'fees-back'); })];
+      (state.computing || !!state.outdated) && h('span', { role: 'status' }, '正在重算…'), link('fees', '手續費折扣', () => { picked.fees = {}; settle(picked); picked.receiving = undefined; render(); if (shape !== 'wide') root.scrollTop = 0; focusKey(root, 'fees-back'); })];
   }
   const metrics = ({ now }: Env): Fact[] => {
     const r = now.report;

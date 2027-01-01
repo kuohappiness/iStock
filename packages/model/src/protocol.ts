@@ -325,8 +325,8 @@ export type ServerMessage =
 export type DeviceMessage =
   /** 按「更新」庫存、取消排著的。 */
   | { type: 'holdings.refresh' | 'holdings.cancel' }
-  /** 查交易分析的一份結果；收到過 analysis、而且 revision 不是 null 才送（舊的伺服器不認得）。 */
-  | { type: 'analysis.query'; id: number; revision: string; query: AnalysisQuery }
+  /** 查交易分析的一份結果；收到過 analysis 才送（舊的伺服器不認得）；revision 是 null 的只有 outdated 時才送，叫它算。 */
+  | { type: 'analysis.query'; id: number; revision: string | null; query: AnalysisQuery }
   | { type: 'analysis.command'; opId: string; command: AnalysisCommand }
   | { type: 'subscribe' | 'unsubscribe'; purpose: Purpose; instruments: InstrumentId[] }
   | { type: 'resume'; purpose: Purpose; instruments: InstrumentId[]; streams: StreamPosition[] }

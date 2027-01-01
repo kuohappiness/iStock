@@ -510,6 +510,34 @@ test('沒有大盤的資料：不寫、不畫大盤那一條，說明也不叫�
   assert.deepEqual(errors, []);
 });
 
+test('伺服器有新的還沒算：打開就叫它算，那時寫正在算；開著的時候有新的也一樣，舊的照看，算好自己換', async () => {
+  const fake = new FakeAnalysis(120);
+  const good = fake.state;
+  const text = () => page.locator('.ta').innerText();
+  let asked = 0;
+  // 從來沒算過
+  fake.state = { ...good, revision: null, through: null, since: null, outdated: true };
+  fake.whenAsked = () => { asked++; const { outdated: _, ...rest } = fake.state; fake.send({ ...rest, computing: true }); };
+  const { page, errors } = await open(fake);
+  await enter(page);
+  await until(async () => `${asked}${(await text()).slice(0, 3)}`, (t) => t === '1正在算', '叫它算');
+  fake.state = good;
+  fake.send();
+  await ready(page);
+  const before = await total(page);
+  // 開著的時候收集到新的
+  let compute = () => {};
+  fake.whenAsked = () => { asked++; const { outdated: _, ...rest } = fake.state; fake.send({ ...rest, computing: true }); compute = () => { fake.recompute(); }; };
+  fake.state = { ...good, outdated: true };
+  fake.send();
+  await until(async () => `${asked}${/正在重算…/.test(await text())}`, (t) => t === '2true', '叫它算新的');
+  assert.equal(await total(page), before, '舊的照看');
+  compute();
+  await until(text, (t) => !t.includes('正在重算'), '換成新的');
+  await ready(page);
+  assert.deepEqual([asked, errors], [2, []]);
+});
+
 test('還沒算好、算不出來、沒有交易、沒查成，各寫一句；好了自己出現', async () => {
   const fake = new FakeAnalysis(120);
   const good = fake.state;
@@ -518,6 +546,10 @@ test('還沒算好、算不出來、沒有交易、沒查成，各寫一句；�
   await enter(page);
   const text = () => page.locator('.ta').innerText();
   await until(text, (t) => t.startsWith('正在算'), '正在算');
+  fake.send({ ...fake.state, problem: 'failed' });
+  assert.match(await text(), /^正在算/, '上次沒算成，正在再算');
+  fake.send({ ...fake.state, computing: false, problem: 'failed' });
+  await until(text, (t) => t.includes('伺服器算的時候出錯了'), '沒算成');
   fake.send({ ...fake.state, computing: false, problem: 'database' });
   await until(text, (t) => t.includes('打不開帳務資料庫'), '算不出來');
   fake.send({ ...good, since: null, through: null });
