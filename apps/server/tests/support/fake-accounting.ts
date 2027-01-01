@@ -11,7 +11,8 @@ export const FAKE_PERSON = { person_id: 'Z299999999', username: '虛構甲乙' }
 const account = (type: string, id: string) => ({ account_type: type, broker_id: '9X9Z', account_id: id, signed: true, ...FAKE_PERSON });
 
 const stock = (id: number, over: Body): Body => ({ id, direction: 'Buy', yd_quantity: 0, cond: 'Cash', margin_purchase_amount: 0, collateral: 0, short_sale_margin: 0, interest: 0, ...over });
-const lot = (over: Body): Body => ({ direction: 'Buy', last_price: 0, pnl: 0, currency: 'TWD', fee: 0, cond: 'Cash', ex_dividends: 0, interest: 0, margintrading_amt: 0, collateral: 0, ...over });
+/** 庫存的一批：price 寫一股的價格，回的照券商是整批的付出成本。 */
+const lot = (over: Body): Body => ({ direction: 'Buy', last_price: 0, pnl: 0, currency: 'TWD', fee: 0, cond: 'Cash', ex_dividends: 0, interest: 0, margintrading_amt: 0, collateral: 0, ...over, price: (over.price as number) * (over.quantity as number) });
 const sold = (over: Body): Body => ({ currency: 'TWD', rep_margintrading_amt: 0, rep_collateral: 0, rep_margin: 0, shortselling_fee: 0, ex_dividend_amt: 0, interest: 0, trade_type: 'Common', cond: 'Cash', ...over });
 const closed = (over: Body): Body => ({ pr_ratio: 0.12345, pnl_pct: 12.345, cond: 'Cash', seqno: 'Q00777', ...over });
 

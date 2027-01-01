@@ -102,6 +102,9 @@ test('買進的批不見了：狀態用文字寫是哪一種，不印代碼', as
   assert.match(line, /買進的批（不見了、對不到平倉）1：變成價格很接近的一批 1、/);
   assert.doesNotMatch(line, /其他|_/);
   assert.equal(new Set(line.split('：')[1]!.split('、').map((part) => part.trim())).size >= codes.length, true, '每一種的字都不一樣');
+  const paid = ['kind_margin', 'paid_more', 'paid_less', 'paid_fits_fee', 'paid_fits_unit_price', 'paid_fits_none', 'paid_fee_missing', 'paid_fits_dividend', 'paid_off_tick'];
+  const other = statusLines({ ...status, accounts: [{ ...account!, checks: [{ what: 'position_lots', reason: 'paid_differs', count: 1 }], clues: paid.map((clue) => ({ what: 'position_lots', reason: 'paid_differs', clue, count: 1 })) }] }).find((l) => l.includes('均價對不上'))!;
+  assert.doesNotMatch(other, /其他|_/);
 });
 
 test('往回補：券商一直拒絕更早的，三個晚上之後就當成不給了；明細沒查到的之後補', async (t) => {

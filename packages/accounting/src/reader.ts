@@ -20,11 +20,14 @@ export class Unreadable extends Error {
 interface Item { symbol: string; kind: Kind; direction: Direction; quantity: number }
 export interface PositionRow extends Item { avgPrice: Decimal; lastPrice?: Decimal | undefined; unrealized?: Decimal | undefined }
 export interface RealizedRow extends Item { closeDay: string; price: Decimal; pnl: Decimal; returnRatio?: number | undefined; orderNo?: string | undefined }
-/** 一批：還沒平倉的，或一筆平倉配到的。沒給的欄位是 undefined，不是 0。 */
+/** 一批：還沒平倉的，或一筆平倉配到的。price 是一股的價格。沒給的欄位是 undefined，不是 0。 */
 export interface LotRow extends Item {
   openDay: string; price: Decimal; orderNo?: string | undefined;
   fee?: Decimal | undefined; tax?: Decimal | undefined; cost?: Decimal | undefined; interest?: Decimal | undefined; borrowFee?: Decimal | undefined; exDividend?: Decimal | undefined;
 }
+
+/** 券商給的還沒平倉的一批：paid 是整批的付出成本，單價由 held.ts 算。 */
+export interface HeldLotRow extends Omit<LotRow, 'price' | 'cost'> { paid: Decimal }
 
 export interface CostLimit { perTenThousand: number; plus: number }
 /** 平常的平倉稅費：成交金額的萬分之 from 到萬分之 to、再加多少錢。 */
@@ -49,7 +52,7 @@ export interface SourceReader {
   /** 這個價格落不落在那種商品的升降單位上：成交價會，平均出來的多半不會。不知道那種商品的規則、或升降單位小到平均出來的也會落在上面，是 undefined。只拿來猜原因（clues.ts）。 */
   onTick(symbol: string, price: Decimal): boolean | undefined;
   positions(rows: readonly FetchRow[]): PositionRow[];
-  positionLots(rows: readonly FetchRow[]): LotRow[];
+  positionLots(rows: readonly FetchRow[]): HeldLotRow[];
   realized(rows: readonly FetchRow[]): RealizedRow[];
   realizedLots(rows: readonly FetchRow[]): LotRow[];
   /** 平倉的明細看不懂價格時，是哪一種情況：回固定的幾個代碼（clues.ts），不回內容。 */

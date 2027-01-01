@@ -68,7 +68,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
       if (s.versions === 'pc-old') blocks.push(card('gold', '主機已經是新版', '這台電腦也更新一下：版本差太多時，備援會讀不懂主機的資料。', button('更新電腦', 'local:update')));
       if (s.versions === 'host-old' && !host.updating) blocks.push(card('', '主機可以更新', '這台電腦已經是比較新的版本。', button('更新主機', 'update')));
       if (host.supportEndsSoon) blocks.push(card('gold', '主機的系統快沒有安全更新了', `${host.supportEnds} 之後不再更新，要在那之前換主機或升級。`));
-      if (s.backup.late) blocks.push(card('gold', s.backup.at ? `備份停在 ${day(s.backup.at)}` : '還沒有備份過', '主機壞掉時只找得回那時候的資料。', button('現在備份', 'back-up')));
+      if (s.backup.late) blocks.push(card('gold', s.backup.at ? `備份停在 ${day(s.backup.at, now())}` : '還沒有備份過', '主機壞掉時只找得回那時候的資料。', button('現在備份', 'back-up')));
     }
     if (!host) {
       if (!s.error) return { ...base, look: 'Off', dot: '', tag: '', big: '正在連主機', hint: '' };
@@ -154,7 +154,7 @@ export function createUi({ state, run, dayOf = () => undefined, changed = () => 
     if (books.orphan) out.push(card('gold', '主機上沒有帳務了', '可能是刪掉了，或換了一台主機。這台電腦還留著以前的備份。', button('處理', 'open', { page: 'books-orphan' })));
     if (books.late && host && todo?.code !== 'no-code') {
       const { at } = books;
-      out.push(card('gold', at.host ? `帳務的備份停在 ${day(at.host)}` : '帳務還沒有備份過', at.host ? '主機壞掉時，只找得回那天的。' : '主機壞掉的話，帳務就沒了。', books.code ? button('現在備份', 'back-up-books') : button('收好復原碼', 'open', { page: 'books-code' })));
+      out.push(card('gold', at.host ? `帳務的備份停在 ${day(at.host, now())}` : '帳務還沒有備份過', at.host ? '主機壞掉時，只找得回那天的。' : '主機壞掉的話，帳務就沒了。', books.code ? button('現在備份', 'back-up-books') : button('收好復原碼', 'open', { page: 'books-code' })));
     }
     return out;
   };

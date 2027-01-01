@@ -11,8 +11,10 @@ import { costClues, movedClues, strangerClues } from './clues.ts';
 import type { Clue, Moved } from './clues.ts';
 import { add, canonical, greater, isNegative, isZero, subtract, sum, times, toScaled, trim, ZERO } from './decimal.ts';
 import type { Decimal } from './decimal.ts';
+import { netPaid, paidRule, paidTrouble, unitPrices } from './held.ts';
+import type { Lot } from './held.ts';
 import { Unreadable } from './reader.ts';
-import type { Direction, FetchRow, Kind, LotRow, PositionRow, RealizedRow, SourceReader } from './reader.ts';
+import type { Direction, FetchRow, HeldLotRow, Kind, LotRow, PositionRow, RealizedRow, SourceReader } from './reader.ts';
 import { DERIVED_TABLES, inTransaction, MAX_DECIMALS } from './schema.ts';
 import { sinopac } from './sinopac.ts';
 
@@ -161,7 +163,10 @@ interface Context {
 }
 /** 一筆採用的平倉。lots 是 undefined：明細還沒補齊、看不懂或加起來不對。 */
 interface Closing extends RealizedRow { id: string; lots: LotRow[] | undefined; problem: string | undefined; /** 明細不是同一種東西的：是哪幾種形狀。 */ clues?: string[] | undefined; /** 再查也一樣，不用再查。 */ final?: boolean | undefined }
-interface Holding extends PositionRow { lots: LotRow[] | undefined; problem: string | undefined }
+interface Holding extends PositionRow { lots: LotRow[] | undefined; problem: string | undefined; /** 各批的付出成本加起來和均價對不上（paid_differs）的細節。 */ paid?: ReturnType<typeof paidTrouble> }
+/** 剛讀出來、還沒換成單價的。 */
+interface HoldingRead extends PositionRow { lots: HeldLotRow[] | undefined; problem: string | undefined }
+type SnapshotRead = Omit<Snapshot, 'holdings'> & { holdings: HoldingRead[] };
 interface Snapshot { fetch: Fetch; day: string; holdings: Holding[]; complete: boolean; /** 空的，而且沒有平倉可以說明為什麼空：同一天之後查到有東西的就換掉。 */ doubtful: boolean }
 
 type Check = { what: string; day: string; item?: { symbol: string; kind: Kind; direction: Direction } | undefined; expected?: number | undefined; actual?: number | undefined; unit?: 'share' | 'amount' | undefined; reason: string; /** 哪一筆平倉或買賣。 */ ref?: string | undefined; /** 哪一次查詢：重查就會變，不算進編號。 */ fetch?: string | undefined };
@@ -227,7 +232,9 @@ function deriveAccount(ctx: Context): void {
     for (const h of s.holdings) {
       // 同一檔連續好幾天都對不上的，只列第一天。
       const same = before?.holdings.some((b) => itemKey(b) === itemKey(h) && b.quantity === h.quantity && b.problem === h.problem);
-      if (h.problem && !same) check({ what: 'position_lots', day: s.day, item: h, expected: h.quantity, unit: 'share', reason: h.problem });
+      if (!h.problem || same) continue;
+      if (h.paid) ctx.clue('position_lots', h.problem, h.paid.clues);
+      check({ what: 'position_lots', day: s.day, item: h, ...(h.paid ? { expected: toScaled(h.paid.expected, decimals), actual: toScaled(h.paid.actual, decimals), unit: 'amount' } : { expected: h.quantity, unit: 'share' }), reason: h.problem });
     }
     if (before) reconcile(before, s, closings, coveredDays, check);
     before = s;
@@ -265,7 +272,7 @@ const dayTradeQuantity = (c: Closing): number | null => (c.lots ? c.lots.reduce(
 const quotient = (a: Decimal, by: number): Decimal => ({ n: (a.n * 10n ** 12n) / BigInt(by), s: a.s + 12 });
 
 /** 明細要讀得懂、代號與種類對得上、股數加起來等於上一層那一筆；回傳不要 0 股的那幾批，或哪裡不對。 */
-function matchLots(parent: { symbol: string; kind: Kind; direction: Direction; quantity: number }, lots: readonly LotRow[]): LotRow[] | string {
+function matchLots<Row extends Omit<LotRow, 'price'>>(parent: { symbol: string; kind: Kind; direction: Direction; quantity: number }, lots: readonly Row[]): Row[] | string {
   const kept = lots.filter((lot) => lot.quantity > 0);
   if (kept.some((lot) => itemKey(lot) !== itemKey(parent))) return 'other_item';
   return kept.reduce((n, lot) => n + lot.quantity, 0) === parent.quantity ? kept : 'quantity';
@@ -483,7 +490,7 @@ function closeCost(c: RealizedRow, lots: readonly LotRow[], limit: SourceReader[
 function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: Check) => void): Snapshot[] {
   const { reader, own, rowsOf } = ctx;
   const lotsOf = groupBy(own.filter((f) => f.query === 'position_lots'), (f) => `${f.parent_fetch}|${f.parent_seq}`);
-  const chosen = new Map<string, Snapshot>();
+  const chosen = new Map<string, SnapshotRead>();
   const problems = new Map<string, { fetch: Fetch; reason: string; count?: number }>();
   let accepted: { day: string; holdings: readonly PositionRow[] } | undefined;
   /** 還沒採用的空清單，第一次是什麼時候查到的。 */
@@ -514,10 +521,10 @@ function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: 
       if (!(gone && f.fetched_at - emptySince >= CONFIRM_AFTER)) { problems.set(day, { fetch: f, reason: 'empty', ...(last ? { count: last.holdings.length } : {}) }); continue; }
     }
     emptySince = undefined;
-    const holdings = held.map(({ row, seq }): Holding => {
-      let result: LotRow[] | string = 'missing';
+    const holdings = held.map(({ row, seq }): HoldingRead => {
+      let result: HeldLotRow[] | string = 'missing';
       for (const detail of lotsOf.get(`${f.id}|${seq}`) ?? []) {
-        let lots: LotRow[] | string;
+        let lots: HeldLotRow[] | string;
         try {
           if (detail.unit !== 'Share') throw new Unreadable('unit');
           lots = matchLots(row, reader.positionLots(rowsOf(detail)));
@@ -532,7 +539,7 @@ function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: 
     });
     accepted = { day, holdings };
     // 第一次完整的為準：後來的不蓋掉已經完整的；沒有完整的，用最早查到的。
-    const snapshot: Snapshot = { fetch: f, day, holdings, complete: holdings.every((h) => h.lots), doubtful: held.length === 0 && !last?.holdings.length };
+    const snapshot: SnapshotRead = { fetch: f, day, holdings, complete: holdings.every((h) => h.lots), doubtful: held.length === 0 && !last?.holdings.length };
     const before = chosen.get(day);
     if (!before || (before.doubtful && held.length > 0) || (!before.complete && snapshot.complete)) chosen.set(day, snapshot);
   }
@@ -541,7 +548,40 @@ function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: 
     ctx.put('covered_day', { account: ctx.account, what: 'positions', day, state: 'suspicious', late: flag(p.fetch.purpose === 'late'), fetch_id: p.fetch.id });
     check({ what: 'positions', day, expected: p.count, actual: p.count === undefined ? undefined : 0, reason: p.reason, fetch: p.fetch.id });
   }
-  return [...chosen.values()].sort((a, b) => compare(a.day, b.day));
+  return priced([...chosen.values()].sort((a, b) => compare(a.day, b.day)), closings, reader);
+}
+
+/** 每一批的付出成本換成單價：同一檔、同一種、同一天建立的，所有的庫存一起看。成本加起來和均價對不上的，價格當成不知道，那一筆的明細不採用。 */
+function priced(snapshots: readonly SnapshotRead[], closings: readonly Closing[], reader: SourceReader): Snapshot[] {
+  const dayKey = (lot: Omit<LotRow, 'price'>) => `${itemKey(lot)}|${lot.openDay}`;
+  const sold = groupBy(closings.flatMap((c) => c.lots ?? []), dayKey);
+  const knownOf = (key: string) => (sold.get(key) ?? []).map((lot) => lot.price);
+  const paidOf = (h: HoldingRead) => ({ average: h.avgPrice, lots: h.lots! });
+  const withLots = groupBy(snapshots.flatMap((s) => s.holdings.filter((h) => h.lots?.length)), (h) => h.kind);
+  const trouble = new Map<HoldingRead, NonNullable<ReturnType<typeof paidTrouble>>>();
+  /** 每一批（不含手續費的）付出成本。 */
+  const paid = new Map<HeldLotRow, Lot>();
+  for (const list of withLots.values()) {
+    const rule = paidRule(list.map(paidOf), (lot) => knownOf(dayKey(lot)), (lot, p) => reader.onTick(lot.symbol, p));
+    const net = rule.fees === -1 || (rule.fees === 0 && !rule.withFee);
+    for (const h of list) {
+      const found = paidTrouble(paidOf(h), rule);
+      if (found) { trouble.set(h, found); continue; }
+      const average = net && h.lots!.length === 1 ? h.avgPrice : undefined;
+      for (const lot of h.lots!) paid.set(lot, { paid: netPaid(lot, rule)!, quantity: lot.quantity, average });
+    }
+  }
+  const price = new Map<HeldLotRow, Decimal>();
+  for (const [key, lots] of groupBy([...paid.keys()], dayKey)) {
+    unitPrices(lots.map((lot) => paid.get(lot)!), knownOf(key)).forEach((p, i) => price.set(lots[i]!, p));
+  }
+  return snapshots.map((s) => {
+    const holdings = s.holdings.map((h): Holding => {
+      const paid = trouble.get(h);
+      return paid ? { ...h, lots: undefined, problem: 'paid_differs', paid } : { ...h, lots: h.lots?.map(({ paid: _, ...lot }, i) => ({ ...lot, price: price.get(h.lots![i]!)! })) };
+    });
+    return { ...s, holdings, complete: holdings.every((h) => h.lots) };
+  });
 }
 
 /** 前一次的庫存，加上之後建立的、減掉之後平倉的，要等於這一次的。 */

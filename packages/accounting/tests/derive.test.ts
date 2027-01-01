@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { readProgress, rebuild, recordSymbol, setCheckState } from '../src/index.ts';
 import type { Json } from '../src/index.ts';
-import { all, at, closedLot, dumpDerived, open, openLot, position, positionsRound, realizedRound, record, sale } from './support/kit.ts';
+import { averageOf, all, at, closedLot, dumpDerived, open, openLot, position, positionsRound, realizedRound, record, sale } from './support/kit.ts';
 
 type Db = Awaited<ReturnType<typeof open>>;
 const [MON, TUE, WED, THU, FRI] = ['2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06'] as const;
@@ -634,9 +634,9 @@ describe('獨立查核第 1 輪找到的', () => {
   });
   test('庫存和平倉的明細價格寫法不同：看得出來', async () => {
     const db = await open();
-    positionsRound(db, MON, [position()], [[openLot({ price: 50.1234 })]]);
+    positionsRound(db, MON, [position({ price: 50.12 })], [[openLot({ price: 50.1234 })]]);
     realizedRound(db, [MON, TUE], [sale({ date: TUE, quantity: 400, pnl: 400 })], [[closedLot({ price: 50.12, quantity: 400, fee: 28 })]]);
-    positionsRound(db, TUE, [position({ quantity: 600 })], [[openLot({ price: 50.1234, quantity: 600 })]]);
+    positionsRound(db, TUE, [position({ quantity: 600, price: 50.12 })], [[openLot({ price: 50.1234, quantity: 600 })]]);
     assert.deepEqual(table(db, OPENED), ['400 50.12 0', '1000 50.1234 0']);
     assert.deepEqual(table(db, "SELECT reason FROM v_check_item WHERE what = 'open_lots'"), ['lot_changed']);
   });
@@ -768,11 +768,11 @@ describe('獨立查核第 1 輪找到的', () => {
   test('成交價不四捨五入：位數比商品的多就用多的；均價照同一檔的位數', async () => {
     const db = await open();
     recordSymbol(db, { source: 'sinopac', symbol: '9101', venue: 'TWSE', name: '虛構', currency: 'TWD', priceDecimals: 0, quantityDecimals: 0, multiplier: 1, observedDay: MON, observedAt: 1 });
-    positionsRound(db, MON, [position({ price: 50.123456 }), position({ id: 1, quantity: 2000, price: 50 })], [[openLot({ price: 50.5 })], [openLot({ quantity: 2000, price: 50 })]]);
+    positionsRound(db, MON, [position({ price: 50.123456 }), position({ id: 1, quantity: 2000, price: 50 })], [[openLot({ price: 50.1235 })], [openLot({ quantity: 2000, price: 50 })]]);
     realizedRound(db, [WED, WED], [sale({ price: 51.4567 }), sale({ id: 1, price: 51.4551 })]);
     assert.deepEqual(table(db, 'SELECT price FROM v_realized ORDER BY price'), ['51.4551', '51.4567']);
     assert.deepEqual(table(db, 'SELECT avg_price FROM v_position_day'), ['50.0412']);
-    assert.deepEqual(table(db, 'SELECT price FROM v_open_lot ORDER BY price'), ['50', '50.5']);
+    assert.deepEqual(table(db, 'SELECT price FROM v_open_lot ORDER BY price'), ['50', '50.1235']);
     assert.deepEqual(all(db, 'SELECT price_decimals FROM instrument'), [{ price_decimals: 4 }]);
     realizedRound(db, [THU, THU], [sale({ date: THU, price: 51.123456789 })]);
     assert.deepEqual(table(db, `SELECT price FROM v_realized WHERE close_day = '${THU}'`), ['51.12345679']);
@@ -821,7 +821,7 @@ describe('獨立查核第 2 輪找到的', () => {
       const db = await open();
       positionsRound(db, MON, [position({ cond: 'MarginTrading' }), other], [[openLot({ cond: 'MarginTrading' })], [openLot({ code: '9109' })]]);
       const quantity = Number(lot.quantity ?? 1000);
-      positionsRound(db, WED, [position({ quantity: quantity + extra.length * 1000, ...(lot.cond ? { cond: lot.cond } : {}) }), other], [[openLot(lot), ...extra], [openLot({ code: '9109' })]]);
+      positionsRound(db, WED, [position({ quantity: quantity + extra.length * 1000, price: averageOf([openLot(lot), ...extra]), ...(lot.cond ? { cond: lot.cond } : {}) }), other], [[openLot(lot), ...extra], [openLot({ code: '9109' })]]);
       realizedRound(db, [MON, WED], []);
       return table(db, OPENED.replace('ORDER', "AND symbol = '9101' ORDER")).concat(table(db, OPENED.replace('ORDER', "AND symbol = '9109' ORDER")));
     };

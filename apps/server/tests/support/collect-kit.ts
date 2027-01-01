@@ -51,7 +51,9 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
   fake.today = () => new Date(clock.now + 8 * 3_600_000).toISOString().slice(0, 10);
   const links = { count: (): number | undefined => 1, /** 看盤那支斷過幾次。 */ drops: 0, connected: true };
   const gate: AccountingGate = {};
-  const script = `require('fs').writeFileSync(process.env.SJ_LOG_DIR + '/shioaji.log', 'login ${FAKE_PERSON.person_id} 7654321 ok'); setInterval(() => {}, 1000)`;
+  const script = `const fs = require('fs'); const log = process.env.SJ_LOG_DIR + '/shioaji.log'; fs.writeFileSync(log + '.tmp', 'login ${FAKE_PERSON.person_id} 7654321 ok'); fs.renameSync(log + '.tmp', log); setInterval(() => {}, 1000)`;
+  /** 每一支的 log 寫好了沒。 */
+  const logged = new Map<ChildProcess, string>();
   const options: CollectorServerOptions = {
     dataDir, platform: currentPlatform(), supported: true, vault: () => vault, log, gate, ready: async () => {}, market: () => ({ connected: links.connected, drops: links.drops }), connections: async () => links.count(), marketLimited: () => false,
     days: { tw: marketDays('TWSE'), futures: marketDays('TAIFEX'), us: marketDays('US') },
@@ -61,10 +63,12 @@ export async function collectKit(t: { after(fn: () => void | Promise<void>): voi
     backfillYears: 2,
     session: {
       pin, port: fake.port, pollMs: 10, portFreeMs: 200, readEnv: () => undefined, execArgv: [], requestTimeoutMs: 1_000,
-      platform: { ...sinopacPlatform(), listeners: async () => children.filter(alive).map((c) => ({ pid: c.pid!, address: '127.0.0.1' })) },
+      // log 寫好了才算在聽：不然它開得慢時，整輪查完了 log 還沒有，查「帳號寫在哪裡」就會落空。
+      platform: { ...sinopacPlatform(), listeners: async () => children.filter((c) => alive(c) && existsSync(logged.get(c)!)).map((c) => ({ pid: c.pid!, address: '127.0.0.1' })) },
       spawn: (_file, args, o) => {
         if (args[0] === 'utils') return nodeSpawn(process.execPath, ['-e', ''], o);
         const child = nodeSpawn(process.execPath, ['-e', script], o);
+        logged.set(child, join(o.env!.SJ_LOG_DIR!, 'shioaji.log'));
         children.push(child);
         kit.onSpawn?.(child);
         // 真的程序結束：連線斷掉，它記得的清單也沒了。

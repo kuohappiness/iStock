@@ -36,7 +36,7 @@ const REASONS: Readonly<Record<string, string>> = {
 export const reasonText = (reason: string): string => (Object.hasOwn(REASONS, reason) ? REASONS[reason]! : /^http-\d{3}$/.test(reason) ? `券商回 HTTP ${reason.slice(5)}` : '其他錯誤');
 const CHECKS: Readonly<Record<string, string>> = { close_cost: '平倉稅費', realized: '已實現', realized_lots: '平倉的明細', positions: '庫存', position_lots: '庫存的明細', quantity: '股數', open_lots: '買進的批' };
 const CHECK_REASONS: Readonly<Record<string, string>> = {
-  missing: '還沒查到', other_item: '明細是別種東西', quantity: '股數加起來不對', open_day: '買進日比較晚', negative: '倒推出負的', ex_dividend: '有除權息', too_big: '倒推出來太大', fee_missing: '明細沒寫費用', direction_unknown: '可能先賣後買', lot_changed: '不見了、對不到平倉', realized_missing: '那幾天的已實現沒查到', unknown: '',
+  missing: '還沒查到', paid_differs: '各批的付出成本加起來和均價對不上', other_item: '明細是別種東西', quantity: '股數加起來不對', open_day: '買進日比較晚', negative: '倒推出負的', ex_dividend: '有除權息', too_big: '倒推出來太大', fee_missing: '明細沒寫費用', direction_unknown: '可能先賣後買', lot_changed: '不見了、對不到平倉', realized_missing: '那幾天的已實現沒查到', unknown: '',
 };
 const KIND = { cash: '現股', margin: '融資', short: '融券', sbl_short: '借券賣出' } as const;
 /** 對不上的是哪一種情況（packages/accounting 的 clues.ts）。 */
@@ -46,6 +46,7 @@ const CLUES: Readonly<Record<string, string>> = {
   size_tiny: '差 5 元以內', size_fee: '差成交額 0.5% 以內', size_some: '差成交額 0.5%～5%', size_big: '差成交額 5% 以上',
   fits_as_is: '照現在的算法就合理', fits_dividend_added: '加上除權息就合理', fits_dividend_removed: '減掉除權息就合理', fits_without_interest: '不扣利息就合理', fits_without_fees: '不扣明細的費用就合理',
   fits_lot_cost: '改用明細的成本就合理', fits_lot_cost_without_fees: '改用明細的成本、不扣費用就合理', fits_interest_income: '利息當成收入就合理', fits_reversed: '當成先賣後買就合理', fits_none: '哪一種算法都不合理',
+  paid_more: '成本比較多', paid_less: '成本比較少', paid_fits_fee: '差的剛好是手續費', paid_fits_unit_price: '寫的像是一股的價格', paid_fits_none: '換別種讀法也對不上', paid_fee_missing: '手續費沒寫或扣不掉', paid_fits_dividend: '差的剛好是除息金額', paid_off_tick: '單價大多不像成交價',
   price_empty: '明細沒寫價格', price_negative: '明細的價格是負的', cost_given: '有寫成本', cost_empty: '沒寫成本', cost_not_positive: '成本是 0 或負的',
   other_symbol: '代號不同', all_lots: '整份都是', some_lots: '只有幾批是', quantity_same: '股數一樣', quantity_differs: '股數也不同', fits_other_row: '剛好是清單的另一筆', fits_as_listed: '照清單的種類算也說得通', fits_both_ways: '照清單或明細的種類算都說得通', listed_negative: '照清單的種類倒推是負的', listed_too_big: '照清單的種類倒推太大', listed_fee_missing: '明細沒寫費用', listed_ex_dividend: '有除權息', asked_once: '只查過一次、會再查', asked_again: '查過兩次以上',
   moved_price_near: '變成價格很接近的一批', moved_price_far: '變成同一天別的價格', moved_kind: '變成別的種類', moved_matched: '平倉像是配到庫存裡的另一批', moved_day: '變成別的買進日', moved_later: '之後買的有一批股數一樣', moved_none: '找不到像的一批', moved_unsure: '前後兩次庫存有明細沒查到、分不出來', same_kind: '種類一樣', other_kind: '種類不同',
