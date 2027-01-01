@@ -90,6 +90,11 @@ export function swarm(x: readonly number[], zero: number, size: number, room: nu
     return { x: zero + (c + 0.5) * size, y: (k % 2 ? 1 : -1) * Math.ceil(k / 2) * step };
   });
 }
+/** 和 swarm 一樣分格，一格裡有哪幾個（第幾個）；從左到右。太多、疊圓點看不出多少時，改畫一格一根。 */
+export function piles(x: readonly number[], zero: number, size: number): { cell: number; at: number[] }[] {
+  const cells = Map.groupBy(x.keys(), (i) => Math.floor((x[i]! - zero) / size + 1e-9));
+  return [...cells].map(([cell, at]) => ({ cell, at })).sort((a, b) => a.cell - b.cell);
+}
 
 // ---- 成本 ----
 

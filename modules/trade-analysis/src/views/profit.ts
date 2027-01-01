@@ -41,7 +41,7 @@ const cumulative: View = {
     const chart = lineChart({
       days: curve.days, width: wide ? env.width - SIDE - 60 : env.width, height: env.tall(340), zero: true, text: pct, axis: (n) => pct(n, Math.abs(n * 100 % 1) > 1e-6 ? 1 : 0), tips: env.tips,
       series: [{ name: '大盤', values: curve.market, color: COLOR.market, label: true }, { name: '我', values: curve.own, color: COLOR.own, width: 2.5, label: true }],
-      ...(dots.length ? { dots: { name: '除息', at: dots } } : {}),
+      ...(dots.length ? { dots: { name: '除息', crowded: '除息的日子太多，選短一點的期間才標', at: dots } } : {}),
       summary: `累計報酬率：我 ${shown(r.total, pct).text}，大盤 ${market.missing ? market.note : market.text}`,
     });
     return [wide ? h('div', { class: 'ta-wide' }, h('div', {}, chart), side(env)) : h('div', {}, chart)];

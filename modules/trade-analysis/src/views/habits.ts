@@ -4,8 +4,8 @@ import { longDay, pct, plain, REASONS, share, shown, timeTicks, toneOf } from '.
 import { COLOR, gain, h, shownTone, link, s, swatch, table, term, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
 import { roomFor, sheet, textWidth } from '../shape.ts';
-import { HOLDS, holds, lanes, meanLine, quantile, swarm, swings } from '../figures.ts';
-import { bold, dot, DRAWN, hover, LINES, nearest, note, padded, plot, row, thin, tone } from '../plot.ts';
+import { HOLDS, holds, lanes, meanLine, piles, quantile, swarm, swings } from '../figures.ts';
+import { bold, dot, hover, LINES, nearest, note, padded, plot, row, thin, tone } from '../plot.ts';
 import type { Plot } from '../plot.ts';
 import { heat, lastYear } from './profit.ts';
 import { collect, crowded, episodeRows, none, onlyTrades } from './rows.ts';
@@ -237,40 +237,65 @@ const after: View = {
 
 // ---- 向下攤平 ----
 
+/** 一格多寬、上下各留多少。 */
+const [CELL, ROOM] = [12, 46];
+/** 橫軸：兩排共用。最高的那一疊擠到每個圓露出不到 4px 時，圓點看不出多少，兩排都改成一格一根（many）。 */
+function rates(env: Env) {
+  const { list } = env.now.report.episodes;
+  const max = Math.max(0.05, quantile(list.map((e) => Math.abs(e.rate)), 0.98) * 1.05);
+  const of = (from: number, to: number) => list.reduce(([a, b], e) => [Math.min(a, e.rate), Math.max(b, e.rate)] as const, [from, to] as const);
+  const [least, most] = of(Infinity, -Infinity);
+  const [low, high] = [Math.max(-max, Math.min(-0.02, ...padded(least, 0))), Math.min(max, Math.max(0.02, ...padded(0, most)))];
+  // 手機：名稱、段數與平均寫在每一排的上面，左邊不留
+  const [left, right] = [env.shape === 'phone' ? 16 : 116, env.width - 16];
+  const x = (r: number): number => left + (Math.min(high, Math.max(low, r)) - low) / (high - low) * (right - left);
+  const rows = [true, false].map((yes) => { const some = list.filter((e) => e.averagedDown === yes); return piles(some.map((e) => x(e.rate)), x(0), CELL).map((p) => ({ cell: p.cell, list: p.at.map((i) => some[i]!) })); });
+  const many = rows.some((row) => row.some((p) => (p.list.length - 1) * 4 > 2 * ROOM));
+  return { low, high, left, right, x, rows, many, rate: (px: number) => low + (px - left) / (right - left) * (high - low) };
+}
 const averaging: View = {
   id: 'averaging', term: '向下攤平',
-  how: (env) => ['向下攤平＝價格比你的平均成本低時又加買。一個圓是一段，越右邊賺越多，直線是平均。', onlyTrades(env)],
+  how: (env) => [`向下攤平＝價格比你的平均成本低時又加買。${env.now.report.episodes.list.length && rates(env).many ? '一根越高，那個報酬率的段數越多（兩排各照自己最高的那一根畫）' : '一個圓是一段'}，越右邊賺越多，直線是平均。`, onlyTrades(env)],
   draw(env) {
     const { list, averagedDown: both } = env.now.report.episodes;
     if (!list.length) return [none(env)];
-    const max = Math.max(0.05, quantile(list.map((e) => Math.abs(e.rate)), 0.98) * 1.05);
-    const [low, high] = [Math.max(-max, Math.min(-0.02, ...padded(Math.min(...list.map((e) => e.rate)), 0))), Math.min(max, Math.max(0.02, ...padded(0, Math.max(...list.map((e) => e.rate)))))];
-    // 手機：名稱、段數與平均寫在每一排的上面，左邊不留
+    const { low, high, right, x, rows, many, rate } = rates(env);
     const phone = env.shape === 'phone';
-    const [left, right, room] = [phone ? 16 : 116, env.width - 16, 46];
-    const x = (r: number): number => left + (Math.min(high, Math.max(low, r)) - low) / (high - low) * (right - left);
     const svg = s('svg', { class: 'ta-chart', width: env.width, height: 286, role: 'img', 'aria-label': `向下攤平：有 ${both.yes.count} 段，沒有 ${both.no.count} 段` });
     const step = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5].find((n) => (high - low) / n <= (phone ? 5 : 10)) ?? 10;
     for (let k = Math.ceil(low / step); k * step <= high + 1e-9; k++) svg.append(s('line', { class: k === 0 ? 'ta-axis' : 'ta-grid', x1: x(k * step), x2: x(k * step), y1: 6, y2: 260 }), note(x(k * step), 280, rateAxis(k * step), 'middle'));
     const points: { x: number; y: number; e: EpisodeRow }[] = [];
-    const drawn = recent(list).slice(0, DRAWN);
+    const bars: { x: number; y: number; height: number; list: EpisodeRow[] }[] = [];
     for (const [yes, y, title] of [[true, 70, '有向下攤平'], [false, 198, '沒有']] as const) {
-      const some = drawn.filter((e) => e.averagedDown === yes).sort((a, b) => a.rate - b.rate);
       const stats = yes ? both.yes : both.no;
       const mean = stats.expectancyRate.value;
       if (phone) svg.append(s('g', { class: 'ta-over' }, note(0, y - 57, `${title}　${stats.count} 段${mean === null ? '' : `　平均 ${pct(mean)}`}`, 'start', 'ta-strong ta-halo')));
       else svg.append(note(0, y - 4, title, 'start', 'ta-strong'), note(0, y + 14, `${stats.count} 段`));
-      swarm(some.map((e) => x(e.rate)), x(0), 12, room).forEach((at, i) => points.push({ x: at.x, y: y + at.y, e: some[i]! }));
+      const some = rows[yes ? 0 : 1]!;
+      if (many) {
+        const top = Math.max(0, ...some.map((p) => p.list.length));
+        for (const p of some) bars.push({ x: x(0) + (p.cell + 0.5) * CELL, y, height: Math.max(2, p.list.length / top * 2 * ROOM), list: p.list });
+      } else {
+        const each = list.filter((e) => e.averagedDown === yes).sort((a, b) => a.rate - b.rate);
+        swarm(each.map((e) => x(e.rate)), x(0), CELL, ROOM).forEach((at, i) => points.push({ x: at.x, y: y + at.y, e: each[i]! }));
+      }
       if (mean !== null) svg.append(s('g', { class: 'ta-over' }, s('line', { class: 'ta-rule', x1: x(mean), x2: x(mean), y1: y - 52, y2: y + 52 }), !phone && note(Math.min(x(mean), right - 40), y - 57, `平均 ${pct(mean)}`, 'middle', 'ta-strong ta-halo')));
     }
-    svg.append(s('g', { class: 'ta-dots' }, ...points.map((c) => dot(c.x, c.y, 5.5, tone(c.e.pnl)))), ...svg.querySelectorAll('.ta-over'));
-    hover(svg, env.tips, (px, py) => { const near = nearest(points, px, py, 14); return near ? episodeRows(env, near.e) : null; });
+    svg.append(s('g', { class: 'ta-dots' }, ...points.map((c) => dot(c.x, c.y, 5.5, tone(c.e.pnl))), ...bars.map((b) => s('rect', { x: (b.x - CELL / 2 + 1).toFixed(1), y: (b.y - b.height / 2).toFixed(1), width: CELL - 2, height: b.height.toFixed(1), rx: 1, style: `fill:${tone(b.x - x(0))}` }))), ...svg.querySelectorAll('.ta-over'));
+    // 兩端的那一根，超出範圍的也算在裡面
+    const range = (b: (typeof bars)[number]): string => { const [from, to] = [rate(b.x - CELL / 2), rate(b.x + CELL / 2)]; return from <= low ? `${pct(to)} 以下` : b.x + CELL / 2 > right + 1e-6 ? `${pct(from)} 以上` : `${pct(from)}～${pct(to)}`; };
+    hover(svg, env.tips, (px, py) => {
+      const near = nearest(points, px, py, 14);
+      if (near) return episodeRows(env, near.e);
+      const bar = bars.find((b) => Math.abs(px - b.x) <= CELL / 2 && Math.abs(py - b.y) <= ROOM + 6);
+      return bar ? [h('strong', {}, range(bar)), row('段數', `${bar.list.length} 段`), row('合計損益', env.words.gain(bar.list.reduce((n, e) => n + e.pnl, 0)))] : null;
+    });
     const line = (name: string, o: typeof both.yes, yes: boolean): Node[] => {
       const cellOf = (f: Figure, text: (n: number) => string) => { const v = shown(f, text); return h('span', { class: v.missing ? 'ta-none' : undefined }, v.text); };
       const cash = (n: number) => gain(n, env.words.gain(n), env.words.masked());
       return [h('span', {}, name), h('span', {}, `${o.count} 段`), cellOf(o.winRate, share), cellOf(o.payoff, plain), o.expectancy.value === null ? cellOf(o.expectancy, plain) : cash(o.expectancy.value), cash(list.reduce((n, e) => (e.averagedDown === yes ? n + e.pnl : n), 0))];
     };
-    return [h('div', {}, svg), sheet(env.shape, ['', '段數', term('勝率'), term('盈虧比'), term('期望值'), '合計損益'], [line('有向下攤平', both.yes, true), line('沒有', both.no, false)]), crowded(list.length, DRAWN, '個圓')];
+    return [h('div', {}, svg), sheet(env.shape, ['', '段數', term('勝率'), term('盈虧比'), term('期望值'), '合計損益'], [line('有向下攤平', both.yes, true), line('沒有', both.no, false)])];
   },
 };
 export const habits: Tab = { id: 'habits', title: '習慣', facts, views: [efficiency, timeline, spread, after, averaging] };

@@ -31,8 +31,8 @@ export interface LineOptions {
   notes?: readonly { at: number; value: number; text: string; color: string }[];
   /** 最重要的那一段加淡底。 */
   shade?: { from: number; to: number };
-  /** 下面一排小點，例如除息。 */
-  dots?: { name: string; at: readonly { at: number; text: string }[] };
+  /** 下面一排小點，例如除息。給了 crowded 的，太密時不畫、改寫這一句；選不了期間的圖不給，一律畫。 */
+  dots?: { name: string; crowded?: string; at: readonly { at: number; text: string }[] };
   /** 兩條線之間填淡淡的顏色：第一條在上面是賺、在下面是賠。 */
   between?: readonly [Series['values'], Series['values']];
   /** 圖上的小圓點（每次買進）：放在價格上。 */
@@ -103,9 +103,12 @@ export function lineChart(o: LineOptions): SVGSVGElement {
     if (line.area) svg.append(s('path', { class: 'ta-area', style: `fill:${line.color}`, d: `${path(line.values)}L${x(last).toFixed(1)} ${y(0).toFixed(1)}L${x(first).toFixed(1)} ${y(0).toFixed(1)}Z` }));
     svg.append(s('path', { class: 'ta-line', style: `stroke:${line.color};stroke-width:${line.width ?? 2}`, d: path(line.values) }));
   }
+  // 平均不到 8px 一個：圓點會連成一條，看不出是哪幾天
+  const crowd = !!o.dots?.crowded && o.dots.at.length * 8 > right - left;
   if (o.dots) {
-    if (o.axis !== null) svg.append(s('text', { x: left - 8, y: o.height - 28, 'text-anchor': 'end' }, o.dots.name));
-    for (const d of o.dots.at) svg.append(s('circle', { cx: x(d.at), cy: o.height - 32, r: 4, style: `fill:${COLOR.dividend}` }));
+    if (crowd) svg.append(s('text', { x: left, y: o.height - 28 }, o.dots.crowded!));
+    else if (o.axis !== null) svg.append(s('text', { x: left - 8, y: o.height - 28, 'text-anchor': 'end' }, o.dots.name));
+    if (!crowd) for (const d of o.dots.at) svg.append(s('circle', { cx: x(d.at), cy: o.height - 32, r: 4, style: `fill:${COLOR.dividend}` }));
   }
   for (const p of o.points ?? []) svg.append(s('circle', { class: 'ta-dot', cx: x(p.at), cy: y(p.value), r: 3.5, style: `fill:${p.hollow ? COLOR.back : COLOR.own};stroke:${p.hollow ? COLOR.own : COLOR.back}` }));
   for (const p of o.notes ?? []) {
@@ -142,11 +145,14 @@ export function lineChart(o: LineOptions): SVGSVGElement {
       dots[k]!.setAttribute('visibility', v === null ? 'hidden' : 'inherit');
       if (v !== null) { dots[k]!.setAttribute('cx', String(x(i))); dots[k]!.setAttribute('cy', String(y(v))); }
     });
-    const near = o.dots?.at.filter((d) => Math.abs(x(d.at) - x(i)) < 4) ?? [];
+    // 太密時只寫那一天的；天數比像素多、滑鼠停不到的日子，併進旁邊那一點，寫上自己的日期
+    const day = (right - left) / (n - 1);
+    const reach = !crowd ? 4 : day < 1 ? 0.5 + day / 2 : 0;
+    const near = o.dots?.at.filter((d) => d.at === i || Math.abs(x(d.at) - x(i)) < reach) ?? [];
     o.tips.chart({ x: box.left + x(i), y: e.clientY, rows: [
       h('strong', {}, longDay(o.days[i]!)),
       ...o.series.map((line) => h('div', { class: 'ta-point-row' }, swatch(line.color), line.name, h('b', {}, line.values[i] === null ? '—' : o.text(line.values[i]!)))),
-      ...near.map((d) => h('div', { class: 'ta-point-row' }, swatch(COLOR.dividend, 'dot'), d.text)),
+      ...near.map((d) => h('div', { class: 'ta-point-row' }, swatch(COLOR.dividend, 'dot'), crowd && d.at !== i ? `${longDay(o.days[d.at]!)} ${d.text}` : d.text)),
     ], from: svg, gone: hide });
   };
   // 手指按下去就出現，左右滑著看；上下滑照樣捲動（style.css 的 touch-action）
