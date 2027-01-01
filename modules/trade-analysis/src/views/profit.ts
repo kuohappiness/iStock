@@ -142,6 +142,8 @@ function oneMonth(env: Env, month: string, whole: Answer<'report'>): Node {
     h('div', {},
       h('h2', {}, title, ' ', cash(t.pnl)),
       table(['', '金額'], [[term('已實現'), cash(t.realized)], [term('未實現變動'), cash(t.unrealized)], [term('現金股利'), cash(t.dividends)], ...(t.refunds ? [[term('退還股款'), cash(t.refunds)]] : []), ...(t.coarse.pnl ? [['沒算進曲線的', cash(t.coarse.pnl)]] : [])]),
+      // 「只有交易」「只有長期持有」只是一部分的股票，和 App 對不起來：不寫
+      env.picked.selection === 'all' && h('p', { class: 'ta-unit' }, term('券商的已實現'), ' ', cash(t.brokerRealized), '，和券商 App 對帳用'),
       table(['', '報酬率'], [['我', figure(r.total)], ['大盤', h('span', {}, figure(r.market), late && h('small', {}, late))]])),
     h('div', {}, h('h2', {}, '是哪幾檔造成的', h('small', {}, some.length < list.length ? '賺最多的 5 檔與賠最多的 5 檔' : `${list.length} 檔`)), bars(env, some)));
 }

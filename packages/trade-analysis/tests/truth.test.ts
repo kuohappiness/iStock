@@ -50,6 +50,7 @@ test('任選期間都加得起來，分成交易與長期持有加起來等於�
     const period = { from: input.days[from]!, to: input.days[to]! };
     const [all, trade, long] = [a.report(period), a.report({ ...period, selection: 'trade' }), a.report({ ...period, selection: 'long' })];
     near(all.totals.pnl, sum(truth.pnl.slice(from, to + 1)), 0.01, '期間的總損益');
+    near(all.totals.brokerRealized, sum(input.realized.filter((r) => r.closeDay >= period.from && r.closeDay <= period.to).map((r) => r.pnl)), 0.01, '券商的已實現，看賣出那天');
     for (const r of [all, trade, long]) assert.deepEqual(r.totals.check, { difference: 0, ok: true });
     for (const key of ['pnl', 'realized', 'unrealized', 'dividends', 'refunds', 'brokerRealized', 'rebates'] as const) near(trade.totals[key] + long.totals[key], all.totals[key], 0.01, key);
     near(trade.costs.total + long.costs.total, all.costs.total, 0.01, '費用');
