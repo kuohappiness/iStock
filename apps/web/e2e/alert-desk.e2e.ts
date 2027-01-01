@@ -406,10 +406,18 @@ test('iPad：同一種提示，手指左右滑掉也行，× 夠大', async () =
     const box = (await cards(p).first().boundingBox())!;
     const cdp = await pad.context.newCDPSession(p);
     const y = box.y + box.height / 2;
+    // CI 偶爾在這裡等不到剩一張，原因還沒找到（backlog 技術債）：失敗時印出收到的指標事件、每張的位置與張數。
+    await p.evaluate(() => {
+      const seen: string[] = (window as unknown as { swipe: string[] }).swipe = [];
+      for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) document.addEventListener(type, (e) => { seen.push(`${Math.round(e.timeStamp)} ${type} ${e.pointerType} ${Math.round(e.clientX)},${Math.round(e.clientY)} ${(e.target as Element).className}`); }, true);
+    });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + 60, y }] });
     for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + 60 + i * 20, y }] });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await count(1, p);
+    await count(1, p).catch(async (e: unknown) => {
+      const state = await p.evaluate(() => ({ now: Math.round(performance.now()), events: (window as unknown as { swipe: string[] }).swipe, cards: [...document.querySelectorAll('.alert-toast-desk')].map((c) => { const b = c.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round).join(','); }) }));
+      throw new Error(`滑掉之後沒有剩一張；手指從 ${Math.round(box.x + 60)},${Math.round(y)} 開始：${JSON.stringify(state)}`, { cause: e });
+    });
     assert.match((await cards(p).first().textContent()) ?? '', /模擬一號/);
     await settle(400, p); // 送得太快的滑動之後，Chromium 會吃掉馬上接著的那一下
     await cards(p).first().locator('.at-close').tap();
