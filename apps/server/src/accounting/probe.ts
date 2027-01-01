@@ -184,8 +184,8 @@ const sum = (rows: readonly Row[], field: string) => rows.reduce((a, r) => a + (
 const near = (a: number, b: number, tolerance = 2) => Math.abs(a - b) <= tolerance;
 /** 股數相等：美股有小數。 */
 const same = (a: number, b: number) => Math.abs(a - b) < 1e-6;
-/** 證券庫存的一批：price 是整批的付出成本；已實現的明細才是單價。 */
-const feeOver = (row: Row) => (num(row.fee) ?? 0) > Math.max(20, (num(row.price) ?? 0) * 0.001425) + 1;
+/** 證券庫存的一批：price 是整批的付出成本（融資的可能只寫自備款，加上融資金額才是最多的）；已實現的明細才是單價。 */
+const feeOver = (row: Row) => (num(row.fee) ?? 0) > Math.max(20, ((num(row.price) ?? 0) + (num(row.margintrading_amt) ?? 0)) * 0.001425) + 1;
 const short = (row: Row) => row.cond === 'ShortSelling' || row.cond === 'SBLShort' || row.cond === 'SBLShortPriceExempt' || row.direction === 'Sell';
 
 /** 損益裡扣掉（或加上）的一項：名稱是我們自己定的字。 */
@@ -241,8 +241,10 @@ const amountOf = (rows: readonly Row[]) => rows.reduce((a, l) => a + (num(l.pric
 
 /** 問題 9：庫存的未實現扣了哪幾項；要有這一檔的明細（手續費在明細裡）。 */
 export function unrealizedParts(row: Row, held: readonly Row[]): string[] {
-  // 庫存的每一批寫的是整批的付出成本，換成和已實現的明細一樣的單價。
-  const lots = held.map((lot): Row => ({ ...lot, price: (num(lot.price) ?? 0) / Math.abs(num(lot.quantity) || 1) }));
+  // 庫存的每一批寫的是整批的付出成本，換成和已實現的明細一樣的單價；融資的寫的是自備款時，加上融資金額才接近均價乘股數。
+  const [whole, paid, loan] = [Math.abs((num(row.price) ?? 0) * (num(row.quantity) ?? 0)), sum(held, 'price'), sum(held, 'margintrading_amt')];
+  const withLoan = Math.abs(paid + loan - whole) < Math.abs(paid - whole);
+  const lots = held.map((lot): Row => ({ ...lot, price: ((num(lot.price) ?? 0) + (withLoan ? num(lot.margintrading_amt) ?? 0 : 0)) / Math.abs(num(lot.quantity) || 1) }));
   const [q, price, last, pnl] = [num(row.quantity), num(row.price), num(row.last_price), num(row.pnl)];
   if (q === undefined || price === undefined || last === undefined || pnl === undefined || q === 0) return ['缺欄位'];
   const [openAmount, closeAmount] = [amountOf(lots), last * Math.abs(q)];

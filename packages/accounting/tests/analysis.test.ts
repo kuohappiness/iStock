@@ -73,3 +73,18 @@ test('還抱著、沒有明細的一檔：股名、方向、均價與未實現�
   assert.deepEqual(facts.positionDays.map((p) => [p.instrument.slice(-4), p.kind, p.direction, p.lots, p.averagePrice, p.unrealized]), [['9101', 'cash', 'long', true, 50, 1000], ['9102', 'margin', 'long', false, 50, 1000]]);
   assert.deepEqual(facts.names.map((n) => n.instrument.slice(-4)), ['9101', '9102']);
 });
+
+test('融資有的對得上、有的對不上：對得上的給每一批，對不上的只有庫存清單的數字；同一檔的現股照給', async () => {
+  const db = await open();
+  // 付出成本只寫自備款，兩檔加上融資金額等於均價乘股數，第三檔差一千元。
+  const margin = (code: string, loan: number): [position: ReturnType<typeof position>, lots: ReturnType<typeof openLot>[]] =>
+    [position({ code, cond: 'MarginTrading' }), [openLot({ code, cond: 'MarginTrading', price: 20, margintrading_amt: loan, dseq: `M${code}` })]];
+  const rows = [margin('9101', 30_000), margin('9102', 30_000), margin('9103', 29_000), [position({ code: '9103' }), [openLot({ code: '9103' })]] as const];
+  positionsRound(db, '2026-03-04', rows.map(([p]) => p), rows.map(([, lots]) => [...lots]));
+  rebuild(db);
+  const facts = readTradingFacts(db, ['acct-1']);
+  const of = (x: { instrument: string; kind: string }): string => `${x.instrument.slice(-4)} ${x.kind}`;
+  assert.deepEqual(facts.openLots.map((o) => [of(o), o.openPrice]), [['9101 margin', 50], ['9102 margin', 50], ['9103 cash', 50]]);
+  assert.deepEqual(facts.positionDays.map((p) => [of(p), p.lots, p.averagePrice, p.unrealized]), [['9101 margin', true, 50, 1000], ['9102 margin', true, 50, 1000], ['9103 cash', true, 50, 1000], ['9103 margin', false, 50, 1000]]);
+  assert.deepEqual(facts.covered.map((c) => c.state), ['lots_missing']);
+});

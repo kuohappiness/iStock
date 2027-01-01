@@ -46,9 +46,13 @@ const CLUES: Readonly<Record<string, string>> = {
   size_tiny: '差 5 元以內', size_fee: '差成交額 0.5% 以內', size_some: '差成交額 0.5%～5%', size_big: '差成交額 5% 以上',
   fits_as_is: '照現在的算法就合理', fits_dividend_added: '加上除權息就合理', fits_dividend_removed: '減掉除權息就合理', fits_without_interest: '不扣利息就合理', fits_without_fees: '不扣明細的費用就合理',
   fits_lot_cost: '改用明細的成本就合理', fits_lot_cost_without_fees: '改用明細的成本、不扣費用就合理', fits_interest_income: '利息當成收入就合理', fits_reversed: '當成先賣後買就合理', fits_none: '哪一種算法都不合理',
-  paid_more: '成本比較多', paid_less: '成本比較少', paid_fits_fee: '差的剛好是手續費', paid_fits_unit_price: '寫的像是一股的價格', paid_fits_none: '換別種讀法也對不上', paid_fee_missing: '手續費沒寫或扣不掉', paid_fits_dividend: '差的剛好是除息金額', paid_off_tick: '單價大多不像成交價',
+  paid_more: '成本比較多', paid_less: '成本比較少', paid_fits_fee: '差的剛好是手續費', paid_fits_unit_price: '寫的像是一股的價格', paid_fits_none: '換別種讀法也對不上', paid_fee_missing: '手續費沒寫或扣不掉', paid_fits_dividend: '差的剛好是除息金額', paid_off_tick: '單價大多不像成交價', paid_fits_loan: '加上融資金額就對得上', paid_fits_written: '不加融資金額就對得上', paid_loan_empty: '沒寫或看不懂融資金額', paid_loan_near: '加上融資金額差不到 1%', paid_list_loan_near: '加上庫存那一列的融資金額差不到 1%',
+  rule_loan: '要加上融資金額才對得上均價', rule_fee_in_paid: '成本含手續費、均價不含', rule_fee_in_average: '均價含手續費、成本不含', rule_fee_in_both: '成本與均價都含手續費', rule_fee_in_none: '成本與均價都不含手續費', rule_dividend: '均價扣掉了除息金額',
+  rule_by_average: '手續費是和均價比出來的', rule_by_tick: '手續費是看升降單位知道的', rule_by_sale: '手續費是看平倉的單價知道的', rule_by_example: '手續費含不含看不出來、照官方的例子', rule_unsure: '都不像成交價、不採用',
+  ...Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`paid_tenths_${n}`, `成本約是均價算出來的 ${n} 成`])),
   price_empty: '明細沒寫價格', price_negative: '明細的價格是負的', cost_given: '有寫成本', cost_empty: '沒寫成本', cost_not_positive: '成本是 0 或負的',
-  other_symbol: '代號不同', all_lots: '整份都是', some_lots: '只有幾批是', quantity_same: '股數一樣', quantity_differs: '股數也不同', fits_other_row: '剛好是清單的另一筆', fits_as_listed: '照清單的種類算也說得通', fits_both_ways: '照清單或明細的種類算都說得通', listed_negative: '照清單的種類倒推是負的', listed_too_big: '照清單的種類倒推太大', listed_fee_missing: '明細沒寫費用', listed_ex_dividend: '有除權息', asked_once: '只查過一次、會再查', asked_again: '查過兩次以上',
+  ...Object.fromEntries(Object.entries({ negative: '照負的單價算', positive: '去掉負號', zero: '當成 0 元', cost: '改用明細的成本' }).flatMap(([way, text]) => [[`price_fits_${way}`, `${text}就合理`], [`price_fits_${way}_dividend`, `${text}、再加回除權息就合理`]])),
+  other_symbol: '代號不同', all_lots: '整份都是', some_lots: '只有幾批是', quantity_same: '股數一樣', quantity_differs: '股數也不同', fits_other_row: '剛好是清單的另一筆', fits_as_listed: '照清單的種類算也說得通', fits_both_ways: '照清單或明細的種類算都說得通', listed_negative: '照清單的種類倒推是負的', listed_too_big: '照清單的種類倒推太大', listed_fee_missing: '明細沒寫費用', listed_ex_dividend: '有除權息', fits_as_detail: '照明細的種類算才說得通', detail_negative: '照明細的種類倒推是負的', detail_too_big: '照明細的種類倒推太大', detail_fee_missing: '照明細的種類缺費用', detail_ex_dividend: '照明細的種類有除權息', detail_too_small: '照明細的種類倒推太小', listed_too_small: '照清單的種類倒推太小', repays_loan: '有還融資金額', repays_margin: '有還保證金或擔保品', repays_unclear: '保證金或擔保品沒寫清楚', held_as_listed: '平倉前的庫存是清單寫的那一種', open_tax: '建立時有繳稅', asked_once: '只查過一次、會再查', asked_again: '查過兩次以上',
   moved_price_near: '變成價格很接近的一批', moved_price_far: '變成同一天別的價格', moved_kind: '變成別的種類', moved_matched: '平倉像是配到庫存裡的另一批', moved_day: '變成別的買進日', moved_later: '之後買的有一批股數一樣', moved_none: '找不到像的一批', moved_unsure: '前後兩次庫存有明細沒查到、分不出來', same_kind: '種類一樣', other_kind: '種類不同',
   old_on_tick: '原本的價格在升降單位上', old_off_tick: '原本的價格不在升降單位上', new_on_tick: '變成的價格在升降單位上', new_off_tick: '變成的價格不在升降單位上',
   moved_held: '像的那批還在庫存', moved_closed: '像的那批平倉了', moved_both: '像的那批平倉一部分、還有庫存', sale_none: '那段時間同一檔沒有平倉', sale_that_day: '前一次庫存那天就有平倉、可能重複算', sale_known: '那段時間同一檔有平倉', sale_unclear: '那段時間同一檔有平倉、明細沒齊',
@@ -87,6 +91,13 @@ function accountLines(a: AccountStatus): string[] {
   if (a.suspicious) out.push(`  可疑、等著再查一次：${a.suspicious} 件`);
   if (a.missingLots) out.push(`  平倉的明細沒查齊的：${a.missingLots} 個月`);
   if (a.unknownVenue) out.push(`  找不到市場的：${a.unknownVenue} 檔${cluesOf(a, 'venue', 'unknown')}`);
+  const rules = Map.groupBy(a.clues.filter((c) => c.what === 'paid_rule'), (c) => c.reason);
+  if (rules.size) out.push('  還沒賣的批，付出成本的讀法：');
+  for (const [kind, list] of rules) {
+    const countOf = (clue: string) => list.find((c) => c.clue === clue)?.count ?? 0;
+    out.push(`    ${Object.hasOwn(KIND, kind) ? KIND[kind as keyof typeof KIND] : '其他'}：${list.filter((c) => c.clue !== 'rule_seen' && c.clue !== 'rule_matched').map((c) => clueText(c.clue)).join('、')}；${countOf('rule_seen')} 份不同的明細，${countOf('rule_matched')} 份和均價對得上`);
+  }
+  for (const c of a.clues) if (c.what === 'kind_from_detail') out.push(`  種類照明細算的平倉（${clueText(c.clue)}，明細寫著還了融資金額）：${c.count} 件`);
   const checks = a.checks.reduce((n, c) => n + c.count, 0);
   if (checks) out.push(`  對不上、要看的 ${checks} 件（後面是每一種情況各幾件，分開數的）：`);
   for (const c of a.checks) out.push(`    ${CHECKS[c.what] ?? c.what}（${(Object.hasOwn(CHECK_REASONS, c.reason) ? CHECK_REASONS[c.reason] : '') || (/^unreadable_[a-z_]+$/.test(c.reason) ? `看不懂 ${c.reason.slice(11)}` : '') || (/^[a-z_]+$/.test(c.reason) ? c.reason : '其他')}）${c.count}${cluesOf(a, c.what, c.reason)}`);
