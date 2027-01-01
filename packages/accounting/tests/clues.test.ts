@@ -14,7 +14,7 @@ const cluesOf = async (row: Record<string, Json>, lots: Record<string, Json>[] =
   realizedRound(db, [DAY, DAY], [sale(row), ...more], [lots.map((lot) => closedLot(lot))]);
   return rebuild(db)['acct-1']!;
 };
-const names = async (...args: Parameters<typeof cluesOf>) => (await cluesOf(...args)).clues.filter((c) => c.what !== 'venue').map((c) => `${c.what} ${c.reason} ${c.clue} ${c.count}`);
+const names = async (...args: Parameters<typeof cluesOf>) => (await cluesOf(...args)).clues.filter((c) => c.what !== 'venue' && c.what !== 'margin_dividend').map((c) => `${c.what} ${c.reason} ${c.clue} ${c.count}`);
 
 test('平倉稅費不合理：是哪一種、差多少、換哪一種算法就合理', async () => {
   // 平常的稅費是 10.3～252 元。

@@ -106,7 +106,7 @@ test('買進的批不見了：狀態用文字寫是哪一種，不印代碼', as
   const other = statusLines({ ...status, accounts: [{ ...account!, checks: [{ what: 'position_lots', reason: 'paid_differs', count: 1 }], clues: paid.map((clue) => ({ what: 'position_lots', reason: 'paid_differs', clue, count: 1 })) }] }).find((l) => l.includes('均價對不上'))!;
   assert.doesNotMatch(other, /其他|_/);
   // 種類不同的、單價是負的，也都有字。
-  const more = ['fits_as_listed', 'fits_as_detail', 'fits_both_ways', ...['listed', 'detail'].flatMap((side) => ['negative', 'too_big', 'fee_missing', 'ex_dividend'].map((why) => `${side}_${why}`)), 'detail_too_small', 'listed_too_small', 'repays_loan', 'repays_margin', 'repays_unclear', 'held_as_listed', 'open_tax', 'day_trade', ...['negative', 'positive', 'zero', 'cost'].flatMap((way) => [`price_fits_${way}`, `price_fits_${way}_dividend`])];
+  const more = ['fits_as_listed', 'fits_as_detail', 'fits_both_ways', ...['listed', 'detail'].flatMap((side) => ['negative', 'too_big', 'fee_missing', 'ex_dividend'].map((why) => `${side}_${why}`)), 'detail_too_small', 'listed_too_small', 'repays_loan', 'repays_margin', 'repays_unclear', 'held_as_listed', 'open_tax', 'day_trade', 'offset', 'repays_zero', 'repays_blank', 'cost_thousandths_0', 'cost_thousandths_10', ...['negative', 'positive', 'zero', 'cost'].flatMap((way) => [`price_fits_${way}`, `price_fits_${way}_dividend`])];
   const lots = statusLines({ ...status, accounts: [{ ...account!, checks: [{ what: 'realized_lots', reason: 'other_item', count: 1 }], clues: more.map((clue) => ({ what: 'realized_lots', reason: 'other_item', clue, count: 1 })) }] }).find((l) => l.includes('明細是別種東西'))!;
   assert.doesNotMatch(lots, /其他|_/);
   assert.equal(new Set(lots.split('：')[1]!.split('、')).size >= more.length, true);
@@ -115,8 +115,11 @@ test('買進的批不見了：狀態用文字寫是哪一種，不印代碼', as
   const read = statusLines({ ...status, accounts: [{ ...account!, clues: [...rule('cash', ['rule_fee_in_none', 1], ['rule_by_example', 1], ['rule_seen', 7], ['rule_matched', 6]), ...rule('margin', ['rule_loan', 1], ['rule_fee_in_both', 1], ['rule_by_tick', 1], ['rule_seen', 2], ['rule_matched', 2])] }] });
   const from = read.indexOf('  還沒賣的批，付出成本的讀法：');
   assert.deepEqual(read.slice(from + 1, from + 3), ['    現股：成本與均價都不含手續費、手續費含不含看不出來、照官方的例子；7 份不同的明細，6 份和均價對得上', '    融資：要加上融資金額才對得上均價、成本與均價都含手續費、手續費是看升降單位知道的；2 份不同的明細，2 份和均價對得上']);
-  const moved = statusLines({ ...status, accounts: [{ ...account!, clues: [{ what: 'kind_from_detail', reason: 'short', clue: 'as_short_margin', count: 3 }] }] });
+  const moved = statusLines({ ...status, accounts: [{ ...account!, clues: [{ what: 'kind_from_detail', reason: 'short', clue: 'from_short_margin', count: 3 }, { what: 'kind_from_detail', reason: 'short', clue: 'offset_short_margin', count: 2 }, { what: 'kind_from_detail', reason: 'short', clue: 'follows_short_margin', count: 1 }, ...['dividend_zero', 'dividend_blank', 'dividend_given'].map((clue, i) => ({ what: 'margin_dividend', reason: 'margin', clue, count: i + 1 }))] }] });
   assert.ok(moved.includes('  種類照明細算的平倉（清單寫融券、明細寫融資，明細寫著還了融資金額）：3 件'));
+  assert.ok(moved.includes('  種類照明細算的平倉（清單寫融券、明細寫融資，融資買、融券賣的當沖）：2 件'));
+  assert.ok(moved.includes('  種類照明細算的平倉（清單寫融券、明細寫融資，價差小、跟著別的當沖算）：1 件'));
+  assert.ok(moved.includes('  平倉的融資，明細的除權息：寫 0 1 批、沒寫 2 批、有金額 3 批'));
   const all = statusLines({ ...status, accounts: [{ ...account!, clues: rule('short', ...['rule_fee_in_paid', 'rule_fee_in_average', 'rule_dividend', 'rule_by_average', 'rule_by_sale', 'rule_unsure'].map((c): [string, number] => [c, 1])) }] }).find((l) => l.includes('融券：'))!;
   assert.doesNotMatch(all, /其他|_/);
 });
