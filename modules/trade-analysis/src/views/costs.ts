@@ -54,7 +54,7 @@ const parts: View = {
     // 上面照一檔一檔看，這裡照是什麼錢看：兩邊都加到總損益
     const lines: (Node | string)[][] = [
       [term('價差'), cash(k.priceGain)], [term('現金股利'), cash(t.dividends)], [term('手續費'), cash(-k.fee)], [term('證交稅'), cash(-k.tax)],
-      ...(k.interest + k.borrowFee ? [['利息與借券費', cash(-k.interest - k.borrowFee)]] : []), ...(k.unsplit ? [['拆不出是手續費還是稅的', cash(-k.unsplit)]] : []),
+      ...(k.interest + k.borrowFee ? [['利息與借券費', cash(-k.interest - k.borrowFee)]] : []), ...(k.unsplit ? [[term('分不出是手續費還是稅的'), cash(-k.unsplit)]] : []),
       ...(t.coarse.pnl ? [['沒算進曲線的（費用已經扣掉）', cash(t.coarse.pnl)]] : []), [h('b', {}, term('總損益')), h('b', {}, cash(t.pnl))],
     ];
     return [h('div', {}, p.svg), table(['是什麼錢', '金額'], lines, 'ta-narrow')];
@@ -100,10 +100,10 @@ const monthly: View = {
       ...(rebates ? [line(term('折讓前的手續費'), (r) => r.costs.fee + r.totals.rebates), line(h('span', {}, term('折讓'), h('em', {}, '照你填的折扣')), (r) => r.totals.rebates, -1)] : [line(term('手續費'), (r) => r.costs.fee)]),
       line(h('span', {}, term('證交稅'), estimated()), (r) => r.costs.tax),
       ...(k.interest + k.borrowFee || (old && old.costs.interest + old.costs.borrowFee) ? [line('利息與借券費', (r) => r.costs.interest + r.costs.borrowFee)] : []),
-      ...(k.unsplit || old?.costs.unsplit ? [line('拆不出是手續費還是稅的', (r) => r.costs.unsplit)] : []),
+      ...(k.unsplit || old?.costs.unsplit ? [line(term('分不出是手續費還是稅的'), (r) => r.costs.unsplit)] : []),
       line('合計', (r) => r.costs.total, 1, true),
     ];
-    return [h('div', {}, chart), other ? h('p', { class: 'ta-unit' }, swatch(COLOR.dividend, 'dot'), '利息、借券費，和拆不出是手續費還是稅的。') : undefined,
+    return [h('div', {}, chart), other ? h('p', { class: 'ta-unit' }, swatch(COLOR.dividend, 'dot'), term('其他費用', '其他'), '：利息、借券費，和分不出是手續費還是稅的（例如融資買、融券賣的同日當沖），都已經從總損益扣掉。') : undefined,
       table(['', period === 'all' ? '全部期間' : `${period} 年`, ...(old ? [`${Number(period) - 1} 年`] : []), term('佔成交金額')], rows)];
   },
 };

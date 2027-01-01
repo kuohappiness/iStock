@@ -3,7 +3,7 @@
 // 帳務只在記憶體：不存任何東西，不寫 log。遮上時馬上重寫（PrivacyAccess.onChange）。
 import { parseColor } from '@istock/sdk';
 import type { AnalysisReport, AnalysisState, InstrumentId, Page, PageContext, Rgba, Selection } from '@istock/sdk';
-import { askOf, before, dividendWord, notices, pct, periodsOf, periodText, plain, REASONS, shortDay, shown, toneOf, tradeRows, wordsOf } from './core.ts';
+import { askOf, before, coarseReasons, dividendWord, LATER, notices, pct, periodsOf, periodText, plain, REASONS, shortDay, shown, toneOf, tradeRows, wordsOf } from './core.ts';
 import type { Period } from './core.ts';
 import { choices, focusKey, gain, h, keepFocus, link, table, term, value } from './dom.ts';
 import type { Env, Fact, Picked, Tab } from './env.ts';
@@ -257,12 +257,16 @@ export function createPage(context: PageContext<HTMLElement>): Page {
   function noticeRow(env: Env, state: AnalysisState): Node | undefined {
     const list = notices(env.now, state, words.money);
     if (!list.length) return undefined;
-    const items = env.now.report.totals.coarse.items;
+    const why = coarseReasons(env.now.report.totals.coarse.items);
+    const items = why.flatMap(({ reason }) => env.now.report.totals.coarse.items.filter((x) => x.reason === reason));
     return h('div', { class: 'ta-notices' },
       h('div', { class: 'ta-notice-line' }, ...list.map((n) => (n.id === 'coarse'
         ? link('coarse', `${n.text} ${picked.notes ? '▴' : '▾'}`, () => { picked.notes = !picked.notes; render(); }, { class: 'ta-link ta-warn', 'aria-expanded': String(picked.notes) })
         : h('span', { class: n.warn ? 'ta-warn' : undefined, 'data-notice': n.id }, n.text)))),
-      picked.notes && items.length ? table(['哪一檔', '原因', '損益'], items.map((x) => [env.name(x.instrument), REASONS[x.reason], x.pnl === null ? h('span', { class: 'ta-none' }, '還不知道') : gain(x.pnl, words.gain(x.pnl), words.masked())]), 'ta-coarse') : undefined);
+      ...(picked.notes && items.length ? [
+        h('ul', { class: 'ta-why' }, ...why.map(({ reason, count }) => h('li', {}, h('b', {}, REASONS[reason]), `　${count} 筆。${LATER[reason]}`))),
+        h('p', { class: 'ta-unit' }, `這幾筆都不用你做什麼。有寫數字的，用的是券商給的損益，已經算在總損益裡${items.some((x) => x.pnl === null) ? '；寫「還不知道」的，到這段期間的最後一天還沒賣（融券是還沒買回），或不知道是哪天買的，總損益不含它' : ''}。`),
+        table(['哪一檔', '原因', '損益'], items.map((x) => [env.name(x.instrument), REASONS[x.reason], x.pnl === null ? h('span', { class: 'ta-none' }, '還不知道') : gain(x.pnl, words.gain(x.pnl), words.masked())]), 'ta-coarse')] : []));
   }
   function nav(env: Env): HTMLElement {
     const go = (id: string) => { if (shape !== 'wide' && picked.tab !== id) sections.forget(); picked.tab = id; env.render(); toStart(); };

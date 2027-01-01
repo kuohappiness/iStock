@@ -176,6 +176,44 @@ test('習慣：五格、每一段一條線、分組加起來是全部、賣出�
   assert.deepEqual(table.map((r) => [r[1], r[5]]), [true, false].map((yes) => { const some = e.list.filter((x) => x.averagedDown === yes); return [`${some.length} 段`, signed(some.reduce((n, x) => n + x.pnl, 0))]; }));
 });
 
+test('沒算進曲線的幾筆：點開寫每種原因幾筆、會不會自己好、要不要做什麼；分不出的費用寫在「其他」，說明寫已經從總損益扣掉', async () => {
+  const fake = new FakeAnalysis();
+  const { realized, openLots, bars } = fake.input;
+  const [bare, lost] = ['TWSE:000001', 'TWSE:000002'];
+  // 一檔不知道買進的手續費、一檔沒有收盤價；另外每檔現股的平倉多扣成交金額的 2%，分不出是手續費還是稅
+  fake.input = {
+    ...fake.input, bars: new Map([...bars].filter(([id]) => id !== lost)), openLots: openLots.map((l) => (l.instrument === bare ? { ...l, fee: null } : l)),
+    realized: realized.map((r) => { const more = Math.round(r.price * r.quantity * 0.02); return r.kind === 'cash' && r.closeCost !== null ? { ...r, pnl: r.pnl - more, closeCost: r.closeCost + more } : r; }),
+  };
+  fake.recompute();
+  const { page, errors } = await open(fake);
+  await page.locator('.ta-period').selectOption('all');
+  await ready(page);
+  const { coarse } = fake.analysis.report({ selection: 'all' }).totals;
+  const count = (reason: string) => coarse.items.filter((x) => x.reason === reason).length;
+  assert.ok(count('feeMissing') > 0 && count('noPrice') > 0 && coarse.unknown > 0);
+  await page.locator('.ta-notice-line button').click();
+  const why = await page.locator('.ta-why li').allInnerTexts();
+  assert.equal(why.length, new Set(coarse.items.map((x) => x.reason)).size);
+  assert.ok(why.some((t) => t.startsWith(`不知道買進的手續費　${count('feeMissing')} 筆。不會自己好：`)), why.join());
+  assert.ok(why.some((t) => t.startsWith(`沒有收盤價　${count('noPrice')} 筆。可能會自己好：`)), why.join());
+  const counts = why.map((t) => Number(/　(\d+) 筆/.exec(t)![1]));
+  assert.deepEqual(counts, counts.toSorted((a, b) => b - a), '多的在前面');
+  assert.match(await page.locator('.ta-notices .ta-unit').innerText(), /都不用你做什麼.*寫「還不知道」的，到這段期間的最後一天還沒賣（融券是還沒買回）/);
+  assert.equal(await page.locator('.ta-coarse tbody tr').count(), coarse.items.length);
+
+  await go(page, '成本', '每月費用');
+  assert.match(await page.locator('.ta-view .ta-unit').innerText(), /其他：利息、借券費，和分不出是手續費還是稅的.*都已經從總損益扣掉/);
+  for (const [name, where] of [['其他費用', '.ta-view .ta-unit'], ['分不出是手續費還是稅的', '.ta-view table']] as const) {
+    await page.locator('.brand').hover();
+    await page.locator(where).locator(`[data-term="${name}"]`).hover();
+    await until(() => page.locator('.ta-tip').innerText(), (t) => t.includes('融券手續費') && t.includes('從總損益扣掉'), name);
+  }
+  await go(page, '成本', '損益拆解');
+  assert.equal(await page.locator('.ta-view [data-term="分不出是手續費還是稅的"]').count(), 1);
+  assert.deepEqual(errors, []);
+});
+
 test('長期持有的價格圖選不了期間：除息的日子再多也照樣標', async () => {
   const fake = new FakeAnalysis();
   const { events, days } = fake.input;
