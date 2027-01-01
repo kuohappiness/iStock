@@ -97,6 +97,21 @@ test('長期持有的五格與表、每月組成、各檔貢獻、集中度：�
   await until(() => page.locator('.ta-view h2').first().innerText(), (t) => t.includes('10 月') && t.includes(signed(month.totals.pnl)), '十月');
   await ready(page);
   assert.deepEqual(await page.locator('.ta-view .ta-table tbody td:last-child').allInnerTexts(), [signed(month.totals.realized), signed(month.totals.unrealized), signed(month.totals.dividends), pct(month.returns.total.value!), pct(month.returns.market.value!)]);
+  // 和券商 App 對帳用的那一行：券商給的每一筆，賣出那天在這個月的加起來；有扣掉股利的月份，和「已實現」不一樣
+  const sold = (m: string) => fake.input.realized.filter((r) => r.closeDay.startsWith(m)).reduce((n, r) => n + r.pnl, 0);
+  const broker = page.locator('.ta-view .ta-unit').filter({ hasText: '券商的已實現' });
+  assert.equal(await broker.innerText(), `券商的已實現 ${signed(sold(`${year}-10`))}，和券商 App 對帳用`);
+  const other = ask({ selection: 'all' }).months.map((m) => m.month).find((m) => { const t = ask({ selection: 'all', from: `${m}-01`, to: `${m}-31` }).totals; return Math.abs(t.realized - t.brokerRealized) >= 1; })!;
+  await page.locator(`[data-key="month-${other}"]`).click();
+  await until(() => broker.innerText(), (t) => t.includes(signed(sold(other))), `${other} 券商的已實現`);
+  await page.locator(`[data-key="month-${year}-10"]`).click();
+  // 只看交易或長期持有時不是整個帳戶，對不起來：不寫
+  await button(page, '交易').click();
+  await ready(page);
+  assert.equal(await page.locator('.ta-view').getByText('未實現變動').count(), 1);
+  assert.equal(await broker.count(), 0);
+  await button(page, '全部').click();
+  await ready(page);
   const months = ask({ selection: 'all' }).months.filter((m) => m.month.startsWith(year));
   assert.deepEqual((await page.locator(`[data-key^="month-${year}"]`).allInnerTexts()).map(Number), months.map((m) => Math.round(m.pnl / 1000) / 10));
 
