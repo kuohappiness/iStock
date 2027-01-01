@@ -287,6 +287,7 @@ describe('AC-T-8 空的與不齊的資料', () => {
     const one = (openPrice: number, bar: object = {}, part = {}) => { const got = run(input({ bars: { [A]: closes([100]).map((b) => ({ ...b, ...bar })) }, openLots: [held(day(1), openPrice, 1000)], ...part })); return [got.a.checks.prices.open, got.r.totals.coarse.items.length]; };
     const [inside, nearly, far, unseen] = [{ ...none, lots: 1 }, { ...none, lots: 1, near: 1 }, { ...none, lots: 1, far: 1 }, { ...none, lots: 1, unseen: 1 }];
     assert.deepEqual([one(123), one(124), one(245), one(246), one(82), one(41), one(40)], [[inside, 0], [nearly, 0], [nearly, 0], [far, 1], [inside, 0], [nearly, 0], [far, 1]]);
+    assert.deepEqual([one(123, { high: 0, low: 0 }), one(124, { high: 0, low: 0 }), one(82, { high: 0, low: 0 }), one(81, { high: 0, low: 0 })], [[inside, 0], [nearly, 0], [inside, 0], [nearly, 0]], '最高最低是 0 的當成沒有');
     assert.deepEqual([one(111, { high: 110, low: 90 }), one(112, { high: 110, low: 90 }), one(222, { high: 110, low: 90 }), one(223, { high: 110, low: 90 }), one(89, { high: 110, low: 90 })], [[inside, 0], [nearly, 0], [nearly, 0], [far, 1], [nearly, 0]]);
     assert.deepEqual(one(100_000, {}, { bars: { [A]: closes([100, null, 100]) } }), [unseen, 0], '沒有那天的日 K 比不了，照算');
     assert.deepEqual(one(100, {}, { events: [{ instrument: A, day: day(3), ratio: null }] }), [unseen, 1], '換幾股不知道，換不回買進當時的');

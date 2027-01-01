@@ -1,5 +1,5 @@
 // 行情的底：交易日曆、每一檔每天的收盤（沒成交的沿用前一天）、公司行動、含息的大盤。
-import type { AnalysisInput, Bar, ShareEvent } from './types.ts';
+import type { AnalysisInput, ShareEvent } from './types.ts';
 
 export interface Calendar {
   days: readonly string[];
@@ -29,7 +29,9 @@ export interface Instrument {
   price: Float64Array;
   /** 那天真的有收盤。 */
   traded: Uint8Array;
-  bar: Map<number, Bar>;
+  /** 那天的最高、最低；沒給的是 NaN。 */
+  high: Float64Array;
+  low: Float64Array;
   /** 日曆裡的全部，含 last 之後的：把後來的股數換回當時的要用。 */
   events: readonly Event[];
   /** 日曆開始以前的（at 是 -1）：只給成本殖利率用。 */
@@ -75,30 +77,31 @@ export function market(input: Pick<AnalysisInput, 'days' | 'through' | 'bars' | 
     if (cached) return cached;
     const all = eventsOf(byInstrument.get(instrument) ?? [], cal);
     const events = all.filter((e) => e.at >= 0);
-    const bar = new Map<number, Bar>();
+    const size = Math.max(0, last + 1);
+    const [price, high, low] = [new Float64Array(size).fill(Number.NaN), new Float64Array(size).fill(Number.NaN), new Float64Array(size).fill(Number.NaN)];
+    const traded = new Uint8Array(size);
     let before = Number.NaN;
     for (const b of input.bars.get(instrument) ?? []) {
       if (!(b.close > 0) || !Number.isFinite(b.close)) continue;
       const at = cal.at(b.day);
-      if (at >= 0 && at <= last) bar.set(at, b);
+      if (at >= 0 && at <= last) { price[at] = b.close; high[at] = b.high ?? Number.NaN; low[at] = b.low ?? Number.NaN; traded[at] = 1; }
       else if (cal.days.length && b.day < cal.days[0]!) before = b.close;
     }
-    const price = new Float64Array(Math.max(0, last + 1));
-    const traded = new Uint8Array(price.length);
     const byAt = new Map(events.map((e) => [e.at, e]));
     let now = before;
     for (let i = 0; i < price.length; i++) {
-      const b = bar.get(i);
       const e = byAt.get(i);
-      if (b) { now = b.close; traded[i] = 1; } else if (e?.reference !== undefined && e.reference > 0) now = e.reference;
+      if (traded[i]) now = price[i]!; else if (e?.reference !== undefined && e.reference > 0) now = e.reference;
       // 沒給參考價的自己算，不然股數變了、價格沒變，市值會多出好幾倍。數字拿不到的那幾批本來就移到只有總數的那一塊。
       else if (e && e.cash !== null && e.stock !== null && e.ratio !== null && e.refund !== null) now = Math.max(0, now - e.cash - e.refund) / (e.ratio + e.stock);
       price[i] = now;
     }
-    const made: Instrument = { price, traded, bar, events, earlier: all.filter((e) => e.at < 0), hasPrice: bar.size > 0 };
+    const made: Instrument = { price, traded, high, low, events, earlier: all.filter((e) => e.at < 0), hasPrice: traded.includes(1) };
     cache.set(instrument, made);
     return made;
   };
+  // 一次全部排好：之後不再讀 bars，給的人可以馬上放掉。
+  for (const id of input.bars.keys()) of(id);
   const index = new Float64Array(Math.max(0, last + 1)).fill(Number.NaN);
   for (const p of input.index) { const at = cal.at(p.day); if (at >= 0 && at <= last && p.value > 0) index[at] = p.value; }
   const newest = index.findLastIndex((v) => !Number.isNaN(v));

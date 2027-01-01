@@ -70,7 +70,7 @@ export function calendarOf(facts: TradingFacts, days: readonly string[]): string
 }
 
 /** sources：日 K、公司行動各更新到哪一天。回 undefined 是還沒有一天是帳務和行情都齊的。 */
-export function buildInput(facts: TradingFacts, market: MarketFacts, sources: readonly string[]): AnalysisInput | undefined {
+export function buildInput(facts: TradingFacts, market: Omit<MarketFacts, 'bars'> & Pick<AnalysisInput, 'bars'>, sources: readonly string[]): AnalysisInput | undefined {
   const days = calendarOf(facts, market.days);
   const through = throughDay({ days, accounts: facts.accounts.map((a) => a.account), covered: facts.covered, sources });
   if (through === null) return undefined;
