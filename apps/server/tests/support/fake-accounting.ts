@@ -11,8 +11,8 @@ export const FAKE_PERSON = { person_id: 'Z299999999', username: '虛構甲乙' }
 const account = (type: string, id: string) => ({ account_type: type, broker_id: '9X9Z', account_id: id, signed: true, ...FAKE_PERSON });
 
 const stock = (id: number, over: Body): Body => ({ id, direction: 'Buy', yd_quantity: 0, cond: 'Cash', margin_purchase_amount: 0, collateral: 0, short_sale_margin: 0, interest: 0, ...over });
-/** 庫存的一批：price 寫一股的價格，回的照券商是整批的付出成本。 */
-const lot = (over: Body): Body => ({ direction: 'Buy', last_price: 0, pnl: 0, currency: 'TWD', fee: 0, cond: 'Cash', ex_dividends: 0, interest: 0, margintrading_amt: 0, collateral: 0, ...over, price: (over.price as number) * (over.quantity as number) });
+/** 庫存的一批：price 寫一股的價格，回的照券商是整批的付出成本；有融資金額的只回自備款。 */
+const lot = (over: Body): Body => ({ direction: 'Buy', last_price: 0, pnl: 0, currency: 'TWD', fee: 0, cond: 'Cash', ex_dividends: 0, interest: 0, margintrading_amt: 0, collateral: 0, ...over, price: (over.price as number) * (over.quantity as number) - ((over.margintrading_amt as number | undefined) ?? 0) });
 const sold = (over: Body): Body => ({ currency: 'TWD', rep_margintrading_amt: 0, rep_collateral: 0, rep_margin: 0, shortselling_fee: 0, ex_dividend_amt: 0, interest: 0, trade_type: 'Common', cond: 'Cash', ...over });
 const closed = (over: Body): Body => ({ pr_ratio: 0.12345, pnl_pct: 12.345, cond: 'Cash', seqno: 'Q00777', ...over });
 
@@ -27,7 +27,7 @@ const LOTS: Body[][] = [
   // 第二批原本 88 張、賣掉 57 張剩 31 張，手續費還是 88 張的。
   [lot({ date: '2026-11-02', code: '8801', quantity: 26_000, price: 50, dseq: 'A7001', fee: 1852, pnl: 255_320 }), lot({ date: '2026-11-03', code: '8801', quantity: 31_000, price: 50, dseq: 'A7002', fee: 6270, pnl: 304_420 })],
   [lot({ date: '2026-11-03', code: '8802', quantity: 300, price: 123.5, dseq: 'A7002', fee: 52, pnl: -3600 }), lot({ date: '2026-12-01', code: '8802', quantity: 21, price: 0, dseq: '', fee: 0, pnl: -252 })],
-  [lot({ date: '2026-11-04', code: '8802', quantity: 43_000, price: 118.5, dseq: 'A7003', fee: 7261, pnl: -301_234, interest: 234, cond: 'MarginTrading' })],
+  [lot({ date: '2026-11-04', code: '8802', quantity: 43_000, price: 118.5, dseq: 'A7003', fee: 7261, pnl: -301_234, interest: 234, cond: 'MarginTrading', margintrading_amt: 3_057_000 })],
   [],
 ];
 /** 已實現：[列, 明細]。2024-12 那一筆隔了 21 個月沒有資料：探針往回查，連續 24 個月是空的才停。 */

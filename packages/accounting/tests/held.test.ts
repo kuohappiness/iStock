@@ -224,11 +224,11 @@ test('除息後均價變低、付出成本沒變：明細的除息金額剛好�
 });
 
 test('成本加起來和均價對不上：價格當成不知道、只列第一天；各種類分開看', async () => {
-  // 融資寫的如果是自備款（四成），均價還是成交價。
+  // 融資寫的是四成、又沒寫融資金額：不猜。
   const lots = (): [Over, Json[]][] => [[{}, [heldLot()]], [{ code: '9102', cond: 'MarginTrading' }, [heldLot({ code: '9102', cond: 'MarginTrading', paid: 20_000 })]]];
   const db = await held(...lots());
   assert.deepEqual(table(db, 'SELECT kind, price FROM v_open_lot'), ['cash 50']);
-  assert.deepEqual(clues(db), ['paid_differs kind_margin 1', 'paid_differs paid_less 1', 'paid_differs paid_fits_none 1']);
+  assert.deepEqual(clues(db), ['kind_margin', 'paid_less', 'paid_fits_none', 'paid_loan_empty', 'paid_tenths_4'].map((clue) => `paid_differs ${clue} 1`));
   const list = lots();
   positionsRound(db, TUE, list.map(([over], id) => position({ id, ...over })), list.map(([, l]) => l));
   assert.deepEqual(table(db, CHECKS), [`position_lots ${MON} 50000 20000 amount paid_differs`]);
@@ -236,6 +236,101 @@ test('成本加起來和均價對不上：價格當成不知道、只列第一�
   // 哪天改寫成一股的價格，看得出來。
   assert.deepEqual(clues(await held([{}, [heldLot({ paid: 50 })]])), ['paid_differs kind_cash 1', 'paid_differs paid_less 1', 'paid_differs paid_fits_unit_price 1']);
   assert.deepEqual(clues(await held([{}, [heldLot({ paid: 50_500 })]])).slice(1), ['paid_differs paid_more 1', 'paid_differs paid_fits_none 1']);
+});
+
+/** 融資的一檔：均價、每一批的付出成本與融資金額。 */
+const margin = (code: string, price: number, ...lots: [paid: number, loan: Json, over?: Over][]): [Over, Json[]] =>
+  [{ code, price, cond: 'MarginTrading' }, lots.map(([paid, loan, over]) => heldLot({ code, cond: 'MarginTrading', paid, margintrading_amt: loan, ...over }))];
+const rules = (db: DatabaseSync, kind = 'margin') => rebuild(db)['acct-1']!.clues.filter((c) => c.what === 'paid_rule' && c.reason === kind).map((c) => `${c.clue} ${c.count}`);
+const PRICES = 'SELECT price FROM v_open_lot ORDER BY price';
+
+test('融資的付出成本只寫自備款：加上融資金額等於均價乘股數，才加', async () => {
+  const db = await held(margin('9101', 50, [20_000, 30_000]));
+  assert.deepEqual([table(db, LOTS), table(db, CHECKS)], [[`${MON} 1000 50 71`], []]);
+  assert.deepEqual(rules(db), ['rule_loan 1', 'rule_fee_in_none 1', 'rule_by_tick 1', 'rule_seen 1', 'rule_matched 1']);
+  // 賣掉一部分：剩下的和平倉的是同一次買進。
+  positionsRound(db, TUE, [position({ quantity: 400, cond: 'MarginTrading' })], [[heldLot({ quantity: 400, cond: 'MarginTrading', paid: 8000, margintrading_amt: 12_000, fee: 28 })]]);
+  realizedRound(db, [MON, TUE], [sale({ date: TUE, quantity: 600, cond: 'MarginTrading', price: 51, pnl: 400 })], [[closedLot({ quantity: 600, cond: 'MarginTrading', fee: 43 })]]);
+  assert.deepEqual(table(db, "SELECT quantity, price, complete FROM v_trade WHERE role = 'open'"), ['1000 50 1']);
+  assert.equal(rules(db)[2], 'rule_by_tick 1', '升降單位和平倉的單價都看得出來時，寫先看的那個');
+  // 同一批只有融資金額變了，是兩份不同的明細。
+  const less = await held(margin('9101', 50, [20_000, 30_000]));
+  positionsRound(less, TUE, [position({ cond: 'MarginTrading' })], [[heldLot({ cond: 'MarginTrading', paid: 20_000, margintrading_amt: 29_000 })]]);
+  assert.deepEqual(rules(less).slice(-2), ['rule_seen 2', 'rule_matched 1']);
+  // 一檔兩批、成數不同；照寫的就是全部的，不加；現股不受影響。
+  assert.deepEqual(table(await held([{ code: '9109', price: 40 }, [heldLot({ code: '9109', paid: 40_000 })]], margin('9101', 49, [20_000, 30_000], [24_000, 24_000, { date: '2026-02-26' }])), PRICES), ['40', '48', '50']);
+  const whole = await held(margin('9101', 50, [50_000, 30_000]), margin('9102', 48, [48_000, 28_000]));
+  assert.deepEqual([table(whole, PRICES), rules(whole)[0]], [['48', '50'], 'rule_fee_in_none 1']);
+  // 差一點點就不是：不加，列出來。
+  assert.deepEqual(table(await held(margin('9101', 50, [20_000, 30_100])), PRICES), []);
+});
+
+test('自備款一樣看含不含手續費；整種只用一種讀法', async () => {
+  const both = await held(margin('9101', 50.07, [20_071, 30_000]), margin('9102', 48.07, [20_071, 28_000]));
+  assert.deepEqual([table(both, PRICES), rules(both)], [['48', '50'], ['rule_loan 1', 'rule_fee_in_both 1', 'rule_by_tick 1', 'rule_seen 2', 'rule_matched 2']]);
+  const paid = await held(margin('9101', 50, [20_071, 30_000]), margin('9102', 48, [20_071, 28_000]));
+  assert.deepEqual([table(paid, PRICES), rules(paid)], [['48', '50'], ['rule_loan 1', 'rule_fee_in_paid 1', 'rule_by_average 1', 'rule_seen 2', 'rule_matched 2']]);
+  const average = await held(margin('9101', 50.07, [20_000, 30_000]), margin('9102', 48.07, [20_000, 28_000]));
+  assert.deepEqual([table(average, PRICES), rules(average)[1]], [['48', '50'], 'rule_fee_in_average 1']);
+  // 融資只有一檔、剛好差融資金額與手續費：照它讀。還有別檔不是這樣的，就不拿它改。
+  const alone = await held(margin('9101', 50, [20_071, 30_000]));
+  assert.deepEqual([table(alone, PRICES), rules(alone).slice(0, 2)], [['50'], ['rule_loan 1', 'rule_fee_in_paid 1']]);
+  // 之後有一天均價變了、對不上：只列那一天，前面的還在。
+  positionsRound(alone, TUE, [position({ cond: 'MarginTrading', price: 48 })], [[heldLot({ cond: 'MarginTrading', paid: 20_071, margintrading_amt: 30_000 })]]);
+  assert.deepEqual([table(alone, "SELECT price FROM v_trade WHERE role = 'open'"), table(alone, CHECKS)], [['50'], [`position_lots ${TUE} 48071 50071 amount paid_differs`]]);
+  // 同一檔有一天不算手續費就對得上：不改成要算的。
+  const mixed = await held(margin('9101', 50, [20_000, 30_000]));
+  for (const [day, loan] of [[TUE, 30_000], [WED, 30_001]] as const) positionsRound(mixed, day, [position({ cond: 'MarginTrading' })], [[heldLot({ cond: 'MarginTrading', paid: 20_071, margintrading_amt: loan })]]);
+  assert.deepEqual([rules(mixed)[1], rules(mixed).slice(-2)], ['rule_fee_in_none 1', ['rule_seen 3', 'rule_matched 1']]);
+  const beside = await held(margin('9101', 50, [20_071, 30_000]), margin('9102', 48, [48_000, 28_000]));
+  assert.deepEqual([table(beside, PRICES), clues(beside).slice(-2)], [['48'], ['paid_differs paid_fits_loan 1', 'paid_differs paid_fits_fee 1']]);
+  assert.deepEqual(table(await held(margin('9101', 50, [20_071, 30_000]), margin('9102', 48, [20_000, 20_000])), PRICES), [], '另一檔怎麼讀都對不上');
+  const plain = await held(margin('9101', 50, [20_071, 30_000]), margin('9102', 48, [20_000, 28_000]), margin('9103', 40, [16_000, 24_000]));
+  assert.deepEqual([table(plain, PRICES), table(plain, CHECKS)], [['40', '48'], [`position_lots ${MON} 50000 50071 amount paid_differs`]]);
+  // 一樣多的照寫的；比較多的那一種贏，剩下的寫得出差在哪裡。
+  const tie = await held(margin('9101', 50, [20_000, 30_000]), margin('9102', 48, [48_000, 28_000]));
+  assert.deepEqual([table(tie, PRICES), clues(tie).at(-1)], [['48'], 'paid_differs paid_fits_loan 1']);
+  const most = await held(margin('9101', 50, [20_000, 30_000]), margin('9102', 48, [20_000, 28_000]), margin('9103', 40, [40_000, 24_000]));
+  // 一檔分好幾天看，也只算一檔：不拿它改掉另外兩檔的讀法。
+  const list = [margin('9102', 48, [48_000, 28_000]), margin('9103', 40, [40_000, 24_000])];
+  for (const extra of [71, 0]) {
+    const days = await open();
+    for (const [day, lots] of [[MON, 3], [TUE, 2], [WED, 1]] as const) {
+      const items = [margin('9101', 50, [lots * (20_000 + extra), lots * 30_000, { quantity: lots * 1000, fee: lots * 71 }]), ...list];
+      positionsRound(days, day, items.map(([over], id) => position({ id, ...over, quantity: id ? 1000 : lots * 1000 })), items.map(([, held]) => held));
+    }
+    assert.deepEqual([table(days, PRICES), rules(days)[0], rules(days).slice(-2)], [['40', '48'], 'rule_fee_in_none 1', ['rule_seen 5', 'rule_matched 2']], String(extra));
+  }
+  assert.deepEqual([table(most, PRICES), clues(most).at(-1), rules(most).slice(-2)], [['48', '50'], 'paid_differs paid_fits_written 1', ['rule_seen 3', 'rule_matched 2']]);
+});
+
+test('融資怎麼讀都對不上：寫出差多少成、加上融資金額差不差一點點', async () => {
+  const of = async (...args: Parameters<typeof margin>) => clues(await held(margin(...args))).map((c) => c.split(' ')[1]).slice(2);
+  assert.deepEqual(await of('9101', 50, [20_000, 30_400]), ['paid_fits_none', 'paid_loan_near', 'paid_tenths_4']);
+  assert.deepEqual(await of('9101', 50, [20_000, 31_000]), ['paid_fits_none', 'paid_tenths_4']);
+  assert.deepEqual(await of('9101', 50, [20_000, null]), ['paid_fits_none', 'paid_loan_empty', 'paid_tenths_4']);
+  const [over, lots] = margin('9101', 50, [25_000, 0]);
+  assert.deepEqual(clues(await held([{ ...over, margin_purchase_amount: 25_000 }, lots])).slice(-3), ['paid_loan_empty', 'paid_list_loan_near', 'paid_tenths_5'].map((c) => `paid_differs ${c} 1`));
+  assert.deepEqual(clues(await held([{ ...over, margin_purchase_amount: 5000 }, lots])).slice(-2), ['paid_differs paid_loan_empty 1', 'paid_differs paid_tenths_5 1']);
+  // 整種都加的時候，幾成照加完的算。
+  const rest = await held(margin('9101', 50, [20_000, 30_000]), margin('9102', 48, [14_000, 20_000]));
+  assert.deepEqual(clues(rest).slice(-2), ['paid_differs paid_fits_none 1', 'paid_differs paid_tenths_7 1']);
+  // 融資金額讀不懂、是負的，當成沒寫；只有融資的才看。
+  for (const loan of ['--', -30_000]) assert.deepEqual(await of('9101', 50, [20_000, loan]), ['paid_fits_none', 'paid_loan_empty', 'paid_tenths_4'], String(loan));
+  const cash = heldLot({ paid: 20_000, margintrading_amt: 30_000 });
+  assert.deepEqual(table(await held([{}, [cash]]), PRICES), []);
+  assert.deepEqual(table(await held([{ margin_purchase_amount: '--' }, [heldLot({ margintrading_amt: '--' })]]), PRICES), ['50']);
+});
+
+test('現股與融券的讀法也寫得出來，是看什麼知道的', async () => {
+  assert.deepEqual(rules(await held([{}, [heldLot({ quantity: 10, paid: 500, fee: 1 })]]), 'cash'), ['rule_fee_in_none 1', 'rule_by_example 1', 'rule_seen 1', 'rule_matched 1']);
+  const sold = await held([{ price: 20.2 }, [heldLot({ quantity: 100, paid: 2020, fee: 20 })]]);
+  realizedRound(sold, [MON, TUE], [sale({ date: TUE, quantity: 100, price: 21, pnl: 50 })], [[closedLot({ quantity: 100, price: 20, fee: 10 })]]);
+  assert.deepEqual(rules(sold, 'cash').slice(0, 2), ['rule_fee_in_both 1', 'rule_by_sale 1']);
+  const dividend = await held([{ price: 48 }, [heldLot({ ex_dividends: 2000, date: '2026-02-26' })]]);
+  assert.deepEqual(rules(dividend, 'cash').slice(0, 2), ['rule_fee_in_none 1', 'rule_dividend 1']);
+  const short = { cond: 'ShortSelling', direction: 'Sell' };
+  assert.equal(rules(await held([{ ...short, price: 49.74 }, [heldLot({ ...short, paid: 49_739 })]]), 'short')[1], 'rule_unsure 1');
 });
 
 test('核對的容許差：均價寫到分，四捨五入或捨去都可以；每一批再讓 1 元', async () => {

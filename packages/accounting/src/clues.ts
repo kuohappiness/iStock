@@ -6,7 +6,7 @@ import { add, greater, isNegative, isZero, negate, subtract, sum, times, ZERO } 
 import type { Decimal } from './decimal.ts';
 import type { Direction, Kind, LotRow, RealizedRow, UsualCost } from './reader.ts';
 
-/** 哪一種對不上（check_item 的 what 與 reason；找不到市場的是 venue、unknown）有哪個形狀的幾件。 */
+/** 哪一種對不上（check_item 的 what 與 reason；找不到市場的是 venue、unknown）有哪個形狀的幾件。paid_rule 不是對不上：每一種部位（reason）的付出成本怎麼讀（held.ts）。 */
 export interface Clue { what: string; reason: string; clue: string; count: number }
 interface Item { symbol: string; kind: Kind; direction: Direction; quantity: number }
 
@@ -52,8 +52,8 @@ export function costClues(c: RealizedRow, lots: readonly LotRow[], value: Decima
   return [...out, ...(found.length ? found : ['fits_none'])];
 }
 
-/** 明細和上一層不是同一種東西的那一筆。list 是同一次清單的每一筆；asked 是一共查過幾次明細；listed 是當成清單寫的那一種算，說不說得通。 */
-export function strangerClues(parent: Item, lots: readonly LotRow[], list: readonly Item[], asked: number, listed: string | undefined): string[] {
+/** 明細和上一層不是同一種東西的那一筆。list 是同一次清單的每一筆；asked 是一共查過幾次明細；reads 是照清單或照明細的種類算，說不說得通。 */
+export function strangerClues(parent: Item, lots: readonly LotRow[], list: readonly Item[], asked: number, reads: readonly string[]): string[] {
   const same = (a: Item, b: Item) => a.symbol === b.symbol && a.kind === b.kind && a.direction === b.direction;
   const kept = lots.filter((lot) => lot.quantity > 0);
   const others = kept.filter((lot) => !same(lot, parent));
@@ -66,7 +66,7 @@ export function strangerClues(parent: Item, lots: readonly LotRow[], list: reado
     quantity === parent.quantity ? 'quantity_same' : 'quantity_differs',
     // 掛錯的樣子：整份明細剛好是同一次清單裡的另一筆。
     ...(whole && list.some((row) => row.quantity === quantity && same(row, first!)) ? ['fits_other_row'] : []),
-    ...(listed ? [listed] : []),
+    ...reads,
     asked > 1 ? 'asked_again' : 'asked_once',
   ];
 }

@@ -691,6 +691,9 @@ test('損益扣了哪幾項：明細沒有給的賣出稅與平倉手續費用�
   assert.deepEqual([10_000, 9670, 10_000 - 142 - 330 - 157].map((pnl) => held(pnl)), [['沒扣'], ['扣估的賣出稅'], ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']]);
   assert.deepEqual(held(-10_000 - 300, { cond: 'ShortSelling', direction: 'Sell' }), ['扣估的賣出稅', '扣手續費欄＋估的平倉手續費（沒打折）'], '賣出稅照賣出的金額；兩種剛好差不多就都寫');
   assert.deepEqual(held(1, { quantity: 0 }), ['缺欄位']);
+  // 融資只寫自備款的，加上融資金額才是買進的金額；寫全部的不加。
+  const own = (price: number) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 110, pnl: 10_000 - 142, cond: 'MarginTrading', direction: 'Buy' }, [{ quantity: 1000, price, margintrading_amt: 60_000, fee: 142 }]);
+  assert.deepEqual([own(40_000), own(100_000)], [['扣手續費欄'], ['扣手續費欄']]);
   const lent = (pnl: number) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 90, pnl, cond: 'ShortSelling', direction: 'Sell' }, paid(lots({ interest: 40 })));
   assert.deepEqual(lent(10_000 - 142 + 40), ['扣手續費欄＋利息欄'], '融券的利息是收進來的');
   // 賣出 6,000 元：手續費不到 20 元算 20 元。

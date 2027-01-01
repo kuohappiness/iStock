@@ -234,7 +234,7 @@ test('AC-2-3 明細一直是別種東西：補明細時再查一次；兩次都�
   const details = () => s.asked().filter((a) => a.what === 'profit_loss_detail').length;
   const text = async () => statusLines(await s.status()).join('\n');
   assert.equal(details(), 4, '收集時兩輪，補明細時再兩輪');
-  assert.match(await text(), /平倉的明細（明細是別種東西）1：清單寫現股、明細寫融資 1、整份都是 1、股數一樣 1、查過兩次以上 1/);
+  assert.match(await text(), /平倉的明細（明細是別種東西）1：清單寫現股、明細寫融資 1、整份都是 1、股數一樣 1、建立時有繳稅 1、查過兩次以上 1/);
   await s.until('2026-12-28T23:59');
   s.clock.now = at('2026-12-29T20:00');
   await s.tick();
