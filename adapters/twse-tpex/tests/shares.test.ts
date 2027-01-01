@@ -25,11 +25,15 @@ test('證交所的結果：只除息的合計就是現金；有除權的要看�
 
 test('除權息的明細頁：每千股換成每股；現金增資另外標；沒有資料、三樣都是 0 的是沒有答案', () => {
   const { detail } = table('twse.dividend');
-  const page = (cash: string, stock: string, rights = '0 股', per = '0.00000000 股') => ({ stat: 'ok', fields: ['股票代號', '股票名稱', '(每股配發現金股利)除息', '(增資配股) 除權', 'A. 按普通股股東持股比例每千股無償配股', 'B. 員工紅利轉增資', 'C. (有償) 現金增資', '每股認購金額', 'a. 公開承銷', 'b. 員工認購', ' c. 原股東認購', '按股東持股比例每千股認購'], data: [['0000  ', '甲  ', cash, '', stock, '0 股', rights, '0 元／股', '0 股', '0 股', '0 股', per]] });
+  const page = (cash: string, stock: string, rights = '0 股', per = '0.00000000 股', price = '0 元／股') => ({ stat: 'ok', fields: ['股票代號', '股票名稱', '(每股配發現金股利)除息', '(增資配股) 除權', 'A. 按普通股股東持股比例每千股無償配股', 'B. 員工紅利轉增資', 'C. (有償) 現金增資', '每股認購金額', 'a. 公開承銷', 'b. 員工認購', ' c. 原股東認購', '按股東持股比例每千股認購'], data: [['0000  ', '甲  ', cash, '', stock, '0 股', rights, price, '0 股', '0 股', '0 股', per]] });
   assert.match(detail!.request('0000,20260701').url, /TWT49UDetail\?STK_NO=0000&T1=20260701&response=json$/);
-  assert.deepEqual([page('1.500125 元／股', '20 股'), page('0 元／股', '1,000 股'), page('0 元／股', '199.99990001 股', '0 股'), page('0.5 元／股', '0 股', '7,000,000 股', '100.5 股'), page('0 元／股', '0 股'), { stat: '無相關資料' }].map((b) => detail!.parse(b)), [
-    { cash: '1.500125', stock: '0.02' }, { stock: '1' }, { stock: '0.19999990001' }, { cash: '0.5', rights: true }, undefined, undefined,
+  assert.deepEqual([page('1.500125 元／股', '20 股'), page('0 元／股', '1,000 股'), page('0 元／股', '199.99990001 股', '0 股'), page('0.5 元／股', '0 股', '7,000,000 股', '100.5 股'), page('0 元／股', '0 股', '7,000,000 股', '1,411.71686499 股', '22.50 元／股'), page('0 元／股', '0 股'), { stat: '無相關資料' }].map((b) => detail!.parse(b)), [
+    { cash: '1.500125', stock: '0.02' }, { stock: '1' }, { stock: '0.19999990001' }, { cash: '0.5', rights: true, rightsPrice: null, rightsRatio: '0.1005' }, { rights: true, rightsPrice: '22.5', rightsRatio: '1.41171686499' }, undefined, undefined,
   ]);
+  // 只多存起來的兩格：改了欄名不能讓別的數字也收不到；也不寫成「官方沒有」，之後才會再問。
+  const renamed = page('0.5 元／股', '0 股', '7 股', '100 股', '20 元／股');
+  renamed.fields = renamed.fields.map((f) => (/認購金額|每千股認購/.test(f) ? '別的' : f));
+  assert.deepEqual(detail!.parse(renamed), { cash: '0.5', rights: true });
 });
 
 test('減資：證交所看明細頁，彌補虧損的沒有退還；讀不到換發率的沒有答案', () => {
@@ -46,6 +50,8 @@ test('櫃買的結果：權值與息值分開；早年多一欄，照欄名找',
   const rows = [['97/07/04', '000001', '甲  ', '除權息', '1.00000000', '100.00000000', '0'], ['97/07/05', '000002', '乙', '除權', '0.00000000', '0.00000000', '7000000'], ['97/07/06', '000003', '丙', '除權息', '0.00000000', '0.00000000', '0']];
   const expected = [{ cash: '1', stock: '0.1' }, { rights: true }, { cash: null, stock: null }];
   assert.deepEqual(bodies('tpex.dividend', { stat: 'ok', tables: [{ fields: TPEX_EX, data: rows }] }), expected);
+  const priced = { fields: [...TPEX_EX, '現金增資認購價', '公開承銷股數', '員工認購股數', '原股東認購股數', '按持股比例仟股認購'], data: rows.map((r) => [...r, '22.00', '1', '2', '3', r[6] === '0' ? '0.00000000' : '411.71686499']) };
+  assert.deepEqual(bodies('tpex.dividend', { stat: 'ok', tables: [priced] }), [expected[0], { rights: true, rightsPrice: '22', rightsRatio: '0.41171686499' }, expected[2]]);
   const wider = (row: string[]) => [...row.slice(0, 4), 'x', ...row.slice(4)];
   assert.deepEqual(bodies('tpex.dividend', { stat: 'ok', tables: [{ fields: wider(TPEX_EX), data: rows.map(wider) }] }), expected);
   assert.throws(() => bodies('tpex.dividend', { stat: 'ok', tables: [{ fields: TPEX_EX.slice(0, 6), data: rows }] }), /現金增資/);

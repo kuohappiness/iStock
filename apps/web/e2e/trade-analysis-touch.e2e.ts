@@ -113,6 +113,8 @@ test('AC-T-18 iPad：直放往下排、沒有東西跑到畫面外；轉成橫�
 
 test('看得到的才先問伺服器：打開時不把整頁的圖都問一輪', async () => {
   const { page, fake } = await open(PHONE);
+  // 第一份還沒到就換頁時，上面的圖還是矮的，下面的會提早看得到
+  await quiet(page);
   await tap(page, '勝率');
   await quiet(page);
   assert.equal(fake.asked.filter((q) => q.kind === 'stopLoss').length, 0, '停損試算在下面，還沒捲到');

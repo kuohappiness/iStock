@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { AnalysisReport, AnalysisSpan, InstrumentId, TradingDay } from '@istock/sdk';
-import { askOf, bands, before, filterTrades, longTotal, moneyUnit, monthAsk, notices, pct, periodsOf, plain, shown, sortTrades, spread, strength, ticks, timeTicks, toneOf, tradeRows, wordsOf, yearRows } from '../src/core.ts';
+import { askOf, bands, before, coarseReasons, filterTrades, LATER, longTotal, moneyUnit, monthAsk, notices, pct, periodsOf, plain, REASONS, shown, sortTrades, spread, strength, ticks, timeTicks, toneOf, tradeRows, wordsOf, yearRows } from '../src/core.ts';
 import { TERMS } from '../src/terms.ts';
 
 const day = (d: string) => d as TradingDay;
@@ -98,12 +98,22 @@ test('AC-T-14 有沒算進去的、對不起來的，各寫一句；都正常時
   assert.deepEqual(list.map((n) => [n.id, n.warn]), [['problem', true], ['fees', false], ['coarse', true], ['difference', true], ['unsplit', true], ['quantity', true], ['jumps', true], ['received', true], ['omitted', true]]);
   assert.match(list.find((n) => n.id === 'difference')!.text, /差 12 元/);
   assert.match(list.find((n) => n.id === 'quantity')!.text, /^1 檔/);
+  // 分不出手續費就算不出折讓：有填折扣才提醒
+  assert.match(list.find((n) => n.id === 'unsplit')!.text, /折讓沒有加回；折扣填得不對也會這樣/);
+  const plain = notices(bad, none, money).find((n) => n.id === 'unsplit')!;
+  assert.deepEqual([plain.warn, plain.text], [false, '有 34 元的費用分不出是手續費還是稅，照券商的合計扣，總損益已經扣掉']);
 });
 
 test('只看「交易」時，明細不齊、不算勝負的有幾段要寫出來', () => {
   const of = (selection: string, incomplete: number) => { const a = report([]); Object.assign(a.report, { selection }); Object.assign(a.report.episodes, { incomplete }); return notices(a, { feePlans: [] }, String).map((n) => n.text); };
   assert.match(of('trade', 3)[0]!, /^3 段的明細不齊，沒算進勝率/);
   assert.deepEqual([of('trade', 0), of('all', 3)], [[], []]);
+});
+
+test('AC-T-14 沒算進曲線的：每一種原因都寫之後會不會自己好、為什麼；同一種的合成一行，多的在前面', () => {
+  assert.deepEqual(Object.keys(LATER).sort(), Object.keys(REASONS).sort());
+  for (const [reason, text] of Object.entries(LATER)) assert.match(text, /^(會自己好|可能會自己好|不會自己好)：.{8,}。$/, reason);
+  assert.deepEqual(coarseReasons([{ reason: 'noPrice' }, { reason: 'badDay' }, { reason: 'priceFar' }, { reason: 'badDay' }]), [{ reason: 'badDay', count: 2 }, { reason: 'noPrice', count: 1 }, { reason: 'priceFar', count: 1 }]);
 });
 
 test('長期持有的合計：落在各檔的中間；賣掉大半也不會變成好幾倍；有一檔算不出來就不寫', () => {

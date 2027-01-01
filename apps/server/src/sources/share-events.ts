@@ -22,6 +22,9 @@ export interface SharesEvent {
   ratio?: number | null;
   refund?: number | null;
   rightsIssue?: boolean;
+  /** 現金增資的認購價（元）、每 1 股最多認幾股。有現金增資才寫，拿不到是 null；不影響 status。 */
+  rightsPrice?: number | null;
+  rightsRatio?: number | null;
   payDay?: string;
 }
 
@@ -61,12 +64,13 @@ export function mergeShares(records: ShareRecords, instruments: readonly string[
       const rows = settled ? d.official : d.forecast.filter(isAhead);
       if (!settled && !rows.length) continue;
       const event: Omit<SharesEvent, 'instrument'> = { day, status: settled ? 'official' : 'forecast' };
-      for (const name of NUMBERS) {
+      const numberOf = (name: string): number | null | undefined => {
         const values = new Set(rows.filter((r) => r.body[name] !== undefined).map((r) => (r.body[name] === null ? null : Number(r.body[name]))));
         // 兩張表寫的不一樣：分不出誰對。
-        if (values.size) event[name] = values.size === 1 ? [...values][0]! : null;
-      }
-      if ([...rows, ...unkept].some((r) => r.body.rights === true)) event.rightsIssue = true;
+        return values.size ? (values.size === 1 ? [...values][0]! : null) : undefined;
+      };
+      for (const name of NUMBERS) { const value = numberOf(name); if (value !== undefined) event[name] = value; }
+      if ([...rows, ...unkept].some((r) => r.body.rights === true)) Object.assign(event, { rightsIssue: true, rightsPrice: numberOf('rightsPrice') ?? null, rightsRatio: numberOf('rightsRatio') ?? null });
       const reduced = d.official.find(isChecked);
       const promised = unkept.find((r) => typeof r.body.cash === 'string');
       if (reduced && event.ratio && event.refund !== null && !event.rightsIssue) {

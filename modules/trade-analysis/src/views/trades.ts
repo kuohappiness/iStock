@@ -127,14 +127,15 @@ function detail(env: Env, r: TradeRow): Node {
   const other = d.trades.some((t) => t.other !== 0);
   const cell = (text: string) => amount(text, masked);
   const tax = h('span', {}, '稅', h('em', {}, term('推算')));
+  const rest = term('其他費用', '其他');
   const each = d.trades.map((t) => ({
     what: `${phone ? longDay(t.day).slice(2) : longDay(t.day)}　${t.side === 'buy' ? '買進' : '賣出'}`, quantity: cell(words.quantity(t.quantity)), price: cell(words.price(t.price)), fee: cell(words.money(t.fee)),
     tax: t.tax ? cell(words.money(t.tax)) : '', rest: t.other ? cell(words.money(t.other)) : '',
   }));
   // 手機放不下六欄：有「其他」的，一筆寫成一塊，價格在右上角
   const lots = phone && other
-    ? sheet(env.shape, ['買賣', '股數', '手續費', tax, '其他', '價格'], each.map((t) => [t.what, t.quantity, t.fee, t.tax || '—', t.rest || '—', h('span', {}, h('small', {}, '價格　'), t.price)]), '', true)
-    : table(['買賣', '股數', '價格', '手續費', tax, ...(other ? ['其他'] : [])], each.map((t) => [t.what, t.quantity, t.price, t.fee, t.tax, ...(other ? [t.rest] : [])]), 'ta-tight');
+    ? sheet(env.shape, ['買賣', '股數', '手續費', tax, rest, '價格'], each.map((t) => [t.what, t.quantity, t.fee, t.tax || '—', t.rest || '—', h('span', {}, h('small', {}, '價格　'), t.price)]), '', true)
+    : table(['買賣', '股數', '價格', '手續費', tax, ...(other ? [rest] : [])], each.map((t) => [t.what, t.quantity, t.price, t.fee, t.tax, ...(other ? [t.rest] : [])]), 'ta-tight');
   return h('div', { class: 'ta-two' },
     h('div', {},
       lots,

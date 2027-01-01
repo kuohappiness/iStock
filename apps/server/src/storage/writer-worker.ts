@@ -11,7 +11,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { dailyClosesOn, importCorporateActions, importDailyBars, importHistoryBars, initMarket, getMarketMeta, loadCorporateActions, loadInstrumentCache, loadSnapshotCache, marketWriter, minuteCoverage, openGaps, pruneMinuteBars, reassignDays, readWatermarks, saveCorporateActions, saveInstrumentCache, saveSnapshotCache, setMarketMeta } from './market-db.ts';
-import { indexDays, pendingDetails, saveIndexDays, saveShares, shareSummary } from './shares-db.ts';
+import { indexDays, pendingDetails, pendingRights, saveIndexDays, saveShares, shareSummary } from './shares-db.ts';
 import { exportNotices, importNotices, noticeDigest, noticeSummary, saveNotices } from './notices-db.ts';
 import { openUserdata, userdataStore } from './userdata-db.ts';
 import { drawingStore } from './drawings-db.ts';
@@ -86,6 +86,7 @@ function handle(message: WriterRequest): unknown {
     case 'notices.import': return importNotices(market, message.path);
     case 'shares.save': return saveShares(market, message.source, message.venue, message.rows, message.range, message.now, message.sure);
     case 'shares.pending': return pendingDetails(market, message.source, message.before);
+    case 'shares.pendingRights': return pendingRights(market, message.source);
     case 'shares.summary': return shareSummary(market);
     case 'index.save': return saveIndexDays(market, message.index, message.days, message.now);
     case 'index.read': return indexDays(market, message.index, message.from);

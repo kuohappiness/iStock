@@ -34,6 +34,8 @@
 .ta-notices { margin-top: 4px; font-size: var(--fs-sm); color: var(--muted); }
 .ta-notice-line { display: flex; flex-wrap: wrap; gap: 0 20px; }
 .ta-coarse { max-width: 620px; }
+.ta-why { max-width: 760px; margin: 8px 0 4px; padding-left: 18px; line-height: 1.7; }
+.ta-why b { color: var(--text); font-weight: 600; }
 
 .ta-nav { display: flex; align-items: center; margin: 12px 0 16px; border-bottom: 1px solid var(--line); min-height: 38px; }
 .ta-tab { padding: 8px 18px; color: var(--muted); border-radius: 0; }

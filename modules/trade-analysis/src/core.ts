@@ -204,9 +204,32 @@ export function inkOn(tone: Rgba, back: Rgba, percent: number, inks: readonly [R
 // ---- 交易明細 ----
 
 export const REASONS: Readonly<Record<Reason, string>> = {
-  lotsMissing: '券商的明細不齊', holdingLots: '還抱著，買進的明細還對不上', closeCost: '平倉的費用對不起來', noMarket: '找不到那天是哪個市場', noPrice: '沒有收盤價', badDay: '日期對不上交易日', feeMissing: '買進沒有手續費', dividendUnknown: '有除權息、金額拿不到',
+  lotsMissing: '券商的明細不齊', holdingLots: '還抱著，買進的明細還對不上', closeCost: '平倉的費用對不起來', noMarket: '找不到那天是哪個市場', noPrice: '沒有收盤價', badDay: '日期對不上交易日', feeMissing: '不知道買進的手續費', dividendUnknown: '有除權息、金額拿不到',
   dividendInPnl: '不知道券商的損益含多少股利', shortDividend: '融券遇到除權息', rightsIssue: '現金增資，股數待確認', ratioUnknown: '減資或分割的比例拿不到', priceFar: '價格和當天的行情差太多', priceBasis: '分不出是分割前還是分割後的價格', stockDividend: '配股的股數對不上', eventUnknown: '除權息或分割還沒查齊，或股數對不上',
 };
+/** 每一種之後會不會好：三種開頭（會自己好、可能會自己好、不會自己好），後面寫為什麼。加新的原因時兩張表都要寫。 */
+export const LATER: Readonly<Record<Reason, string>> = {
+  lotsMissing: '可能會自己好：這幾筆是哪一天、用多少錢買的還沒拿齊，之後會再查，查到了會自己重算；券商一直給不出來的不會好。',
+  holdingLots: '可能會自己好：券商給的買進明細和庫存的股數對不上，之後給齊了就會照平常算。',
+  closeCost: '不會自己好：券商給的數字不齊，或倒推出來的手續費和稅不合理。',
+  noMarket: '不會自己好：不在上市、上櫃、下市的名單上（多半是興櫃），或是下市以後才賣的，沒有收盤價可以用。',
+  noPrice: '可能會自己好：沒有每天的收盤價，就排不出每天賺賠多少；之後補得到的會自己重算。',
+  badDay: '可能會自己好：買賣的日子對不上股市有開的日子，或庫存還沒更新；資料補上會自己重算，日子本來就不對的不會好。',
+  feeMissing: '不會自己好：券商沒有給買進的手續費（融券是賣出的手續費或稅）。',
+  dividendUnknown: '可能會自己好：抱著的時候除過權息，每股多少還沒拿到，之後拿到了會自己重算。',
+  dividendInPnl: '可能會自己好：券商沒有說這幾筆的損益含不含股利，以後有別筆看得出來時會自己重算。',
+  shortDividend: '不會自己好：融券遇到除權息要補給對方多少，程式還不會算。',
+  rightsIssue: '不會自己好：抱著的時候公司辦現金增資，不知道有沒有認購，程式還不會算。',
+  ratioUnknown: '可能會自己好：公司減資或分割，每股換成幾股還沒拿到，之後拿到了會自己重算。',
+  priceFar: '不會自己好：券商給的價格和當天的行情差兩倍以上，不敢照算。',
+  priceBasis: '可能會自己好：看不出券商給的是減資、分割以前還是以後的價格；買進那天的行情補到了，就有機會看得出來。',
+  stockDividend: '可能會自己好：配股的股數對不上，或很久還沒看到配股進帳戶；缺的資料補齊了會自己重算，不然不會好。',
+  eventUnknown: '可能會自己好：這段時間有沒有除權息、減資或分割還沒查齊，查齊了會自己重算。',
+};
+/** 展開之後先寫每一種原因各幾筆、之後會不會好；多的在前面，下面的表也照這個順序。 */
+export function coarseReasons(items: readonly { reason: Reason }[]): { reason: Reason; count: number }[] {
+  return [...Map.groupBy(items, (x) => x.reason)].map(([reason, list]) => ({ reason, count: list.length })).sort((a, b) => b.count - a.count);
+}
 /** 一段一列。key 不看 id（重算過 id 會換）：展開著的那一段，新的一份回來還找得到。 */
 export interface TradeRow {
   id: number;
@@ -281,7 +304,11 @@ export function notices(a: AnalysisReport, state: Pick<AnalysisState, 'feePlans'
   if (t.coarse.items.length) say('coarse', `${t.coarse.items.length} 筆沒算進曲線與報酬率${t.coarse.unknown ? `，其中 ${t.coarse.unknown} 筆還不知道賺賠，總損益也不含` : ''}`);
   if (a.report.selection === 'trade' && episodes.incomplete > 0) say('incomplete', `${episodes.incomplete} 段的明細不齊，沒算進勝率、盈虧比與獲利因子`);
   if (!t.check.ok) say('difference', `每天的損益加起來，和總損益差 ${money(Math.abs(t.check.difference))} 元，對不起來`);
-  if (costs.unsplit > 0) say('unsplit', `有 ${money(costs.unsplit)} 元拆不出是手續費還是稅，用券商的合計`);
+  if (costs.unsplit > 0) {
+    // 分不出手續費就算不出折讓：有填折扣的，賣出那邊的折讓沒有加回，也可能是折扣填錯才分不出來
+    const plans = state.feePlans.length > 0;
+    say('unsplit', `有 ${money(costs.unsplit)} 元的費用分不出是手續費還是稅，照券商的合計扣${plans ? '，這幾筆賣出的折讓沒有加回；折扣填得不對也會這樣，可以檢查一下' : '，總損益已經扣掉'}`, plans);
+  }
   if (a.checks.quantity.length) say('quantity', `${new Set(a.checks.quantity.map((q) => q.instrument)).size} 檔算出來的股數和券商的不一樣`);
   if (a.checks.jumps.length) say('jumps', `${new Set(a.checks.jumps.map((j) => j.instrument)).size} 檔有一天的漲跌大得不合理，可能少了除權或分割的資料`);
   if (a.checks.unmatchedReceived.length) say('received', `${a.checks.unmatchedReceived.length} 筆你填的實收股利沒有照算：對不到除息日，或那一檔有明細對不上的`);
