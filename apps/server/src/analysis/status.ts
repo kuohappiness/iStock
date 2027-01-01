@@ -83,7 +83,7 @@ export function analysisLines(s: AnalysisStatus): string[] {
     if (checks.jumps) out.push(`沒有公司行動、一天卻漲跌太多：${checks.jumps} 次`);
     if (checks.unsplit) out.push(`賣出的費用拆不出稅與手續費：${checks.unsplit} 筆`);
     const { included: x } = checks;
-    if (x.without + x.with + x.followed + x.unknown) out.push(`抱過除息的融資平倉，券商的損益：看得出沒含股利 ${x.without} 筆、看得出含了 ${x.with} 筆、照其他筆的 ${x.followed} 筆、分不出來 ${x.unknown} 筆${x.noInterest + x.netPrice ? `（其中明細沒寫利息的 ${x.noInterest} 筆、買進價可能扣過股利的 ${x.netPrice} 筆）` : ''}`);
+    if (x.without + x.with + x.followed + x.unknown) out.push(`抱過除息的融資平倉，券商的損益：看得出沒含股利 ${x.without} 筆、看得出含了 ${x.with} 筆、照其他筆的 ${x.followed} 筆、分不出來 ${x.unknown} 筆${x.noInterest + x.netPrice ? `（其中明細沒寫利息的 ${x.noInterest} 筆、買進價可能扣過股利的 ${x.netPrice} 筆）` : ''}；買進價像扣過股利的 ${x.looksNet} 筆、沒有扣過的 ${x.looksGross} 筆`);
     if (checks.unmatchedReceived) out.push(`你填的實收沒有照算（對不到除息日，或那一檔有明細對不上的）：${checks.unmatchedReceived} 筆`);
     if (checks.plansUnknown) out.push(`分不出券商的手續費打過折了沒：${checks.plansUnknown} 份折扣`);
     if (checks.suggestLong) out.push(`抱超過一年、沒賣過，可以標成長期持有的：${checks.suggestLong} 檔`);

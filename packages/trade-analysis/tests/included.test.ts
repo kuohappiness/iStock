@@ -18,8 +18,8 @@ function margin(included: number, cost = LIST, part: Partial<Realized> = {}, buy
 }
 const of = (realized: Realized[], events: ShareEvent[], more: Partial<AnalysisInput> = {}) => {
   const { r, a } = run({ ...input({ bars: { [A]: closes([100, 100, 100, 98]), [B]: closes([100, 100, 100, 98]) }, taxClass, realized, events }), ...more });
-  const { without, with: has, followed, unknown, noInterest, netPrice } = a.checks.included;
-  return { r, seen: [without, has, followed, unknown], ask: [noInterest, netPrice], why: r.totals.coarse.items.map((x) => x.reason) };
+  const { without, with: has, followed, unknown, noInterest, netPrice, looksNet, looksGross } = a.checks.included;
+  return { r, seen: [without, has, followed, unknown], ask: [noInterest, netPrice], looks: [looksNet, looksGross], why: r.totals.coarse.items.map((x) => x.reason) };
 };
 const NONE = [0, 0, 0, 0];
 
@@ -91,16 +91,26 @@ describe('抱過除息的融資平倉', () => {
     assert.deepEqual(of([margin(0, LIST, {}, [buy(1, 600), buy(1, 400, { interest: 0 })])], [ex(2)]).ask, [1, 0], '只有一批沒寫的也不認');
     assert.deepEqual(of([margin(0, LIST, {}, [buy(1, 600), buy(5, 400, { openPrice: 98, interest: 0 })])], [ex(2)]).seen, [1, 0, 0, 0]);
   });
-  test('買進價已經扣掉股利的：看得出來有一筆，整個帳戶都不認；別的帳戶照認', () => {
+  test('買進價已經扣掉股利的不認：兩邊的證據都數，湊巧一筆的只有那一筆，不比沒扣過的少就整個帳戶', () => {
     const bars = new Map([A, B].map((x) => [x, closes([100, 100, 100, 98]).map((b) => ({ ...b, high: b.close + 1, low: b.close - 1 }))]));
     // 真的買 100 元，明細寫 95 元：倒推剛好像沒含。
-    const net = margin(0, LIST, {}, [buy(1, 1000, { openPrice: 95 })]);
-    const got = of([net, ...sure(3, 0), margin(0, LIST, { account: 'sample-2' })], [ex(5)], { bars });
-    assert.deepEqual([got.seen, got.ask], [[1, 0, 0, 4], [0, 4]]);
-    assert.deepEqual(of([margin(0, LIST, {}, [buy(1, 500), buy(1, 500, { openPrice: 95 })]), margin(0)], [ex(5)], { bars }).ask, [0, 2], '只有一批看得出來也算');
-    assert.deepEqual(of([net, ...sure(3, 0, 'sample-1').map((r) => ({ ...r, instrument: B }))], [ex(5, { stock: 0.02 }), ex(5, { instrument: B })], { bars }).seen, [3, 0, 0, 1], '同時除權的，買進價不能拿來比');
+    const nets = (n: number, account = 'sample-1') => Array.from({ length: n }, () => margin(0, LIST, { account }, [buy(1, 1000, { openPrice: 95 })]));
+    const try_ = (realized: Realized[], events = [ex(5)]) => { const { seen, ask, looks } = of(realized, events, { bars }); return [seen, ask, looks]; };
+    assert.deepEqual(try_([...nets(1), ...sure(2, 0)]), [[2, 0, 0, 1], [0, 1], [1, 2]], '湊巧一筆');
+    assert.deepEqual(try_([...nets(1), ...sure(3, 5000)]), [[0, 3, 0, 1], [0, 1], [1, 3]], '湊巧一筆，其他的含了');
+    assert.deepEqual(try_([...nets(2), ...sure(2, 0)]), [[0, 0, 0, 4], [0, 4], [2, 2]], '兩邊一樣多');
+    assert.deepEqual(try_([...nets(3), ...sure(1, 0)]), [[0, 0, 0, 4], [0, 4], [3, 1]], '比較多');
+    assert.deepEqual(try_(nets(3)), [[0, 0, 0, 3], [0, 3], [3, 0]], '全部都是');
+    assert.deepEqual(try_([...nets(2), ...sure(1, 0, 'sample-2')]), [[1, 0, 0, 2], [0, 2], [2, 1]], '別的帳戶照認');
+    // 股利比當天的高低差小，本來的與加回的都在裡面：兩邊都不算，照認；扣過的那一種夠多就一起不認。
+    const low = margin(0, LIST, { instrument: B });
+    const both = [ex(5), ex(0.5, { instrument: B })];
+    assert.deepEqual([try_([low], both), try_([low, ...nets(1)], both)], [[[1, 0, 0, 0], [0, 0], [0, 0]], [[0, 0, 0, 2], [0, 2], [1, 0]]]);
+    assert.deepEqual(try_([margin(0, LIST, {}, [buy(1, 500), buy(1, 500, { openPrice: 95 })])]), [[0, 0, 0, 1], [0, 1], [1, 1]], '同一筆兩種都有');
+    const gift = [ex(5, { stock: 0.02 }), ex(5, { instrument: B })];
+    assert.deepEqual(try_([...nets(1), margin(0), ...sure(3, 0).map((r) => ({ ...r, instrument: B }))], gift), [[3, 0, 0, 2], [0, 0], [0, 3]], '同時除權的，買進價不能拿來比');
     const odd = of([margin(0, LIST, {}, [buy(1, 1000, { openPrice: 90 })]), margin(0)], [ex(5)], { bars });
-    assert.deepEqual([odd.seen, odd.ask], [[1, 0, 0, 1], [0, 0]], '加回股利也不對的，只有那一筆不認');
+    assert.deepEqual([odd.seen, odd.ask, odd.looks], [[1, 0, 0, 1], [0, 0], [0, 1]], '加回股利也不對的，只有那一筆不認');
     const later = of([margin(0, LIST, {}, [buy(1, 500), buy(4, 500, { openPrice: 95 })])], [ex(5)], { bars });
     assert.deepEqual([later.seen, later.ask], [[0, 0, 0, 1], [0, 0]], '沒抱過除息的那一批不算數');
   });

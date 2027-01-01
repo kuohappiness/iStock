@@ -38,7 +38,7 @@ test('兩年的虛構帳務從頭跑到尾：每一段都算得出來，已實�
   // 編的價格會跳；虛構的券商連融資的當沖都減半課稅，那幾筆照真的稅率拆不出來。
   const odd = facts.realized.filter((r) => r.kind === 'margin' && r.lots!.some((l) => l.openDay === r.closeDay)).length;
   // 同一天買賣好幾次的，編的日 K 只有最後一次的價格：差一點是正常的。
-  assert.deepEqual({ ...got.checks, jumps: 0 }, { prices: { open: { lots: facts.openLots.length, near: 0, far: 0, unseen: 0 }, closed: { lots: facts.realized.reduce((n, r) => n + r.lots!.length, 0), near: 13, far: 0, unseen: 0 } }, quantity: 0, jumps: 0, unsplit: odd, included: { without: 0, with: 0, followed: 0, unknown: 0, noInterest: 0, netPrice: 0 }, unmatchedReceived: 0, totals: true, plansUnknown: 0, suggestLong: 0 });
+  assert.deepEqual({ ...got.checks, jumps: 0 }, { prices: { open: { lots: facts.openLots.length, near: 0, far: 0, unseen: 0 }, closed: { lots: facts.realized.reduce((n, r) => n + r.lots!.length, 0), near: 13, far: 0, unseen: 0 } }, quantity: 0, jumps: 0, unsplit: odd, included: { without: 0, with: 0, followed: 0, unknown: 0, noInterest: 0, netPrice: 0, looksNet: 0, looksGross: 0 }, unmatchedReceived: 0, totals: true, plansUnknown: 0, suggestLong: 0 });
   assert.ok(got.cost!.seconds > 0 && got.cost!.seconds < 60);
   const text = analysisLines(got).join('\n');
   assert.match(text, /^算到 2025-12-31，從 2024-01-\d\d 起\n日 K 更新到 2025-12-31｜公司行動更新到 2025-12-31｜股利更新到 2025-12-31\n帳務的庫存查到 2025-12-31｜已實現查到 2025-12-31\n/);

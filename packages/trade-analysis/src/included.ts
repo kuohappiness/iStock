@@ -5,8 +5,8 @@ import type { FeeBook } from './fees.ts';
 import type { Event, Market } from './market.ts';
 import type { ClosedLot, Realized } from './types.ts';
 
-/** 抱過除息、券商沒說有沒有含股利的平倉各幾筆：看得出沒含、看得出含了、自己分不出來但照其他筆的、還是不知道的（其中明細沒寫利息的、買進價可能扣過股利的）。 */
-export interface IncludedCheck { without: number; with: number; followed: number; unknown: number; noInterest: number; netPrice: number }
+/** 抱過除息、券商沒說有沒有含股利的平倉各幾筆：看得出沒含、看得出含了、自己分不出來但照其他筆的、還是不知道的（其中明細沒寫利息的、買進價可能扣過股利的）；看買進價，像扣過股利的、沒有扣過的各幾筆。 */
+export interface IncludedCheck { without: number; with: number; followed: number; unknown: number; noInterest: number; netPrice: number; looksNet: number; looksGross: number }
 /** 同一個帳戶至少幾筆看得出來，而且沒有一筆相反，分不出來的才照一樣的。 */
 const ENOUGH = 3;
 
@@ -20,9 +20,9 @@ type Read = 'without' | 'with';
 
 /** priceGap：買進價加上 back 元、和賣出價，超出那天的最高最低幾倍（1 是都在裡面）；比不了、或中間有還沒查到的日子是 null。 */
 export function readIncluded(realized: readonly Realized[], m: Market, fees: Pick<FeeBook, 'splitClose'>, priceGap: (r: Realized, lot: ClosedLot, end: number, back: number) => number | null): { realized: readonly Realized[]; found: IncludedCheck } {
-  const found: IncludedCheck = { without: 0, with: 0, followed: 0, unknown: 0, noInterest: 0, netPrice: 0 };
-  const asked: { at: number; account: string; noInterest: boolean; fits: Read[]; as: Record<Read, Realized> }[] = [];
-  const accounts = new Map<string, { without: number; with: number; neither: number; netPrice: boolean }>();
+  const found: IncludedCheck = { without: 0, with: 0, followed: 0, unknown: 0, noInterest: 0, netPrice: 0, looksNet: 0, looksGross: 0 };
+  const asked: { at: number; account: string; noInterest: boolean; net: boolean; fits: Read[]; as: Record<Read, Realized> }[] = [];
+  const accounts = new Map<string, { without: number; with: number; neither: number; net: number; gross: number }>();
   const out = [...realized];
   for (const [at, r] of realized.entries()) {
     const end = m.cal.at(r.closeDay);
@@ -36,12 +36,15 @@ export function readIncluded(realized: readonly Realized[], m: Market, fees: Pic
     const total = floor(sum);
     // 不到 1 元的，含不含都一樣。
     if (total < 1 && crossed.flat().every((e) => e.cash !== null)) { out[at] = { ...r, lots: r.lots.map((l) => ({ ...l, dividendInPnl: 0 })) }; continue; }
-    const account = accounts.get(r.account) ?? { without: 0, with: 0, neither: 0, netPrice: false };
+    const account = accounts.get(r.account) ?? { without: 0, with: 0, neither: 0, net: 0, gross: 0 };
     accounts.set(r.account, account);
     const cashOnly = crossed.flat().every(onlyCash);
     const gaps = r.lots.map((l) => priceGap(r, l, end, 0));
-    // 買進價不在那天的最高最低裡，加回股利就在：券商已經從買進價扣掉股利，這個帳戶的都不能這樣認。
-    if (r.lots.some((l, i) => crossed[i]!.every(onlyCash) && gaps[i] !== null && gaps[i]! > 1 && priceGap(r, l, end, each[i]!) === 1)) account.netPrice = true;
+    // 買進價不在那天的最高最低裡，加回股利就在：像是券商從買進價扣掉了股利。反過來，本來就在、加回就不在：沒有扣過。
+    const looks = (now: (gap: number) => boolean, back: (gap: number) => boolean): boolean => r.lots!.some((l, i) => { const then = crossed[i]!.every(onlyCash) ? priceGap(r, l, end, each[i]!) : null; return gaps[i] !== null && then !== null && now(gaps[i]!) && back(then); });
+    const net = looks((g) => g > 1, (g) => g === 1);
+    if (net) { account.net++; found.looksNet++; }
+    if (looks((g) => g === 1, (g) => g > 1)) { account.gross++; found.looksGross++; }
     // 融資抱過夜一定有利息：沒寫的話，少掉的利息會被當成稅費。
     const noInterest = r.lots.some((l) => l.openDay < r.closeDay && !(l.interest > 0));
     const plain = cashOnly && !noInterest && r.lots.every((l) => l.fee !== null && l.tax !== null) && gaps.every((g) => g === 1);
@@ -53,15 +56,17 @@ export function readIncluded(realized: readonly Realized[], m: Market, fees: Pic
     // 不看使用者填的折扣：填錯的話會把對的那一種排掉。
     const fits = !plain ? [] : (['without', 'with'] as const).filter((k) => fees.splitClose({ account: r.account, instrument: r.instrument, kind: r.kind, direction: r.direction, day: r.closeDay, amount: r.price * r.quantity, dayTradeAmount: 0, cost: both[k].closeCost!, anyPlan: true }) !== null);
     if (fits.length === 1) account[fits[0]!]++; else if (plain && !fits.length) account.neither++;
-    asked.push({ at, account: r.account, noInterest, fits, as: both });
+    asked.push({ at, account: r.account, noInterest, net, fits, as: both });
   }
-  for (const { at, account, noInterest, fits, as } of asked) {
+  for (const { at, account, noInterest, net, fits, as } of asked) {
     const n = accounts.get(account)!;
     // 說不通的比看得出來的還多，多半是認的方法不適用，不照其他筆的。
     const usual = n.neither > n.without + n.with ? undefined : n.with === 0 && n.without >= ENOUGH ? 'without' : n.without === 0 && n.with >= ENOUGH ? 'with' : undefined;
     const sure = fits.length === 1;
-    const kind = n.netPrice ? undefined : sure ? fits[0] : fits.find((k) => k === usual);
-    if (!kind) { found.unknown++; if (n.netPrice) found.netPrice++; else if (noInterest) found.noInterest++; continue; }
+    // 像扣過股利的不比沒扣過的少，這個帳戶的都不能這樣認；比較少的當成湊巧，只有那一筆不認。
+    const blocked = n.net > 0 && n.net >= n.gross;
+    const kind = blocked ? undefined : sure ? fits[0] : fits.find((k) => k === usual);
+    if (!kind) { found.unknown++; if (blocked || net) found.netPrice++; else if (noInterest) found.noInterest++; continue; }
     if (sure) found[kind]++; else found.followed++;
     out[at] = as[kind];
   }
