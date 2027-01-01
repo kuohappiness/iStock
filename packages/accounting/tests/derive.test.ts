@@ -1,7 +1,7 @@
 // 整理層的規則：採不採用（AC-1-5）、明細沒補齊（AC-1-10）、書號換了（AC-1-11）、倒推（AC-1-12）、轉市場（AC-1-2）、看不懂的與對不上的。
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { readProgress, rebuild, recordSymbol, setCheckState } from '../src/index.ts';
+import { readProgress, rebuild, recordPast, recordSymbol, setCheckState } from '../src/index.ts';
 import type { Json } from '../src/index.ts';
 import { averageOf, all, at, closedLot, dumpDerived, open, openLot, position, positionsRound, realizedRound, record, sale } from './support/kit.ts';
 
@@ -520,6 +520,32 @@ describe('AC-1-2 轉了市場', () => {
     assert.deepEqual(table(db, 'SELECT instrument, venue FROM v_position_day'), ['UNKNOWN:9101 UNKNOWN']);
     recordSymbol(db, fact('TPEX', WED));
     assert.deepEqual(table(db, "SELECT instrument = venue || ':' || symbol, venue, name FROM v_position_day"), ['1 TPEX 虛構']);
+  });
+  test('已經下市的：照官方清單補上以前的市場，上櫃轉上市的前後分開；下市那天起、只在名單上的、本來就認得的都不動', async () => {
+    const db = await open();
+    recordSymbol(db, { ...fact('TWSE', WED), symbol: '9103' });
+    realizedRound(db, [MON, WED], [sale({ date: MON }), sale({ id: 1, date: TUE }), sale({ id: 2, date: WED }), sale({ id: 3, code: '9102', date: MON }), sale({ id: 4, code: '9103', date: MON })], []);
+    const day = (n: string) => `2026-02-${n}`;
+    const past = [fact('TPEX', day('27')), fact('TWSE', TUE), { ...fact(undefined, WED), name: undefined }, { ...fact('TPEX', MON), symbol: '9103' }, { ...fact('TPEX', MON), symbol: '9104' }];
+    assert.equal(recordPast(db, past, []), false, '還沒整理過，不知道缺哪幾檔');
+    rebuild(db);
+    assert.throws(() => recordPast(db, [past[0]!, { ...past[1]!, observedDay: 'x' }], []), TypeError);
+    assert.deepEqual(table(db, 'SELECT DISTINCT symbol FROM symbol_fact'), ['9103'], '一個代號只記到一半的話，之後就不會再補：整批一起成功或一起取消');
+    assert.equal(recordPast(db, past, []), true);
+    assert.deepEqual(table(db, 'SELECT DISTINCT symbol FROM symbol_fact ORDER BY 1'), ['9101', '9103'], '帳務裡沒有的不記');
+    const venues = () => table(db, 'SELECT symbol, close_day, venue, name FROM v_realized ORDER BY symbol, close_day');
+    const expected = [`9101 ${MON} TPEX 虛構`, `9101 ${TUE} TWSE 虛構`, `9101 ${WED} UNKNOWN `, `9102 ${MON} UNKNOWN `, `9103 ${MON} TWSE 虛構`];
+    assert.deepEqual(venues(), expected);
+    rebuild(db);
+    assert.equal(recordPast(db, past, []), false, '補過的不再補，不會每天多幾筆');
+    assert.deepEqual(venues(), expected);
+    // 上櫃轉上市的，那天的商品清單剛好少了它：先當成從轉的那天起不在了，之後看得到它就改回來，中間的也是。
+    const later = (symbol: string) => ({ ...fact('TWSE', '2026-03-05'), symbol });
+    assert.equal(recordPast(db, past, [later('9101'), later('9102'), later('9103'), later('9104')]), true);
+    assert.deepEqual(table(db, 'SELECT symbol, COUNT(*) FROM symbol_fact GROUP BY symbol'), ['9101 4', '9102 1', '9103 1']);
+    assert.deepEqual(venues(), [expected[0], expected[1], `9101 ${WED} TWSE 虛構`, `9102 ${MON} TWSE 虛構`, expected[4]]);
+    rebuild(db);
+    assert.equal(recordPast(db, past, [later('9101'), later('9102')]), false);
   });
 });
 

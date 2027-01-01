@@ -28,7 +28,7 @@ for month, currency, pnl in db.execute("""
 | 欄位 | 意思 |
 |---|---|
 | `account` | 帳戶的代稱 |
-| `instrument` | 商品代碼：`市場:代號`，和 K 棒資料模組一樣，兩邊可以直接對。查不到市場的寫 `UNKNOWN:代號` |
+| `instrument` | 商品代碼：`市場:代號`，和 K 棒資料模組一樣，兩邊可以直接對。查不到市場的、下市以後才有的寫 `UNKNOWN:代號` |
 | `venue`、`symbol`、`name` | 市場（`TWSE` 上市、`TPEX` 上櫃）、代號、名稱（沒有就是空的） |
 | `kind` | `cash` 現股、`margin` 融資、`short` 融券、`sbl_short` 借券賣出 |
 | `direction` | `long` 先買後賣、`short` 先賣後買 |
@@ -169,7 +169,7 @@ for month, currency, pnl in db.execute("""
 |---|---|---|
 | `fetch` | 查一次 | `id`；`source` 來源；`query` 哪一種查詢；`account`；`account_type`（`securities`、`futures`、`foreign`）；`trading_day` 算哪一天收盤後的（庫存、餘額、交割款、保證金有）；`purpose`（`daily`、`late`、`backfill`、`manual`）；`day_from`、`day_to`、`unit` 查的條件；`parent_fetch`、`parent_seq` 明細屬於哪一次清單的第幾筆；`fetched_at`；`client_version`；`status`（`ok`、`failed`、`rejected` 換不乾淨帳號所以沒存）；`error`；`row_count`；`content_hash` 每一筆的 JSON 用換行接起來的 SHA-256；`same_as` 內容和哪一次相同（那就不重複存每一筆） |
 | `raw_row` | 回應裡的一筆 | `fetch_id`；`seq` 第幾筆（從 0 算）；`json` 原樣，數字照券商寫的字，只有真的帳號、身分證字號、姓名換成代稱。讀進來再寫出去的 JSON：空白不留，同一筆裡重複的欄位只留最後一個，名稱是純數字的欄位排到最前面 |
-| `symbol_fact` | 查到一個代號是什麼 | `id`、`source`、`symbol`、`venue`（查不到是空的）、`name`、`currency`、`price_decimals`、`quantity_decimals`、`multiplier`、`observed_day`、`observed_at` |
+| `symbol_fact` | 查到一個代號是什麼 | `id`、`source`、`symbol`、`venue`（空的是那天查不到：之後又查到的，用之後的；之後都沒有的，是那天起不在了）、`name`、`currency`、`price_decimals`、`quantity_decimals`、`multiplier`、`observed_day`、`observed_at` |
 
 ### 整理層：只從原始層算出來，可以整個刪掉重算
 

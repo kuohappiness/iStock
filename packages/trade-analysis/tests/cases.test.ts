@@ -240,6 +240,7 @@ describe('AC-T-8 空的與不齊的資料', () => {
     ['lotsMissing', { bars, realized: [{ ...sale(day(5), 105, [lot]), lots: null }] }],
     ['closeCost', { bars, realized: [{ ...sale(day(5), 105, [lot]), closeCost: null }] }],
     ['noPrice', { realized: [sale(day(5), 105, [lot])] }],
+    ['noMarket', { realized: [{ ...sale(day(5), 105, [lot]), instrument: 'UNKNOWN:9109' }] }],
     ['badDay', { bars, realized: [sale(day(5), 105, [{ ...lot, openDay: '2026-01-10' }])] }],
     ['feeMissing', { bars, realized: [sale(day(5), 105, [{ ...lot, fee: null }])] }],
     ['dividendUnknown', { ...cash({ cash: null }), realized: [sale(day(5), 105, [lot])] }],
@@ -265,7 +266,7 @@ describe('AC-T-8 空的與不齊的資料', () => {
       assert.deepEqual([r.totals.pnl, r.totals.coarse.pnl, r.curve.pnl.reduce((a, b) => a + b, 0)], [pnl + 3000, pnl, 3000], '總損益有、曲線沒有');
       assert.deepEqual([r.episodes.stats.count, r.episodes.incomplete], [0, reason === 'lotsMissing' ? 0 : 1]);
       // 時間軸上看得到，寫原因；還沒賣的那天看，賺賠還不知道。明細不齊的連哪天買的都不知道，不在這裡。
-      const of = (to?: string) => a.spans(to === undefined ? {} : { to }).filter((x) => x.instrument === A).map((x) => [x.open, x.reason, x.close, x.pnl, x.rate]);
+      const of = (to?: string) => a.spans(to === undefined ? {} : { to }).filter((x) => x.instrument === part.realized![0]!.instrument).map((x) => [x.open, x.reason, x.close, x.pnl, x.rate]);
       assert.deepEqual(of().map((x) => x.slice(1)), reason === 'lotsMissing' ? [] : [[reason, day(5), pnl, null]]);
       if (reason === 'badDay') assert.equal(of()[0]![0], null, '買的那天不是交易日');
       if (reason !== 'lotsMissing') assert.deepEqual(of(day(4)).map((x) => x.slice(2)), [[null, null, null]]);

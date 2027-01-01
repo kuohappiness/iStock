@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { AccountingFormatError, clearImportLeftovers, comparePrices, countWritten, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, lacking, needsLots, openAccounting, openCopy, openUpgraded, parseExact, readHoldings, readProgress, readTradingFacts, rebuild, recordFetch, recordSymbol, SealError, summarize, writeEdit } from '@istock/accounting';
+import { AccountingFormatError, clearImportLeftovers, comparePrices, countWritten, exportCsv, exportDatabase, exportSealed, firstFetch, importDatabase, ImportError, inTransaction, lacking, needsLots, openAccounting, openCopy, openUpgraded, parseExact, readHoldings, readProgress, readTradingFacts, rebuild, recordFetch, recordPast, recordSymbol, SealError, summarize, writeEdit } from '@istock/accounting';
 import type { Json } from '@istock/accounting';
 import type { Aside, Books, DbCalls, DbInit, DbRequest, DbResponse, StoredFetch } from './db.ts';
 import { SEALED_MAX } from './files.ts';
@@ -52,6 +52,7 @@ const calls: { [K in keyof DbCalls]: (args: DbCalls[K]['args']) => DbCalls[K]['r
   })),
   // 不馬上存到硬碟：後面一定還有一次（存下一份清單或重算），斷電少掉的下次會再記。
   symbols({ facts }) { for (const fact of facts) recordSymbol(db, fact); },
+  past({ past, listed }) { if (recordPast(db, past, listed)) { rebuilt = rebuild(db); saved(undefined); } },
   needsLots: ({ source, account, text }) => needsLots(db, source, account, JSON.parse(text) as Record<string, unknown>[], rebuilt),
   rebuild() { rebuilt = rebuild(db); saved(undefined); },
   progress: () => ({ accounts: readProgress(db, rebuilt), first: firstFetch(db), prices: comparePrices(db) }),

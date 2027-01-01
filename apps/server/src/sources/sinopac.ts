@@ -40,6 +40,7 @@ import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@istock/sdk';
 import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/model';
 import type { MarketDays } from '@istock/model';
+import type { DelistedList } from './delisted.ts';
 import { countDrops } from './drops.ts';
 import { createAccountingProbe } from '../accounting/command.ts';
 import type { AccountingGate, AccountingProbe, AccountingProbeOptions } from '../accounting/command.ts';
@@ -129,6 +130,8 @@ export interface SinopacServerOptions {
   accounting?: Pick<AccountingProbeOptions, 'session' | 'probe' | 'nowMs'> & Partial<Pick<CollectorServerOptions, 'supported' | 'sleep' | 'tickMs'>>;
   /** 台股的交易日（使用者標的臨時休市算在裡面）；沒給就只照休市日的表。 */
   tw?: { days: MarketDays } | undefined;
+  /** 官方的下市、下櫃清單（delisted.ts）：帳務拿來認以前買賣過的是哪個市場。 */
+  delisted?: (() => DelistedList | undefined) | undefined;
 }
 
 export interface SinopacServer {
@@ -340,7 +343,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         dataDir: options.dataDir, platform: options.platform, get supported() { return accountingReady(); }, vault: () => host.vault(), log: host.log, gate, ready: () => probe.begin(), market, connections,
         marketLimited: () => host.core.status().scheduler?.halted?.reason === 'rateLimited',
         days: { tw: options.tw?.days ?? marketDays('TWSE'), futures: options.futures?.days ?? marketDays('TAIFEX'), us: options.us?.days ?? marketDays('US') },
-        instruments: () => host.core.instrumentList(), onUnlocked, ...options.accounting,
+        instruments: () => host.core.instrumentList(), delisted: options.delisted, onUnlocked, ...options.accounting,
       });
       host.onStop(() => daily.close());
       const holdings = createHoldingsService({ source: daily.holdings, core: host.core, storage: host.storage, events: () => eventsSeen(host.storage), days: options.tw?.days ?? marketDays('TWSE'), log: host.log });

@@ -2,7 +2,7 @@
 // 這個套件不引用 iStock 的其他套件，之後可以整個搬成獨立的專案；tools/boundary.mjs 會擋。
 export { AccountingFormatError, FORMAT_NAME, FORMAT_VERSION, inTransaction, openAccounting, openReadOnly, USER_TABLES, VIEW_NAMES } from './schema.ts';
 export type { OpenedAccounting, OpenOptions } from './schema.ts';
-export { isDay, QUERIES, recordFetch, recordSymbol, setCheckState } from './raw.ts';
+export { isDay, QUERIES, recordFetch, recordPast, recordSymbol, setCheckState } from './raw.ts';
 export type { AccountType, FetchInput, Purpose, Query, Recorded, SymbolFact } from './raw.ts';
 export { parseExact } from './redact.ts';
 export type { Identity, Json } from './redact.ts';

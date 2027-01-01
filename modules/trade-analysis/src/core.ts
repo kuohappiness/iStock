@@ -204,7 +204,7 @@ export function inkOn(tone: Rgba, back: Rgba, percent: number, inks: readonly [R
 // ---- 交易明細 ----
 
 export const REASONS: Readonly<Record<Reason, string>> = {
-  lotsMissing: '券商的明細不齊', holdingLots: '還抱著，買進的明細還對不上', closeCost: '平倉的費用對不起來', noPrice: '沒有收盤價', badDay: '日期對不上交易日', feeMissing: '不知道買進的手續費', dividendUnknown: '有除權息、金額拿不到',
+  lotsMissing: '券商的明細不齊', holdingLots: '還抱著，買進的明細還對不上', closeCost: '平倉的費用對不起來', noMarket: '找不到那天是哪個市場', noPrice: '沒有收盤價', badDay: '日期對不上交易日', feeMissing: '不知道買進的手續費', dividendUnknown: '有除權息、金額拿不到',
   dividendInPnl: '不知道券商的損益含多少股利', shortDividend: '融券遇到除權息', rightsIssue: '現金增資，股數待確認', ratioUnknown: '減資或分割的比例拿不到', priceFar: '價格和當天的行情差太多', priceBasis: '分不出是分割前還是分割後的價格', stockDividend: '配股的股數對不上', eventUnknown: '除權息或分割還沒查齊，或股數對不上',
 };
 /** 每一種之後會不會好：三種開頭（會自己好、可能會自己好、不會自己好），後面寫為什麼。加新的原因時兩張表都要寫。 */
@@ -212,6 +212,7 @@ export const LATER: Readonly<Record<Reason, string>> = {
   lotsMissing: '可能會自己好：這幾筆是哪一天、用多少錢買的還沒拿齊，之後會再查，查到了會自己重算；券商一直給不出來的不會好。',
   holdingLots: '可能會自己好：券商給的買進明細和庫存的股數對不上，之後給齊了就會照平常算。',
   closeCost: '不會自己好：券商給的數字不齊，或倒推出來的手續費和稅不合理。',
+  noMarket: '不會自己好：不在上市、上櫃、下市的名單上（多半是興櫃），或是下市以後才賣的，沒有收盤價可以用。',
   noPrice: '可能會自己好：沒有每天的收盤價，就排不出每天賺賠多少；之後補得到的會自己重算。',
   badDay: '可能會自己好：買賣的日子對不上股市有開的日子，或庫存還沒更新；資料補上會自己重算，日子本來就不對的不會好。',
   feeMissing: '不會自己好：券商沒有給買進的手續費（融券是賣出的手續費或稅）。',

@@ -111,3 +111,13 @@ test('每天收集的：明細沒查齊的清單照樣用；還沒收盤就查�
   assert.equal(all(db, "SELECT COUNT(*) AS n FROM fetch WHERE purpose = 'manual' AND same_as IS NOT NULL")[0]!.n, 1);
   assert.deepEqual(short(db), [at('2026-03-05', '11:10'), ['9101 300'], undefined]);
 });
+
+test('下市了還留在庫存裡的：名稱照寫，市場寫不知道', async () => {
+  const db = await open();
+  const fact = { source: 'sinopac', symbol: '9101', currency: 'TWD', priceDecimals: 2, quantityDecimals: 0, multiplier: 1, observedAt: at('2026-03-05') };
+  recordSymbol(db, { ...fact, venue: 'TPEX', name: '虛構一', observedDay: '2026-03-01' });
+  recordSymbol(db, { ...fact, observedDay: '2026-03-02' });
+  daily(db, '2026-03-04', [position()]);
+  const h = read(db);
+  assert.deepEqual([h.holdings.map((x) => [x.venue, x.name]), h.days[0]!.items.map((i) => i.venue)], [[[undefined, '虛構一']], [undefined]]);
+});

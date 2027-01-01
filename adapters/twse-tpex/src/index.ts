@@ -20,3 +20,5 @@ export { noticeDates, NOTICE_FEEDS, parseNotices } from './notices.ts';
 export type { Notice, NoticeFeed, ParsedNotices } from './notices.ts';
 export { ETF_PAYOUTS, FORECAST_TABLES, matchesReference, SHARE_TABLES, TOTAL_RETURN } from './shares.ts';
 export type { ForecastTable, IndexDay, ShareBody, ShareRequest, ShareRow, ShareTable } from './shares.ts';
+export { DELISTED_TABLES, listedSpans } from './delisted.ts';
+export type { DelistedTable, Delisting, ListedSpan } from './delisted.ts';

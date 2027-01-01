@@ -12,12 +12,16 @@ import { addDays, localParts, localToMicros, weekday } from '@istock/sdk';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
 import type { Storage } from '../storage/storage.ts';
+import { asInstrument, delistedOn, delistedStocks } from './delisted.ts';
+import type { DelistedStocks } from './delisted.ts';
 
 export interface ExchangeServerOptions {
   /** 測試：假的網站與時鐘。 */
   client?: SiteClientOptions;
   /** 和別的工作共用的（同一個網站一次只有一個請求）；沒給就自己開一個。 */
   sites?: SiteClient;
+  /** 下市、下櫃的清單：這裡抓，帳務也用同一份；沒給就自己記。 */
+  delisted?: DelistedStocks;
   /** 微秒。 */
   systemNow?: () => number;
   /** 自動排程（測試不開，用 exchange-sync 手動跑）。 */
@@ -35,12 +39,14 @@ interface SyncStatus {
   eventsThrough?: string;
   /** eventsThrough 是什麼時候抓的（微秒）：當天的 18:00 以後才公布，之前抓的不算看過當天。 */
   eventsAt?: number;
+  /** 下市、下櫃的清單：各幾筆，沒拿到的是原因（留著上一份，不算這次失敗）。 */
+  delisted?: Record<string, number | string>;
   events?: { rows: number; saved: number; mismatched: number; unknownCodes: number; offTick: number; failed: string[] };
 }
 
 const PROGRESS_SETTING = 'exchange.daily';
 /**
- * 事件表裡商品清單沒有的代號（市場:代號 → 最早那天）。之後清單有了（例如那天清單沒載完整），下一次從最早那天重抓，
+ * 事件表裡商品清單與下市清單都沒有的代號（市場:代號 → 最早那天）。之後清單有了（例如那天清單沒載完整、剛下市），下一次從最早那天重抓，
  * 不然「抓到哪天」已經往前，30 天前的那幾筆不會再抓。只存在服務的資料庫，不印出來。
  */
 const UNKNOWN_SETTING = 'exchange.eventsUnknown';
@@ -104,6 +110,8 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
   const now = options.systemNow ?? (() => Date.now() * 1000);
   let client = options.sites;
   const siteClient = () => (client ??= createSiteClient(options.client));
+  const delisted = options.delisted ?? delistedStocks();
+  void delisted.load(host.storage).catch(() => { /* 抓之前再讀一次 */ });
   let daily: { running: boolean; startedAt?: number; finishedAt?: number; counts?: DailyCounts; stop: boolean } = { running: false, stop: false };
   let timer: unknown;
   let stopping = false;
@@ -141,19 +149,27 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
     const today = localParts(startedAt, 'TWSE').day;
     const list = host.core.instrumentList();
     const known = new Set(list.map((i) => i.instrument as string));
+    const gone = delisted.list();
+    /** 現在買賣得到的，或那一天還在、後來下市的。下市以後同一個代號給了別家的不算，價格不能混在一起。 */
+    const knows = (key: string, day: string) => { const at = key.indexOf(':'); return known.has(key) || delistedOn(gone, key.slice(0, at), key.slice(at + 1), day); };
     // 還沒有這張表（這個功能之前就同步過的資料庫）或壞了：這一次從最早抓，把表建起來。
     let unknown: Record<string, string> | undefined;
     try { unknown = JSON.parse((await host.storage.getSetting(UNKNOWN_SETTING)) ?? 'null') as Record<string, string> | undefined ?? undefined; } catch { /* 壞了就重建 */ }
-    const nowKnown = Object.entries(unknown ?? {}).filter(([key]) => known.has(key)).map(([, day]) => day).sort();
+    const nowKnown = Object.entries(unknown ?? {}).filter(([key, day]) => knows(key, day)).map(([, day]) => day).sort();
     let from = status.eventsThrough && unknown ? addDays(status.eventsThrough, -EVENTS_OVERLAP_DAYS) : undefined;
     if (from && nowKnown[0] && nowKnown[0] < from) from = nowKnown[0];
     unknown ??= {};
     const fetched = await fetchOfficialEvents(siteClient(), { today, ...(from ? { from } : {}) });
     const failed = fetched.reports.filter((r) => r.result !== 'ok').map((r) => `${r.report}:${r.result}`);
-    const converted = toCorporateActions(fetched.rows, list);
-    for (const row of [...fetched.rows, ...fetched.unread]) {
-      const key = `${row.venue}:${row.code}`;
-      if (!known.has(key) && (!unknown[key] || row.tradingDay < unknown[key]!)) unknown[key] = row.tradingDay;
+    const keyOf = (row: { venue: string; code: string }) => `${row.venue}:${row.code}`;
+    const [read = [], strange = []] = [true, false].map((yes) => fetched.rows.filter((row) => knows(keyOf(row), row.tradingDay) === yes));
+    const gones = new Map(read.filter((row) => !known.has(keyOf(row))).map((row) => [keyOf(row), asInstrument(row.venue, row.code)]));
+    const converted = toCorporateActions(read, [...list, ...gones.values()]);
+    // 沒抓完的留著，下次再從最早那天抓；抓完了的，認得出來的劃掉（事件寫進去之後才存）。
+    const still: Record<string, string> = Object.fromEntries(Object.entries(unknown).filter(([key, day]) => failed.length > 0 || !knows(key, day)));
+    for (const row of [...strange, ...fetched.unread.filter((u) => !knows(keyOf(u), u.tradingDay))]) {
+      const key = keyOf(row);
+      if (!still[key] || row.tradingDay < still[key]!) still[key] = row.tradingDay;
     }
     const actions = [...converted.actions.values()].flat();
     const r = actions.length ? await host.storage.importCorporateActions(actions) : { saved: 0, mismatched: 0 };
@@ -162,13 +178,11 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
     let old: Record<string, string[]> = {};
     try { old = JSON.parse((await host.storage.getSetting(UNREAD_SETTING)) ?? '{}') as typeof old; } catch { /* 壞了就重建 */ }
     for (const [id, days] of Object.entries(old)) { const kept = days.filter((d) => failed.length > 0 || (from !== undefined && d < from)); if (kept.length) unread[id] = kept; }
-    const unreadNow = [...converted.unread, ...fetched.unread.map((r) => ({ instrument: `${r.venue}:${r.code}`, tradingDay: r.tradingDay })).filter((r) => known.has(r.instrument))];
+    const unreadNow = [...converted.unread, ...fetched.unread.map((r) => ({ instrument: `${r.venue}:${r.code}`, tradingDay: r.tradingDay })).filter((r) => knows(r.instrument, r.tradingDay))];
     for (const { instrument, tradingDay } of unreadNow) if (!unread[instrument]?.includes(tradingDay)) (unread[instrument] ??= []).push(tradingDay);
     await host.storage.setSetting(UNREAD_SETTING, JSON.stringify(unread));
-    // 事件寫進去之後才把清單新有的那幾檔劃掉；沒抓完的留著，下次再從最早那天抓。
-    if (!failed.length) for (const key of Object.keys(unknown)) if (known.has(key)) delete unknown[key];
-    await host.storage.setSetting(UNKNOWN_SETTING, JSON.stringify(unknown));
-    status.events = { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, unknownCodes: converted.unknownCodes, offTick: converted.offTick, failed };
+    await host.storage.setSetting(UNKNOWN_SETTING, JSON.stringify(still));
+    status.events = { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, unknownCodes: strange.length, offTick: converted.offTick, failed };
     if (!failed.length) { status.eventsThrough = today; status.eventsAt = startedAt; }
     host.log.info('exchange.events', { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, failed: failed.length });
     return failed.length === 0;
@@ -179,7 +193,10 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
     status.lastRunAt = now();
     let ok = false;
     try {
-      ok = await syncEvents(status);
+      // 先抓：公司行動要靠它認得下市的。拿不到不算這次失敗，K 棒的匯出不用等它。
+      status.delisted = await delisted.fetch(siteClient(), host.storage);
+      if (Object.values(status.delisted).some((n) => typeof n === 'string')) host.log.warn('exchange.delisted-failed', status.delisted);
+      ok = !daily.stop && await syncEvents(status);
       if (!daily.stop) {
         await runDaily();
         ok = ok && Object.keys(daily.counts?.stopped ?? {}).length === 0;

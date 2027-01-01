@@ -239,7 +239,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
       }
       lot.changes = resized.filter((e) => e.at <= last).map((e) => ({ at: e.at, ratio: e.ratio!, refund: e.refund! }));
     }
-    if (!lot.dayTrade && Number.isNaN(inst.price[lot.open] ?? Number.NaN)) lot.reason ??= 'noPrice';
+    if (!lot.dayTrade && Number.isNaN(inst.price[lot.open] ?? Number.NaN)) lot.reason ??= of.instrument.startsWith('UNKNOWN:') ? 'noMarket' : 'noPrice';
     for (const e of crossing) {
       if (e.at > last) continue;
       if (e.rightsIssue) lot.reason ??= 'rightsIssue';

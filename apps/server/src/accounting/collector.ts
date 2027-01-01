@@ -11,12 +11,13 @@ import { join } from 'node:path';
 import { ACCOUNTING_SECRETS, cleanupAccounting, openAccountingSession } from '@istock/adapter-sinopac';
 import type { AccountingOpenFailure, AccountingSession, AccountingSessionOptions, LaunchStep } from '@istock/adapter-sinopac';
 import { isSealed, lastGoodOf } from '@istock/accounting';
-import type { AccountHoldings, AccountProgress, CurrentHoldings, UserEdit } from '@istock/accounting';
+import type { AccountHoldings, AccountProgress, CurrentHoldings, SymbolFact, UserEdit } from '@istock/accounting';
 import type { HoldingsRefresh, HoldingsState, Instrument, RefreshReason } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { Logger } from '../core/log.ts';
 import type { Platform } from '../platform/index.ts';
+import type { DelistedList } from '../sources/delisted.ts';
 import { DATABASE_NAME, identitiesOf, knownAccounts, matchAccounts, readAccounts, sameAccount, saveAccount, SOURCE, typeOf, unconfirmed } from './accounts.ts';
 import type { AccountVault, BrokerAccounts, KnownAccount, Selector } from './accounts.ts';
 import { createCollect, isRefused, parseReply, PERISHABLE, runBackfill, Stop } from './collect.ts';
@@ -27,6 +28,7 @@ import { AccountingDbError, openAccountingDb } from './db.ts';
 import type { AccountingDb, Aside, Books, DbCalls } from './db.ts';
 import { dropFileKey, fileKey } from './file-key.ts';
 import { ACCOUNTING_FOLDER, BACKED_UP_FILE, DATABASE_FILE, SETTINGS_FILE, TRANSFER_FOLDER } from './files.ts';
+import { pastFacts } from './past.ts';
 import { watchPauses } from './pauses.ts';
 import type { Pauses } from './pauses.ts';
 import { at, backfillNext, DAILY_FROM, dayOf, dueKinds, marketBy, nextTry, realizedRanges, recheckDue, retryAt, slotAt, usDay } from './schedule.ts';
@@ -94,6 +96,8 @@ export interface CollectorServerOptions {
   /** 台股、期貨、美股的交易日。 */
   days: { tw: Days; futures?: Days | undefined; us?: Days | undefined };
   instruments(): readonly Pick<Instrument, 'symbol' | 'venue' | 'name' | 'currency' | 'priceDecimals'>[];
+  /** 官方的下市、下櫃清單；還沒抓過、兩個市場沒齊的是 undefined。 */
+  delisted?: (() => DelistedList | undefined) | undefined;
   nowMs?: (() => number) | undefined;
   /** 測試換掉。 */
   session?: Partial<AccountingSessionOptions> | undefined;
@@ -300,6 +304,25 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   let live: AccountingDb | undefined;
   const listeners = new Set<() => void>();
   const changed = () => { for (const fn of listeners) fn(); };
+  /** 補過的是哪一份下市清單：換了一份，沒有人用資料庫時再補一次。 */
+  let pastFrom: DelistedList | undefined;
+  const isTw = ({ venue }: { venue: string }) => venue === 'TWSE' || venue === 'TPEX';
+  /** 下市清單。每日的商品清單還沒有台股時先不給：還在的會被當成下市。 */
+  const delisted = () => { const list = options.delisted?.(); return list && options.instruments().some(isTw) ? list : undefined; };
+  /** 現在買賣得到的代號是什麼；only 是只要這幾個。 */
+  const listedFacts = (only?: ReadonlySet<string>): SymbolFact[] => {
+    const observed = { observedDay: dayOf(nowMs()), observedAt: Math.round(nowMs() * 1000) };
+    return options.instruments().filter((i) => isTw(i) && (!only || only.has(i.symbol)))
+      .map((i) => ({ source: SOURCE, symbol: i.symbol, venue: i.venue, name: i.name, currency: i.currency, priceDecimals: i.priceDecimals, quantityDecimals: 0, multiplier: 1, ...observed }));
+  };
+  /** 以前買賣過、已經下市的，照官方的清單認市場；上次商品清單沒載完整而沒認到的也一起補。認不出來不影響別的。 */
+  const fillPast = async (db: AccountingDb) => {
+    const list = delisted();
+    if (!list) return;
+    pastFrom = list;
+    const listed = listedFacts();
+    try { await db.call('past', { past: pastFacts(list, new Set(listed.map((f) => f.symbol)), Math.round(nowMs() * 1000)), listed }); } catch (error) { log.warn('accounting.past-failed', { code: codeOf(error) }); }
+  };
 
   const hasKey = () => !!options.vault().get(ACCOUNTING_SECRETS.apiKey) && !!options.vault().get(ACCOUNTING_SECRETS.secretKey);
   const mapped = () => knownAccounts(options.vault()).filter((k) => k.selector);
@@ -345,6 +368,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
       // 記不下來不影響這一次：資料庫已經換好了。
       try { save(); } catch { log.warn('accounting.restored-unsaved'); }
     }
+    await fillPast(db);
     return db;
   };
   /** 從資料庫算進度。還沒有資料庫就是空的。 */
@@ -451,9 +475,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
         const fresh = new Set(codes.filter((c) => !seen.has(c)));
         if (!fresh.size) return;
         for (const c of fresh) seen.add(c);
-        const observed = { observedDay: dayOf(nowMs()), observedAt: Math.round(nowMs() * 1000) };
-        const facts = options.instruments().filter((i) => fresh.has(i.symbol) && (i.venue === 'TWSE' || i.venue === 'TPEX'))
-          .map((i) => ({ source: SOURCE, symbol: i.symbol, venue: i.venue, name: i.name, currency: i.currency, priceDecimals: i.priceDecimals, quantityDecimals: 0, multiplier: 1, ...observed }));
+        const facts = listedFacts(fresh);
         if (facts.length) await db.call('symbols', { facts });
       },
     });
@@ -536,7 +558,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
     } finally {
       // 查到一半停下來的也重算：已經存的看得到，下一次從資料庫算缺什麼。伺服器要停的不等，下次打開時會重算。
       progress = undefined;
-      if (!signal.aborted) { await db.call('rebuild', undefined); await readProgress(db); }
+      if (!signal.aborted) { await db.call('rebuild', undefined); await fillPast(db); await readProgress(db); }
     }
   };
 
@@ -839,8 +861,9 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   };
   const tick = async (): Promise<void> => {
     await collectDue();
-    // 收集過的已經順便讀了；沒有收集的、上次打不開的才另外打開。
-    if ((booksDue || dbError !== undefined) && !closed && !reserved && !options.gate.holder && nowMs() >= Math.max(dbRetryAt, booksRetryAt ?? 0)) await readDb();
+    // 收集過的已經順便讀了；沒有收集的、上次打不開的、拿到新的下市清單才另外打開。
+    const list = progress?.length ? delisted() : undefined;
+    if ((booksDue || dbError !== undefined || (list && list !== pastFrom)) && !closed && !reserved && !options.gate.holder && nowMs() >= Math.max(dbRetryAt, booksRetryAt ?? 0)) await readDb();
   };
   const safeTick = () => tick().catch((error: unknown) => { log.warn('accounting.collect-error', { name: error instanceof Error ? error.name : 'unknown' }); });
 
@@ -1041,7 +1064,7 @@ export function createAccountingCollector(options: CollectorServerOptions): Acco
   const transfer = createTransfer({
     dataDir: options.dataDir, dir, dbFile, platform: options.platform, vault: options.vault, log, nowMs, withDb, reserve,
     asides: () => asides.filter((a) => !a.why).map((a) => a.file), sealedOnly: options.platform.accountingHost !== undefined,
-    imported: async (db) => { pending = undefined; await readProgress(db); await readBooks(db); asides = await db.call('aside', undefined); return toConfirm(); },
+    imported: async (db) => { pending = undefined; await fillPast(db); await readProgress(db); await readBooks(db); asides = await db.call('aside', undefined); return toConfirm(); },
   });
 
   return {

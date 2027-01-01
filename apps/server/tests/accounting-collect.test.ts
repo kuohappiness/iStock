@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { confirmLines, statusLines } from '../src/accounting/collect-report.ts';
+import { pastFacts } from '../src/accounting/past.ts';
+import type { DelistedList } from '../src/sources/delisted.ts';
+import type { CollectorServerOptions } from '../src/accounting/collector.ts';
 import { alive, at, collectKit, plainKit } from './support/collect-kit.ts';
 import { FAKE_PERSON } from './support/fake-accounting.ts';
 
@@ -768,4 +771,79 @@ test('AC-2-8 搬到別台又搬回來、中間多了一個帳戶：只問多的�
   await a.idle();
   assert.deepEqual(['s1', 's2', 'h1'].map((n) => a.vault.get(`sinopac-accounting.account-${n}`)), ['9X9Z|7654321', '9X9Z|7659999', '9X9Z|7651234']);
   assert.deepEqual(a.query("SELECT DISTINCT account FROM fetch WHERE trading_day = '2026-12-30' ORDER BY 1"), ['sinopac-S1', 'sinopac-S2']);
+});
+
+const codesOnly = (...symbols: string[]) => symbols.map((symbol) => ({ symbol, venue: 'TWSE' as const, name: '虛構', currency: 'TWD', priceDecimals: 2 }));
+const pastList = (): DelistedList => new Map([['8801', [{ venue: 'TPEX', name: '別家', until: '2027-06-01' }]], ['8802', [{ venue: 'TPEX', name: '虛構二', until: '2027-06-01' }]], ['8899', [{ venue: 'TWSE', name: '沒買過', until: '2020-01-01' }]]]);
+const MARKETS = "SELECT DISTINCT symbol || ' ' || venue FROM instrument ORDER BY 1";
+
+test('找不到市場的照官方的下市清單認：晚到的清單不用等下一次收集；補過的不再打開資料庫；不多送請求，log 不寫代號', async (t) => {
+  let list: DelistedList | undefined;
+  let looked = 0;
+  const s = await collectKit(t, { instruments: () => [...codesOnly('8801', '8803', '8804', '8809', '8898'), { ...codesOnly('8802')[0]!, venue: 'US' }], delisted: () => { looked++; return list; } });
+  await s.tick();
+  assert.equal(looked, 0, '還沒有資料庫，不用看');
+  await s.on();
+  await s.tick();
+  const unknown = async () => (await s.status()).accounts.find((a) => a.alias === 'sinopac-S1')!.unknownVenue;
+  assert.deepEqual([s.query(MARKETS), await unknown()], [['8801 TWSE', '8802 UNKNOWN', '8803 TWSE', '8804 TWSE', '8809 TWSE'], 1]);
+  const asked = s.fake.requests.length;
+  list = pastList();
+  s.clock.now = at('2026-12-28T21:30');
+  await s.tick();
+  assert.deepEqual([s.query(MARKETS), await unknown()], [['8801 TWSE', '8802 TPEX', '8803 TWSE', '8804 TWSE', '8809 TWSE'], 0]);
+  assert.equal(s.fake.requests.length, asked);
+  const before = s.query('SELECT COUNT(*) FROM symbol_fact');
+  assert.deepEqual(s.query('SELECT DISTINCT symbol FROM symbol_fact ORDER BY 1'), ['8801', '8802', '8803', '8804', '8809'], '沒買賣過的不記');
+  looked = 0;
+  await s.tick();
+  assert.equal(looked, 1, '同一份清單：看一眼就好');
+  list = pastList();
+  await s.tick();
+  assert.deepEqual(s.query('SELECT COUNT(*) FROM symbol_fact'), before, '換了一份，補過的也不再補');
+  assert.doesNotMatch(s.logs.join('\n'), /88\d\d/);
+});
+
+test('下市清單先有了的，當晚收集完就認得；每日的商品清單還沒載入時不補，不然還在的會被當成下市', async (t) => {
+  const other = [{ symbol: 'XX', venue: 'US' as const, name: '別的市場', currency: 'USD', priceDecimals: 2 }];
+  let listed: ReturnType<CollectorServerOptions['instruments']> = other;
+  const list = pastList();
+  let looked = 0;
+  const s = await collectKit(t, { instruments: () => listed, delisted: () => { looked++; return list; } });
+  await s.on();
+  await s.tick();
+  assert.ok(s.query(MARKETS).every((m) => m.endsWith('UNKNOWN')));
+  looked = 0;
+  await s.tick();
+  assert.equal(looked, 1, '只有別的市場的清單：不打開資料庫');
+  listed = codesOnly('8803');
+  await s.tick();
+  assert.deepEqual(s.query(MARKETS), ['8801 TPEX', '8802 TPEX', '8803 TWSE', '8804 UNKNOWN', '8809 UNKNOWN'], '那時沒認到、現在買賣得到的也補上');
+  const fresh = await collectKit(t, { instruments: () => codesOnly('8801'), delisted: () => list });
+  await fresh.on();
+  await fresh.tick();
+  assert.deepEqual(fresh.query(MARKETS).slice(0, 2), ['8801 TWSE', '8802 TPEX']);
+});
+
+test('下市清單換成帳務的資料：第一段不知道從哪天起，之後每一段從前一段結束那天起，最後那天起沒有市場；現在買賣得到的不用；還沒到的寫今天還在', () => {
+  const now = at('2026-12-28T20:00') * 1000;
+  const facts = pastFacts(new Map([['8801', [{ venue: 'TPEX', name: '甲', until: '2010-03-01' }, { venue: 'TWSE', name: '乙', until: '2020-01-02' }]], ['8802', [{ venue: 'TWSE', name: '丙', until: '2020-01-02' }]]]), new Set(['8802']), now);
+  assert.deepEqual(facts.map((f) => [f.symbol, f.observedDay, f.venue, f.name, f.observedAt]), [['8801', '2010-02-28', 'TPEX', '甲', now], ['8801', '2010-03-01', 'TWSE', '乙', now], ['8801', '2020-01-02', undefined, undefined, now]]);
+  const until = (...days: string[]) => pastFacts(new Map([['8801', days.map((day, i) => ({ venue: i ? 'TWSE' as const : 'TPEX' as const, name: '甲', until: day }))]]), new Set(), now).map((f) => [f.observedDay, f.venue]);
+  assert.deepEqual([until('2026-12-28'), until('2026-12-29'), until('2027-06-01'), until('2010-03-01', '2027-06-01')],
+    [[['2026-12-27', 'TPEX'], ['2026-12-28', undefined]], [['2026-12-28', 'TPEX']], [['2026-12-28', 'TPEX']], [['2010-02-28', 'TPEX'], ['2010-03-01', 'TWSE'], ['2026-12-28', 'TWSE']]]);
+});
+
+test('預告了、還沒到下市那天的：商品清單少了它也認得；清單又有它了，每晚收集不會多記', async (t) => {
+  let listed: ReturnType<CollectorServerOptions['instruments']> = codesOnly('8801');
+  const list = pastList();
+  const s = await collectKit(t, { instruments: () => listed, delisted: () => list });
+  await s.on();
+  await s.tick();
+  const facts = () => s.query("SELECT observed_day || ' ' || venue FROM symbol_fact WHERE symbol = '8802'");
+  const first = facts();
+  assert.deepEqual(first, ['2026-12-28 TPEX']);
+  listed = codesOnly('8801', '8802').map((i) => (i.symbol === '8802' ? { ...i, venue: 'TPEX' as const, name: '虛構二' } : i));
+  for (const day of ['2026-12-29', '2026-12-30']) { s.clock.now = at(`${day}T20:00`); await s.tick(); }
+  assert.deepEqual(facts(), first);
 });

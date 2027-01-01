@@ -18,6 +18,8 @@ export interface DbCalls {
   /** 一份清單和它的明細。 */
   save: { args: { list: StoredFetch; lots: { seq: number; fetch: StoredFetch }[]; identities: Identity[]; /** 清單那一次的編號；平常不用給。 */ id?: string | undefined }; result: { stored: Recorded['stored'] } };
   symbols: { args: { facts: SymbolFact[] }; result: void };
+  /** 找不到市場的那幾檔，照下市清單（past.ts）與現在的商品清單補；有補就重算、存好。 */
+  past: { args: { past: SymbolFact[]; listed: SymbolFact[] }; result: void };
   /** 剛查到的已實現清單，第幾筆要查明細。 */
   needsLots: { args: { source: string; account: string; text: string }; result: number[] };
   rebuild: { args: undefined; result: void };
