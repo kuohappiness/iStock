@@ -149,10 +149,10 @@ export function playSample(options: SampleOptions): Sample {
       const quantity = lots.reduce((n, l) => n + l.quantity, 0);
       const paid = lots.reduce((n, l) => n + l.price * l.quantity, 0) / 100;
       const short = lots[0]!.cond === 'ShortSelling';
-      return { id: i, code: lots[0]!.symbol, direction: short ? 'Sell' : 'Buy', quantity, price: paid / quantity, last_price: last(lots), pnl: Math.round((last(lots) * quantity - paid) * (short ? -1 : 1)), yd_quantity: quantity, cond: lots[0]!.cond, margin_purchase_amount: 0, collateral: 0, short_sale_margin: 0, interest: 0 };
+      return { id: i, code: lots[0]!.symbol, direction: short ? 'Sell' : 'Buy', quantity, price: Math.round((paid / quantity) * 100) / 100, last_price: last(lots), pnl: Math.round((last(lots) * quantity - paid) * (short ? -1 : 1)), yd_quantity: quantity, cond: lots[0]!.cond, margin_purchase_amount: 0, collateral: 0, short_sale_margin: 0, interest: 0 };
     }) } });
     list.forEach((lots, seq) => steps.push({ key: `${key}-lots-${seq}`, parentKey: key, parentSeq: seq, fetch: { ...base, query: 'position_lots', purpose, fetchedAt: at + (seq + 1) * 500_000, rows: lots.map((l): Json => ({
-      date: l.openDay, code: l.symbol, quantity: l.quantity, price: l.price / 100, last_price: last(lots), dseq: `D${String(l.order).padStart(5, '0')}`, direction: l.cond === 'ShortSelling' ? 'Sell' : 'Buy', pnl: 0, currency: 'TWD', fee: l.fee, cond: l.cond, ex_dividends: 0, interest: 0, margintrading_amt: 0, collateral: 0,
+      date: l.openDay, code: l.symbol, quantity: l.quantity, price: Math.round((l.price * l.quantity) / 100), last_price: Math.round(last(lots) * l.quantity), dseq: `D${String(l.order).padStart(5, '0')}`, direction: l.cond === 'ShortSelling' ? 'Sell' : 'Buy', pnl: 0, currency: 'TWD', fee: l.fee, cond: l.cond, ex_dividends: 0, interest: 0, margintrading_amt: 0, collateral: 0,
     })) } }));
   };
 

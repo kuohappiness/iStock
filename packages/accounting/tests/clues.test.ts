@@ -5,7 +5,7 @@ import { readProgress, rebuild } from '../src/index.ts';
 import type { Json } from '../src/index.ts';
 import { toDecimal } from '../src/decimal.ts';
 import { sinopac } from '../src/sinopac.ts';
-import { at, closedLot, open, openLot, position, positionsRound, realizedRound, sale } from './support/kit.ts';
+import { at, averageOf, closedLot, open, openLot, position, positionsRound, realizedRound, sale } from './support/kit.ts';
 
 const DAY = '2026-03-04';
 /** 只有一筆平倉時的形狀。沒改的那一筆：成交 51,500、買進 50,000、明細的手續費 71。 */
@@ -115,7 +115,7 @@ const movedOf = async (before: Json[], after: Json[], sold: [Record<string, Json
   const held = (day: string, lots: Json[]) => {
     // 旁邊一直放著另一檔：整份變空的庫存要查兩次才採用。
     const groups = Map.groupBy([openLot({ code: '9109', price: 50.1 }), ...lots] as { code: string; cond: string; direction: string; quantity: number }[], (lot) => `${lot.code}|${lot.cond}`);
-    positionsRound(db, day, [...groups.values()].map((list, id) => position({ id, code: list[0]!.code, cond: list[0]!.cond, direction: list[0]!.direction, quantity: list.reduce((n, lot) => n + lot.quantity, 0) })), [...groups.values()]);
+    positionsRound(db, day, [...groups.values()].map((list, id) => position({ id, code: list[0]!.code, cond: list[0]!.cond, direction: list[0]!.direction, quantity: list.reduce((n, lot) => n + lot.quantity, 0), price: averageOf(list) })), [...groups.values()]);
   };
   held('2026-03-02', before);
   held('2026-03-03', after);
@@ -179,7 +179,7 @@ test('買進的批不見了：種類變了、買進日變了、之後買的、�
 test('買進的批不見了：同一天買的另一批在別的日子不見，股數不加在一起', async () => {
   const db = await open();
   const days: [string, Json[]][] = [['2026-03-02', [openLot(), openLot({ price: 51 })]], ['2026-03-03', [openLot({ price: 48 }), openLot({ price: 51 })]], ['2026-03-04', [openLot({ price: 48 }), openLot({ price: 49 })]]];
-  for (const [day, lots] of days) positionsRound(db, day, [position({ quantity: 2000 })], [lots]);
+  for (const [day, lots] of days) positionsRound(db, day, [position({ quantity: 2000, price: averageOf(lots) })], [lots]);
   realizedRound(db, ['2026-03-02', '2026-03-04'], []);
   assert.deepEqual(rebuild(db)['acct-1']!.clues.filter((c) => c.clue.startsWith('quantity')), [{ what: 'open_lots', reason: 'lot_changed', clue: 'quantity_same', count: 2 }]);
 });

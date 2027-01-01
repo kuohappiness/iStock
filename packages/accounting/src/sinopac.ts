@@ -1,9 +1,9 @@
 // 永豐（shioaji）證券帳戶的回應讀成共用的形狀，給 derive.ts 算整理層。別家券商加一個同樣形狀的檔，在 derive.ts 的 READERS 登記。
 // 看不懂的（少了欄位、認不得的種類、日期或數字讀不出來）丟出 Unreadable：整次不採用、列給使用者看，不猜、不默默略過。
-import { greater, isNegative, isZero, negate, subtract, toDecimal, toScaled } from './decimal.ts';
+import { greater, isNegative, isZero, negate, subtract, times, toDecimal, toScaled } from './decimal.ts';
 import type { Decimal } from './decimal.ts';
 import { isDay } from './raw.ts';
-import type { FetchRow, Kind, Direction, LotRow, PositionRow, RealizedRow, SourceReader } from './reader.ts';
+import type { FetchRow, HeldLotRow, Kind, Direction, LotRow, PositionRow, RealizedRow, SourceReader } from './reader.ts';
 import { Unreadable } from './reader.ts';
 
 type Raw = Readonly<Record<string, unknown>>;
@@ -59,10 +59,16 @@ function sharesOf(row: Raw, least = 0): number {
   if (shares === undefined || shares < least || !isZero(subtract(numberOf(row, 'quantity'), { n: BigInt(shares), s: 0 }))) throw new Unreadable('quantity');
   return shares;
 }
-function priceOf(row: Raw): Decimal {
-  const value = numberOf(row, 'price', PRICE_LIMIT);
+function priceOf(row: Raw, limit = PRICE_LIMIT): Decimal {
+  const value = numberOf(row, 'price', limit);
   if (value.n < 0n) throw new Unreadable('price');
   return value;
+}
+/** 整批的付出成本與股數；除出來的單價和別的價格一樣有上限。 */
+function paidOf(row: Raw): { paid: Decimal; quantity: number } {
+  const [paid, quantity] = [priceOf(row, LIMIT), sharesOf(row)];
+  if (quantity && greater(paid, times(PRICE_LIMIT, quantity))) throw new Unreadable('range');
+  return { paid, quantity };
 }
 const orderNo = (row: Raw): string | undefined => (typeof row.dseq === 'string' && row.dseq !== '' ? row.dseq : undefined);
 
@@ -106,9 +112,10 @@ export const sinopac: SourceReader = {
     const [kind] = condOf(row);
     return { symbol: symbolOf(row), kind, direction: directionOf(row), quantity: sharesOf(row), avgPrice: priceOf(row), lastPrice: optional(row, 'last_price', PRICE_LIMIT), unrealized: optional(row, 'pnl') };
   }),
-  positionLots: (rows) => rows.map((row): LotRow => ({
-    symbol: symbolOf(row), kind: condOf(row)[0], direction: directionOf(row), openDay: dayOf(row.date), price: priceOf(row), quantity: sharesOf(row),
-    fee: optional(row, 'fee'), orderNo: orderNo(row),
+  // 證券庫存明細的 price 是「付出成本」（整批的總額），已實現明細的 price 才是「成交單價」：https://sinotrade.github.io/zh/tutor/accounting/position/ 、…/profit_loss/（2027-01-01 讀）。
+  positionLots: (rows) => rows.map((row): HeldLotRow => ({
+    symbol: symbolOf(row), kind: condOf(row)[0], direction: directionOf(row), openDay: dayOf(row.date), ...paidOf(row),
+    fee: optional(row, 'fee'), exDividend: optional(row, 'ex_dividends'), orderNo: orderNo(row),
   })),
   realized: (rows) => rows.map((row): RealizedRow => {
     const [kind, direction] = condOf(row);

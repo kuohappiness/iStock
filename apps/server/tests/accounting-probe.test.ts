@@ -685,11 +685,13 @@ test('損益扣了哪幾項：明細沒有給的賣出稅與平倉手續費用�
   assert.deepEqual(sold(10_000 - 142, { interest: 142, shortselling_fee: 142, tax: 142 }), ['分不出來']);
   assert.deepEqual(realizedParts({ code: '8801', quantity: 1000, cond: 'Cash' }, lots()), ['缺欄位']);
   // 庫存：照現價算，融券反過來。
-  const held = (pnl: number, over: object = {}) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 110, pnl, cond: 'Cash', direction: 'Buy', ...over }, lots());
+  // 庫存的每一批寫的是整批的付出成本。
+  const paid = (rows: ReturnType<typeof lots>) => rows.map((row) => ({ ...row, price: row.price * row.quantity }));
+  const held = (pnl: number, over: object = {}) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 110, pnl, cond: 'Cash', direction: 'Buy', ...over }, paid(lots()));
   assert.deepEqual([10_000, 9670, 10_000 - 142 - 330 - 157].map((pnl) => held(pnl)), [['沒扣'], ['扣估的賣出稅'], ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']]);
   assert.deepEqual(held(-10_000 - 300, { cond: 'ShortSelling', direction: 'Sell' }), ['扣估的賣出稅', '扣手續費欄＋估的平倉手續費（沒打折）'], '賣出稅照賣出的金額；兩種剛好差不多就都寫');
   assert.deepEqual(held(1, { quantity: 0 }), ['缺欄位']);
-  const lent = (pnl: number) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 90, pnl, cond: 'ShortSelling', direction: 'Sell' }, lots({ interest: 40 }));
+  const lent = (pnl: number) => unrealizedParts({ code: '8801', quantity: 1000, price: 100, last_price: 90, pnl, cond: 'ShortSelling', direction: 'Sell' }, paid(lots({ interest: 40 })));
   assert.deepEqual(lent(10_000 - 142 + 40), ['扣手續費欄＋利息欄'], '融券的利息是收進來的');
   // 賣出 6,000 元：手續費不到 20 元算 20 元。
   assert.deepEqual(realizedParts({ code: '8801', quantity: 100, price: 60, pnl: 1000 - 20 - 18 - 20, cond: 'Cash' }, [{ quantity: 100, price: 50, fee: 20, tax: 0 }]), ['扣手續費欄＋估的賣出稅＋估的平倉手續費（沒打折）']);

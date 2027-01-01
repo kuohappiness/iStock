@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { comparePrices, needsLots, readProgress, rebuild, setCheckState } from '../src/index.ts';
 import type { Json } from '../src/index.ts';
-import { all, at, closedLot, open, openLot, position, positionsRound, realizedRound, record, sale } from './support/kit.ts';
+import { averageOf, all, at, closedLot, open, openLot, position, positionsRound, realizedRound, record, sale } from './support/kit.ts';
 
 const progress = (db: Parameters<typeof rebuild>[0]) => { rebuild(db); return readProgress(db)[0]!; };
 
@@ -67,7 +67,8 @@ test('價格寫法：同一天、同一檔兩邊都有的才比；一樣、差�
 test('價格寫法：一批一批比，不拿最接近的一對代表全部；兩邊都在升降單位上的是差一檔的兩筆成交', async () => {
   const compare = async (code: string, held: number[], closed: number[]) => {
     const db = await open();
-    positionsRound(db, '2026-03-04', [position({ code, quantity: held.length * 1000 })], [held.map((price) => openLot({ code, price }))]);
+    const lots = held.map((price) => openLot({ code, price }));
+    positionsRound(db, '2026-03-04', [position({ code, quantity: held.length * 1000, price: averageOf(lots) })], [lots]);
     realizedRound(db, ['2026-03-02', '2026-03-04'], [sale({ code, quantity: closed.length * 1000 })], [closed.map((price) => closedLot({ code, price }))]);
     rebuild(db);
     return Object.values(comparePrices(db));
