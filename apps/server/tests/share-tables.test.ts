@@ -9,15 +9,15 @@ import { addDays, localToMicros } from '@istock/sdk';
 import type { CorporateAction, InstrumentId } from '@istock/sdk';
 import { dividendCommands } from '../src/sources/dividends.ts';
 import type { DividendStatus } from '../src/sources/dividends.ts';
-import { readShareFacts } from '../src/sources/share-events.ts';
-import { TOTAL_RETURN_INDEX } from '../src/sources/share-tables.ts';
+import { readShareFacts, sharesKey } from '../src/sources/share-events.ts';
+import { SHARES_META, TOTAL_RETURN_INDEX } from '../src/sources/share-tables.ts';
 import type { CommandHost } from '../src/server.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 
 const roc = (day: string, how: 'cjk' | 'slash' | 'bare') => { const [y, m, d] = [Number(day.slice(0, 4)) - 1911, day.slice(5, 7), day.slice(8)]; return how === 'cjk' ? `${y}年${m}月${d}日` : how === 'slash' ? `${y}/${m}/${d}` : `${y}${m}${d}`; };
 const iso = (compact: string) => `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}`;
 
-interface Payout { code: string; day: string; cash?: string; /** 每千股 */ stock?: string; rights?: string }
+interface Payout { code: string; day: string; cash?: string; /** 每千股 */ stock?: string; rights?: string; /** 認購價、每千股認購 */ price?: string; per?: string }
 /** cash：同一天也除息，官方只反映在參考價裡。refundText：明細頁那一格寫的字。 */
 interface Kept { code: string; day: string; per1000: string; refund?: string; cash?: string; refundText?: string }
 /** 證交所捨去到分，櫃買四捨五入。 */
@@ -50,7 +50,7 @@ function fakeSites() {
     const none = { stat: '很抱歉，沒有符合條件的資料!' };
     if (url.includes('TWT49UDetail')) {
       const p = site.twse.find((r) => r.code === q.get('STK_NO') && r.day === iso(q.get('T1')!));
-      return p ? { stat: 'ok', fields: ['股票代號', '股票名稱', '(每股配發現金股利)除息', '(增資配股) 除權', 'A. 按普通股股東持股比例每千股無償配股', 'B. 員工紅利轉增資', 'C. (有償) 現金增資', '每股認購金額', 'a. 公開承銷', 'b. 員工認購', ' c. 原股東認購', '按股東持股比例每千股認購'], data: [[`${p.code}  `, '甲', `${p.cash ?? '0'} 元／股`, '', `${p.stock ?? '0'} 股`, '0 股', `${p.rights ?? '0'} 股`, '0 元／股', '0 股', '0 股', '0 股', '0.00000000 股']] } : none;
+      return p ? { stat: 'ok', fields: ['股票代號', '股票名稱', '(每股配發現金股利)除息', '(增資配股) 除權', 'A. 按普通股股東持股比例每千股無償配股', 'B. 員工紅利轉增資', 'C. (有償) 現金增資', '每股認購金額', 'a. 公開承銷', 'b. 員工認購', ' c. 原股東認購', '按股東持股比例每千股認購'], data: [[`${p.code}  `, '甲', `${p.cash ?? '0'} 元／股`, '', `${p.stock ?? '0'} 股`, '0 股', `${p.rights ?? '0'} 股`, `${p.price ?? '0'} 元／股`, '0 股', '0 股', '0 股', `${p.per ?? '0.00000000'} 股`]] } : none;
     }
     if (url.includes('TWT49U')) {
       const rows = busy(within(site.twse));
@@ -71,7 +71,7 @@ function fakeSites() {
     if (url.includes('MFI94U')) { const rows = months(iso(q.get('date')!).slice(0, 7)).filter((d) => d <= site.index.web); return rows.length ? { stat: 'OK', fields: ['日期', '指數'], data: rows.map((d) => [` ${roc(d, 'slash')}`, value(d)]) } : none; }
     if (url.includes('TWT48U_ALL')) return site.forecast.twse.map((p) => ({ Date: roc(p.day, 'bare'), Code: p.code, Name: '甲', Exdividend: kind(p, '權', '息') || '息', StockDividendRatio: p.stock ? `${Number(p.stock) / 1000}` : '', SubscriptionRatio: p.rights ?? '', CashDividend: p.cash === '?' ? '' : p.cash ?? '0' }));
     if (url.includes('exright_prepost')) return site.forecast.tpex.map((p) => ({ ExRrightsExDividendDate: roc(p.day, 'bare'), SecuritiesCompanyCode: p.code, ExRrightsExDividend: kind(p, '除權', '除息') || '除息', StockDividendRatio: p.stock ? `${Number(p.stock) / 1000}` : '0.00000000', SubscriptionRatioToNewSharesIssued: p.rights ?? '0.00000000', CashDividend: p.cash === '?' ? '尚未公告' : p.cash ?? '0.00000000' }));
-    if (url.includes('exDailyQ')) return { stat: 'ok', tables: [{ fields: ['除權息日期', '代號', '名稱', '除權息前收盤價', '除權息參考價', '權值', '息值', '權值+息值', '權/息', '現金股利', '每仟股無償配股', '現金增資股數', '現金增資認購價'], data: busy(within(site.tpex)).map((p) => [roc(p.day, 'slash'), p.code, '甲  ', '50.00', '49.00', '', '', '', `除${kind(p, '權', '息')}`, p.cash ?? '0.00000000', p.stock ?? '0.00000000', p.rights ?? '0', '0.00']) }] };
+    if (url.includes('exDailyQ')) return { stat: 'ok', tables: [{ fields: ['除權息日期', '代號', '名稱', '除權息前收盤價', '除權息參考價', '權值', '息值', '權值+息值', '權/息', '現金股利', '每仟股無償配股', '現金增資股數', '現金增資認購價', '按持股比例仟股認購'], data: busy(within(site.tpex)).map((p) => [roc(p.day, 'slash'), p.code, '甲  ', '50.00', '49.00', '', '', '', `除${kind(p, '權', '息')}`, p.cash ?? '0.00000000', p.stock ?? '0.00000000', p.rights ?? '0', p.price ?? '0.00', p.per ?? '0.00000000']) }] };
     if (url.includes('revivt')) return { stat: 'ok', tables: [{ fields: ['恢復買賣日期', '股票代號', '名稱', '最後交易日之收盤價格', '減資恢復買賣開始日參考價格', '減資原因', '詳細資料'], data: within(site.tpexReduction).map((p) => [roc(p.day, 'bare'), p.code, '甲', '50.00', refOf(p, 'TPEX'), '退還股款', `<table><tr><th>每壹仟股換發新股票:</th><td>${p.per1000}&nbsp股</td></tr><tr><th>每股退還股款:</th><td>${p.refund ?? '0.00000000'}&nbsp元/股</td></tr><tr><th>現金增資配股率:</th><td>NA</td></tr></table>`]) }] };
     if (url.includes('bulletin/')) return { stat: 'ok', tables: [{ fields: [], data: [] }] };
     return [];
@@ -121,7 +121,7 @@ const B = 'TPEX:000001';
 
 test('第一次打開：兩個市場補到最早、明細都問到、指數一天不缺；再看一次不重抓', async (t) => {
   const s = await setup(t);
-  s.site.twse = [{ code: '0000', day: '2004-07-01', cash: '1.5' }, { code: '0000', day: '2026-02-10', cash: '1.500125', stock: '20' }, { code: '000003', day: '2015-08-03', stock: '100' }, { code: '000004', day: '2020-01-06', rights: '5000000' }];
+  s.site.twse = [{ code: '0000', day: '2004-07-01', cash: '1.5' }, { code: '0000', day: '2026-02-10', cash: '1.500125', stock: '20' }, { code: '000003', day: '2015-08-03', stock: '100' }, { code: '000004', day: '2020-01-06', rights: '5000000', price: '12.50', per: '88.5' }];
   s.site.tpex = [{ code: '000001', day: '2008-07-01', cash: '0.25000000', stock: '150.00000000' }];
   s.site.twseReduction = [{ code: '000005', day: '2013-04-02', per1000: '800.00000000', refund: '2.00000000' }, { code: '000006', day: '2014-04-02', per1000: '600' }];
   s.site.tpexReduction = [{ code: '000007', day: '2016-04-01', per1000: '512.50000000', refund: '4.25' }];
@@ -135,7 +135,7 @@ test('第一次打開：兩個市場補到最早、明細都問到、指數一�
   assert.deepEqual(await s.events(A), [{ instrument: A, day: '2004-07-01', status: 'official', cash: 1.5 }, { instrument: A, day: '2026-02-10', status: 'official', cash: 1.500125, stock: 0.02 }]);
   assert.deepEqual(await s.events(B), [{ instrument: B, day: '2008-07-01', status: 'official', cash: 0.25, stock: 0.15 }]);
   assert.deepEqual((await s.events('TWSE:000003', 'TWSE:000004', 'TWSE:000005', 'TWSE:000006', 'TPEX:000007', 'TWSE:000008', 'TWSE:000009')).map(({ instrument, day: _, ...rest }) => [instrument.slice(-1), rest]), [
-    ['3', { status: 'official', stock: 0.1 }], ['4', { status: 'official', rightsIssue: true }], ['5', { status: 'official', ratio: 0.8, refund: 2 }], ['6', { status: 'official', ratio: 0.6 }],
+    ['3', { status: 'official', stock: 0.1 }], ['4', { status: 'official', rightsIssue: true, rightsPrice: 12.5, rightsRatio: 0.0885 }], ['5', { status: 'official', ratio: 0.8, refund: 2 }], ['6', { status: 'official', ratio: 0.6 }],
     ['7', { status: 'official', ratio: 0.5125, refund: 4.25 }], ['8', { status: 'official', ratio: 4 }], ['9', { status: 'unclear', ratio: null }],
   ]);
   const index = await s.storage.readIndexDays(TOTAL_RETURN_INDEX, '');
@@ -290,6 +290,159 @@ test('明細：沒有答案的標待確認、一週後再問；表上的合計�
   assert.equal(asked(await s.tick(at('2026-03-26'))), 3);
 });
 
+test('以前存的現金增資沒有認購價：只重問那幾筆、只補那兩格，讀不懂的一週後再問，問過就不再問，也不算「明細問過了」', async (t) => {
+  const s = await setup(t);
+  const C = 'TWSE:000002';
+  const N = 'TPEX:000004';
+  s.site.twse = [{ code: '0000', day: '2020-02-10', rights: '100', cash: '1', price: '20', per: '50' }, { code: '000002', day: '2026-02-11', rights: '100', stock: '20', price: '30', per: '60' }, { code: '000003', day: '2026-02-12', stock: '20' }];
+  s.site.tpex = [{ code: '000001', day: '2014-05-05', rights: '100', stock: '20', price: '22.00', per: '411.5' }, { code: '000004', day: '2012-02-02', rights: '100', price: '9', per: '10' }, { code: '000005', day: '2014-03-03', cash: '1' }, { code: '000006', day: '2013-01-07', rights: '9' }];
+  await s.tick();
+  const row = async (id: string) => (await s.status()).tables.find((x) => x.id === id)!;
+  assert.deepEqual([(await row('twse.dividend')).rights, (await row('tpex.dividend')).rights, (await row('twse.reduction')).rights], [{ rows: 2, priced: 2, left: 0 }, { rows: 3, priced: 2, left: 0 }, undefined]);
+  const all = () => s.events(A, C, 'TWSE:000003', B, N, 'TPEX:000005', 'TPEX:000006');
+  const after = await all();
+  assert.deepEqual(after.map((e) => [e.rightsPrice, e.rightsRatio]), [[20, 0.05], [30, 0.06], [undefined, undefined], [22, 0.4115], [9, 0.01], [undefined, undefined], [null, null]]);
+
+  // 換成以前的版本存的樣子。
+  const old = (source: string, venue: string, code: string, day: string, body: object) => s.storage.saveShares(source, venue, [{ code, day, body }], undefined);
+  await old('twse.dividend.detail', 'TWSE', '0000', '2020-02-10', { cash: '1', rights: true });
+  await old('twse.dividend.detail', 'TWSE', '000002', '2026-02-11', { stock: '0.02', rights: true });
+  await old('tpex.dividend', 'TPEX', '000001', '2014-05-05', { stock: '0.02', rights: true });
+  await old('tpex.dividend', 'TPEX', '000004', '2012-02-02', { rights: true });
+  await old('tpex.dividend', 'TPEX', '000006', '2013-01-07', { rights: true });
+  const before = await all();
+  // 多的只有那兩格，別的數字與狀態都一樣。
+  assert.deepEqual(before, after.map((e) => (e.rightsIssue ? { ...e, rightsPrice: null, rightsRatio: null } : e)));
+  assert.deepEqual([(await row('twse.dividend')).rights, (await row('tpex.dividend')).rights], [{ rows: 2, priced: 0, left: 2 }, { rows: 3, priced: 0, left: 3 }]);
+
+  // 一筆讀不懂：原本的留著，下一筆照問。
+  s.site.override.set('TWT49UDetail?STK_NO=000002', { stat: 'OK', fields: ['別的'], data: [['x']] });
+  // 官方後來改了別的數字（有現金增資的、同一年沒有的）：90 天以前的平常不重讀，這裡也只補兩格。
+  delete s.site.twse[0]!.cash;
+  s.site.tpex[0]!.stock = '99';
+  s.site.tpex[2]!.cash = '7';
+  s.site.tpex.push({ code: '000007', day: '2014-02-03', cash: '1' });
+  s.site.tpex.unshift({ code: '000008', day: '2014-05-05', cash: '1' });
+  const urls = await s.tick(at('2026-03-10'));
+  assert.deepEqual(urls.filter((u) => u.includes('Detail')).map((u) => new URL(u).searchParams.get('STK_NO')), ['000002', '0000'], '沒有現金增資的不問');
+  // 2014-05-05 往前一年問得到 2013-05-06，再來從 2013-01-07 往前一年問到 2012-01-09。
+  assert.deepEqual(urls.filter((u) => u.includes('exDailyQ')).map((u) => new URLSearchParams(u.split(' ')[1])).map((q) => [q.get('startDate'), q.get('endDate')]).slice(1), [['2013/05/06', '2014/05/05'], ['2012/01/09', '2013/01/07']]);
+  const allButC = after.map((e) => (e.instrument === C ? { ...e, rightsPrice: null, rightsRatio: null } : e));
+  assert.deepEqual(await all(), allButC);
+  assert.deepEqual(await s.events('TPEX:000007'), []);
+  assert.deepEqual([(await row('twse.dividend')).rights, (await row('tpex.dividend')).rights], [{ rows: 2, priced: 1, left: 1 }, { rows: 3, priced: 2, left: 0 }]);
+  // 重問的另外記：交易分析不會因此重算。
+  const { 'twse.dividend.rights': asked, 'tpex.dividend.rights': askedToo, ...others } = JSON.parse((await s.storage.getMarketMeta(SHARES_META))!) as Record<string, { lastOkAt?: number }>;
+  assert.ok(asked!.lastOkAt && askedToo!.lastOkAt);
+  assert.equal(sharesKey(JSON.stringify({ ...others, 'twse.dividend.rights': asked })), sharesKey(JSON.stringify(others)));
+
+  // 一週後再問，這次沒有答案：一樣不動原本的。
+  s.site.override.set('TWT49UDetail?STK_NO=000002', { stat: '無相關資料' });
+  const count = (urls: string[], part: string) => urls.filter((u) => u.includes(part)).length;
+  assert.equal(count(await s.tick(at('2026-03-16')), 'Detail'), 0);
+  assert.equal(count(await s.tick(at('2026-03-17')), 'Detail'), 1);
+  assert.deepEqual(await all(), allButC);
+  // 再一週：還沒有答案的再問，問過的（官方沒寫的也算）不再問。
+  s.site.override.clear();
+  const again = await s.tick(at('2026-03-24'));
+  assert.deepEqual([count(again, 'Detail'), count(again, 'exDailyQ')], [1, 1]);
+  assert.deepEqual(await all(), after);
+  const last = await s.tick(at('2026-03-31'));
+  assert.deepEqual([count(last, 'Detail'), count(last, 'exDailyQ')], [0, 1]);
+});
+
+test('重問認購價：連著讀不懂就停、一週後從下一筆接著問；明細還沒問完、被擋過的先不問；表上改過的等整份明細重問', async (t) => {
+  const s = await setup(t);
+  const codes = ['000021', '000022', '000023', '000024', '000025'];
+  s.site.twse = codes.map((code, i) => ({ code, day: `2026-02-0${6 - i}`, rights: '100', price: '20', per: '50' }));
+  await s.tick();
+  const forget = async (code: string, i: number) => { await s.storage.saveShares('twse.dividend.detail', 'TWSE', [{ code, day: `2026-02-0${6 - i}`, body: { rights: true } }], undefined); };
+  for (const [i, code] of codes.entries()) await forget(code, i);
+  const asked = (urls: string[]) => urls.filter((u) => u.includes('Detail')).map((u) => new URL(u).searchParams.get('STK_NO'));
+  const prices = async () => (await s.events(...codes.map((c) => `TWSE:${c}`))).map((e) => e.rightsPrice);
+  for (const code of codes.slice(0, 3)) s.site.override.set(`TWT49UDetail?STK_NO=${code}`, { stat: 'OK', fields: ['別的'], data: [['x']] });
+  assert.deepEqual(asked(await s.tick(at('2026-03-10'))), codes.slice(0, 3));
+  assert.deepEqual(asked(await s.tick(at('2026-03-10', 21))), []);
+  s.site.override.set('TWT49UDetail?STK_NO=000025', { stat: '無相關資料' });
+  assert.deepEqual(asked(await s.tick(at('2026-03-17'))), codes.slice(3));
+  assert.deepEqual(await prices(), [null, null, null, 20, null]);
+  // 問到最舊的了，下一次從頭。
+  s.site.override.clear();
+  assert.deepEqual(asked(await s.tick(at('2026-03-24'))), [...codes.slice(0, 3), '000025']);
+  assert.deepEqual(await prices(), [20, 20, 20, 20, 20]);
+
+  // 明細被擋過、還在等：不從這裡再去問同一個網站。
+  await forget('000021', 0);
+  s.site.twse.push({ code: '000026', day: '2026-03-31', stock: '10' });
+  s.site.override.set('TWT49UDetail?STK_NO=000026', 'html');
+  await s.tick(at('2026-03-31'));
+  assert.deepEqual(asked(await s.tick(at('2026-03-31', 19, 11))), []);
+  s.site.override.clear();
+  assert.deepEqual(asked(await s.tick(at('2026-03-31', 20, 30))), ['000026', '000021']);
+
+  // 停在最舊的那一筆，後面沒有了：下一次也從頭。
+  for (const i of [2, 3, 4]) await forget(codes[i]!, i);
+  s.site.override.set('TWT49UDetail', { stat: 'OK', fields: ['別的'], data: [['x']] });
+  assert.deepEqual(asked(await s.tick(at('2026-04-08'))), codes.slice(2));
+  s.site.override.clear();
+  assert.deepEqual(asked(await s.tick(at('2026-04-15'))), codes.slice(2));
+
+  // 沒有答案的後面遇到被擋：再來的時候從那一筆接著問，不從頭。
+  for (const i of [0, 1, 2]) await forget(codes[i]!, i);
+  s.site.override.set('TWT49UDetail?STK_NO=000021', { stat: '無相關資料' });
+  s.site.override.set('TWT49UDetail?STK_NO=000022', 'html');
+  assert.deepEqual(asked(await s.tick(at('2026-04-22'))), codes.slice(0, 2));
+  s.site.override.delete('TWT49UDetail?STK_NO=000022');
+  assert.deepEqual(asked(await s.tick(at('2026-04-22', 20, 30))), codes.slice(1, 3));
+
+  // 找不到欄位：不寫成官方沒有，一週後再問。
+  await forget('000021', 0);
+  s.site.override.set('TWT49UDetail', { stat: 'ok', fields: ['股票代號', '現金股利', '無償配股', '現金增資'], data: [['000021', '0', '0', '5 股']] });
+  assert.equal(asked(await s.tick(at('2026-04-30'))).length, 1);
+  assert.equal((await s.status()).tables.find((x) => x.id === 'twse.dividend')!.rights!.left, 1);
+  // 表上改過、整份明細還沒重問的：舊的那份不能因為補了兩格又算數。
+  await s.storage.saveShares('twse.dividend', 'TWSE', [{ code: '000021', day: '2026-02-06', body: { stock: null, total: '9', detail: '000021,20260206' } }], undefined);
+  assert.deepEqual(await s.storage.pendingShareRights('twse.dividend.detail'), []);
+});
+
+test('同一檔同一天列兩次、只有認購價不一樣：別的數字照舊，價格當成拿不到', async (t) => {
+  const s = await setup(t);
+  s.site.tpex = [{ code: '000001', day: '2026-02-10', cash: '1', rights: '9', price: '20', per: '50' }, { code: '000001', day: '2026-02-10', cash: '1', rights: '9', price: '21', per: '50' }];
+  await s.tick();
+  const expected = [{ instrument: B, day: '2026-02-10', status: 'official', cash: 1, rightsIssue: true, rightsPrice: null, rightsRatio: 0.05 }];
+  assert.deepEqual(await s.events(B), expected);
+  // 以前存的，重問補出來的要一樣。
+  s.site.tpex = [{ code: '000001', day: '2025-02-10', cash: '1' }, ...s.site.tpex.map((p) => ({ ...p, day: '2025-02-10' }))];
+  await s.storage.saveShares('tpex.dividend', 'TPEX', [{ code: '000001', day: '2025-02-10', body: { cash: '1', rights: true } }], undefined);
+  await s.tick(at('2026-03-10'));
+  assert.deepEqual((await s.events(B)).filter((e) => e.day < '2026'), expected.map((e) => ({ ...e, day: '2025-02-10' })));
+  // 別的數字也不一樣的：都當成拿不到，還是有現金增資。
+  await s.storage.saveShares('tpex.dividend', 'TPEX', [{ code: '000002', day: '2025-02-10', body: { cash: '1', stock: '0.1', rights: true, total: '5' } }, { code: '000002', day: '2025-02-10', body: { cash: '2', stock: '0.1' } }], undefined);
+  assert.deepEqual(s.sql("SELECT body FROM share_rev WHERE code = '000002'"), [{ body: '{"cash":null,"rights":true,"stock":null}' }]);
+});
+
+test('時鐘走快過再改回來：新的除權照樣問得到明細', async (t) => {
+  const s = await setup(t);
+  await s.tick();
+  await s.tick(at('2026-06-03'));
+  await s.tick(at('2026-03-05'));
+  s.site.twse = [{ code: '0000', day: '2026-03-06', stock: '10' }];
+  await s.tick(at('2026-03-06'));
+  assert.equal((await s.events(A))[0]!.stock, 0.01);
+});
+
+test('明細的先後：除權與減資先問近三年的，再問更早的；近的還沒全部問完不算「明細問過了」', async (t) => {
+  const s = await setup(t);
+  s.site.twse = [{ code: '000011', day: '2026-02-10', stock: '10' }, { code: '000012', day: '2015-02-10', stock: '10' }];
+  s.site.twseReduction = [{ code: '000013', day: '2025-02-10', per1000: '800' }, { code: '000014', day: '2014-02-10', per1000: '800' }];
+  let old: unknown;
+  s.flags.onAsk = (url) => { if (url.includes('STK_NO=000012')) old = s.sql('SELECT value FROM meta WHERE key = ?', SHARES_META)[0]!.value; };
+  const urls = await s.tick();
+  assert.deepEqual(urls.filter((u) => u.includes('Detail')).map((u) => new URL(u).searchParams.get('STK_NO')), ['000011', '000013', '000012', '000014']);
+  assert.equal((JSON.parse(String(old)) as Record<string, { lastOkAt?: number }>)['twse.dividend.detail']!.lastOkAt, undefined);
+  assert.ok((JSON.parse((await s.storage.getMarketMeta(SHARES_META))!) as Record<string, { lastOkAt?: number }>)['twse.dividend.detail']!.lastOkAt);
+});
+
 test('存的地方：表上改了、明細還沒重問的不拿舊明細；重問的答案一樣也算問過；指數更正會蓋過去', async (t) => {
   const { storage, clock, events } = await setup(t);
   const list = (total: string) => storage.saveShares('twse.dividend', 'TWSE', [{ code: '0000', day: '2026-02-10', body: { stock: null, total, detail: '0000,20260210' } }, { code: '000001', day: '2026-02-11', body: { stock: null, total: '1', detail: '000001,20260211' } }], undefined);
@@ -389,7 +542,7 @@ test('減資同時除息：官方結果沒寫那筆現金，用參考價驗算�
   const rest = { ratio: 0.8 };
   assert.deepEqual((await s.events(...[1, 2, 3, 4, 9, 5, 10].map((n) => `TWSE:0000${String(n).padStart(2, '0')}`), 'TPEX:000006', 'TPEX:000007')).map(({ instrument: _, day: __, ...e }) => e), [
     { status: 'unclear', ...rest, cash: null, refund: null }, { status: 'official', ...rest, cash: 1, refund: 2 }, { status: 'unclear', ...rest, cash: null, refund: null },
-    { status: 'unclear', ...rest, refund: null }, { status: 'unclear', ...rest, cash: null, refund: null }, { status: 'official', ratio: 0.7315, refund: 2 }, { status: 'official', ...rest, refund: 2, rightsIssue: true }, { status: 'unclear', ratio: 0.6, cash: null, refund: null }, { status: 'official', ratio: 0.6 },
+    { status: 'unclear', ...rest, refund: null }, { status: 'unclear', ...rest, cash: null, refund: null }, { status: 'official', ratio: 0.7315, refund: 2 }, { status: 'official', ...rest, refund: 2, rightsIssue: true, rightsPrice: null, rightsRatio: null }, { status: 'unclear', ratio: 0.6, cash: null, refund: null }, { status: 'official', ratio: 0.6 },
   ]);
 });
 
@@ -398,7 +551,7 @@ test('明細沒寫現金、表上卻是「權息」：現金是拿不到，不�
   s.site.twse = [{ code: '0000', day: '2026-02-10', cash: '1', stock: '50' }, { code: '000001', day: '2026-02-11', rights: '1000' }];
   s.site.override.set('TWT49UDetail?STK_NO=0000&', { stat: 'OK', fields: ['股票代號', '(每股配發現金股利)除息', '每千股無償配股', '現金增資', '每千股認購'], data: [['0000', '--', '50 股', '0 股', '0 股']] });
   await s.tick();
-  assert.deepEqual((await s.events(A, 'TWSE:000001')).map(({ instrument: _, day: __, ...e }) => e), [{ status: 'unclear', cash: null, stock: 0.05 }, { status: 'official', rightsIssue: true }]);
+  assert.deepEqual((await s.events(A, 'TWSE:000001')).map(({ instrument: _, day: __, ...e }) => e), [{ status: 'unclear', cash: null, stock: 0.05 }, { status: 'official', rightsIssue: true, rightsPrice: null, rightsRatio: null }]);
 });
 
 test('除息那天早上，伺服器自己從參考價看出有事：仍然看預告；沒有預告的才待確認', async (t) => {

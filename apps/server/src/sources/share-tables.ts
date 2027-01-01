@@ -2,13 +2,14 @@
 // - 每天 💡 18:00 以後，每一張表重抓最近 💡 90 天與還沒除息的預告，內容變了才多存一筆；停機幾天，從上次成功的那天往前 90 天補起。
 //   忽然少一大半的先不收，隔兩天還是一樣才算數。
 // - 之後往回補，一次一年；報酬指數補完，再問明細頁（同一天有除權的、減資的），一次一檔、新的在前，表上有的全部都問。
-//   做到一半停掉，下一次從那裡接著做。某一年讀不懂的記下來、先補更早的，一週後再試那一段。
+//   明細先問近 💡 三年的，再問更早的。做到一半停掉，下一次從那裡接著做。某一年讀不懂的記下來、先補更早的，一週後再試那一段。
 //   往回補的問得多，等當天的官方日 K 補完才做（它一直沒成功時，等到半夜）：被擋時整個網站一起停，不能拖到它。
+// - 以前存的現金增資沒有認購價與認購率，最後才重問那幾筆；要問哪些只看存著的公開資料。
 // - 網站一律問整張表，這裡讀不到帳務；log 與狀態只有筆數與日期，沒有代號。
 // - 盤中與官方日 K 正在補的時候不做；一張表失敗不影響別的表。被擋的那個網站這一次就停，之後再試。
 // - 進度和資料放同一個檔（market.sqlite），刪掉時一起不見、從頭抓。
 import { BlockedError, ETF_PAYOUTS, FORECAST_TABLES, FormatError, NetworkError, SHARE_TABLES, TOTAL_RETURN } from '@istock/adapter-twse-tpex';
-import type { ShareTable } from '@istock/adapter-twse-tpex';
+import type { ShareBody, ShareTable } from '@istock/adapter-twse-tpex';
 import { addDays, localParts, localToMicros } from '@istock/sdk';
 import type { CommandHost } from '../server.ts';
 import { MARKET_HOURS } from './site-ask.ts';
@@ -46,7 +47,7 @@ interface Gap { from: string; to: string; at: number }
 type Status = Record<string, TableStatus>;
 export interface ShareTablesStatus {
   running: boolean;
-  tables: (Partial<TableStatus> & { id: string; rows: number; revisions: number; /** 還沒問、或還沒有答案的明細。 */ details?: number; complete?: boolean; /** 往回補這一次的結果。 */ past?: Result })[];
+  tables: (Partial<TableStatus> & { id: string; rows: number; revisions: number; /** 還沒問、或還沒有答案的明細。 */ details?: number; complete?: boolean; /** 往回補這一次的結果。 */ past?: Result; /** 上次問明細的結果。 */ asked?: Result; /** 有現金增資的幾筆、認購價與認購率都有的幾筆、還沒重問的幾筆。 */ rights?: { rows: number; priced: number; left: number } })[];
   totalReturn: Partial<TableStatus> & { days: number; missing: string[]; complete: boolean };
 }
 
@@ -63,12 +64,16 @@ const RETRY = HOUR;
 const RETRY_NETWORK = HOUR / 6;
 /** 明細沒有答案的，多久再問一次。 */
 const DETAIL_AGAIN = 7 * DAY;
+/** 沒補到認購價的，多久再問一次。 */
+const RIGHTS_AGAIN = 7 * DAY;
 /** 往回補讀不懂的那一段，多久再試一次。 */
 const GAP_AGAIN = 7 * DAY;
 /** 💡 隔這麼多天還是少那麼多：當成真的。 */
 const SHRUNK_DAYS = 2;
 /** 💡 等官方日 K 最久等多久。 */
 const DAILY_WAIT = 6 * HOUR;
+/** 💡 明細先問這麼近的。 */
+const RECENT_DAYS = 3 * YEAR_DAYS;
 const PAST = '.past';
 /** 這麼長的一段裡，除權息不會一筆都沒有。 */
 const LONG_DAYS = 180;
@@ -89,6 +94,10 @@ export function unknownDays(status: Readonly<Status>, table: Pick<ShareTable, 'i
   if (!t?.from || !t.through) return [{ from: '0001-01-01', to: FOREVER }];
   return [{ from: '0001-01-01', to: addDays(isBackfilled(t, table.earliest) ? table.earliest : t.from, -1) }, ...(t.gaps ?? []).map(({ from, to }) => ({ from, to })), { from: addDays(t.through, 1), to: FOREVER }];
 }
+
+/** 結果裡有認購價與認購率的：兩個市場的除權息。 */
+const hasRights = (table: ShareTable) => table.id.endsWith('.dividend');
+const rightsIn = (table: ShareTable) => (table.detail ? `${table.id}.detail` : table.id);
 
 /** 這一次先不做了（盤中、官方日 K 開始補、要關機）。 */
 class Pause extends Error {}
@@ -131,7 +140,7 @@ export function shareTables(host: CommandHost, options: Options) {
   /** 現在該不該抓：成功過的等下一個 18:00，失敗的隔一陣子。 */
   const due = (t: TableStatus | undefined): boolean => {
     if (!t || t.lastTryAt > now()) return true;
-    if (t.result === 'ok') return (t.lastOkAt ?? 0) < published();
+    if (t.result === 'ok') return (t.lastOkAt ?? 0) < published() || t.lastOkAt! > now();
     return now() - t.lastTryAt >= (t.result === 'network' ? RETRY_NETWORK : RETRY);
   };
   const retryLater = (t: TableStatus | undefined) => t !== undefined && t.result !== 'ok' && !due(t);
@@ -210,12 +219,13 @@ export function shareTables(host: CommandHost, options: Options) {
     return true;
   };
 
-  const details = async (status: Status, table: ShareTable): Promise<boolean> => {
+  /** since：只問這天以後的，還不算問完。 */
+  const details = async (status: Status, table: ShareTable, since?: string): Promise<boolean> => {
     const id = `${table.id}.detail`;
     // 表都抓完才輪到這裡，之後一天看一次就好。
     if (!table.detail || !due(status[id])) return true;
     return attempt(status, id, async () => {
-      const pending = await host.storage.pendingShareDetails(table.id, now() - DETAIL_AGAIN);
+      const pending = (await host.storage.pendingShareDetails(table.id, now() - DETAIL_AGAIN)).filter((p) => p.day >= (since ?? ''));
       let broken = 0;
       for (const { code, day, key } of pending) {
         let body;
@@ -228,7 +238,55 @@ export function shareTables(host: CommandHost, options: Options) {
         await host.storage.saveShares(id, table.venue, [{ code, day, body }]);
       }
       if (pending.length) host.log.info('dividend.details', { table: table.id, asked: pending.length });
-      return { lastOkAt: now() };
+      return since === undefined ? { lastOkAt: now() } : {};
+    });
+  };
+
+  /**
+   * 以前存的現金增資，補上認購價與認購率；狀態另外記：不算「明細問過了」，不會因此重算。
+   * 只補這兩格，原本存著的別的數字不動：90 天以前的平常不重讀，不能因為這裡而改變。
+   * 讀不懂、沒有答案、找不到欄位的，一週後再問。連著讀不懂就停在那裡，一週後從下一筆接著問。
+   */
+  const rights = async (status: Status, table: ShareTable): Promise<boolean> => {
+    const id = `${table.id}.rights`;
+    const last = status[id];
+    if (!hasRights(table) || !(last?.result === 'ok' ? now() - last.lastOkAt! >= RIGHTS_AGAIN || last.lastOkAt! > now() : due(last))) return true;
+    return attempt(status, id, async () => {
+      const source = rightsIn(table);
+      const all = await host.storage.pendingShareRights(source);
+      const rest = all.filter((p) => p.day < (last?.from ?? FOREVER));
+      let pending = rest.length ? rest : all;
+      let [asked, broken] = [0, 0];
+      while (pending.length) {
+        const { code, day, key } = pending[0]!;
+        // 明細一次一檔；結果表一次一年。
+        const from = addDays(day, 1 - YEAR_DAYS);
+        const batch = table.detail ? pending.slice(0, 1) : pending.filter((p) => p.day >= from);
+        pending = pending.slice(batch.length);
+        asked++;
+        let found: { code: string; day: string; body: ShareBody | undefined }[];
+        try {
+          found = table.detail ? [{ code, day, body: table.detail.parse(await request(table.venue, table.detail.request(key))) }] : table.parse(await request(table.venue, table.request(from, day)));
+          broken = 0;
+        } catch (error) {
+          if (!(error instanceof FormatError)) throw error;
+          if (++broken < DETAIL_BROKEN) continue;
+          host.log.warn('dividend.rights-stopped', { table: table.id, asked });
+          return { lastOkAt: now(), from: day };
+        }
+        const rows = batch.flatMap((p) => {
+          const same = found.filter((f) => f.code === p.code && f.day === p.day && f.body?.rights).map((f) => f.body!);
+          // 寫了兩次又不一樣的：分不出哪個對。
+          const one = (name: 'rightsPrice' | 'rightsRatio') => (same.every((b) => b[name] === same[0]![name]) ? same[0]?.[name] : null);
+          const [rightsPrice, rightsRatio] = [one('rightsPrice'), one('rightsRatio')];
+          return rightsPrice !== undefined && rightsRatio !== undefined ? [{ code: p.code, day: p.day, body: { ...p.body, rightsPrice, rightsRatio } }] : [];
+        });
+        if (rows.length) await host.storage.saveShares(source, table.venue, rows);
+        // 中途停掉時，下一次從這裡接著問：前面沒有答案的不擋住後面的。
+        if (pending[0]?.day !== day) status[id] = { lastTryAt: 0, result: 'late', ...status[id], from: table.detail ? day : from };
+      }
+      if (asked) host.log.info('dividend.rights', { table: table.id, asked });
+      return { lastOkAt: now(), from: FOREVER };
     });
   };
 
@@ -303,7 +361,10 @@ export function shareTables(host: CommandHost, options: Options) {
     if (await early()) return;
     for (const t of tables) if (!(await past(status, t))) return;
     if (venue === 'TWSE' && !(await pastIndex(status))) return;
-    for (const t of tables) if (!(await details(status, t))) return;
+    for (const since of [addDays(today(), -RECENT_DAYS), undefined]) for (const t of tables) if (!(await details(status, t, since))) return;
+    // 明細這一輪沒問完（讀不懂、被擋過還在等）就先不問這些。
+    if (tables.some((t) => t.detail && (status[`${t.id}.detail`]?.result !== 'ok' || due(status[`${t.id}.detail`])))) return;
+    for (const t of tables) if (!(await rights(status, t))) return;
   };
 
   const start = (): void => {
@@ -327,7 +388,10 @@ export function shareTables(host: CommandHost, options: Options) {
       const tables: ShareTablesStatus['tables'] = [];
       for (const f of FORECAST_TABLES) tables.push({ id: f.id, ...status[f.id], ...count(f.id) });
       for (const t of SHARE_TABLES) {
-        tables.push({ id: t.id, ...status[t.id], ...count(t.id), complete: isBackfilled(status[t.id], t.earliest) && !status[t.id]?.gaps?.length, ...(status[t.id + PAST] ? { past: status[t.id + PAST]!.result } : {}), ...(t.detail ? { details: (await host.storage.pendingShareDetails(t.id, Number.MAX_SAFE_INTEGER)).length } : {}) });
+        const { rights: rows = 0, priced = 0 } = summary.sources[rightsIn(t)] ?? {};
+        const asked = status[`${t.id}.detail`]?.result;
+        tables.push({ id: t.id, ...status[t.id], ...count(t.id), complete: isBackfilled(status[t.id], t.earliest) && !status[t.id]?.gaps?.length, ...(status[t.id + PAST] ? { past: status[t.id + PAST]!.result } : {}), ...(t.detail ? { details: (await host.storage.pendingShareDetails(t.id, Number.MAX_SAFE_INTEGER)).length } : {}), ...(asked ? { asked } : {}),
+          ...(hasRights(t) ? { rights: { rows, priced, left: (await host.storage.pendingShareRights(rightsIn(t))).length } } : {}) });
       }
       tables.push({ id: ETF_PAYOUTS.id, rows: 0, revisions: 0, ...status[ETF_PAYOUTS.id] });
       const index = status[TOTAL_RETURN.id];

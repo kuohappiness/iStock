@@ -618,7 +618,7 @@ function print(command: string, result: unknown) {
     const { tables, totalReturn: index } = r.tables;
     const last = (t: { lastTryAt?: number; lastOkAt?: number; result?: keyof typeof results }) => `上次抓 ${fmtTime(t.lastTryAt)}：${t.result ? results[t.result] : '還沒抓過'}${t.result === 'ok' ? '' : `｜上次成功 ${fmtTime(t.lastOkAt)}`}`;
     console.log(`每股股利與換發率：${r.tables.running ? '正在抓' : '沒有在抓'}`);
-    for (const t of tables) console.log(`  ${t.id}：${t.rows} 筆${t.from ? `｜抓過 ${t.from}～${t.through ?? '—'}${t.complete ? '（補到最早了）' : '（還在往回補）'}` : ''}${t.past && t.past !== 'ok' ? `｜往回補：${results[t.past]}` : ''}${t.gaps?.length ? `｜讀不懂先跳過 ${t.gaps.map((g) => `${g.from}～${g.to}`).join('、')}` : ''}${t.revisions ? `｜改過 ${t.revisions} 次` : ''}${t.details ? `｜還有 ${t.details} 筆的明細沒有答案` : ''}｜${last(t)}`);
+    for (const t of tables) console.log(`  ${t.id}：${t.rows} 筆${t.from ? `｜抓過 ${t.from}～${t.through ?? '—'}${t.complete ? '（補到最早了）' : '（還在往回補）'}` : ''}${t.past && t.past !== 'ok' ? `｜往回補：${results[t.past]}` : ''}${t.gaps?.length ? `｜讀不懂先跳過 ${t.gaps.map((g) => `${g.from}～${g.to}`).join('、')}` : ''}${t.revisions ? `｜改過 ${t.revisions} 次` : ''}${t.details ? `｜還有 ${t.details} 筆的明細沒有答案` : ''}${t.asked && t.asked !== 'ok' ? `｜上次問明細：${results[t.asked]}` : ''}${t.rights?.rows ? `｜現金增資 ${t.rights.rows} 筆，${t.rights.priced} 筆有認購價與認購率${t.rights.left ? `，${t.rights.left} 筆還沒重問` : ''}` : ''}｜${last(t)}`);
     console.log(`  報酬指數：${index.days} 天${index.from ? `（${index.from}～${index.through ?? '—'}）${index.complete ? '' : '（還在往回補）'}` : ''}${index.missing.length ? `｜少了 ${index.missing.length} 個交易日：${index.missing.slice(-10).join('、')}` : ''}｜${last(index)}`);
     return;
   }
