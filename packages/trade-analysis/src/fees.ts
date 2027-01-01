@@ -6,6 +6,9 @@ export const LIST_RATE = 0.001425;
 /** 沒打折時一筆最少收多少（元）。 */
 export const LIST_MIN = 20;
 
+/** 融券手續費是賣出價金的多少，賣出時收一次：各家不同，在這之間。 */
+const SHORT_FEE = { from: 0.0008, to: 0.001 };
+
 interface TaxRate { rate: number; from?: string; to?: string; dayTrade?: boolean }
 /** 照順序找第一條符合的；過了到期日就落到下面平常的那一條。 */
 const TAX: Record<TaxClass, readonly TaxRate[]> = {
@@ -42,12 +45,16 @@ export interface Plan extends FeePlan { resolved: Basis }
 export interface Opening { account: string; instrument: string; kind: Kind; tradeId?: string | null | undefined; openDay: string; openPrice: number; /** 建立當時的金額（換發前的）。 */ amount: number; fee: number }
 const openingKey = (o: Omit<Opening, 'amount' | 'fee'>): string => [o.account, o.instrument, o.kind, o.tradeId ?? `${o.openDay}@${o.openPrice}`].join('|');
 
+/** 一筆平倉的合計拆開：稅、手續費、手續費的折讓，和資券相抵的當沖多出來的融券手續費。 */
+export interface Split { tax: number; fee: number; rebate: number; shortFee: number }
+/** offset：可能是融資買、融券賣的同日當沖。anyPlan：不看使用者填的折扣，公定以內都算合理。 */
+export interface Sale { account: string; instrument: string; kind: Kind; direction: Direction; day: string; amount: number; dayTradeAmount: number; cost: number; offset?: boolean; anyPlan?: boolean }
 export interface FeeBook {
   plans: readonly Plan[];
   /** 建立這一批時的折讓。 */
   openRebate(lot: Omit<Opening, 'amount'>): number;
-  /** 一筆平倉的合計拆成稅、手續費與折讓；拆不出來是 null。anyPlan：不看使用者填的折扣，公定以內都算合理。 */
-  splitClose(sale: { account: string; instrument: string; kind: Kind; direction: Direction; day: string; amount: number; dayTradeAmount: number; cost: number; anyPlan?: boolean }): { tax: number; fee: number; rebate: number } | null;
+  /** 拆不出來是 null。 */
+  splitClose(sale: Sale): Split | null;
 }
 
 function median(values: number[]): number {
@@ -105,8 +112,13 @@ export function feeBook(feePlans: readonly FeePlan[], taxClass: ReadonlyMap<stri
       // 小額的最低手續費各家不同（零股可能更低）：落在照費率算的和最低手續費之間都對得起來。
       const least = plan === undefined || plan.resolved === 'unknown' ? 0 : rawFee(sale.amount, plan.resolved === 'net' ? plan.discount : 1);
       const most = plan?.resolved === 'net' ? paidFee(sale.amount, plan) : listFee(sale.amount);
-      if (fee < Math.max(-1, least - tolerance(least)) || fee > most + tolerance(most)) return null;
-      return { tax, fee, rebate: plan?.resolved === 'list' ? Math.max(0, fee - paidFee(sale.amount, plan)) : 0 };
+      if (fee < Math.max(-1, least - tolerance(least))) return null;
+      const rebateOf = (paid: number): number => (plan?.resolved === 'list' ? Math.max(0, paid - paidFee(sale.amount, plan)) : 0);
+      if (fee <= most + tolerance(most)) return { tax, fee, rebate: rebateOf(fee), shortFee: 0 };
+      // 多出來的剛好是一筆融券手續費才算：手續費照費率，其他的是融券手續費，不打折。
+      const shortFee = fee - most;
+      if (!sale.offset || shortFee < sale.amount * SHORT_FEE.from - tolerance(most) || shortFee > sale.amount * SHORT_FEE.to + tolerance(most)) return null;
+      return { tax, fee: most, rebate: rebateOf(most), shortFee };
     },
   };
 }
