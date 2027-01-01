@@ -5,6 +5,8 @@
 // - 算不準的寫上原因，整段移到只有總數的那一塊，不猜。
 import { feeBook, floor, taxRate } from './fees.ts';
 import type { FeeBook, Opening } from './fees.ts';
+import { beforeCost, readIncluded } from './included.ts';
+import type { IncludedCheck } from './included.ts';
 import type { Event, Instrument, Market } from './market.ts';
 import { calendarDays } from './market.ts';
 import type { AnalysisInput, ClosedLot, Direction, Kind, OpenLot, Options, Realized, Reason, Received } from './types.ts';
@@ -84,6 +86,7 @@ export interface Lots {
   fees: FeeBook;
   /** 拆不出稅與手續費的平倉筆數。 */
   unsplit: number;
+  included: IncludedCheck;
   /** 找不到是哪一次配息的實收。 */
   unmatchedReceived: Received[];
 }
@@ -142,8 +145,6 @@ function readBases(input: AnalysisInput, m: Market): (account: string, instrumen
   return (account, instrument) => [...left.get(`${account}|${instrument}`) ?? []];
 }
 
-/** 每一批扣掉平倉的稅費以前的損益（含除權息）。 */
-const beforeCost = (r: Realized, lots: readonly ClosedLot[]): number[] => lots.map((l) => (r.direction === 'long' ? 1 : -1) * (r.price - l.openPrice) * l.quantity - (l.fee ?? 0) - (l.tax ?? 0) - l.interest - l.borrowFee + (l.dividendInPnl ?? 0));
 /** 先賣後買的現股當沖：券商沒給方向、一律當成先買後賣，帳務倒推不合理就留空。照原方向不合理、反過來才合理的，換回先賣後買；不是的回 null。 */
 function sellFirst(r: Realized): Realized | null {
   if (r.closeCost !== null || r.kind !== 'cash' || r.direction !== 'long' || !r.lots?.length || r.lots.some((l) => l.openDay !== r.closeDay || !(l.openPrice > 0) || l.fee === null || l.tax === null)) return null;
@@ -253,7 +254,8 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     return lot;
   };
 
-  for (const given of input.realized) {
+  const read = readIncluded(input.realized, m, fees, (r, lot, end, back) => (unseen(r.instrument, cal.at(lot.openDay), end) ? null : worse(openGap(m, r.instrument, { ...lot, openPrice: lot.openPrice + back }, end), m.of(r.instrument).bar.has(end) ? gap(r.price, end, m.of(r.instrument)) : null)));
+  for (const given of read.realized) {
     const at = cal.at(given.closeDay);
     const r = sellFirst(given) ?? given;
     // 明細沒有，或加起來不是這一筆的股數。
@@ -306,7 +308,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     return { account: h.account, instrument: h.instrument, kind: h.kind, direction: h.direction, pnl: soldLater ? null : h.unrealized, cost: soldLater || h.averagePrice === null ? null : h.averagePrice * h.quantity };
   });
   const unmatchedReceived = addCashDividends(lots, lumps, holdings, m, input.received ?? []);
-  return { lots, lumps, holdings: totals, prices, fees, unsplit, unmatchedReceived };
+  return { lots, lumps, holdings: totals, prices, fees, unsplit, included: read.found, unmatchedReceived };
 }
 
 const holdsBefore = (lot: Lot, at: number): boolean => lot.direction === 'long' && lot.open >= 0 && lot.open < at && (lot.close === null || lot.close >= at);

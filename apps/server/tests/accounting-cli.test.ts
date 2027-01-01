@@ -114,16 +114,21 @@ test('analysis-status：印算到哪天、哪幾種算不出來與要看的個�
   let answer: () => AnalysisStatus = () => ({
     state: 'ok', sources: { prices: '2026-12-28', actions: '2026-12-25', dividends: '2026-12-24', positions: '2026-12-29', realized: null }, through: '2026-12-25', since: '2024-01-02', counts: { realized: 12, openLots: 3, instruments: 4, closed: 9, open: 2 },
     coarse: [{ reason: 'dividendUnknown', items: 2, unknown: 1, instruments: 1, from: '2024', to: '2026' }, { reason: 'noPrice', items: 1, unknown: 0, instruments: 1, from: '2025', to: '2025' }, { reason: 'eventUnknown', items: 1, unknown: 1, instruments: 1 }],
-    checks: { prices: { open: { lots: 3, near: 1, far: 2, unseen: 0 }, closed: { lots: 20, near: 4, far: 5, unseen: 6 } }, quantity: 1, jumps: 2, unsplit: 3, unmatchedReceived: 4, totals: false, plansUnknown: 5, suggestLong: 6 }, cost: { seconds: 0.4, readSeconds: 0.3, memoryMB: 30, pauseMs: 2 },
+    checks: { prices: { open: { lots: 3, near: 1, far: 2, unseen: 0 }, closed: { lots: 20, near: 4, far: 5, unseen: 6 } }, quantity: 1, jumps: 2, unsplit: 3, included: { without: 7, with: 1, followed: 2, unknown: 9, noInterest: 4, netPrice: 3, looksNet: 5, looksGross: 6 }, unmatchedReceived: 4, totals: false, plansUnknown: 5, suggestLong: 6 }, cost: { seconds: 0.4, readSeconds: 0.3, memoryMB: 30, pauseMs: 2 },
   });
   const { cli } = await setup(t, {}, { 'analysis-status': () => answer() });
   const got = await cli(['analysis-status']);
   assert.deepEqual([got.code, got.out.trimEnd().split('\n')], [0, [
-    '算到 2026-12-25，從 2024-01-02 起', '日 K 更新到 2026-12-28｜公司行動更新到 2026-12-25｜股利更新到 2026-12-24', '帳務的庫存查到 2026-12-29｜已實現查到 （還沒查齊）', '帳務：平倉 12 筆、還沒賣的 3 批、4 檔｜不算標成長期持有的：算得出勝負的 9 段、有明細、還抱著 2 段',
+    '算到 2026-12-25，從 2024-01-02 起', '日 K 更新到 2026-12-28｜公司行動更新到 2026-12-25｜股利更新到 2026-12-24', '帳務的庫存查到 2026-12-29｜已實現查到 （還沒查齊）', '帳務：平倉 12 筆、還沒賣的 3 批、4 檔｜不算標成長期持有的：算得出勝負的 9 段、還抱著（有明細的）2 段',
     '算不出每天部位、只有總數的：', '  抱著的期間有除權息，每股多少還不知道：2 項（1 檔，2024～2026 年；其中 1 項還不知道賺賠）', '  沒有收盤價（或找不到是哪個市場）：1 項（1 檔，2025 年）', '  除權息、減資或分割還沒查齊，或股數和庫存對不上：1 項（1 檔；其中 1 項還不知道賺賠）',
-    '每天加起來和總數不一樣：算法有錯，回報給 AI', '買賣價和那天的最高最低比（超出一點的多半是零股、盤後，照算；差兩倍以上的不照算；那天沒有行情、換幾股還不知道的比不了）：', '  還沒賣的 3 批：差兩倍以上 2、超出一點 1、比不了 0', '  平倉的 20 批：差兩倍以上 5、超出一點 4、比不了 6', '推出來的股數和存下的庫存不一樣：1 檔', '沒有公司行動、一天卻漲跌太多：2 次', '賣出的費用拆不出稅與手續費：3 筆', '你填的實收沒有照算（對不到除息日，或那一檔有明細對不上的）：4 筆',
+    '每天加起來和總數不一樣：算法有錯，回報給 AI', '買賣價和那天的最高最低比（超出一點的多半是零股、盤後，照算；差兩倍以上的不照算；那天沒有行情、換幾股還不知道的比不了）：', '  還沒賣的 3 批：差兩倍以上 2、超出一點 1、比不了 0', '  平倉的 20 批：差兩倍以上 5、超出一點 4、比不了 6', '推出來的股數和存下的庫存不一樣：1 檔', '沒有公司行動、一天卻漲跌太多：2 次', '賣出的費用拆不出稅與手續費：3 筆', '抱過除息的融資平倉，券商的損益：看得出沒含股利 7 筆、看得出含了 1 筆、照其他筆的 2 筆、分不出來 9 筆（其中明細沒寫利息的 4 筆、買進價可能扣過股利的 3 筆）；買進價像扣過股利的 5 筆、沒有扣過的 6 筆', '你填的實收沒有照算（對不到除息日，或那一檔有明細對不上的）：4 筆',
     '分不出券商的手續費打過折了沒：5 份折扣', '抱超過一年、沒賣過，可以標成長期持有的：6 檔', '花了 0.4 秒（讀帳務 0.3 秒）｜記憶體最多多 30 MB｜行情最久停頓 2 毫秒',
   ]]);
+  const full = answer();
+  answer = () => ({ ...full, checks: { ...full.checks!, included: { without: 0, with: 0, followed: 0, unknown: 2, noInterest: 0, netPrice: 0, looksNet: 0, looksGross: 0 } } });
+  assert.match((await cli(['analysis-status'])).out, /照其他筆的 0 筆、分不出來 2 筆；買進價像扣過股利的 0 筆、沒有扣過的 0 筆\n/);
+  answer = () => ({ ...full, checks: { ...full.checks!, included: { without: 0, with: 0, followed: 0, unknown: 2, noInterest: 0, netPrice: 1, looksNet: 1, looksGross: 0 } } });
+  assert.match((await cli(['analysis-status'])).out, /分不出來 2 筆（其中明細沒寫利息的 0 筆、買進價可能扣過股利的 1 筆）；買進價像扣過股利的 1 筆、沒有扣過的 0 筆\n/);
   answer = () => ({ state: 'noAccounts', sources: { prices: null, actions: null, dividends: null } });
   assert.match((await cli(['analysis-status'])).out, /^還沒算：還沒有證券帳戶的帳務：先照 accounting-status 收集\n日 K 更新到 （還沒抓過）/);
   answer = () => { throw new AdminError('沒有算成（timeout）'); };

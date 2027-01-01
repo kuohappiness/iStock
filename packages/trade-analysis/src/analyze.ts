@@ -113,6 +113,8 @@ export interface Checks {
   jumps: { instrument: string; day: string; change: number }[];
   unmatchedReceived: Received[];
   unsplit: number;
+  /** 抱過除息的融資平倉，券商的損益有沒有含股利。 */
+  included: Lots['included'];
   /** 買進價、平倉價和那天的最高最低比過的結果，還沒賣的與平倉的分開數。 */
   prices: Lots['prices'];
   plans: readonly Plan[];
@@ -549,5 +551,5 @@ function checks(input: AnalysisInput, m: Market, built: Lots, units: readonly Un
     if (marks.has(u.instrument) || sold.has(u.instrument) || u.direction !== 'long' || u.closed || u.kind !== 'episode' || u.start < 0) continue;
     if (calendarDays(m.cal.days[u.start]!, m.cal.days[m.last]!) > 365) suggest.add(u.instrument);
   }
-  return { quantity: [...quantity.values()], jumps, unmatchedReceived: built.unmatchedReceived, unsplit: built.unsplit, prices: built.prices, plans: built.fees.plans, suggestLong: [...suggest].sort() };
+  return { quantity: [...quantity.values()], jumps, unmatchedReceived: built.unmatchedReceived, unsplit: built.unsplit, included: built.included, prices: built.prices, plans: built.fees.plans, suggestLong: [...suggest].sort() };
 }
