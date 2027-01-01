@@ -46,8 +46,8 @@ export interface FeeBook {
   plans: readonly Plan[];
   /** 建立這一批時的折讓。 */
   openRebate(lot: Omit<Opening, 'amount'>): number;
-  /** 一筆平倉的合計拆成稅、手續費與折讓；拆不出來是 null。 */
-  splitClose(sale: { account: string; instrument: string; kind: Kind; direction: Direction; day: string; amount: number; dayTradeAmount: number; cost: number }): { tax: number; fee: number; rebate: number } | null;
+  /** 一筆平倉的合計拆成稅、手續費與折讓；拆不出來是 null。anyPlan：不看使用者填的折扣，公定以內都算合理。 */
+  splitClose(sale: { account: string; instrument: string; kind: Kind; direction: Direction; day: string; amount: number; dayTradeAmount: number; cost: number; anyPlan?: boolean }): { tax: number; fee: number; rebate: number } | null;
 }
 
 function median(values: number[]): number {
@@ -92,7 +92,7 @@ export function feeBook(feePlans: readonly FeePlan[], taxClass: ReadonlyMap<stri
       return Math.max(0, o.fee - paidFee(o.amount, plan)) * (lot.fee / o.fee);
     },
     splitClose(sale) {
-      const plan = planAt(sale.account, sale.day);
+      const plan = sale.anyPlan ? undefined : planAt(sale.account, sale.day);
       const cls = taxClass.get(sale.instrument);
       let tax = 0;
       // 買回（融券、借券）沒有證交稅；賣出的稅照現股當沖與其他分開算。

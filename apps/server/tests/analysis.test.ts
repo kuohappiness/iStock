@@ -38,7 +38,7 @@ test('兩年的虛構帳務從頭跑到尾：每一段都算得出來，已實�
   // 編的價格會跳；虛構的券商連融資的當沖都減半課稅，那幾筆照真的稅率拆不出來。
   const odd = facts.realized.filter((r) => r.kind === 'margin' && r.lots!.some((l) => l.openDay === r.closeDay)).length;
   // 同一天買賣好幾次的，編的日 K 只有最後一次的價格：差一點是正常的。
-  assert.deepEqual({ ...got.checks, jumps: 0 }, { prices: { open: { lots: facts.openLots.length, near: 0, far: 0, unseen: 0 }, closed: { lots: facts.realized.reduce((n, r) => n + r.lots!.length, 0), near: 13, far: 0, unseen: 0 } }, quantity: 0, jumps: 0, unsplit: odd, unmatchedReceived: 0, totals: true, plansUnknown: 0, suggestLong: 0 });
+  assert.deepEqual({ ...got.checks, jumps: 0 }, { prices: { open: { lots: facts.openLots.length, near: 0, far: 0, unseen: 0 }, closed: { lots: facts.realized.reduce((n, r) => n + r.lots!.length, 0), near: 13, far: 0, unseen: 0 } }, quantity: 0, jumps: 0, unsplit: odd, included: { without: 0, with: 0, followed: 0, unknown: 0, noInterest: 0, netPrice: 0 }, unmatchedReceived: 0, totals: true, plansUnknown: 0, suggestLong: 0 });
   assert.ok(got.cost!.seconds > 0 && got.cost!.seconds < 60);
   const text = analysisLines(got).join('\n');
   assert.match(text, /^算到 2025-12-31，從 2024-01-\d\d 起\n日 K 更新到 2025-12-31｜公司行動更新到 2025-12-31｜股利更新到 2025-12-31\n帳務的庫存查到 2025-12-31｜已實現查到 2025-12-31\n/);
@@ -302,6 +302,25 @@ test('行情比庫存晚一天：沒有明細的用算到的那天的數字；�
   const both = buildInput(two, { days: sample.days, bars: new Map(), events: [], unknown: [], index: [] }, [LAST])!;
   assert.deepEqual([both.through, both.holdings!.map((h) => [h.account, h.instrument, h.unrealized])], [early, [[SAMPLE_ACCOUNT, id, 1], ['other', 'TWSE:000024', 5]]]);
   assert.deepEqual(booksThrough(two), { positions: early, realized: early }, '可疑的不算查到');
+});
+
+test('兩年的虛構帳務、每檔每季除息一次：融資平倉的損益有沒有含股利，兩種寫法都認得出來，總損益一樣', async () => {
+  // 虛構的代號照編碼分不出稅率，換成像一般股票的。
+  const facts = JSON.parse(JSON.stringify(await books()).replace(/(TWSE|TPEX):91/g, '$1:12')) as TradingFacts;
+  const cash = 1.5;
+  const ids = [...new Set(facts.realized.map((r) => r.instrument))];
+  const exDays = sample.days.filter((_, i) => i % 60 === 30);
+  const events = ids.flatMap((instrument) => exDays.map((day) => ({ instrument, day, cash })));
+  const bars = new Map(Map.groupBy(pricesOf(facts), (r) => r[0]).entries().map(([id, rows]) => [id, rows.map(([, day, close]) => ({ day, close: close / 100 }))]));
+  const paid = (r: TradingFacts['realized'][number]) => r.lots!.reduce((n, l) => n + exDays.filter((d) => d > l.openDay && d <= r.closeDay).length * cash * l.quantity, 0);
+  const held = facts.realized.filter((r) => r.kind === 'margin' && paid(r) > 0);
+  assert.ok(held.length >= 10, `${held.length}`);
+  const read = (realized: TradingFacts['realized']) => { const a = analyze(buildInput({ ...facts, realized }, { days: sample.days, bars, events, unknown: [], index: [] }, [LAST])!); return [a.checks.included, a.report().totals] as const; };
+  const [without, one] = read(facts.realized);
+  const [included, two] = read(facts.realized.map((r) => (held.includes(r) ? { ...r, pnl: r.pnl + paid(r) } : r)));
+  assert.deepEqual([without.without + without.followed, without.with, without.unknown], [held.length, 0, 0]);
+  assert.deepEqual([included.with + included.followed, included.without, included.unknown], [held.length, 0, 0]);
+  assert.ok(Math.abs(one.pnl - two.pnl) < held.length, `${one.pnl} ${two.pnl}`);
 });
 
 test('交易日曆：行情以前與以後的用帳務的日子補，中間沒有行情的不補', () => {
