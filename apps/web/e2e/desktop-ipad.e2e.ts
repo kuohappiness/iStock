@@ -539,9 +539,11 @@ test('接著今日走勢時，手指拖 K 線與今日走勢中間的把手改�
   assert.ok(near(await width(), auto + 120), `沒有回到自動（${await width()}）`);
   await page.waitForTimeout(500);
   const at = await edge();
+  // 2027-01-01 在 CI 失敗過一次、找不到原因：再失敗時印出收到的指標事件（backlog 的技術債）
+  const heard = await page.evaluateHandle(() => { const list: string[] = []; for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) document.addEventListener(type, (e) => list.push(`${type}@${Math.round(e.timeStamp)} ${(e.target as Element).className}`), true); return list; });
   for (let i = 0; i < 2; i++) { await touch('touchStart', [at]); await touch('touchEnd', []); }
   await afterLayout(page);
-  assert.ok(near(await width(), auto), '點兩下回到自動');
+  assert.ok(near(await width(), auto), `點兩下回到自動：${await width()}，應該是 ${auto}；${(await heard.jsonValue()).join('、')}`);
   // 直放時換了週期，轉回橫放：照現在的週期放回去，不會兩邊都有、也不會都沒有
   const own = async () => {
     await page.waitForTimeout(300);
