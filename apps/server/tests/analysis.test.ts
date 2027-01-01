@@ -97,7 +97,7 @@ test('換過市場的當成同一檔：抱著的那一段還沒結束；股數�
     ...base, feePlans: [], marks: [{ instrument: a, mark: 'long' }, { instrument: 'TPEX:000031', mark: 'trade' }], received: [{ account: SAMPLE_ACCOUNT, instrument: a, day: days[1]!, amount: 5 }],
     realized: [{ ...of, instrument: a, id: 'r', closeDay: days[2]!, price: 11, quantity: 1000, pnl: 1000, closeCost: 0, lots: [{ ...lot, tax: 0, interest: 0, borrowFee: 0, dividendInPnl: 0 }] }],
     openLots: [{ ...of, instrument: b, asOf: LAST, ...lot }],
-    positionDays: days.map((day, i) => ({ account: SAMPLE_ACCOUNT, instrument: i < 4 ? a : b, kind: 'cash', day, quantity: i < 2 ? 2000 : 1000 })),
+    positionDays: days.map((day, i) => ({ account: SAMPLE_ACCOUNT, instrument: i < 4 ? a : b, kind: 'cash', direction: 'long', day, quantity: i < 2 ? 2000 : 1000, averagePrice: 10, unrealized: 0, lots: true })),
   };
   assert.deepEqual([...lastSeen({ ...facts, openLots: [] })], [[a, days[3]], [b, LAST]]);
   const same = sameInstrument(facts, lastSeen(facts));
@@ -137,7 +137,7 @@ test('庫存是分割以後的、公司行動還沒更新到那天：和那天�
   const of = { account: SAMPLE_ACCOUNT, instrument: id, kind: 'cash' } as const;
   const facts = (quantity: number, openPrice: number): TradingFacts => ({
     ...base, realized: [], feePlans: [], openLots: [{ ...of, direction: 'long', tradeId: null, openDay: sample.days.at(-9)!, openPrice, quantity: 4000, asOf: LAST, fee: 0 }],
-    positionDays: sample.days.slice(-9).map((day) => ({ ...of, day, quantity: day <= early ? quantity : 4000 })),
+    positionDays: sample.days.slice(-9).map((day) => ({ ...of, direction: 'long', day, quantity: day <= early ? quantity : 4000, averagePrice: openPrice, unrealized: 0, lots: true })),
   });
   const dir = market(t, sample.days.slice(-9).map((day): Row => [id, day, day <= early ? 10_000 : 2500]));
   const reasons = async (quantity: number, openPrice: number) => { const got = await service(t, dir, facts(quantity, openPrice), settings(early)).status(); return [got.through, got.coarse!.map((c) => c.reason)]; };
@@ -232,6 +232,78 @@ test('行情怎麼讀：沒成交的那天不算收盤價；換過市場的接�
   ]);
 });
 
+/** 這幾檔（全部就不給）還抱著的那幾批都沒有明細：帳務把那幾天寫成 lots_missing，買進的批一批都不給。 */
+const stripped = (facts: TradingFacts, only?: string): TradingFacts => {
+  const gone = (id: string): boolean => only === undefined || id === only;
+  const late = sample.days.slice(-3);
+  return {
+    ...facts, openLots: facts.openLots.filter((o) => !gone(o.instrument)), positionDays: facts.positionDays.map((p) => (gone(p.instrument) && late.includes(p.day) ? { ...p, lots: false } : p)),
+    covered: facts.covered.map((c) => (c.what === 'positions' && late.includes(c.day) ? { ...c, state: 'lots_missing' } : c)),
+  };
+};
+
+test('還抱著的有一檔沒有明細：那幾天照樣算查過，那一檔只有總數，其他的一樣；明細補上就換回來', async (t) => {
+  const facts = await books();
+  const dir = market(t, pricesOf(facts));
+  const one = facts.openLots[0]!.instrument;
+  const full = await service(t, dir, facts).status();
+  const got = await service(t, dir, stripped(facts, one)).status();
+  const rows = facts.positionDays.filter((p) => p.instrument === one && p.day === LAST);
+  assert.deepEqual([got.state, got.through, got.sources.positions], ['ok', LAST, LAST]);
+  assert.deepEqual(got.coarse, [{ reason: 'holdingLots', items: rows.length, unknown: 0, instruments: 1, from: '2025', to: '2025' }]);
+  assert.deepEqual([got.checks!.quantity, got.checks!.totals, got.counts!.instruments, got.counts!.realized], [0, true, full.counts!.instruments, full.counts!.realized]);
+  assert.match(analysisLines(got).join('\n'), /還抱著的，買進的明細還對不上（賺賠用券商的未實現；這一檔不算勝負）：\d+ 項（1 檔，2025 年）/);
+
+  const input = (of: TradingFacts) => {
+    const db = new DatabaseSync(join(dir, 'market.sqlite'), { readOnly: true });
+    const { instruments, from } = traded(of)!;
+    try { return buildInput(of, readMarketFacts(db, instruments, from, [], SEEN), [LAST, LAST])!; } finally { db.close(); }
+  };
+  const [a, b] = [analyze(input(facts)), analyze(input(stripped(facts, one)))].map((x) => x.report());
+  const others = (r: typeof a) => r!.contributions.filter((c) => c.instrument !== one).map((c) => [c.instrument, Math.round(c.pnl)]).sort();
+  assert.deepEqual(others(b), others(a), '別檔的一元都沒變');
+  assert.equal(b!.totals.coarse.pnl, rows.reduce((n, p) => n + p.unrealized!, 0));
+  assert.equal(b!.totals.brokerRealized, a!.totals.brokerRealized, '那一檔以前賣掉的照算');
+  const again = await service(t, dir, { ...facts, covered: stripped(facts).covered }).status();
+  assert.deepEqual([again.coarse, again.counts], [full.coarse, full.counts], '明細都有了，只是前幾天寫著不齊');
+});
+
+test('還抱著的全部沒有明細：平倉的照算；連平倉都沒有的也算得出總數，不說成什麼都沒有', async (t) => {
+  const facts = await books();
+  const dir = market(t, pricesOf(facts));
+  const held = new Set(facts.positionDays.filter((p) => p.day === LAST).map((p) => p.instrument)).size;
+  const got = await service(t, dir, stripped(facts)).status();
+  assert.deepEqual([got.state, got.coarse!.map((c) => [c.reason, c.instruments]), got.counts!.openLots, got.counts!.open], ['ok', [['holdingLots', held]], 0, 0]);
+  assert.ok(got.counts!.closed > 0);
+  const only = await service(t, dir, { ...stripped(facts), realized: [], received: [], feePlans: [] }).status();
+  assert.deepEqual([only.state, only.since !== undefined && only.since === only.through, only.coarse!.map((c) => [c.reason, c.instruments]), only.counts!.instruments], ['ok', true, [['holdingLots', held]], held]);
+});
+
+test('行情比庫存晚一天：沒有明細的用算到的那天的數字；那天還沒有的、已經賣掉的不算', async () => {
+  const base = await books();
+  const [early, id, gone] = [sample.days.at(-2)!, 'TWSE:000021', 'TWSE:000022'];
+  const row = { account: SAMPLE_ACCOUNT, kind: 'margin', direction: 'long', averagePrice: 10, lots: false } as const;
+  const facts: TradingFacts = { ...stripped({ ...base, realized: [], openLots: [] }), positionDays: [
+    { ...row, instrument: id, day: early, quantity: 1000, unrealized: 1 }, { ...row, instrument: id, day: LAST, quantity: 2000, unrealized: 2 },
+    { ...row, instrument: gone, day: early, quantity: 1000, unrealized: 3 }, { ...row, instrument: 'TWSE:000023', day: LAST, quantity: 1000, unrealized: 4 },
+    ...[early, LAST].map((day) => ({ ...row, kind: 'cash' as const, instrument: id, day, quantity: 9000, unrealized: 9, lots: true })),
+  ] };
+  const given = (through: string) => buildInput(facts, { days: sample.days, bars: new Map(), events: [], unknown: [], index: [] }, [through])!.holdings!.map((h) => [h.instrument, h.quantity, h.unrealized]);
+  assert.deepEqual([given(early), given(LAST)], [[[id, 1000, 1]], [[id, 2000, 2], ['TWSE:000023', 1000, 4]]]);
+  assert.deepEqual(traded(facts), { instruments: [id, 'TWSE:000023'], from: LAST });
+
+  // 兩個帳戶查到的日子不同；已實現連假日都查過；同一檔同時有融資和融券。
+  const holiday = addDays(LAST, 3);
+  const two: TradingFacts = {
+    ...facts, accounts: [...facts.accounts, { account: 'other', source: 'x', at: null }],
+    covered: [...facts.covered, { account: SAMPLE_ACCOUNT, what: 'realized', day: holiday, state: 'ok' }, { account: 'other', what: 'realized', day: early, state: 'ok' }, { account: 'other', what: 'positions', day: early, state: 'lots_missing' }, { account: 'other', what: 'positions', day: LAST, state: 'suspicious' }],
+    positionDays: [...facts.positionDays, { ...row, account: 'other', instrument: 'TWSE:000024', day: early, quantity: 1, unrealized: 5 }, { ...row, account: 'other', instrument: id, day: early, quantity: 2, unrealized: 6, lots: true }, { ...row, direction: 'short', instrument: id, day: early, quantity: 3, unrealized: 7, lots: true }],
+  };
+  const both = buildInput(two, { days: sample.days, bars: new Map(), events: [], unknown: [], index: [] }, [LAST])!;
+  assert.deepEqual([both.through, both.holdings!.map((h) => [h.account, h.instrument, h.unrealized])], [early, [[SAMPLE_ACCOUNT, id, 1], ['other', 'TWSE:000024', 5]]]);
+  assert.deepEqual(booksThrough(two), { positions: early, realized: early }, '可疑的不算查到');
+});
+
 test('交易日曆：行情以前與以後的用帳務的日子補，中間沒有行情的不補', () => {
   const lot = { tradeId: null, openPrice: 1, quantity: 1, fee: 1, tax: 0, interest: 0, borrowFee: 0, dividendInPnl: 0 };
   const of = { account: 'a', instrument: 'TWSE:000021', kind: 'cash', direction: 'long' } as const;
@@ -239,9 +311,9 @@ test('交易日曆：行情以前與以後的用帳務的日子補，中間沒�
     accounts: [], names: [], positionDays: [], marks: [], received: [], feePlans: [],
     realized: [{ ...of, id: 'r', closeDay: '2026-01-10', price: 1, quantity: 1, pnl: 0, closeCost: 0, lots: [{ ...lot, openDay: '2025-12-30' }] }],
     openLots: [{ ...of, tradeId: null, openDay: '2026-01-13', openPrice: 1, quantity: 1, asOf: '2026-01-14', fee: 1 }],
-    covered: [{ account: 'a', what: 'positions', day: '2026-01-14', state: 'ok' }, { account: 'a', what: 'positions', day: '2026-01-15', state: 'suspicious' }, { account: 'a', what: 'realized', day: '2026-01-17', state: 'ok' }],
+    covered: [{ account: 'a', what: 'positions', day: '2026-01-14', state: 'ok' }, { account: 'a', what: 'positions', day: '2026-01-15', state: 'suspicious' }, { account: 'a', what: 'positions', day: '2026-01-16', state: 'lots_missing' }, { account: 'a', what: 'realized', day: '2026-01-17', state: 'ok' }],
   };
-  assert.deepEqual(calendarOf(facts, ['2026-01-05', '2026-01-12']), ['2025-12-30', '2026-01-05', '2026-01-12', '2026-01-13', '2026-01-14']);
+  assert.deepEqual(calendarOf(facts, ['2026-01-05', '2026-01-12']), ['2025-12-30', '2026-01-05', '2026-01-12', '2026-01-13', '2026-01-14', '2026-01-16']);
   assert.deepEqual(traded(facts), { instruments: ['TWSE:000021'], from: '2025-12-30' });
   assert.equal(traded({ ...facts, openLots: [{ ...facts.openLots[0]!, openDay: '2025-12-29' }] })!.from, '2025-12-29');
 });

@@ -61,3 +61,15 @@ test('不知道的是 null，不是 0：沒配到明細的、融資的除權息�
   assert.deepEqual(facts.received, [{ account: 'acct-1', instrument: 'TWSE:000011', day: '2026-01-15', amount: 1234.5 }]);
   assert.deepEqual(facts.feePlans, [{ account: 'acct-1', from: '2026-01-01', discount: 0.6, minFee: 1, basis: 'auto' }]);
 });
+
+test('還抱著、沒有明細的一檔：股名、方向、均價與未實現照庫存清單給，說沒有明細；買進的批不給', async () => {
+  const db = await open();
+  positionsRound(db, '2026-03-04', [position(), position({ code: '9102', cond: 'MarginTrading' })], [[openLot()], undefined]);
+  rebuild(db);
+  db.exec("UPDATE instrument SET name = '編的'");
+  const facts = readTradingFacts(db, ['acct-1']);
+  assert.deepEqual(facts.covered.map((c) => [c.what, c.state]), [['positions', 'lots_missing']]);
+  assert.equal(facts.openLots.length, 1);
+  assert.deepEqual(facts.positionDays.map((p) => [p.instrument.slice(-4), p.kind, p.direction, p.lots, p.averagePrice, p.unrealized]), [['9101', 'cash', 'long', true, 50, 1000], ['9102', 'margin', 'long', false, 50, 1000]]);
+  assert.deepEqual(facts.names.map((n) => n.instrument.slice(-4)), ['9101', '9102']);
+});

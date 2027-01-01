@@ -204,7 +204,7 @@ export function inkOn(tone: Rgba, back: Rgba, percent: number, inks: readonly [R
 // ---- 交易明細 ----
 
 export const REASONS: Readonly<Record<Reason, string>> = {
-  lotsMissing: '券商的明細不齊', closeCost: '平倉的費用對不起來', noPrice: '沒有收盤價', badDay: '日期對不上交易日', feeMissing: '買進沒有手續費', dividendUnknown: '有除權息、金額拿不到',
+  lotsMissing: '券商的明細不齊', holdingLots: '還抱著，買進的明細還對不上', closeCost: '平倉的費用對不起來', noPrice: '沒有收盤價', badDay: '日期對不上交易日', feeMissing: '買進沒有手續費', dividendUnknown: '有除權息、金額拿不到',
   dividendInPnl: '不知道券商的損益含多少股利', shortDividend: '融券遇到除權息', rightsIssue: '現金增資，股數待確認', ratioUnknown: '減資或分割的比例拿不到', priceFar: '價格和當天的行情差太多', priceBasis: '分不出是分割前還是分割後的價格', stockDividend: '配股的股數對不上', eventUnknown: '除權息或分割還沒查齊，或股數對不上',
 };
 /** 一段一列。key 不看 id（重算過 id 會換）：展開著的那一段，新的一份回來還找得到。 */
@@ -265,6 +265,11 @@ export function sortTrades(rows: readonly TradeRow[], by: TradeSort, ascending: 
 export const filterTrades = (rows: readonly TradeRow[], filter: 'all' | 'win' | 'loss' | 'open'): TradeRow[] =>
   rows.filter((r) => filter === 'all' || (filter === 'open' ? r.close === null : r.close !== null && r.pnl !== null && (filter === 'win' ? r.pnl > 0 : r.pnl < 0)));
 
+/** 還抱著、買進的明細對不上的那幾檔（融券不算持股）：股數、市值、佔比都不含它們。 */
+export const unlisted = (a: AnalysisReport): ReadonlySet<string> => new Set(a.report.totals.coarse.items.filter((x) => x.reason === 'holdingLots' && x.direction === 'long').map((x) => x.instrument));
+/** 接在持股的數字後面；沒有就不寫。 */
+export const besides = (a: AnalysisReport): string => { const n = unlisted(a).size; return n ? `不含明細對不上的 ${n} 檔` : ''; };
+
 /** 總損益下面要寫出來的：有沒有算不進去、對不起來的。空的是一切正常。 */
 export interface Notice { id: string; text: string; warn: boolean }
 export function notices(a: AnalysisReport, state: Pick<AnalysisState, 'feePlans' | 'problem'>, money: (n: number) => string): Notice[] {
@@ -273,13 +278,13 @@ export function notices(a: AnalysisReport, state: Pick<AnalysisState, 'feePlans'
   const say = (id: string, text: string, warn = true) => { out.push({ id, text, warn }); };
   if (state.problem) say('problem', state.problem === 'database' ? '帳務資料庫打不開，看到的是上一次算好的' : '上一次沒有重算成功，看到的是再上一次的');
   if (state.feePlans.length) say('fees', '照你填的手續費折扣算，和券商 App 的損益會不一樣', false);
-  if (t.coarse.items.length) say('coarse', `${t.coarse.items.length} 筆沒算進曲線與報酬率`);
+  if (t.coarse.items.length) say('coarse', `${t.coarse.items.length} 筆沒算進曲線與報酬率${t.coarse.unknown ? `，其中 ${t.coarse.unknown} 筆還不知道賺賠，總損益也不含` : ''}`);
   if (a.report.selection === 'trade' && episodes.incomplete > 0) say('incomplete', `${episodes.incomplete} 段的明細不齊，沒算進勝率、盈虧比與獲利因子`);
   if (!t.check.ok) say('difference', `每天的損益加起來，和總損益差 ${money(Math.abs(t.check.difference))} 元，對不起來`);
   if (costs.unsplit > 0) say('unsplit', `有 ${money(costs.unsplit)} 元拆不出是手續費還是稅，用券商的合計`);
   if (a.checks.quantity.length) say('quantity', `${new Set(a.checks.quantity.map((q) => q.instrument)).size} 檔算出來的股數和券商的不一樣`);
   if (a.checks.jumps.length) say('jumps', `${new Set(a.checks.jumps.map((j) => j.instrument)).size} 檔有一天的漲跌大得不合理，可能少了除權或分割的資料`);
-  if (a.checks.unmatchedReceived.length) say('received', `${a.checks.unmatchedReceived.length} 筆你填的實收股利對不到除息日`);
+  if (a.checks.unmatchedReceived.length) say('received', `${a.checks.unmatchedReceived.length} 筆你填的實收股利沒有照算：對不到除息日，或那一檔有明細對不上的`);
   if (a.omitted > 0) say('omitted', `段數太多，明細少列了 ${a.omitted} 段比較早的；合計照全部的算`);
   return out;
 }

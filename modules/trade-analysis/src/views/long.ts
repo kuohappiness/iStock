@@ -1,6 +1,6 @@
 // 切到「長期持有」整頁換掉：XIRR 和同期投入大盤比、價格與平均成本、每一檔、標記。數字從第一次買進算起，不看上面選的期間（總損益那一塊照期間）。
 import type { AnalysisReport, InstrumentId } from '@istock/sdk';
-import { against, dividendWord, longDay, longTotal, pct, shown, toneOf } from '../core.ts';
+import { against, besides, dividendWord, longDay, longTotal, pct, shown, toneOf, unlisted } from '../core.ts';
 import { amount, COLOR, gain, h, link, swatch, table, term, value } from '../dom.ts';
 import { lineChart } from '../chart.ts';
 import type { Env, Fact } from '../env.ts';
@@ -21,7 +21,7 @@ export function longMetrics(env: Env, whole: AnalysisReport | undefined): Fact[]
   return [
     { term: 'XIRR', value: x ? value(x, toneOf(whole!.report.returns.xirr.value)) : none(), note: x?.note },
     { term: '同期投入大盤', value: m ? value(m) : none(), note: m?.note },
-    { term: '未實現損益', value: float === undefined ? none() : h('b', {}, gain(float, env.words.gain(float), env.words.masked())) },
+    { term: '未實現損益', value: float === undefined ? none() : !heldOf(whole!).length && besides(whole!) ? h('b', { class: 'ta-none' }, '—') : h('b', {}, gain(float, env.words.gain(float), env.words.masked())), note: whole && besides(whole) },
   ];
 }
 function facts(env: Env, whole: AnalysisReport): Fact[] {
@@ -35,7 +35,7 @@ function facts(env: Env, whole: AnalysisReport): Fact[] {
   const total = longTotal(rows);
   const all = shown(total, pct);
   return [
-    { term: '投入成本', value: money(cost), note: `${rows.length} 檔` },
+    { term: '投入成本', value: money(cost), note: [`${rows.length} 檔`, besides(whole)].filter(Boolean).join('，') },
     { term: '持股市值', value: money(market), note: cost > 0 ? `比成本 ${pct(market / cost - 1)}` : '' },
     { term: '累計現金股利', value: money(dividends), note: dividendWord(whole) === '實收' ? '實收' : '估算，稅費前' },
     { term: '含息總報酬', value: value(all, toneOf(total.value)), note: all.note },
@@ -50,6 +50,7 @@ export function drawLong(env: Env, whole: AnalysisReport, factsRow: (facts: Fact
   const id = env.picked.long !== undefined && rows.some((r) => r.instrument === env.picked.long) ? env.picked.long : rows[0]!.instrument as InstrumentId;
   const masked = env.words.masked();
   const cell = (text: string) => amount(text, masked);
+  const bare = unlisted(whole);
   return [
     factsRow(facts(env, whole)),
     h('h2', {}, env.name(id)),
@@ -59,7 +60,7 @@ export function drawLong(env: Env, whole: AnalysisReport, factsRow: (facts: Fact
       const rate = shown(r.rate, pct);
       return [
         link(`long-${r.instrument}`, env.name(r.instrument), () => { env.picked.long = r.instrument as InstrumentId; env.render(); }, { 'aria-pressed': String(r.instrument === id) }),
-        cell(env.words.quantity(r.quantity)), cell(env.words.money(r.value)), gain(r.value - r.cost, env.words.gain(r.value - r.cost), masked), cell(env.words.money(r.dividends)),
+        h('span', {}, cell(env.words.quantity(r.quantity)), bare.has(r.instrument) && h('em', {}, '另有明細對不上的')), cell(env.words.money(r.value)), gain(r.value - r.cost, env.words.gain(r.value - r.cost), masked), cell(env.words.money(r.dividends)),
         h('span', { class: rate.missing ? 'ta-none' : toneOf(r.rate.value) }, rate.text), r.averageCost.value === null ? '—' : cell(env.words.price(r.averageCost.value)),
         r.next ? h('span', {}, longDay(r.next.day), r.next.cash === null ? h('em', {}, '金額未公告') : h('em', {}, `每股 ${r.next.cash.toFixed(2)} `, term('預計'))) : h('span', { class: 'ta-none' }, '尚未公告'),
         unmark(env, r.instrument),
@@ -94,9 +95,10 @@ const unmark = (env: Env, id: string): Node => h('span', { class: 'ta-edit' }, l
 /** 標過、但上面的表列不出來的（賣光了、排不出每天的部位）：還是不算進勝率，所以要看得到、改得回來。 */
 function gone(env: Env, whole: AnalysisReport, rows: Rows): Node | undefined {
   const known = new Set(whole.report.longTerm.map((r) => r.instrument));
+  const bare = unlisted(whole);
   const list = Object.entries(whole.marks).filter(([id, m]) => m === 'long' && !rows.some((r) => r.instrument === id)).map(([id]) => id);
   if (!list.length) return undefined;
-  return h('section', { class: 'ta-marks' }, h('h2', {}, '也標成長期持有'), h('ul', {}, ...list.map((id) => h('li', {}, h('span', {}, env.name(id)), h('small', {}, known.has(id) ? '已經賣光' : '還排不出每天的部位'), unmark(env, id)))));
+  return h('section', { class: 'ta-marks' }, h('h2', {}, '也標成長期持有'), h('ul', {}, ...list.map((id) => h('li', {}, h('span', {}, env.name(id)), h('small', {}, bare.has(id) ? '還抱著，買進的明細還對不上' : known.has(id) ? '已經賣光' : '還排不出每天的部位'), unmark(env, id)))));
 }
 
 /** 建議標成長期持有的，與現在抱著、還算交易的。按了才算，以前的勝率會跟著變，先寫明。 */

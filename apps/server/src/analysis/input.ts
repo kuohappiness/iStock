@@ -1,6 +1,6 @@
 // 把帳務與行情排成計算套件要的輸入（packages/trade-analysis 的 AnalysisInput）。純函式，不讀檔。
 import type { TradingFacts } from '@istock/accounting';
-import { taxClassOf, throughDay } from '@istock/trade-analysis';
+import { isChecked, taxClassOf, throughDay } from '@istock/trade-analysis';
 import type { AnalysisInput, ShareEvent, TaxClass } from '@istock/trade-analysis';
 import { OTHER } from './market-facts.ts';
 import type { MarketFacts } from './market-facts.ts';
@@ -35,13 +35,22 @@ export function sameInstrument(facts: TradingFacts, latest: ReadonlyMap<string, 
   };
 }
 
-/** 帳務裡出現過的每一檔，和最早的買進日；什麼都沒有的是 undefined。 */
+/** 每個帳戶最後一次查到的庫存裡，沒有每一批明細的那幾檔。 */
+function withoutLots(facts: TradingFacts): TradingFacts['positionDays'] {
+  const latest = new Map<string, string>();
+  for (const c of facts.covered) if (c.what === 'positions' && isChecked(c) && c.day > (latest.get(c.account) ?? '')) latest.set(c.account, c.day);
+  return facts.positionDays.filter((p) => !p.lots && p.day === latest.get(p.account));
+}
+
+/** 帳務裡出現過的每一檔，和最早的買進日（沒有明細的是查到庫存那天）；什麼都沒有的是 undefined。 */
 export function traded(facts: TradingFacts): { instruments: string[]; from: string } | undefined {
-  const all = [...facts.realized, ...facts.openLots];
+  const bare = withoutLots(facts);
+  const all = [...facts.realized, ...facts.openLots, ...bare];
   if (!all.length) return undefined;
   let from = '9999-12-31';
   for (const r of facts.realized) for (const day of [r.closeDay, ...(r.lots ?? []).map((l) => l.openDay)]) if (day < from) from = day;
   for (const o of facts.openLots) if (o.openDay < from) from = o.openDay;
+  for (const p of bare) if (p.day < from) from = p.day;
   return { instruments: [...new Set(all.map((r) => r.instrument))].sort(), from };
 }
 
@@ -56,7 +65,7 @@ export function calendarOf(facts: TradingFacts, days: readonly string[]): string
   const see = (day: string): void => { if (day < first || day > last) out.add(day); };
   for (const r of facts.realized) { see(r.closeDay); for (const l of r.lots ?? []) see(l.openDay); }
   for (const o of facts.openLots) see(o.openDay);
-  for (const c of facts.covered) if (c.what === 'positions' && c.state === 'ok') see(c.day);
+  for (const c of facts.covered) if (c.what === 'positions' && isChecked(c)) see(c.day);
   return [...out].sort();
 }
 
@@ -67,10 +76,12 @@ export function buildInput(facts: TradingFacts, market: MarketFacts, sources: re
   if (through === null) return undefined;
   // 預告的數字還會改：到了、官方結果還沒公布的當成不知道多少；更後面的只拿來寫「下次除息」。
   const events = market.events.map(({ forecast, ...e }): ShareEvent => (forecast && e.day <= through ? { ...e, cash: null, stock: null } : e));
+  // 行情可能比庫存晚幾天：數字用算到的那天的；那天還沒有的是之後才買的。
+  const holdings = withoutLots(facts).flatMap((b) => facts.positionDays.filter((p) => p.day === through && p.account === b.account && p.instrument === b.instrument && p.kind === b.kind && p.direction === b.direction));
   const taxClass = new Map<string, TaxClass>();
   for (const { instrument } of [...facts.realized, ...facts.openLots]) { const cls = taxClassOf(instrument.slice(instrument.indexOf(':') + 1)); if (cls) taxClass.set(instrument, cls); }
   return {
-    days, through, realized: facts.realized, openLots: facts.openLots, positionDays: facts.positionDays, bars: market.bars, events, unknown: market.unknown, received: facts.received,
+    days, through, realized: facts.realized, openLots: facts.openLots, positionDays: facts.positionDays, holdings, bars: market.bars, events, unknown: market.unknown, received: facts.received,
     index: market.index, marks: new Map(facts.marks.map((m) => [m.instrument, m.mark])), feePlans: facts.feePlans, taxClass,
   };
 }
