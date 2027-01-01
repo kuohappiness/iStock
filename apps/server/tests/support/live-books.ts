@@ -14,8 +14,8 @@ import { barOf, books as sampleBooks, pricesOf, putShares, sample, settings } fr
 const shown = (text: string): string => text.replace(/(TWSE|TPEX):91/g, '$1:12');
 const stored = (text: string): string => text.replace(/(TWSE|TPEX):12/g, '$1:91');
 
-/** collect：晚上收集完，多了最後一天。broken、mended：帳務檔打不開、又好了。spoil：讀出來的算不了。empty：有帳戶，還沒有任何一筆買賣。forget、back：帳務刪掉、又有了。hold、release：正在收集，存設定要排隊。 */
-export type BooksStep = 'collect' | 'broken' | 'mended' | 'spoil' | 'empty' | 'forget' | 'back' | 'hold' | 'release';
+/** collect：晚上收集完，多了最後一天。broken、mended：帳務檔打不開、又好了。spoil：讀出來的算不了。empty：有帳戶，還沒有任何一筆買賣。unlisted：除息的那一檔沒有買進的明細；bare：還抱著的全都沒有明細，也沒有平倉。forget、back：帳務刪掉、又有了。hold、release：正在收集，存設定要排隊。 */
+export type BooksStep = 'collect' | 'broken' | 'mended' | 'spoil' | 'empty' | 'forget' | 'back' | 'unlisted' | 'bare' | 'hold' | 'release';
 export interface LiveBooks extends BooksSource { step(name: BooksStep): void }
 
 /** 除息的是虛構的第 5 檔（帳務最後還抱著）：哪一天、每股幾元。 */
@@ -56,11 +56,15 @@ export async function liveBooks(): Promise<LiveBooks> {
     return facts;
   };
   const read = () => give(now());
+  const without = (facts: TradingFacts, gone: (id: string) => boolean): TradingFacts => ({
+    ...facts, openLots: facts.openLots.filter((o) => !gone(o.instrument)), positionDays: facts.positionDays.map((p) => (gone(p.instrument) ? { ...p, lots: false } : p)), covered: facts.covered.map((c) => (c.what === 'positions' ? { ...c, state: 'lots_missing' } : c)),
+  });
   const tell = () => { for (const fn of listeners) fn(); };
   const steps: Record<BooksStep, () => void> = {
     collect() { late = false; read(); }, broken() { view = { ...view, problem: 'database' }; }, mended: read, forget() { view = undefined; }, back: read,
     spoil() { view = { books: { ...view!.books!, bytes: new TextEncoder().encode('{}').buffer as ArrayBuffer } }; },
     empty: () => give({ ...now(), realized: [], openLots: [], positionDays: [] }),
+    unlisted() { give(without(now(), (id) => PAID.fifth.test(id))); }, bare() { const all = without(now(), () => true); give({ ...all, realized: [], positionDays: all.positionDays.filter((p) => p.day >= sample.days.at(-2)!) }); },
     hold() { free = new Promise((resolve) => { release = resolve; }); }, release: () => release(),
   };
   read();

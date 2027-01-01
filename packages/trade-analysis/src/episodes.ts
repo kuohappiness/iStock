@@ -150,10 +150,12 @@ export function spanOf(unit: Unit, m: Market, last: number): Span {
   };
 }
 
-/** 明細不齊的那一檔，平倉那天以前開始的每一段都可能少了股數；有一批日子不對的，不知道是哪一段的。都不算勝負。 */
+/** 平倉的明細不齊的那一檔，平倉那天以前開始的每一段都可能少了股數；還抱著的沒有明細，那一檔的每一段都是；有一批日子不對的，不知道是哪一段的。都不算勝負。 */
 export function incompleteUnits(units: readonly Unit[], built: Lots): Set<number> {
   const out = new Set<number>();
   for (const lump of built.lumps) for (const u of units) if (u.account === lump.account && u.instrument === lump.instrument && (u.direction === lump.direction || u.direction === 'both') && u.start <= lump.close) out.add(u.id);
+  // 剩下的股數不在裡面，看起來賣光的那一段可能還沒賣光。當沖自己一段，不受影響。
+  for (const h of built.holdings) for (const u of units) if (u.account === h.account && u.instrument === h.instrument && u.direction === h.direction && u.kind !== 'dayTrade') out.add(u.id);
   for (const bad of units) if (bad.reason === 'badDay') for (const u of units) if (u.account === bad.account && u.instrument === bad.instrument && (u.direction === bad.direction || u.direction === 'both')) out.add(u.id);
   return out;
 }

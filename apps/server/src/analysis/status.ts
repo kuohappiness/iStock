@@ -1,6 +1,7 @@
 // istock-admin analysis-status 印什麼（docs/tasks/trade-analysis.md 第 3 段）：算不算得出來、哪些要確認、是哪一種原因。
 // 只有個數、日期與原因：沒有代號、股數、金額、帳戶的代稱（AC-T-11）。
 import type { TradingFacts } from '@istock/accounting';
+import { isChecked } from '@istock/trade-analysis';
 import type { Analysis, Reason } from '@istock/trade-analysis';
 
 export interface AnalysisStatus {
@@ -22,7 +23,7 @@ export interface AnalysisStatus {
 export function booksThrough(facts: TradingFacts): { positions: string | null; realized: string | null } {
   const of = (what: 'positions' | 'realized') => {
     const last = new Map<string, string>();
-    for (const c of facts.covered) if (c.what === what && c.state === 'ok' && c.day > (last.get(c.account) ?? '')) last.set(c.account, c.day);
+    for (const c of facts.covered) if (c.what === what && isChecked(c) && c.day > (last.get(c.account) ?? '')) last.set(c.account, c.day);
     return last.size && last.size === facts.accounts.length ? [...last.values()].sort()[0]! : null;
   };
   return { positions: of('positions'), realized: of('realized') };
@@ -41,10 +42,12 @@ export function summarizeAnalysis(facts: TradingFacts, days: readonly string[], 
   const split = new Set(analysis.units.flatMap((u) => u.lots.map((l) => l.realizedId)));
   const known = new Set(days);
   for (const r of facts.realized) if (r.closeDay <= analysis.through! && !split.has(r.id)) see(known.has(r.closeDay) ? 'lotsMissing' : 'badDay', r.closeDay.slice(0, 4));
+  if (totals.coarse.items.some((i) => i.reason === 'holdingLots')) see('holdingLots', now);
   const groups = Map.groupBy(totals.coarse.items, (i) => i.reason);
   return {
-    ...(curve.days[0] === undefined ? {} : { since: curve.days[0] }),
-    counts: { realized: facts.realized.length, openLots: facts.openLots.length, instruments: new Set([...facts.realized, ...facts.openLots].map((r) => r.instrument)).size, closed: episodes.list.length, open: episodes.open },
+    // 一天都排不出來、但有總數的：不寫的話畫面會以為一筆買賣都沒有。
+    ...(curve.days[0] !== undefined ? { since: curve.days[0] } : totals.coarse.items.length ? { since: analysis.through! } : {}),
+    counts: { realized: facts.realized.length, openLots: facts.openLots.length, instruments: new Set([...facts.realized, ...facts.openLots, ...totals.coarse.items].map((r) => r.instrument)).size, closed: episodes.list.length, open: episodes.open },
     coarse: [...groups].map(([reason, items]) => { const [from, to] = years.get(reason) ?? []; return { reason, items: items.length, unknown: items.filter((i) => i.pnl === null).length, instruments: new Set(items.map((i) => i.instrument)).size, ...(from === undefined || to === undefined ? {} : { from, to }) }; }).sort((a, b) => b.items - a.items || (a.reason < b.reason ? -1 : 1)),
     checks: {
       prices: checks.prices, quantity: checks.quantity.length, jumps: checks.jumps.length, unsplit: checks.unsplit, unmatchedReceived: checks.unmatchedReceived.length, totals: totals.check.ok,
@@ -54,12 +57,12 @@ export function summarizeAnalysis(facts: TradingFacts, days: readonly string[], 
 }
 
 const REASONS: Readonly<Record<Reason, string>> = {
-  lotsMissing: '買進的明細不齊', closeCost: '賣出的稅費倒推不出合理的數字', noPrice: '沒有收盤價（或找不到是哪個市場）', badDay: '日子對不上交易日，或庫存比算到的那天舊', feeMissing: '買進（融券是賣出）的手續費或稅不知道',
+  lotsMissing: '買進的明細不齊', holdingLots: '還抱著的，買進的明細還對不上（賺賠用券商的未實現；這一檔不算勝負）', closeCost: '賣出的稅費倒推不出合理的數字', noPrice: '沒有收盤價（或找不到是哪個市場）', badDay: '日子對不上交易日，或庫存比算到的那天舊', feeMissing: '買進（融券是賣出）的手續費或稅不知道',
   dividendUnknown: '抱著的期間有除權息，每股多少還不知道', dividendInPnl: '不知道券商的損益裡含多少除權息', shortDividend: '融券、借券遇到除權息', rightsIssue: '現金增資除權', ratioUnknown: '減資或分割，換幾股還不知道',
   eventUnknown: '除權息、減資或分割還沒查齊，或股數和庫存對不上', priceFar: '買進或賣出的價格和那天的行情差兩倍以上，不照算', priceBasis: '分不出買進價是減資、分割以前還是以後的', stockDividend: '配股的股數對不上，或還沒進帳戶',
 };
 const STATES: Readonly<Record<Exclude<AnalysisStatus['state'], 'ok'>, string>> = {
-  noAccounts: '還沒有證券帳戶的帳務：先照 accounting-status 收集', empty: '帳務裡還沒有平倉，也沒有哪一天買進的明細', notYet: '還沒有一天是帳務和行情都齊的，先不算',
+  noAccounts: '還沒有證券帳戶的帳務：先照 accounting-status 收集', empty: '帳務裡還沒有平倉，也沒有庫存', notYet: '還沒有一天是帳務和行情都齊的，先不算',
 };
 export function analysisLines(s: AnalysisStatus): string[] {
   const out = [`日 K 更新到 ${s.sources.prices ?? '（還沒抓過）'}｜公司行動更新到 ${s.sources.actions ?? '（還沒抓過）'}｜股利更新到 ${s.sources.dividends ?? '（還沒抓齊過）'}`];
@@ -67,7 +70,7 @@ export function analysisLines(s: AnalysisStatus): string[] {
   if (s.state !== 'ok') return [`還沒算：${STATES[s.state]}`, ...out];
   const { counts, coarse, checks, cost } = s;
   out.unshift(`算到 ${s.through}，從 ${s.since ?? s.through} 起`);
-  if (counts) out.push(`帳務：平倉 ${counts.realized} 筆、還沒賣的 ${counts.openLots} 批、${counts.instruments} 檔｜不算標成長期持有的：算得出勝負的 ${counts.closed} 段、還抱著 ${counts.open} 段`);
+  if (counts) out.push(`帳務：平倉 ${counts.realized} 筆、還沒賣的 ${counts.openLots} 批、${counts.instruments} 檔｜不算標成長期持有的：算得出勝負的 ${counts.closed} 段、有明細、還抱著 ${counts.open} 段`);
   if (coarse?.length) {
     out.push('算不出每天部位、只有總數的：');
     for (const c of coarse) out.push(`  ${REASONS[c.reason]}：${c.items} 項（${c.instruments} 檔${c.from === undefined ? '' : `，${c.from === c.to ? c.from : `${c.from}～${c.to}`} 年`}${c.unknown ? `；其中 ${c.unknown} 項還不知道賺賠` : ''}）`);
@@ -79,7 +82,7 @@ export function analysisLines(s: AnalysisStatus): string[] {
     if (checks.quantity) out.push(`推出來的股數和存下的庫存不一樣：${checks.quantity} 檔`);
     if (checks.jumps) out.push(`沒有公司行動、一天卻漲跌太多：${checks.jumps} 次`);
     if (checks.unsplit) out.push(`賣出的費用拆不出稅與手續費：${checks.unsplit} 筆`);
-    if (checks.unmatchedReceived) out.push(`你填的實收對不到是哪一次股利：${checks.unmatchedReceived} 筆`);
+    if (checks.unmatchedReceived) out.push(`你填的實收沒有照算（對不到除息日，或那一檔有明細對不上的）：${checks.unmatchedReceived} 筆`);
     if (checks.plansUnknown) out.push(`分不出券商的手續費打過折了沒：${checks.plansUnknown} 份折扣`);
     if (checks.suggestLong) out.push(`抱超過一年、沒賣過，可以標成長期持有的：${checks.suggestLong} 檔`);
   }

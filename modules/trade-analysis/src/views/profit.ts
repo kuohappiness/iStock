@@ -1,6 +1,6 @@
 // 獲利：累計報酬率、每月損益、各檔貢獻。交易明細在 trades.ts。
 import type { AnalysisReport, Rgba } from '@istock/sdk';
-import { against, hasMarket, inkOn, monthAsk, moneyUnit, pct, share, shown, strength, toneOf, yearRows } from '../core.ts';
+import { against, besides, hasMarket, inkOn, monthAsk, moneyUnit, pct, share, shown, strength, toneOf, yearRows } from '../core.ts';
 import { amount, choices, COLOR, gain, h, link, swatch, table, term, value } from '../dom.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
 import type { Answer } from '../store.ts';
@@ -18,7 +18,7 @@ export function facts({ now, before, words, period }: Env): Fact[] {
     { term: '超額報酬', value: value(excess, toneOf(r.excess.value)), note: excess.note || '和大盤同期相比' },
     { term: '年化波動率', value: value(vol), note: vol.note },
     { term: '獲利月份', value: h('b', {}, `${plus(now)} / ${months.length}`), note: before ? `${yearBefore(period)} ${plus(before)} / ${before.report.months.length}` : '' },
-    { term: '持股市值', value: h('b', {}, amount(words.money(market), words.masked())), note: `${now.report.concentration.holdings.length} 檔` },
+    { term: '持股市值', value: h('b', {}, amount(words.money(market), words.masked())), note: [`${now.report.concentration.holdings.length} 檔`, besides(now)].filter(Boolean).join('，') },
     { term: '手續費與稅', value: h('b', {}, amount(words.money(costs.total), words.masked())), note: before ? `${yearBefore(period)} ${words.money(before.report.costs.total)}` : '' },
   ];
 }
