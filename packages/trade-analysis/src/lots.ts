@@ -170,6 +170,8 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     if (bases.some((x) => Math.abs(originalPrice(lot.openPrice, resized, x) - price) >= 1e-9)) return null;
     return { price, quantity: resized.reduce((n, e) => n / e.ratio!, lot.quantity), resized, basis: bases.includes('net') ? 'net' : bases[0] };
   };
+  /** 配股是哪一次除權的：進帳那天以前最近的一次。 */
+  const giftFrom = (instrument: string, openDay: string): Event | undefined => m.of(instrument).events.findLast((e) => e.at <= cal.at(openDay) && (e.stock === null || e.stock > 0) && calendarDays(e.day, openDay) <= options.creditDays);
   const openEnd = (o: OpenLot): number => cal.onOrBefore(o.asOf);
   function* openings(): Generator<Opening> {
     const one = (of: { account: string; instrument: string; kind: Kind }, lot: ClosedLot | OpenLot, end: number): Opening[] => {
@@ -217,7 +219,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     if (raw.fee) lot.openRebate = fees.openRebate({ ...of, ...raw, fee: raw.fee });
     if (gift) {
       // 配股從除權日起就是自己的（應收）：掛到最近的那一次除權。
-      const from = inst.events.findLast((e) => e.at <= open && (e.stock === null || e.stock > 0) && calendarDays(e.day, raw.openDay) <= options.creditDays);
+      const from = giftFrom(of.instrument, raw.openDay);
       if (from) lot.open = from.at; else lot.reason = 'stockDividend';
     }
     const crossing = inst.events.filter((e) => e.at > lot.open && e.at <= end);
@@ -254,7 +256,16 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     return lot;
   };
 
-  const read = readIncluded(input.realized, m, fees, (r, lot, end, back) => (unseen(r.instrument, cal.at(lot.openDay), end) ? null : worse(openGap(m, r.instrument, { ...lot, openPrice: lot.openPrice + back }, end), m.of(r.instrument).bar.has(end) ? gap(r.price, end, m.of(r.instrument)) : null)));
+  const gifts = new Map<string, Set<number>>();
+  const seeGift = (account: string, instrument: string, lot: { openDay: string; openPrice: number }): void => {
+    const from = lot.openPrice === 0 ? giftFrom(instrument, lot.openDay)?.at : undefined;
+    if (from === undefined) return;
+    const key = `${account}|${instrument}`;
+    gifts.set(key, (gifts.get(key) ?? new Set()).add(from));
+  };
+  for (const r of input.realized) for (const lot of r.lots ?? []) seeGift(r.account, r.instrument, lot);
+  for (const o of input.openLots) seeGift(o.account, o.instrument, o);
+  const read = readIncluded(input.realized, m, fees, (r, lot, end, price) => (unseen(r.instrument, cal.at(lot.openDay), end) ? null : worse(openGap(m, r.instrument, { ...lot, openPrice: price }, end), m.of(r.instrument).bar.has(end) ? gap(r.price, end, m.of(r.instrument)) : null)), (instrument, openDay) => giftFrom(instrument, openDay)?.at, gifts);
   for (const given of read.realized) {
     const at = cal.at(given.closeDay);
     const r = sellFirst(given) ?? given;

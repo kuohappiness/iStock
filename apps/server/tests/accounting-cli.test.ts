@@ -114,23 +114,30 @@ test('analysis-status：印算到哪天、哪幾種算不出來與要看的個�
   let answer: () => AnalysisStatus = () => ({
     state: 'ok', sources: { prices: '2026-12-28', actions: '2026-12-25', dividends: '2026-12-24', positions: '2026-12-29', realized: null }, through: '2026-12-25', since: '2024-01-02', counts: { realized: 12, openLots: 3, instruments: 4, closed: 9, open: 2 },
     coarse: [{ reason: 'dividendUnknown', items: 2, unknown: 1, instruments: 1, from: '2024', to: '2026' }, { reason: 'noPrice', items: 1, unknown: 0, instruments: 1, from: '2025', to: '2025' }, { reason: 'eventUnknown', items: 1, unknown: 1, instruments: 1 }],
-    checks: { prices: { open: { lots: 3, near: 1, far: 2, unseen: 0 }, closed: { lots: 20, near: 4, far: 5, unseen: 6 } }, quantity: 1, jumps: 2, unsplit: 3, included: { without: 7, with: 1, followed: 2, unknown: 9, noInterest: 4, netPrice: 3, looksNet: 5, looksGross: 6 }, crossed: { cash: { closed: { stock: 1, rights: 2, resized: 3, pending: 4, missing: 21 }, open: { stock: 5, rights: 6, resized: 7, pending: 8, missing: 22 } }, margin: { closed: { stock: 9, rights: 10, resized: 11, pending: 12, missing: 23 }, open: { stock: 13, rights: 14, resized: 15, pending: 16, missing: 24 } } }, unmatchedReceived: 4, totals: false, plansUnknown: 5, suggestLong: 6 }, cost: { seconds: 0.4, readSeconds: 0.3, memoryMB: 30, pauseMs: 2 },
+    checks: { prices: { open: { lots: 3, near: 1, far: 2, unseen: 0 }, closed: { lots: 20, near: 4, far: 5, unseen: 6 } }, quantity: 1, jumps: 2, unsplit: 3, included: { without: 7, with: 1, followed: 2, unknown: 9, noInterest: 4, netPrice: 3, looksNet: 5, looksGross: 6, moved: 8, looksMoved: 10, looksKept: 11 }, crossed: { cash: { closed: { stock: 1, rights: 2, resized: 3, pending: 4, missing: 21 }, open: { stock: 5, rights: 6, resized: 7, pending: 8, missing: 22 } }, margin: { closed: { stock: 9, rights: 10, resized: 11, pending: 12, missing: 23 }, open: { stock: 13, rights: 14, resized: 15, pending: 16, missing: 24 } } }, unmatchedReceived: 4, totals: false, plansUnknown: 5, suggestLong: 6 }, cost: { seconds: 0.4, readSeconds: 0.3, memoryMB: 30, pauseMs: 2 },
   });
   const { cli } = await setup(t, {}, { 'analysis-status': () => answer() });
   const got = await cli(['analysis-status']);
   assert.deepEqual([got.code, got.out.trimEnd().split('\n')], [0, [
     '算到 2026-12-25，從 2024-01-02 起', '日 K 更新到 2026-12-28｜公司行動更新到 2026-12-25｜股利更新到 2026-12-24', '帳務的庫存查到 2026-12-29｜已實現查到 （還沒查齊）', '帳務：平倉 12 筆、還沒賣的 3 批、4 檔｜不算標成長期持有的：算得出勝負的 9 段、還抱著（有明細的）2 段',
     '算不出每天部位、只有總數的：', '  抱著的期間有除權息，每股多少還不知道：2 項（1 檔，2024～2026 年；其中 1 項還不知道賺賠）', '  沒有收盤價（或找不到是哪個市場）：1 項（1 檔，2025 年）', '  除權息、減資或分割還沒查齊，或股數和庫存對不上：1 項（1 檔；其中 1 項還不知道賺賠）',
-    '每天加起來和總數不一樣：算法有錯，回報給 AI', '買賣價和那天的最高最低比（超出一點的多半是零股、盤後，照算；差兩倍以上的不照算；那天沒有行情、換幾股還不知道的比不了）：', '  還沒賣的 3 批：差兩倍以上 2、超出一點 1、比不了 0', '  平倉的 20 批：差兩倍以上 5、超出一點 4、比不了 6', '推出來的股數和存下的庫存不一樣：1 檔', '沒有公司行動、一天卻漲跌太多：2 次', '賣出的費用拆不出稅與手續費：3 筆', '抱過除息的融資平倉，券商的損益：看得出沒含股利 7 筆、看得出含了 1 筆、照其他筆的 2 筆、分不出來 9 筆（其中明細沒寫利息的 4 筆、買進價可能扣過股利的 3 筆）；買進價像扣過股利的 5 筆、沒有扣過的 6 筆',
+    '每天加起來和總數不一樣：算法有錯，回報給 AI', '買賣價和那天的最高最低比（超出一點的多半是零股、盤後，照算；差兩倍以上的不照算；那天沒有行情、換幾股還不知道的比不了）：', '  還沒賣的 3 批：差兩倍以上 2、超出一點 1、比不了 0', '  平倉的 20 批：差兩倍以上 5、超出一點 4、比不了 6', '推出來的股數和存下的庫存不一樣：1 檔', '沒有公司行動、一天卻漲跌太多：2 次', '賣出的費用拆不出稅與手續費：3 筆', '抱過除息的融資平倉，券商的損益：看得出沒含股利 7 筆、看得出含了 1 筆、照其他筆的 2 筆、分不出來 9 筆（其中明細沒寫利息的 4 筆、買進價可能扣過股利或看不出來的 3 筆、除權時股數可能換過的 8 筆）；買進價像扣過股利的 5 筆、沒有扣過的 6 筆', '抱過除權的融資平倉，原本那一批的股數：像換過的 10 筆、沒有換過的 11 筆',
     '抱著的期間遇到的（同一筆可能算在好幾種，融券不算；數字還沒補齊的可能是前面任何一種，也可能只是現金股利；數不到的是沒有買進明細、日子對不上或沒有行情）：', '  現股賣掉的：除權配股 1 筆、現金增資 2 筆、減資或分割 3 筆、官方的數字還沒補齊 4 筆、數不到 21 筆', '  現股還抱著的：除權配股 5 批、現金增資 6 批、減資或分割 7 批、官方的數字還沒補齊 8 批、數不到 22 批',
     '  融資賣掉的：除權配股 9 筆、現金增資 10 筆、減資或分割 11 筆、官方的數字還沒補齊 12 筆、數不到 23 筆', '  融資還抱著的：除權配股 13 批、現金增資 14 批、減資或分割 15 批、官方的數字還沒補齊 16 批、數不到 24 批', '你填的實收沒有照算（對不到除息日，或那一檔有明細對不上的）：4 筆',
     '分不出券商的手續費打過折了沒：5 份折扣', '抱超過一年、沒賣過，可以標成長期持有的：6 檔', '花了 0.4 秒（讀帳務 0.3 秒）｜記憶體最多多 30 MB｜行情最久停頓 2 毫秒',
   ]]);
   const full = answer();
-  answer = () => ({ ...full, checks: { ...full.checks!, included: { without: 0, with: 0, followed: 0, unknown: 2, noInterest: 0, netPrice: 0, looksNet: 0, looksGross: 0 } } });
-  assert.match((await cli(['analysis-status'])).out, /照其他筆的 0 筆、分不出來 2 筆；買進價像扣過股利的 0 筆、沒有扣過的 0 筆\n/);
-  answer = () => ({ ...full, checks: { ...full.checks!, included: { without: 0, with: 0, followed: 0, unknown: 2, noInterest: 0, netPrice: 1, looksNet: 1, looksGross: 0 } } });
-  assert.match((await cli(['analysis-status'])).out, /分不出來 2 筆（其中明細沒寫利息的 0 筆、買進價可能扣過股利的 1 筆）；買進價像扣過股利的 1 筆、沒有扣過的 0 筆\n/);
+  answer = () => ({ ...full, checks: { ...full.checks!, included: { without: 0, with: 0, followed: 0, unknown: 2, noInterest: 0, netPrice: 0, looksNet: 0, looksGross: 0, moved: 0, looksMoved: 0, looksKept: 0 } } });
+  const quiet = (await cli(['analysis-status'])).out;
+  assert.match(quiet, /照其他筆的 0 筆、分不出來 2 筆；買進價像扣過股利的 0 筆、沒有扣過的 0 筆\n/);
+  assert.ok(!quiet.includes('原本那一批的股數'), '沒有抱過除權的不印');
+  for (const part of [{ moved: 1 }, { looksMoved: 2 }, { looksKept: 3 }]) {
+    answer = () => ({ ...full, checks: { ...full.checks!, included: { without: 0, with: 0, followed: 0, unknown: 2, noInterest: 0, netPrice: 0, looksNet: 0, looksGross: 0, moved: 0, looksMoved: 0, looksKept: 0, ...part } } });
+    const { out } = await cli(['analysis-status']);
+    assert.deepEqual([out.includes('除權時股數可能換過的 1 筆）'), out.includes('像換過的 2 筆、沒有換過的 0 筆'), out.includes('像換過的 0 筆、沒有換過的 3 筆')], ['moved', 'looksMoved', 'looksKept'].map((k) => k in part));
+  }
+  answer = () => ({ ...full, checks: { ...full.checks!, included: { without: 0, with: 0, followed: 0, unknown: 2, noInterest: 0, netPrice: 1, looksNet: 1, looksGross: 0, moved: 0, looksMoved: 0, looksKept: 0 } } });
+  assert.match((await cli(['analysis-status'])).out, /分不出來 2 筆（其中明細沒寫利息的 0 筆、買進價可能扣過股利或看不出來的 1 筆、除權時股數可能換過的 0 筆）；買進價像扣過股利的 1 筆、沒有扣過的 0 筆\n/);
   answer = () => ({ state: 'noAccounts', sources: { prices: null, actions: null, dividends: null } });
   assert.match((await cli(['analysis-status'])).out, /^還沒算：還沒有證券帳戶的帳務：先照 accounting-status 收集\n日 K 更新到 （還沒抓過）/);
   answer = () => { throw new AdminError('沒有算成（timeout）'); };

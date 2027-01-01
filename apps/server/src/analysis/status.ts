@@ -83,7 +83,8 @@ export function analysisLines(s: AnalysisStatus): string[] {
     if (checks.jumps) out.push(`沒有公司行動、一天卻漲跌太多：${checks.jumps} 次`);
     if (checks.unsplit) out.push(`賣出的費用拆不出稅與手續費：${checks.unsplit} 筆`);
     const { included: x } = checks;
-    if (x.without + x.with + x.followed + x.unknown) out.push(`抱過除息的融資平倉，券商的損益：看得出沒含股利 ${x.without} 筆、看得出含了 ${x.with} 筆、照其他筆的 ${x.followed} 筆、分不出來 ${x.unknown} 筆${x.noInterest + x.netPrice ? `（其中明細沒寫利息的 ${x.noInterest} 筆、買進價可能扣過股利的 ${x.netPrice} 筆）` : ''}；買進價像扣過股利的 ${x.looksNet} 筆、沒有扣過的 ${x.looksGross} 筆`);
+    if (x.without + x.with + x.followed + x.unknown) out.push(`抱過除息的融資平倉，券商的損益：看得出沒含股利 ${x.without} 筆、看得出含了 ${x.with} 筆、照其他筆的 ${x.followed} 筆、分不出來 ${x.unknown} 筆${x.noInterest + x.netPrice + x.moved ? `（其中明細沒寫利息的 ${x.noInterest} 筆、買進價可能扣過股利或看不出來的 ${x.netPrice} 筆、除權時股數可能換過的 ${x.moved} 筆）` : ''}；買進價像扣過股利的 ${x.looksNet} 筆、沒有扣過的 ${x.looksGross} 筆`);
+    if (x.looksMoved + x.looksKept) out.push(`抱過除權的融資平倉，原本那一批的股數：像換過的 ${x.looksMoved} 筆、沒有換過的 ${x.looksKept} 筆`);
     out.push('抱著的期間遇到的（同一筆可能算在好幾種，融券不算；數字還沒補齊的可能是前面任何一種，也可能只是現金股利；數不到的是沒有買進明細、日子對不上或沒有行情）：');
     for (const [kind, of] of [['現股', checks.crossed.cash], ['融資', checks.crossed.margin]] as const) for (const [when, c, unit] of [['賣掉的', of.closed, '筆'], ['還抱著的', of.open, '批']] as const) out.push(`  ${kind}${when}：除權配股 ${c.stock} ${unit}、現金增資 ${c.rights} ${unit}、減資或分割 ${c.resized} ${unit}、官方的數字還沒補齊 ${c.pending} ${unit}、數不到 ${c.missing} ${unit}`);
     if (checks.unmatchedReceived) out.push(`你填的實收沒有照算（對不到除息日，或那一檔有明細對不上的）：${checks.unmatchedReceived} 筆`);
