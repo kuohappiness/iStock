@@ -35,14 +35,24 @@ function run({ facts: bytes, market, indexes, sources: updated, missing, busyTim
   if (sources.prices === null || sources.actions === null || !existsSync(market)) return { state: 'notYet', sources };
   const db = new DatabaseSync(market, { readOnly: true });
   let input;
+  let bars;
   try {
     db.exec(`PRAGMA busy_timeout = ${Math.trunc(busyTimeoutMs)}`);
-    input = buildInput(facts, readMarketFacts(db, all.instruments, all.from, indexes, { through: sources.actions, missing, booked }), [sources.prices, sources.actions]);
+    const read = readMarketFacts(db, all.instruments, all.from, indexes, { through: sources.actions, missing, booked });
+    bars = read.bars;
+    input = buildInput(facts, read, [sources.prices, sources.actions]);
   } finally { db.close(); }
   if (!input) return { state: 'notYet', sources };
   const analysis = analyze(input);
   if (analysis.through === null) return { state: 'notYet', sources };
-  marketHash = createHash('sha256').update(JSON.stringify([input.days, [...input.bars], input.events, input.unknown, input.index])).digest('hex');
+  // 一檔一檔加進去：全部排成一個字串要好幾十 MB。
+  const hash = createHash('sha256').update(JSON.stringify([input.days, input.events, input.unknown, input.index]));
+  // day 只是第幾個日子，是哪一天看大家共用的那張表。
+  hash.update(JSON.stringify(bars.values().next().value?.days ?? []));
+  for (const [id, list] of bars) hash.update(`${id} ${list.day.length}`).update(list.day).update(list.values);
+  marketHash = hash.digest('hex');
+  // 計算套件已經排成自己的樣子，算好的會留著，原料不用。
+  bars.clear();
   answers = createAnswers(analysis, input, Object.fromEntries(facts.names.map((n) => [n.instrument, n.name])));
   return { state: 'ok', sources, through: analysis.through, ...summarizeAnalysis(facts, input.days, analysis) };
 }

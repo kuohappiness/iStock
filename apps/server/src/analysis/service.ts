@@ -1,7 +1,7 @@
 // 交易分析在伺服器這一端（docs/tasks/trade-analysis.md 3.10、第 3 段）：帳務是收集那邊開著檔時順便讀好的（../accounting/collector.ts 的 books），
 // 交給背景執行緒算（calculator.ts、worker.ts），算好的留在那裡回答畫面，一陣子沒人問就先放掉（resting.ts）；這裡只傳話、記「現在是哪一份」。
 // - 帳務有新的、行情更新到新的一天：只記下「有新的」（state 的 outdated），有人打開那一頁來問才算；使用者自己改設定的馬上算。算好以前，上一份照樣查得到。
-//   算一次要好幾百 MB，晚上收集時會變好幾次，大多沒有人在看。
+//   算一次要一百多 MB，晚上收集時會變好幾次，大多沒有人在看。
 // - 只放在記憶體。log 只有種類、秒數：沒有代號、金額，也不寫查了什麼。
 import { randomUUID } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';

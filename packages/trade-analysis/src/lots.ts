@@ -101,9 +101,8 @@ const originalPrice = (price: number, resized: readonly Event[], basis: Basis): 
   (basis === 'traded' ? price : resized.reduceRight((n, e) => n * e.ratio! + (basis === 'net' ? e.refund! : 0), price));
 /** 超出那天可能的成交價幾倍；1 是在裡面。有最高最低就用，另外放寬 1% 給零股與盤後；沒有就用漲跌幅限制推最寬的。 */
 function gap(price: number, at: number, of: Instrument): number {
-  const bar = of.bar.get(at);
-  const low = bar?.low !== undefined && bar.low > 0 ? bar.low * 0.99 : of.price[at]! / 1.23;
-  const high = bar?.high !== undefined && bar.high > 0 ? bar.high * 1.01 : of.price[at]! * 1.23;
+  const low = of.low[at]! > 0 ? of.low[at]! * 0.99 : of.price[at]! / 1.23;
+  const high = of.high[at]! > 0 ? of.high[at]! * 1.01 : of.price[at]! * 1.23;
   return price < low ? low / price : price > high ? price / high : 1;
 }
 const fits = (price: number, at: number, of: Instrument): boolean => gap(price, at, of) === 1;
@@ -121,7 +120,7 @@ function openGap(m: Market, instrument: string, lot: { openDay: string; openPric
   if (!(lot.openPrice > 0)) return 1;
   const open = m.cal.at(lot.openDay);
   const inst = m.of(instrument);
-  const resized = inst.bar.has(open) ? resizedOf(inst, open, end) : null;
+  const resized = inst.traded[open] ? resizedOf(inst, open, end) : null;
   return resized && Math.min(...(resized.length ? BASES : BASES.slice(0, 1)).map((basis) => gap(originalPrice(lot.openPrice, resized, basis), open, inst)));
 }
 
@@ -265,7 +264,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   };
   for (const r of input.realized) for (const lot of r.lots ?? []) seeGift(r.account, r.instrument, lot);
   for (const o of input.openLots) seeGift(o.account, o.instrument, o);
-  const read = readIncluded(input.realized, m, fees, (r, lot, end, price) => (unseen(r.instrument, cal.at(lot.openDay), end) ? null : worse(openGap(m, r.instrument, { ...lot, openPrice: price }, end), m.of(r.instrument).bar.has(end) ? gap(r.price, end, m.of(r.instrument)) : null)), (instrument, openDay) => giftFrom(instrument, openDay)?.at, gifts);
+  const read = readIncluded(input.realized, m, fees, (r, lot, end, price) => (unseen(r.instrument, cal.at(lot.openDay), end) ? null : worse(openGap(m, r.instrument, { ...lot, openPrice: price }, end), m.of(r.instrument).traded[end] ? gap(r.price, end, m.of(r.instrument)) : null)), (instrument, openDay) => giftFrom(instrument, openDay)?.at, gifts);
   for (const given of read.realized) {
     const at = cal.at(given.closeDay);
     const r = sellFirst(given) ?? given;
@@ -273,7 +272,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     if (!r.lots?.length || at < 0 || Math.abs(r.lots.reduce((n, l) => n + l.quantity, 0) - r.quantity) >= 1) { lumps.push({ realizedId: r.id, account: r.account, instrument: r.instrument, direction: r.direction, close: at >= 0 ? at : cal.onOrAfter(r.closeDay), pnl: r.pnl, reason: at < 0 ? 'badDay' : 'lotsMissing' }); continue; }
     const total = r.lots.reduce((n, l) => n + l.quantity, 0);
     // 平倉價不用換：是平倉那天的。
-    const sold = at > last ? 1 : m.of(r.instrument).bar.has(at) ? gap(r.price, at, m.of(r.instrument)) : null;
+    const sold = at > last ? 1 : m.of(r.instrument).traded[at] ? gap(r.price, at, m.of(r.instrument)) : null;
     const gaps = r.lots.map((l) => worse(openGap(m, r.instrument, l, at), sold));
     // 有一批的價格不對，同一筆的其他批也分不出各賺多少：整筆照股數分券商的損益，不拿價格倒推費用。
     const far = gaps.some(isFar);
