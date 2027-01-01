@@ -334,6 +334,17 @@ test('手機的每月損益：月份直排、年份橫排，一次四年，最�
   const months = new Map(fake.analysis.report({ selection: 'all' }).months.map((m) => [m.month, m.pnl]));
   const wan = (n: number) => `${/[1-9]/.test(Math.abs(n / 1e4).toFixed(1)) ? (n < 0 ? '-' : '+') : ''}${Math.abs(n / 1e4).toFixed(1)}`;
   assert.equal(now.rows[2]![4], wan(months.get(`${last}-03`)!), '最右邊是今年三月');
+  await page.locator(`[data-key="month-${last}-03"]`).tap();
+  const sold = fake.input.realized.filter((r) => r.closeDay.startsWith(`${last}-03`)).reduce((n, r) => n + r.pnl, 0);
+  const broker = page.locator('[data-section="monthly"] .ta-unit').filter({ hasText: '券商的已實現' });
+  await until(() => broker.innerText().catch(() => ''), (t) => t === `券商的已實現 ${signed(sold)}，和券商 App 對帳用`, '三月，券商的已實現');
+  await quiet(page);
+  // 遮住金額：換成圓點；月份的格子改成報酬率，打開再回來
+  await eye(page).tap();
+  await until(() => broker.innerText(), (t) => t === `券商的已實現 ${MASK}，和券商 App 對帳用`, '遮住');
+  await eye(page).tap();
+  await until(() => broker.innerText(), (t) => t.includes(signed(sold)), '打開');
+  await quiet(page);
   await tap(page, '‹ 更早的年份');
   assert.deepEqual((await grid()).years, Array.from({ length: last - 3 - first }, (_, i) => String(first + i)));
   assert.equal(await button(page, '‹ 更早的年份').count(), 0);

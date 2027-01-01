@@ -291,6 +291,14 @@ describe('AC-T-8 空的與不齊的資料', () => {
     assert.deepEqual(one(100_000, {}, { bars: { [A]: closes([100, null, 100]) } }), [unseen, 0], '沒有那天的日 K 比不了，照算');
     assert.deepEqual(one(100, {}, { events: [{ instrument: A, day: day(3), ratio: null }] }), [unseen, 1], '換幾股不知道，換不回買進當時的');
   });
+  test('券商的已實現：明細不齊的也算，照賣出那天分到期間裡；分成交易與長期持有也一樣', () => {
+    const of = { ...input({ bars: flat(), realized: [
+      sale(day(3), 110, [buy(1, 100, 1000)]), { ...sale(day(4), 110, [buy(1, 100, 1000)], { instrument: B }), lots: null, pnl: 700 },
+      { ...sale(day(7), 110, [buy(1, 100, 1000)]), lots: null, pnl: -50 }, sale(day(8), 90, [buy(6, 100, 1000)], { instrument: B }),
+    ] }), marks: new Map([[B, 'long' as const]]) };
+    const got = (selection: 'all' | 'trade' | 'long') => [[1, 5], [6, 9], [1, 9]].map(([from, to]) => run(of, { from: day(from!), to: day(to!), selection }).r.totals.brokerRealized);
+    assert.deepEqual([got('all'), got('trade'), got('long')], [[10_700, -10_050, 650], [10_000, -50, 9950], [700, -10_000, -9300]]);
+  });
   test('同一筆平倉有一批的價格不對：整筆照股數分券商的損益，加起來一樣；之後才平倉的算在還沒賣的', () => {
     const bars = { [A]: closes([100]) };
     const plan = { account: 'sample-1', from: '2020-01-01', discount: 0.5, minFee: 1, basis: 'auto' as const };
