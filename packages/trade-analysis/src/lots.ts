@@ -4,7 +4,7 @@
 // - 每一批的買進價、平倉價都和那天的最高最低比；差兩倍以上的當成價格不知道，不照算。
 // - 算不準的寫上原因，整段移到只有總數的那一塊，不猜。
 import { feeBook, floor, taxRate } from './fees.ts';
-import type { FeeBook, Opening } from './fees.ts';
+import type { FeeBook, Opening, Split } from './fees.ts';
 import { beforeCost, readIncluded } from './included.ts';
 import type { IncludedCheck } from './included.ts';
 import type { Event, Instrument, Market } from './market.ts';
@@ -197,7 +197,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   /** 股數是算到的那天以後的，而且中間還沒查到：和存下的庫存對過才算數。 */
   const later = new Set<Lot>();
 
-  const make = (of: Pick<Realized, 'account' | 'instrument' | 'kind' | 'direction'>, raw: Raw, end: number, sale: { id: string; at: number; price: number; pnl: number; cost: number; split: { tax: number; fee: number; rebate: number } | null; share: number } | null, priceFar: boolean): Lot => {
+  const make = (of: Pick<Realized, 'account' | 'instrument' | 'kind' | 'direction'>, raw: Raw, end: number, sale: { id: string; at: number; price: number; pnl: number; cost: number; split: Split | null; share: number } | null, priceFar: boolean): Lot => {
     const inst = m.of(of.instrument);
     const open = cal.at(raw.openDay);
     const gift = raw.openPrice === 0;
@@ -209,7 +209,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
       interest: closed ? raw.interest : 0, borrowFee: closed ? raw.borrowFee : 0, brokerPnl: closed ? sale.pnl : 0, included: closed ? raw.dividendInPnl ?? 0 : 0, changes: [], dividends: [], priceFar, reason: null,
     };
     if (closed) {
-      if (sale.split) { lot.closeFee = sale.split.fee * sale.share; lot.closeTax = sale.split.tax * sale.share; lot.closeRebate = sale.split.rebate * sale.share; } else lot.closeOther = sale.cost;
+      if (sale.split) { lot.closeFee = sale.split.fee * sale.share; lot.closeTax = sale.split.tax * sale.share; lot.closeRebate = sale.split.rebate * sale.share; lot.borrowFee += sale.split.shortFee * sale.share; } else lot.closeOther = sale.cost;
     }
     // 庫存比算到的那天舊：中間可能賣了、分割了，不能當成那天的股數。
     if (open < 0 || end < open || (sale === null ? end < last : sale.at < open)) { lot.reason = 'badDay'; return lot; }
@@ -280,7 +280,9 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     const before = far ? r.lots.map((l) => r.pnl * shareOf(l)) : beforeCost(r, r.lots);
     const cost = before.reduce((n, v) => n + v, 0) - r.pnl;
     const dayTraded = r.lots.filter((l) => l.openDay === r.closeDay && l.openPrice > 0).reduce((n, l) => n + l.quantity, 0);
-    const split = r.closeCost === null ? null : fees.splitClose({ account: r.account, instrument: r.instrument, kind: r.kind, direction: r.direction, day: r.closeDay, amount: r.price * r.quantity, dayTradeAmount: r.price * dayTraded, cost });
+    // 融資當天買、當天賣，可能是用融券賣的（資券相抵）：稅費真的多出一筆融券手續費才算。明細已經寫了融券手續費的不再猜。
+    const offset = r.kind === 'margin' && r.lots.every((l) => l.openDay === r.closeDay && l.openPrice > 0 && l.borrowFee === 0);
+    const split = r.closeCost === null ? null : fees.splitClose({ account: r.account, instrument: r.instrument, kind: r.kind, direction: r.direction, day: r.closeDay, amount: r.price * r.quantity, dayTradeAmount: r.price * dayTraded, cost, offset });
     if (!split && !far && at <= last) unsplit++;
     r.lots.forEach((raw, i) => {
       if (cal.at(raw.openDay) > last && at > last) return;
