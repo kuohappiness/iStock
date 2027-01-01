@@ -25,7 +25,7 @@ export interface LotRow extends Item {
   openDay: string; price: Decimal; orderNo?: string | undefined;
   fee?: Decimal | undefined; tax?: Decimal | undefined; cost?: Decimal | undefined; interest?: Decimal | undefined; borrowFee?: Decimal | undefined; exDividend?: Decimal | undefined;
   /** 平倉時還了多少融資金額、多少融券的保證金與擔保品：看得出這一批真的是哪一種；沒寫或讀不懂是 undefined，不是 0。 */
-  loanRepaid?: Decimal | undefined; marginRepaid?: Decimal | undefined;
+  loanRepaid?: Decimal | undefined; marginRepaid?: Decimal | undefined; /** 這幾格有寫、但讀不懂。 */ repaidUnclear?: boolean | undefined;
 }
 
 /** 券商給的還沒平倉的一批：paid 是整批的付出成本，loan 是融資的這一批跟券商借的（融資金額）；單價由 held.ts 算。 */
@@ -45,6 +45,8 @@ export interface SourceReader {
   closeCostLimit: { normal: CostLimit; dayTrade: CostLimit };
   /** 猜對不上的原因（clues.ts），也決定種類和清單不同的明細採不採用（derive.ts 的 sureSale，照清單與照明細兩邊都用它）：放寬它，掛錯的明細就比較容易混進來。 */
   usualCloseCost(direction: Direction, dayTrade: boolean): UsualCost;
+  /** 融資買、融券賣的同日當沖（資券相抵），兩邊的稅費算在同一筆時是多少：usual 是平常的，stretch 是費用沒寫、或寫牌價卻照折扣算損益時最寬的（from 是負的那邊也加上 plus）。 */
+  offsetCost: { usual: UsualCost; stretch: UsualCost };
   /** 這一種部位的損益有沒有把明細的除權息算進去；不確定的是 false：那一筆的平倉稅費不倒推。 */
   dividendInPnl(kind: Kind): boolean;
   /** 清單寫 listed、明細寫 detail，可能是同一筆的兩種寫法（不是掛錯）。 */

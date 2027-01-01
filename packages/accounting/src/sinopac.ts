@@ -132,6 +132,10 @@ export const sinopac: SourceReader = {
   closeCostLimit: { normal: { perTenThousand: 100, plus: 100 }, dayTrade: { perTenThousand: 50, plus: 50 } },
   // 賣出是手續費（打折後約 0.03%～0.1425%）加證交稅 0.3%（ETF 0.1%、現股當沖減半、債券類免稅）；買回只有手續費。
   usualCloseCost: (direction, dayTrade) => (direction === 'short' ? { from: 0, to: 15, plus: 20 } : dayTrade ? { from: 2, to: 30, plus: 20 } : { from: 2, to: 45, plus: 20 }),
+  // 賣出的手續費 0.1425%、證交稅 0.3%、融券手續費 0.08%～0.1%。當沖稅率減半只給「現款買進與現券賣出」（證券交易稅條例第 2 條之 2），信用交易不適用；
+  // 融券手續費按賣出的價金收一次，永豐的 API 說明沒寫，用同業公開的收費表（例如國泰證券〈服務收費標準〉千分之 0.8）。
+  // stretch：買賣的費用都沒寫是 0.1425%×2＋0.3%＋0.1%；明細把兩邊的手續費都寫牌價、損益照折扣算，會倒推出負的，最多差 0.1425%×2。
+  offsetCost: { usual: { from: 2, to: 55, plus: 20 }, stretch: { from: -30, to: 70, plus: 40 } },
   // 官方沒寫；融資與融券還不確定，不猜。
   dividendInPnl: (kind) => kind === 'cash',
   sameThing: (listed, detail) => listed === 'short' && detail === 'margin',
@@ -174,6 +178,7 @@ export const sinopac: SourceReader = {
       symbol: symbolOf(row), kind, direction, openDay: dayOf(row.date), price: priceOf(row), quantity: sharesOf(row), orderNo: orderNo(row),
       fee: optional(row, 'fee'), tax: optional(row, 'tax'), cost: optional(row, 'cost'), interest: optional(row, 'interest'), borrowFee: optional(row, 'shortselling_fee'),
       exDividend: optional(row, 'ex_dividend_amt'), loanRepaid: hint(row, 'rep_margintrading_amt'), marginRepaid: either(hint(row, 'rep_margin'), hint(row, 'rep_collateral'), ['rep_margin', 'rep_collateral'].every((field) => hint(row, field))),
+      repaidUnclear: ['rep_margintrading_amt', 'rep_margin', 'rep_collateral'].some((field) => ![undefined, null, ''].includes(row[field] as null) && !hint(row, field)),
     };
   }),
   priceTrouble(rows, parent) {
