@@ -4,7 +4,7 @@
 // - 沒成交（`--`）的那一列不收；價格不在那一檔小數位數上的不收、記筆數。
 // - 補齊從昨天往回抓，最新的年份先有；抓過的日子（含查無資料的）記下來，重開接著抓（E-8）；連續 💡 60 個平日都查無資料就當作到頭了。
 // - 一個網站被擋或連不上，那個網站這次停下，另一個照抓（E-4）；下次從斷的地方接著。
-import type { Bar, Instrument, InstrumentId } from '@istock/sdk';
+import type { Bar, Instrument } from '@istock/sdk';
 import { addDays, localToMicros, weekday } from '@istock/sdk';
 import type { SiteClient } from './client.ts';
 import { BlockedError, NetworkError } from './client.ts';
@@ -92,14 +92,17 @@ function noTrade(r: DailyRow): boolean {
   return blank(r.open) || blank(r.close) || (zero(r.open) && zero(r.close)) || /^0+$/.test(r.volume);
 }
 
+/** 那一天那個市場的這個代號是哪一檔；不收的回 undefined。 */
+export type InstrumentOn = (venue: Venue, code: string, day: string) => Instrument | undefined;
+
 /** 一天的列換成日 K；清單外的代號與價格看不懂的各記筆數，沒成交的不算。 */
-export function dailyBars(venue: Venue, day: string, rows: readonly DailyRow[], byCode: ReadonlyMap<string, Instrument>): { bars: Bar[]; unknownCodes: number; offTick: number } {
+export function dailyBars(venue: Venue, day: string, rows: readonly DailyRow[], instrumentOn: InstrumentOn): { bars: Bar[]; unknownCodes: number; offTick: number } {
   const bars: Bar[] = [];
   let unknownCodes = 0;
   let offTick = 0;
   for (const r of rows) {
     if (noTrade(r)) continue;
-    const inst = byCode.get(`${venue}:${r.code}`);
+    const inst = instrumentOn(venue, r.code, day);
     if (!inst) { unknownCodes++; continue; }
     const d = inst.priceDecimals;
     const [open, high, low, close] = [r.open, r.high, r.low, r.close].map((p) => parsePrice(p, d));
@@ -140,11 +143,49 @@ export interface DailySink {
 /** 連續幾個平日查無資料就當作到頭了。 */
 export const EMPTY_STREAK_END = 60;
 
+type Input = { client: SiteClient; sink: DailySink; instrumentOn: InstrumentOn };
+const noCounts = (): DailyCounts => ({ days: 0, emptyDays: 0, bars: 0, replaced: 0, unknownCodes: 0, offTick: 0, stopped: {} });
+
+/** 抓一天、寫進去；回那天有幾列，這個網站該停下來的回 undefined（原因記在 counts.stopped）。 */
+async function takeDay({ client, sink, instrumentOn }: Input, venue: Venue, day: string, counts: DailyCounts): Promise<number | undefined> {
+  let rows: DailyRow[];
+  try {
+    rows = parseDaily(venue, await client.request(venue, dailyRequest(venue, day)));
+  } catch (error) {
+    if (error instanceof FormatError) counts.stopped[venue] = 'format';
+    else if (error instanceof BlockedError) counts.stopped[venue] = 'blocked';
+    else if (error instanceof NetworkError) counts.stopped[venue] = 'network';
+    else throw error;
+    return undefined;
+  }
+  counts.days++;
+  if (!rows.length) counts.emptyDays++;
+  const r = dailyBars(venue, day, rows, instrumentOn);
+  counts.unknownCodes += r.unknownCodes;
+  counts.offTick += r.offTick;
+  if (r.bars.length) {
+    const w = await sink.importDailyBars(r.bars);
+    counts.bars += w.written;
+    counts.replaced += w.replaced;
+  }
+  return rows.length;
+}
+
+/** 只補一個市場的這幾天（抓過、但那時還不認得的代號要再看一次），照給的順序。onDay 每抓完一天叫一次。 */
+export async function refetchDays(input: Input & { venue: Venue; days: readonly string[]; onDay: (day: string) => Promise<void> | void; shouldStop: () => boolean }): Promise<DailyCounts> {
+  const counts = noCounts();
+  for (const day of input.days) {
+    if (input.shouldStop() || await takeDay(input, input.venue, day, counts) === undefined) break;
+    await input.onDay(day);
+  }
+  return counts;
+}
+
 /** 補齊：每個市場從 latest 往回抓到 earliest（或到頭）；抓過的不再抓。onDay 每抓完一天叫一次（存進度用）。 */
 export async function backfillDaily(input: {
   client: SiteClient;
   sink: DailySink;
-  instruments: readonly Instrument[];
+  instrumentOn: InstrumentOn;
   progress: DailyProgress;
   latest: string;
   earliest: Partial<Record<Venue, string>>;
@@ -152,9 +193,7 @@ export async function backfillDaily(input: {
   onDay?: (progress: DailyProgress) => Promise<void> | void;
   shouldStop?: () => boolean;
 }): Promise<DailyCounts> {
-  const byCode = new Map<string, Instrument>();
-  for (const i of input.instruments) byCode.set(i.instrument as InstrumentId, i);
-  const counts: DailyCounts = { days: 0, emptyDays: 0, bars: 0, replaced: 0, unknownCodes: 0, offTick: 0, stopped: {} };
+  const counts = noCounts();
   const venues = input.venues ?? (['TWSE', 'TPEX'] as const);
   await Promise.all(venues.map(async (venue) => {
     const done = new Set(input.progress.done[venue] ?? []);
@@ -165,33 +204,11 @@ export async function backfillDaily(input: {
       const wd = weekday(day);
       if (wd === 0 || wd === 6) continue;
       if (done.has(day)) { streak = 0; continue; }
-      let rows: DailyRow[];
-      try {
-        rows = parseDaily(venue, await input.client.request(venue, dailyRequest(venue, day)));
-      } catch (error) {
-        if (error instanceof FormatError) counts.stopped[venue] = 'format';
-        else if (error instanceof BlockedError) counts.stopped[venue] = 'blocked';
-        else if (error instanceof NetworkError) counts.stopped[venue] = 'network';
-        else throw error;
-        return;
-      }
-      counts.days++;
-      if (!rows.length) {
-        counts.emptyDays++;
-        streak++;
-      } else {
-        streak = 0;
-        const r = dailyBars(venue, day, rows, byCode);
-        counts.unknownCodes += r.unknownCodes;
-        counts.offTick += r.offTick;
-        if (r.bars.length) {
-          const w = await input.sink.importDailyBars(r.bars);
-          counts.bars += w.written;
-          counts.replaced += w.replaced;
-        }
-      }
+      const rows = await takeDay(input, venue, day, counts);
+      if (rows === undefined) return;
+      streak = rows ? 0 : streak + 1;
       // 最新那天查無資料可能只是還沒公布：不記成抓過，下次再問。
-      if (rows.length || day !== input.latest) done.add(day);
+      if (rows || day !== input.latest) done.add(day);
       input.progress.done[venue] = [...done];
       if (streak >= EMPTY_STREAK_END) input.progress.reachedStart[venue] = day;
       await input.onDay?.(input.progress);

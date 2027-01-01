@@ -57,7 +57,7 @@ export function delistedStocks(): DelistedStocks {
 /** 官方的表寫那一天在那個市場的這個代號，是不是後來下市的那一家。日期對不上的（那時已經下市，代號是別人的）不是。 */
 export const delistedOn = (list: DelistedList | undefined, venue: string, code: string, day: string): boolean => list?.get(code)?.some((s) => s.venue === venue && s.until > day) ?? false;
 
-/** 把公司行動換成事件時要的商品資料。 */
+/** 公司行動換成事件、日 K 換成價格時要的商品資料。 */
 export const asInstrument = (venue: 'TWSE' | 'TPEX', code: string): Instrument => ({
   type: 'instrument', v: 0, source: EXCHANGE_SOURCE, ts: 0, instrument: `${venue}:${code}` as InstrumentId, symbol: code, venue, name: code, kind: 'stock', currency: 'TWD', priceDecimals: 2, lotSize: 1000, tickRule: 'TW',
 });

@@ -594,7 +594,8 @@ function print(command: string, result: unknown) {
   }
   if (command === 'exchange-status' && result && typeof result === 'object') {
     const r = result as { running: boolean; startedAt: number | null; finishedAt: number | null; counts: Record<string, unknown> | null; venues: Record<string, Record<string, unknown>>;
-      last: { lastResult?: string; lastSuccessAt?: number; eventsThrough?: string; events?: { rows: number; saved: number; mismatched: number; unknownCodes: number; offTick: number; failed: string[] }; delisted?: Record<string, number | string> } };
+      last: { lastResult?: string; lastSuccessAt?: number; eventsThrough?: string; events?: { rows: number; saved: number; mismatched: number; unknownCodes: number; offTick: number; failed: string[] }; delisted?: Record<string, number | string> };
+      delistedBars?: Record<string, { running: boolean; left: number; days: number; bars: number; stopped: string | null }> | null };
     const last = r.last ?? {};
     console.log(`正在跑：${r.running ? '是' : '沒有'}｜開始 ${fmtTime(r.startedAt)}｜結束 ${fmtTime(r.finishedAt)}`);
     console.log(`上次的結果：${last.lastResult ?? '—'}｜上次成功 ${fmtTime(last.lastSuccessAt)}｜事件表抓到 ${last.eventsThrough ?? '—'}`);
@@ -602,6 +603,7 @@ function print(command: string, result: unknown) {
     if (e) console.log(`事件：官方 ${e.rows} 筆｜寫進去 ${e.saved}｜蓋掉伺服器自己看出來、參考價又不一樣的 ${e.mismatched}｜清單外 ${e.unknownCodes}｜看不懂 ${e.offTick}${e.failed.length ? `｜沒抓完：${e.failed.join('、')}` : ''}`);
     const gone = (x: number | string | undefined) => (typeof x === 'number' ? `${x} 家` : x === 'short' ? '比上一份短，留著上一份' : `沒抓到（${x ?? '—'}），留著上一份`);
     if (last.delisted) console.log(`下市清單：上市 ${gone(last.delisted.TWSE)}｜上櫃 ${gone(last.delisted.TPEX)}`);
+    for (const [v, x] of Object.entries(r.delistedBars ?? {})) console.log(`${v} 下市股票的日 K：${x.left ? `還有 ${x.left} 天沒看（平日 08:00～18:00、20:00～21:30 不補）` : '補完了'}${x.running ? '｜正在補' : ''}${x.days ? `｜上次看了 ${x.days} 天、寫了 ${x.bars} 根` : ''}${x.stopped ? `｜停下來：${x.stopped}，隔一小時再試` : ''}`);
     for (const [v, x] of Object.entries(r.venues)) {
       console.log(`${v}：抓過 ${x.days} 天（${x.from ?? '—'}～${x.to ?? '—'}）${x.reachedStart ? `｜到頭了（${x.reachedStart}）` : ''}${typeof x.requests === 'number' ? `｜這次開機送了 ${x.requests} 個請求、被擋 ${x.blocks} 次` : ''}`);
     }

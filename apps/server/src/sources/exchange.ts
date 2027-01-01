@@ -3,7 +3,8 @@
 // - exchange-sync：現在就在背景補一次（P5）：先抓官方的事件表（第一次從最早，之後從上次抓到的那天往前 💡 30 天），寫進 market.sqlite；
 //   再補官方的日 K（P4）：從最近一個收完的交易日往回抓，抓過的不再抓，重開接著抓。交易所的蓋掉 FinLab 與伺服器自己存的
 //   （3.3，使用者 2026-12-06 選交易所為準）。已經在跑時回 busy。
-// - 自動：伺服器開著時每 💡 10 分鐘看一次；台北 💡 18:00 以後、上次成功早於最近一個已過的 18:00 就跑；失敗後 💡 1 小時再試。
+// - 自動：伺服器開著時每 💡 10 分鐘看一次；台北 💡 18:00 以後、上次成功早於最近一個已過的 18:00 就跑；失敗後 💡 1 小時再試。還沒抓過下市清單的不等 18:00，避開盤中。
+//   沒有要跑的時候，接著補下市股票的日 K（delisted-bars.ts）。
 // - exchange-status：事件抓到哪天、日 K 補到哪裡、上次的結果（存下來的放在 last 底下）、被擋的次數；不印代號。
 // - exchange-audit：查「我們有、官方沒有」的事件（P6）：只回各類的筆數，不回代號。資料庫只有服務讀得到，所以在伺服器這一端算。
 import { backfillDaily, createSiteClient, EXCHANGE_SOURCE, fetchOfficialEvents, REPORTS, toCorporateActions } from '@istock/adapter-twse-tpex';
@@ -14,6 +15,7 @@ import type { CommandHost } from '../server.ts';
 import type { Storage } from '../storage/storage.ts';
 import { asInstrument, delistedOn, delistedStocks } from './delisted.ts';
 import type { DelistedStocks } from './delisted.ts';
+import { delistedBars, instrumentsOn, quiet } from './delisted-bars.ts';
 
 export interface ExchangeServerOptions {
   /** 測試：假的網站與時鐘。 */
@@ -121,12 +123,13 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
     stopping = true;
     daily.stop = true;
     if (timer !== undefined) (options.clearTimer ?? ((t) => clearInterval(t as ReturnType<typeof setInterval>)))(timer);
-    await current;
+    await Promise.all([current, past.stop()]);
   });
   const loadStatus = async (): Promise<SyncStatus> => {
     try { return JSON.parse((await host.storage.getSetting(STATUS_SETTING)) ?? '{}') as SyncStatus; } catch { return {}; }
   };
   const hasMarket = () => host.core.instrumentList().some((i) => i.instrument.startsWith('TWSE:') || i.instrument.startsWith('TPEX:'));
+  const past = delistedBars({ storage: host.storage, client: siteClient, now, instruments: () => host.core.instrumentList(), list: delisted.list, fetched: async () => (await loadProgress()).done, busy: () => daily.running, log: host.log });
   /** 最近一個已過的 18:00（微秒）。 */
   const lastPublish = (): number => {
     const t = localParts(now(), 'TWSE');
@@ -198,7 +201,7 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
       if (Object.values(status.delisted).some((n) => typeof n === 'string')) host.log.warn('exchange.delisted-failed', status.delisted);
       ok = !daily.stop && await syncEvents(status);
       if (!daily.stop) {
-        await runDaily();
+        await runDaily(status);
         ok = ok && Object.keys(daily.counts?.stopped ?? {}).length === 0;
       }
       ok = ok && !daily.stop;
@@ -225,27 +228,37 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
     return 'started';
   };
 
+  /** 下市清單這次兩張都拿到了。沿用上一份的，剛下市的可能不在上面：先不補舊的，抓過的也不記成看過。 */
+  const listedNow = (status: SyncStatus) => status.delisted !== undefined && Object.values(status.delisted).every((n) => typeof n === 'number');
+
   const tick = async () => {
     if (stopping || daily.running || !hasMarket()) return;
     const status = await loadStatus();
-    const due = (status.lastSuccessAt ?? 0) < lastPublish();
+    // 還沒抓過下市清單的（剛更新到有它的版本）：不等下一個 18:00，但避開盤中。
+    const due = (status.lastSuccessAt ?? 0) < lastPublish() || (status.delisted === undefined && quiet(now()));
     const waiting = status.lastResult && status.lastResult !== 'ok' && status.lastRunAt !== undefined && now() - status.lastRunAt < RETRY_MS * 1000;
-    if (due && !waiting) startSync();
+    // 該跑、在等重試的時候也不補舊的：同一個網站再被擋一次，當天的要等更久。
+    if (!due) { if (listedNow(status)) past.tick(); } else if (!waiting) startSync();
   };
 
-  const runDaily = async () => {
+  const runDaily = async (status: SyncStatus) => {
     const progress = await loadProgress();
     const t = localParts(now(), 'TWSE');
     const latest = t.microsOfDay >= PUBLISHED_HOUR * 3_600_000_000 ? t.day : addDays(t.day, -1);
     let sinceSave = 0;
+    const gone = delisted.list();
+    const before = { TWSE: new Set(progress.done.TWSE), TPEX: new Set(progress.done.TPEX) };
     try {
       daily.counts = await backfillDaily({
-        client: siteClient(), sink: host.storage, instruments: host.core.instrumentList(), progress, latest, earliest: EARLIEST,
+        client: siteClient(), sink: host.storage, instrumentOn: instrumentsOn(host.core.instrumentList(), gone), progress, latest, earliest: EARLIEST,
         shouldStop: () => daily.stop,
         onDay: async (p) => { if (++sinceSave >= 20) { sinceSave = 0; await host.storage.setSetting(PROGRESS_SETTING, JSON.stringify(p)); } },
       });
     } finally {
       await host.storage.setSetting(PROGRESS_SETTING, JSON.stringify(progress));
+      // 中途被關掉、來不及記的，之後只是再看一次。
+      const fresh = (venue: 'TWSE' | 'TPEX') => (progress.done[venue] ?? []).filter((day) => !before[venue].has(day));
+      if (gone && listedNow(status)) for (const venue of ['TWSE', 'TPEX'] as const) await past.seen(venue, fresh(venue));
       host.log.info('exchange.daily-end', { ...(daily.counts ?? {}) });
     }
   };
@@ -303,14 +316,16 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
   return {
     'exchange-sync': async () => ({ result: startSync() }),
     'exchange-audit': async () => audit(),
-    'exchange-status': async () => {
+    'exchange-status': async (args) => {
+      // 別的工作常常問忙不忙，不用每次都把整份進度算一遍。
+      if (args.brief) return { running: daily.running, last: await loadStatus() };
       const progress = await loadProgress();
       const venues = Object.fromEntries((['TWSE', 'TPEX'] as const).map((v) => {
         const done = [...(progress.done[v] ?? [])].sort();
         return [v, { days: done.length, from: done[0] ?? null, to: done.at(-1) ?? null, reachedStart: progress.reachedStart[v] ?? null, ...(client ? client.state(v) : {}) }];
       }));
       // 存下來的狀態另放一層：欄位撞名時不會蓋掉即時的 running、counts。
-      return { running: daily.running, startedAt: daily.startedAt ?? null, finishedAt: daily.finishedAt ?? null, counts: daily.counts ?? null, venues, last: await loadStatus() };
+      return { running: daily.running, startedAt: daily.startedAt ?? null, finishedAt: daily.finishedAt ?? null, counts: daily.counts ?? null, venues, last: await loadStatus(), delistedBars: delisted.list() ? await past.status() : null };
     },
   };
 }
