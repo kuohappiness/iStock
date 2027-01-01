@@ -16,6 +16,9 @@ export interface ShareBody {
   stock?: string | null;
   /** 有現金增資。 */
   rights?: true;
+  /** 現金增資的認購價（元），和每 1 股最多認幾股（原股東照持股認的那一份）。只有除權息的結果有寫；null 是官方沒寫或寫 0，沒有這一格的是以前存的、或那次找不到欄位，要再問。 */
+  rightsPrice?: string | null;
+  rightsRatio?: string | null;
   /** 之前的 1 股變成幾股。 */
   ratio?: string | null;
   /** 每股（之前的）退還的現金（元）。 */
@@ -62,12 +65,14 @@ function perShare(perThousand: string): string {
   return decimal(`${digits.slice(0, -3)}.${digits.slice(-3)}${frac}`)!;
 }
 
+/** optional：沒有這一欄時不算改版，拿到的是空的。 */
+type Cell = (label: RegExp, optional?: boolean) => unknown;
 const finder = (id: string, fields: readonly unknown[] | undefined) => {
   if (!fields) throw new FormatError(`${id}：沒有欄位名稱`);
   const names = fields.map((f) => String(f).replaceAll(/\s+/g, ''));
-  return (label: RegExp): number => {
+  return (label: RegExp, optional = false): number => {
     const at = names.findIndex((n) => label.test(n));
-    if (at < 0) throw new FormatError(`${id}：找不到欄位 ${label.source}`);
+    if (at < 0 && !optional) throw new FormatError(`${id}：找不到欄位 ${label.source}`);
     return at;
   };
 };
@@ -79,12 +84,12 @@ const keyOf = (id: string, day: unknown, code: unknown): { day: string; code: st
 };
 
 /** 一張表換成一列一列；每一列給「照欄位名稱拿」。 */
-function rowsOf(report: Report, body: unknown, read: (cell: (label: RegExp) => unknown) => ShareBody): ShareRow[] {
+function rowsOf(report: Report, body: unknown, read: (cell: Cell) => ShareBody): ShareRow[] {
   const { rows, fields } = tableOf(report, body);
   if (!rows.length) return [];
   const find = finder(report.id, fields);
   return rows.map((row) => {
-    const cell = (label: RegExp) => row[find(label)];
+    const cell: Cell = (label, optional) => row[find(label, optional)];
     return { ...keyOf(report.id, row[0], row[1]), body: read(cell) };
   });
 }
@@ -109,11 +114,17 @@ function wholeRatio(venue: Venue, prevText: unknown, refText: unknown): string |
   return fits.length === 1 ? fits[0]! : null;
 }
 
+/** 現金增資的那幾格。認購價與認購率只多存起來，還沒有人用：找不到欄位時不寫那一格，不能因此整批不收。 */
+function rightsOf(priceCell: unknown, perThousandCell: unknown): ShareBody {
+  const [price, perThousand] = [leading(priceCell), leading(perThousandCell)];
+  return { rights: true, ...(priceCell === undefined ? {} : { rightsPrice: positive(price) ? price : null }), ...(perThousandCell === undefined ? {} : { rightsRatio: positive(perThousand) ? perShare(perThousand) : null }) };
+}
+
 const reportOf = (id: string) => REPORTS.find((r) => r.id === id)!;
 const TWSE = 'https://www.twse.com.tw/rwd/zh/';
 /** 試出來比網站說的晚的：櫃買 2026-12-31 實測。變更面額與 ETF 分割不用列：早年沒有這種事。 */
 const SINCE: Record<string, string> = { 'tpex.dividend': '2007-12-17', 'tpex.reduction': '2013-01-01' };
-const table = (id: string, read: (cell: (label: RegExp) => unknown) => ShareBody, detail?: ShareTable['detail']): ShareTable => {
+const table = (id: string, read: (cell: Cell) => ShareBody, detail?: ShareTable['detail']): ShareTable => {
   const report = reportOf(id);
   return { id, venue: report.venue, earliest: SINCE[id] ?? report.earliest, request: (from, to) => requestFor(report, from, to), parse: (body) => rowsOf(report, body, read), ...(detail ? { detail } : {}) };
 };
@@ -124,11 +135,11 @@ const prices = (cell: (label: RegExp) => unknown): Pick<ShareBody, 'prev' | 'ref
 const byPrices = (venue: Venue) => (cell: (label: RegExp) => unknown): ShareBody => ({ ratio: wholeRatio(venue, cell(/收盤/), cell(/參考價/)) });
 
 /** 明細頁的一列；沒有資料回 undefined。 */
-function detailRow(id: string, body: unknown): ((label: RegExp) => unknown) | undefined {
+function detailRow(id: string, body: unknown): Cell | undefined {
   const { rows, fields } = tableOf({ id, venue: 'TWSE' }, body);
   if (!rows.length) return undefined;
   const find = finder(id, fields);
-  return (label) => rows[0]![find(label)];
+  return (label, optional) => rows[0]![find(label, optional)];
 }
 const detailRequest = (path: string, dateName: string) => (key: string): ShareRequest => {
   const [code = '', date = ''] = key.split(',');
@@ -151,7 +162,7 @@ export const SHARE_TABLES: readonly ShareTable[] = [
       const [cash, stock] = [leading(cell(/現金股利/)), leading(cell(/無償配股/))];
       const rights = positive(leading(cell(/現金增資/))) || positive(leading(cell(/每千股認購/)));
       if (!positive(cash) && !positive(stock) && !rights) return undefined;
-      return { ...(positive(cash) ? { cash } : {}), ...(positive(stock) ? { stock: perShare(stock) } : {}), ...(rights ? { rights } : {}) };
+      return { ...(positive(cash) ? { cash } : {}), ...(positive(stock) ? { stock: perShare(stock) } : {}), ...(rights ? rightsOf(cell(/認購金額/, true), cell(/每千股認購/, true)) : {}) };
     },
   }),
   table('twse.reduction', (cell) => ({
@@ -176,7 +187,7 @@ export const SHARE_TABLES: readonly ShareTable[] = [
     return {
       ...(positive(cash) ? { cash } : kind.includes('息') ? { cash: null } : {}),
       ...(positive(stock) ? { stock: perShare(stock) } : kind.includes('權') && !rights ? { stock: null } : {}),
-      ...(rights ? { rights } : {}),
+      ...(rights ? rightsOf(cell(/^現金增資認購價$/, true), cell(/^按持股比例仟股認購$/, true)) : {}),
     };
   }),
   table('tpex.reduction', (cell) => {

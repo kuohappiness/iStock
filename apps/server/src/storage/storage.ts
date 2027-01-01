@@ -12,7 +12,7 @@ import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, Ins
 import type { BarQuery, BarRow, DaySpan, GapRecord, InstrumentCache, LastClose, MinuteCoverage, ReassignResult, Watermark } from './market-db.ts';
 import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import type { DrawingApplied, DrawingEnvelope } from './drawings-db.ts';
-import type { IndexValue, PendingDetail, SavedShares, ShareRange, ShareRowInput, ShareSummary } from './shares-db.ts';
+import type { IndexValue, PendingDetail, PendingRights, SavedShares, ShareRange, ShareRowInput, ShareSummary } from './shares-db.ts';
 import type { NoticeDigest, NoticeImport, NoticeRow, NoticeSummary } from './notices-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
@@ -118,6 +118,7 @@ export interface Storage {
   saveShares(source: string, venue: string, rows: readonly ShareRowInput[], range?: ShareRange, sure?: boolean): Promise<SavedShares>;
   /** 還要問明細的；before 是多久以前問過、沒有答案的可以再問。 */
   pendingShareDetails(source: string, before: Micros): Promise<PendingDetail[]>;
+  pendingShareRights(source: string): Promise<PendingRights[]>;
   shareSummary(): Promise<ShareSummary>;
   /** 指數每天一個數字；回新的或改過的有幾天。 */
   saveIndexDays(index: string, days: readonly IndexValue[]): Promise<number>;
@@ -462,6 +463,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     importNotices: (path) => request({ type: 'notices.import', path }),
     saveShares: (source, venue, rows, range, sure) => request({ type: 'shares.save', source, venue, rows: [...rows], range, sure, now: systemNow() }),
     pendingShareDetails: (source, before) => request({ type: 'shares.pending', source, before }),
+    pendingShareRights: (source) => request({ type: 'shares.pendingRights', source }),
     shareSummary: () => request({ type: 'shares.summary' }),
     saveIndexDays: (index, days) => request({ type: 'index.save', index, days: [...days], now: systemNow() }),
     readIndexDays: (index, from) => request({ type: 'index.read', index, from }),

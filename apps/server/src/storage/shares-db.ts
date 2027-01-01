@@ -17,6 +17,8 @@ export interface ShareRange { from: string; to: string }
 /** refused：和以前存的差太多（整份是空的，或少了一半以上），多半是回應不完整，整批不收。 */
 export type SavedShares = { ok: true; added: number; changed: number; gone: number } | { ok: false; refused: 'shrunk' };
 export interface PendingDetail { code: string; day: string; key: string }
+/** body：現在存著的那一份，補的時候別的格照舊。 */
+export interface PendingRights extends PendingDetail { body: ShareBodyRecord }
 export interface ShareRecord { source: string; venue: string; code: string; day: string; body: ShareBodyRecord }
 export interface ShareRecords {
   shares: ShareRecord[];
@@ -26,7 +28,7 @@ export interface ShareRecords {
 }
 export interface ShareSummary {
   /** 各張表現在有幾筆、從哪天到哪天、改過幾次。 */
-  sources: Record<string, { rows: number; from: string; to: string; revisions: number }>;
+  sources: Record<string, { rows: number; from: string; to: string; revisions: number; /** 有現金增資的，和其中認購價、認購率都有的。 */ rights: number; priced: number }>;
   indexes: Record<string, { days: number; from: string; to: string }>;
 }
 export interface IndexValue { day: string; value: string }
@@ -54,6 +56,8 @@ CREATE TABLE IF NOT EXISTS index_day (
 /** 每一檔每一天每一張表最新的那一筆：SQLite 的 max() 會連那一列的其他欄一起給。 */
 const latest = (where: string) => `SELECT code, day, source, max(seq) AS seq, venue, body, seen_at FROM share_rev WHERE ${where} GROUP BY code, day, source`;
 const DETAIL = '.detail';
+const RIGHTS = ['rightsPrice', 'rightsRatio'];
+const NUMBERS = ['cash', 'stock', 'ratio', 'refund', ...RIGHTS];
 /** 少於這麼多筆不判斷「少太多」。 */
 const FEW = 4;
 
@@ -74,8 +78,13 @@ export function saveShares(db: DatabaseSync, source: string, venue: string, rows
     const body = textOf(r.body);
     if (!same || same.body === body) { next.set(key, { code: r.code, day: r.day, body }); continue; }
     // 同一檔同一天寫了兩次又不一樣：分不出哪個對，當成拿不到。
-    const names = Object.keys({ ...JSON.parse(same.body || '{}'), ...r.body } as object).filter((name) => ['cash', 'stock', 'ratio', 'refund'].includes(name));
-    next.set(key, { code: r.code, day: r.day, body: textOf(Object.fromEntries(names.map((name) => [name, null]))) });
+    const [a, b] = [JSON.parse(same.body || '{}'), JSON.parse(body || '{}')] as [ShareBodyRecord, ShareBodyRecord];
+    const both = { ...a, ...b };
+    const differs = (name: string) => a[name] !== b[name];
+    // 只有認購價、認購率不一樣的，別的數字照舊。
+    const all = Object.keys(both).some((name) => !RIGHTS.includes(name) && differs(name));
+    const kept = Object.entries(both).filter(([name]) => name === 'rights' || NUMBERS.includes(name) || !all).map(([name, value]) => [name, name !== 'rights' && (all || differs(name)) ? null : value]);
+    next.set(key, { code: r.code, day: r.day, body: textOf(Object.fromEntries(kept) as object) });
   }
   const before = range ? revs(db, "source = ? AND day BETWEEN ? AND ?", source, range.from, range.to).filter(isThere) : [];
   const gone = before.filter((r) => !next.has(`${r.code} ${r.day}`));
@@ -109,6 +118,8 @@ export function saveShares(db: DatabaseSync, source: string, venue: string, rows
 
 const keyOf = (r: Pick<Rev, 'code' | 'day' | 'source'>) => `${r.code} ${r.day} ${r.source}`;
 
+const newestFirst = (a: PendingDetail, b: PendingDetail) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.code < b.code ? -1 : 1);
+
 /** 要問明細的，新的在前：沒問過、問過之後表上改了，或在 before 以前問過、沒有答案。 */
 export function pendingDetails(db: DatabaseSync, source: string, before: Micros): PendingDetail[] {
   const details = new Map(revs(db, 'source = ?', source + DETAIL).map((r) => [`${r.code} ${r.day}`, r]));
@@ -119,7 +130,22 @@ export function pendingDetails(db: DatabaseSync, source: string, before: Micros)
     if (typeof detail !== 'string' || !detail) return [];
     const have = details.get(`${r.code} ${r.day}`);
     return have && have.seen_at >= r.seen_at && (have.body || have.seen_at >= before) ? [] : [{ code: r.code, day: r.day, key: detail }];
-  }).sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.code < b.code ? -1 : 1));
+  }).sort(newestFirst);
+}
+
+/** 有現金增資、但沒有認購價或認購率那一格的（以前的版本存的），新的在前。source 是數字所在的那一份：結果表，或明細。 */
+export function pendingRights(db: DatabaseSync, source: string): PendingRights[] {
+  const old = db.prepare(`SELECT * FROM (${latest('source = ?')}) WHERE body LIKE '%"rights":true%' AND NOT (body LIKE '%"rightsPrice":%' AND body LIKE '%"rightsRatio":%')`).all(source) as unknown as Rev[];
+  const row = (r: Rev, key: string) => ({ code: r.code, day: r.day, key, body: JSON.parse(r.body) as ShareBodyRecord });
+  if (!source.endsWith(DETAIL)) return old.map((r) => row(r, '')).sort(newestFirst);
+  const tables = new Map(revs(db, 'source = ?', source.slice(0, -DETAIL.length)).filter(isThere).map((r) => [`${r.code} ${r.day}`, r]));
+  return old.flatMap((r) => {
+    const own = tables.get(`${r.code} ${r.day}`);
+    // 表上改過、整份明細還要重問的，不在這裡補。
+    if (!own || r.seen_at < own.seen_at) return [];
+    const { detail } = JSON.parse(own.body) as { detail?: unknown };
+    return typeof detail === 'string' && detail ? [row(r, detail)] : [];
+  }).sort(newestFirst);
 }
 
 export function readShares(db: DatabaseSync, codes: readonly string[]): ShareRecords {
@@ -143,8 +169,9 @@ export function readShares(db: DatabaseSync, codes: readonly string[]): ShareRec
 
 export function shareSummary(db: DatabaseSync): ShareSummary {
   const out: ShareSummary = { sources: {}, indexes: {} };
-  for (const r of db.prepare(`SELECT source, count(*) AS n, min(day) AS a, max(day) AS b, sum(seq - 1) AS c FROM (${latest('1')}) WHERE body <> '' GROUP BY source ORDER BY source`).all() as { source: string; n: number; a: string; b: string; c: number }[])
-    out.sources[r.source] = { rows: r.n, from: r.a, to: r.b, revisions: r.c };
+  for (const r of db.prepare(`SELECT source, count(*) AS n, min(day) AS a, max(day) AS b, sum(seq - 1) AS c,
+    sum(body LIKE '%"rights":true%') AS r, sum(body LIKE '%"rightsPrice":"%' AND body LIKE '%"rightsRatio":"%') AS p FROM (${latest('1')}) WHERE body <> '' GROUP BY source ORDER BY source`).all() as { source: string; n: number; a: string; b: string; c: number; r: number; p: number }[])
+    out.sources[r.source] = { rows: r.n, from: r.a, to: r.b, revisions: r.c, rights: r.r, priced: r.p };
   for (const r of db.prepare('SELECT idx, count(*) AS n, min(day) AS a, max(day) AS b FROM index_day GROUP BY idx').all() as { idx: string; n: number; a: string; b: string }[]) out.indexes[r.idx] = { days: r.n, from: r.a, to: r.b };
   return out;
 }

@@ -45,6 +45,7 @@ export type WriterRequest = { id: number } & (
   | { type: 'notices.import'; path: string }
   | { type: 'shares.save'; source: string; venue: string; rows: ShareRowInput[]; range: ShareRange | undefined; sure: boolean | undefined; now: Micros }
   | { type: 'shares.pending'; source: string; before: Micros }
+  | { type: 'shares.pendingRights'; source: string }
   | { type: 'shares.summary' }
   | { type: 'index.save'; index: string; days: IndexValue[]; now: Micros }
   | { type: 'index.read'; index: string; from: string }

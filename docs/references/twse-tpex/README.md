@@ -57,10 +57,10 @@
 | 除權除息預告表 | `www.twse.com.tw/rwd/zh/exRight/TWT48U` | GET，`response=json`；OpenAPI 另有 `exchangeReport/TWT48U_ALL` | 除權除息日期、股票代號、名稱、除權息、無償配股率、現金增資配股率、現金增資認購價、現金股利、詳細資料、參考價試算…；金額還沒公告的，網頁版是一段 HTML、OpenAPI 是空字串。第 10 欄〈參考價試算〉是一段含現金等數字的文字 |
 | 發行量加權股價報酬指數 | `www.twse.com.tw/rwd/zh/TAIEX/MFI94U` | GET，`date=yyyyMMdd`、`response=json`，回那一個月；OpenAPI 另有 `indicesReport/MFI94U`（只有當月，隔天清晨才換：2026-12-31 看到 05:24 換上前一天的） | 日期（`115/12/01`；早年前面多一個空格，例如 `' 92/01/02'`）、指數（帶千分位逗號）。最早是 2003-01-02 |
 | 上市公司股利分派情形 | `openapi.twse.com.tw/v1/opendata/t187ap45_L` | GET，一次全部 | 公司代號、股利年度、股利所屬期間、期別、盈餘與公積各配多少現金與股票；**沒有**除息日與發放日 |
-| 除權除息計算結果 | `www.twse.com.tw/rwd/zh/exRight/TWT49U` | GET，`startDate`、`endDate`、`response=json`，一次一個月讀得到 | 只有「權值＋息值」的合計；〈詳細資料〉那一欄是「代號,日期」，拿去問明細頁 `exRight/TWT49UDetail`（`STK_NO`、`T1`、`response=json`）。`T1` 照抄那一欄的日期。沒有那一筆時 `stat` 是「無相關資料」。明細的欄位：每股現金股利（`(每股配發現金股利)除息`）、每千股無償配股、員工紅利轉增資、有償現金增資、認購價與各種人認購幾股（2026-12-31 實測） |
+| 除權除息計算結果 | `www.twse.com.tw/rwd/zh/exRight/TWT49U` | GET，`startDate`、`endDate`、`response=json`，一次一個月讀得到 | 只有「權值＋息值」的合計；〈詳細資料〉那一欄是「代號,日期」，拿去問明細頁 `exRight/TWT49UDetail`（`STK_NO`、`T1`、`response=json`）。`T1` 照抄那一欄的日期。沒有那一筆時 `stat` 是「無相關資料」。明細的欄位：每股現金股利（`(每股配發現金股利)除息`）、每千股無償配股、員工紅利轉增資、有償現金增資、每股認購金額與各種人認購幾股，原股東照持股認的是 `按股東持股比例每千股認購`（2026-12-31 實測） |
 | 減資恢復買賣參考價 | `www.twse.com.tw/rwd/zh/reducation/TWTAUU` | GET，`startDate`、`endDate`、`response=json`，一次一年讀得到 | 減資原因分「彌補虧損」與「退還股款」；〈詳細資料〉是「代號,日期」，換發率與每股退還在明細頁 `reducation/TWTAVUDetail`（`STK_NO`、`FILE_DATE`），欄位有 `每壹仟股換發新股票`、`每股退還股款`（數字後面帶單位）、`原股每股配發現金股利` 與現金增資（2027-01-01 實測兩筆） |
 | 上市公司每日重大訊息 | `openapi.twse.com.tw/v1/opendata/t187ap04_L` | GET，一次全部公司、**只有當天** | 出表日期、發言日期、公司代號、主旨、說明…；除權息公告的「說明」裡有一行「普通股現金股利發放日期」 |
-| 櫃買除權除息計算結果 | 同上面的 `bulletin/exDailyQ` | POST `startDate`、`endDate`、`response=json` | 權值、息值分開，另有現金股利、每仟股無償配股、現金增資股數與認購價；含債券 ETF。早年 22 欄（多「員工紅利轉增資」），現在 21 欄：照欄名找，不照位置 |
+| 櫃買除權除息計算結果 | 同上面的 `bulletin/exDailyQ` | POST `startDate`、`endDate`、`response=json` | 權值、息值分開，另有現金股利、每仟股無償配股、現金增資股數、`現金增資認購價`、`按持股比例仟股認購`（每千股認幾股）；含債券 ETF。早年 22 欄（多「員工紅利轉增資」），現在 21 欄：照欄名找，不照位置 |
 | 櫃買除權除息預告 | `www.tpex.org.tw/openapi/v1/tpex_exright_prepost` | GET，一次全部 | 英文欄名，日期欄是 `ExRrightsExDividendDate`（官方就是這樣拼）；代號、現金股利、無償配股率（每股配幾股，不是每仟股）、現金增資… |
 | 櫃買報酬指數 | `www.tpex.org.tw/openapi/v1/tpex_reward_index` | GET，**只有當月** | 日期、櫃買指數、櫃買報酬指數；過去的沒找到網址 |
 | 上櫃公司每日重大訊息、股利分派 | `www.tpex.org.tw/openapi/v1/` 的 `mopsfin_t187ap04_O`、`mopsfin_t187ap39_O` | GET，一次全部 | 重大訊息和上市的一樣、只有當天；股利分派**沒有**發放日，而且 2027-01-01 讀到的是 2021 年 8 月出的表，只有 107～110 年度 |
