@@ -17,22 +17,37 @@ export function lastSeen(facts: TradingFacts): Map<string, string> {
 
 /**
  * 換過市場的（上櫃轉上市）當成同一檔：帳務寫的是那一天的市場，同一段投資會分在兩個底下。全部改成最近一次出現的那個市場。
- * 標記與實收寫的時候是哪個市場都算；兩邊都標過的，照留下的那個。latest 是 lastSeen 算的。
+ * 標記與實收寫的時候是哪個市場都算；兩邊都標過的，照留下的那個。一個代號一個標記：分開的兩邊都算標過。latest 是 lastSeen 算的。
+ * 下市以後才賣、或還抱著的寫 UNKNOWN：每一批都是還認得出市場的時候買的，就是同一檔；之後才買的可能是代號給了別家，分開。
  */
 export function sameInstrument(facts: TradingFacts, latest: ReadonlyMap<string, string>): TradingFacts {
+  /** 最晚買進的那一批；有一筆不知道哪天買的，就當成認不出來。 */
+  const bought = new Map<string, string>();
+  const see = (id: string, day: string): void => { if (day > (bought.get(id) ?? '')) bought.set(id, day); };
+  for (const r of facts.realized) for (const day of r.lots?.map((l) => l.openDay) ?? ['9999-12-31']) see(r.instrument, day);
+  for (const o of facts.openLots) see(o.instrument, o.openDay);
+  for (const p of facts.positionDays) if (!p.lots) see(p.instrument, '9999-12-31');
+  const pick = (id: string, others: readonly string[], from: string): string => others.map((v) => `${v}${id.slice(id.indexOf(':'))}`).reduce((best, other) => ((latest.get(other) ?? '') > (latest.get(best) ?? '') ? other : best), from);
+  /** 同一個代號在帳務裡認得出市場的那一個，沒有是空字串。 */
+  const knownOf = (id: string): string => pick(id, Object.keys(OTHER), '');
   const now = (id: string): string => {
-    const at = id.indexOf(':');
-    const venue = id.slice(0, at);
-    // 標記與實收寫的時候還找不到市場的（UNKNOWN），之後找到了就跟著過去。
-    const others = venue === 'UNKNOWN' ? Object.keys(OTHER) : OTHER[venue] === undefined ? [] : [OTHER[venue]];
-    return others.map((v) => `${v}${id.slice(at)}`).reduce((best, other) => ((latest.get(other) ?? '') > (latest.get(best) ?? '') ? other : best), id);
+    const venue = id.slice(0, id.indexOf(':'));
+    if (venue !== 'UNKNOWN') return OTHER[venue] === undefined ? id : pick(id, [OTHER[venue]], id);
+    const found = knownOf(id);
+    return found && (bought.get(id) ?? '') <= latest.get(found)! ? found : id;
   };
   const moved = <T extends { instrument: string }>(rows: readonly T[]): T[] => rows.map((r) => { const instrument = now(r.instrument); return instrument === r.instrument ? r : { ...r, instrument }; });
-  const own = new Set(facts.marks.map((m) => m.instrument));
-  return {
-    ...facts, realized: moved(facts.realized), openLots: moved(facts.openLots), positionDays: moved(facts.positionDays), received: moved(facts.received),
-    marks: moved(facts.marks.filter((m) => now(m.instrument) === m.instrument || !own.has(now(m.instrument)))),
-  };
+  const marks = new Map(moved(facts.marks).map((m) => [m.instrument, m]));
+  for (const m of facts.marks) if (now(m.instrument) === m.instrument) marks.set(m.instrument, m);
+  for (const { instrument, mark } of [...marks.values()]) {
+    const at = instrument.indexOf(':');
+    const venue = instrument.slice(0, at);
+    const other = venue === 'UNKNOWN' ? knownOf(instrument) : OTHER[venue] === undefined ? '' : `UNKNOWN${instrument.slice(at)}`;
+    if (latest.has(other) && now(other) === other && !marks.has(other)) marks.set(other, { instrument: other, mark });
+  }
+  // 寫的時候還找不到市場的實收：那天還認得出市場的，是那一邊收的。
+  const received = facts.received.map((r) => (r.instrument.startsWith('UNKNOWN:') && r.day <= (latest.get(knownOf(r.instrument)) ?? '') ? { ...r, instrument: knownOf(r.instrument) } : r));
+  return { ...facts, realized: moved(facts.realized), openLots: moved(facts.openLots), positionDays: moved(facts.positionDays), received: moved(received), marks: [...marks.values()] };
 }
 
 /** 每個帳戶最後一次查到的庫存裡，沒有每一批明細的那幾檔。 */

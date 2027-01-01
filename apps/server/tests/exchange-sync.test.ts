@@ -2,17 +2,21 @@
 // 自動排程在 18:00 以後、上次成功早於最近一個已過的 18:00 才跑。
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Instrument } from '@istock/sdk';
+import { createSiteClient } from '@istock/adapter-twse-tpex';
+import type { Instrument, InstrumentId } from '@istock/sdk';
 import { localToMicros } from '@istock/sdk';
+import { delistedStocks } from '../src/sources/delisted.ts';
 import { eventsSeen, exchangeCommands } from '../src/sources/exchange.ts';
 import type { CommandHost } from '../src/server.ts';
+import type { Storage } from '../src/storage/storage.ts';
 import { openTestStorage, tempDir } from './harness.ts';
+import { request, startServer } from './server-harness.ts';
 
 const ID = 'TWSE:000055';
 const inst = { type: 'instrument', v: 0, ts: 0, instrument: ID, symbol: '000055', venue: 'TWSE', name: '000055', kind: 'stock', currency: 'TWD', priceDecimals: 2, lotSize: 1000, tickRule: 'TW' } as Instrument;
 const fields = ['證券代號', '證券名稱', '成交股數', '成交筆數', '成交金額', '開盤價', '最高價', '最低價', '收盤價'];
 
-async function setup(t: TestContext, clock: { now: number }, list: Instrument[] = [inst], events: [string, string, string?][] = [['115/12/01', '000055']], down = { tpex: false }) {
+async function setup(t: TestContext, clock: { now: number }, list: Instrument[] = [inst], events: [string, string, string?][] = [['115/12/01', '000055']], down: { tpex: boolean; delisted?: { twse?: [string, string, string][]; tpex?: [string, string, string][] } } = { tpex: false }) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   const stopHooks: (() => Promise<void> | void)[] = [];
@@ -25,6 +29,9 @@ async function setup(t: TestContext, clock: { now: number }, list: Instrument[] 
       urls.push(url);
       if (down.tpex && !url.includes('twse')) return { status: 500, text: async () => '' };
       let body: unknown = url.includes('twse') ? { stat: '很抱歉，沒有符合條件的資料!' } : { tables: [{ data: [] }] };
+      const { twse, tpex } = down.delisted ?? {};
+      if (twse && url.includes('suspendListing')) body = twse.map(([Code, Company, DelistingDate]) => ({ DelistingDate, Company, Code }));
+      if (tpex && url.includes('deListed')) body = { stat: 'ok', tables: [{ fields: ['股票代號', '公司名稱', '終止上櫃日期'], data: tpex, totalCount: tpex.length }] };
       if (url.includes('TWT49U')) {
         // 只回這次查的日期範圍裡的（民國年的日期換成 8 位數比）。
         const q = new URL(url, 'https://x').searchParams;
@@ -225,4 +232,98 @@ test('價格看不懂、清單還沒有的那一檔：那幾天不能當成沒�
   events.length = 0;
   clock.now = localToMicros('TWSE', '2027-03-10', 19, 0);
   assert.deepEqual((await sync())[1], true);
+});
+
+type Status = { last: { lastResult: string; delisted: Record<string, number | string>; events: { unknownCodes: number } } };
+const unknownOf = async (s: { storage: Storage }) => JSON.parse((await s.storage.getSetting('exchange.eventsUnknown'))!) as Record<string, string>;
+const daysOf = async (s: { storage: Storage }, id: string) => (await s.storage.loadCorporateActions(id as InstrumentId)).map((a) => a.tradingDay);
+
+test('下市的：公司行動只認下市以前的，那天起的（代號給了別家）不認；清單與公司行動都不進商品清單', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 19, 0) };
+  const list = [inst];
+  const s = await setup(t, clock, list, [['115/12/01', '000055'], ['103/01/10', '000066'], ['104/03/03', '000066'], ['104/03/02', '000066'], ['103/03/03', '000066', '--'], ['104/05/05', '000099', '--'], ['103/02/02', '000077'], ['103/02/02', '000088']],
+    { tpex: false, delisted: { twse: [['000066', '虛構六', '104/03/02'], ['000099', '虛構九', '100/01/01']], tpex: [['000077', '虛構七', '104-05-06']] } });
+  await s.commands['exchange-sync']!({});
+  await s.settle();
+  const status = await s.commands['exchange-status']!({}) as Status;
+  assert.deepEqual([status.last.lastResult, status.last.delisted, status.last.events.unknownCodes], ['ok', { TWSE: 2, TPEX: 1 }, 4]);
+  assert.deepEqual([await daysOf(s, 'TWSE:000066'), await daysOf(s, ID)], [['2014-01-10'], ['2026-12-01']]);
+  // 000077 只在櫃買下櫃過：證交所的表寫的不是那一家。
+  assert.deepEqual([await daysOf(s, 'TWSE:000077'), await daysOf(s, 'TPEX:000077')], [[], []]);
+  assert.deepEqual(await unknownOf(s), { 'TWSE:000066': '2015-03-02', 'TWSE:000077': '2014-02-02', 'TWSE:000088': '2014-02-02', 'TWSE:000099': '2015-05-05' });
+  const seen = await eventsSeen(s.storage);
+  assert.deepEqual([seen.missed('TWSE:000066', '2014-03-03'), seen.missed('TWSE:000066', '2014-03-04'), JSON.parse((await s.storage.getSetting('exchange.eventsUnread'))!)], [true, false, { 'TWSE:000066': ['2014-03-03'] }], '下市以前、價格看不懂的記那一天；下市以後的只算不認得');
+  assert.deepEqual(list, [inst]);
+  assert.doesNotMatch(JSON.stringify(status), /0000[5-9]/, '狀態只有筆數');
+  const asked = s.urls.filter((u) => /suspendListing|deListed/.test(u));
+  assert.ok(asked.length === 2 && asked.every((u) => !/0000/.test(u)) && s.urls.indexOf(asked.at(-1)!) < s.urls.findIndex((u) => u.includes('TWT49U')), '先拿清單，各一次，不帶代號');
+});
+
+test('下市的清單晚幾天才拿到：之前認不出來的從最早那天重抓一次；之後不再重抓', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 19, 0) };
+  const site: Parameters<typeof setup>[4] = { tpex: false };
+  const s = await setup(t, clock, [inst], [['103/01/10', '000066']], site);
+  const sync = async (day: string) => { s.urls.length = 0; clock.now = localToMicros('TWSE', day, 19, 0); await s.commands['exchange-sync']!({}); await s.settle(); return s.urls.filter((u) => u.includes('TWT49U')).map((u) => /startDate=(\d+)/.exec(u)![1]!); };
+  await sync('2026-12-04');
+  const first = await s.commands['exchange-status']!({}) as Status;
+  assert.deepEqual([first.last.lastResult, first.last.delisted], ['ok', { TWSE: 'FormatError', TPEX: 'FormatError' }], '拿不到清單不算這一次失敗');
+  assert.deepEqual(await unknownOf(s), { 'TWSE:000066': '2014-01-10' });
+  // 只拿到一邊：還不能認，會認錯市場。
+  site.delisted = { twse: [['000066', '虛構六', '104/03/02']] };
+  assert.deepEqual(await sync('2026-12-07'), ['20261104']);
+  assert.deepEqual(await daysOf(s, 'TWSE:000066'), []);
+  site.delisted.tpex = [['000077', '虛構七', '104-05-06']];
+  assert.equal((await sync('2026-12-08'))[0], '20140110');
+  assert.deepEqual([await daysOf(s, 'TWSE:000066'), await unknownOf(s)], [['2014-01-10'], {}]);
+  assert.deepEqual(await sync('2026-12-09'), ['20261108']);
+});
+
+test('下市的清單：變短的不換、壞掉的留著上一份；重開從存的讀，內容沒變就是同一份', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t) });
+  let twse: unknown = Array.from({ length: 10 }, (_, i) => ({ DelistingDate: '104/03/02', Company: '虛構', Code: `91${10 + i}` }));
+  const client = { state: () => ({ requests: 0, blocks: 0, blockedUntil: 0 }), request: async (site: string) => (site === 'TPEX' ? { stat: 'ok', tables: [{ fields: ['股票代號', '公司名稱', '終止上櫃日期'], data: [['9201', '虛構', '104-03-02']], totalCount: 1 }] } : twse) };
+  const stocks = delistedStocks();
+  assert.equal(stocks.list(), undefined);
+  assert.deepEqual(await stocks.fetch(client, storage), { TWSE: 10, TPEX: 1 });
+  const first = stocks.list()!;
+  assert.equal(first.size, 11);
+  const all = twse as unknown[];
+  for (const [body, why] of [[all.slice(0, 9), 'short'], [{}, 'FormatError']] as const) {
+    twse = body;
+    assert.deepEqual(await stocks.fetch(client, storage), { TWSE: why, TPEX: 1 });
+    assert.equal(stocks.list(), first);
+  }
+  twse = [...all, { DelistingDate: '115/03/02', Company: '虛構', Code: '9199' }];
+  assert.deepEqual([(await stocks.fetch(client, storage)).TWSE, stocks.list()!.size], [11, 12]);
+  const again = delistedStocks();
+  await again.load(storage);
+  assert.deepEqual([...again.list()!], [...stocks.list()!]);
+  // 剛重開、還沒讀過就抓，又拿不到：留著的是存的那一份。開機時自己會讀，不用等下一次抓。
+  twse = {};
+  const cold = delistedStocks();
+  await cold.fetch(client, storage);
+  assert.equal(cold.list()?.size, 12);
+  const started = delistedStocks();
+  exchangeCommands({ storage, core: { instrumentList: () => [] }, onStop() {} } as unknown as CommandHost, { delisted: started, autoStart: false });
+  for (let i = 0; i < 100 && !started.list(); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(started.list()?.size, 12);
+  await storage.setSetting('exchange.delisted', '{');
+  const broken = delistedStocks();
+  await broken.load(storage);
+  assert.equal(broken.list(), undefined);
+});
+
+test('下市的清單不進裝置拿的商品清單與搜尋', async (t) => {
+  const client = { now: () => 0, sleep: async () => {}, fetch: async (url: string) => ({ status: 200, text: async () => JSON.stringify(url.includes('suspendListing') ? [{ DelistingDate: '104/03/02', Company: '虛構六', Code: '000066' }]
+    : url.includes('deListed') ? { stat: 'ok', tables: [{ fields: ['股票代號', '公司名稱', '終止上櫃日期'], data: [['000077', '虛構七', '104-05-06']], totalCount: 1 }] } : { tables: [{ data: [] }] }) }) };
+  const delisted = delistedStocks();
+  const s = await startServer(t, { server: { commands: (host) => exchangeCommands(host, { client, delisted, autoStart: false }) } });
+  const { cookie } = await s.pair();
+  const get = async (path: string) => JSON.parse((await request(s.port, { path, headers: { Host: s.host, Cookie: cookie } })).body.toString()) as { instruments: { instrument: string }[] };
+  const before = (await get('/api/instruments')).instruments;
+  assert.ok(before.length > 0);
+  await delisted.fetch(createSiteClient(client), s.storage);
+  assert.equal(delisted.list()!.size, 2);
+  assert.deepEqual((await get('/api/instruments')).instruments, before);
+  assert.ok(!s.core.instrumentList().some((i) => ['000066', '000077'].includes(i.symbol)));
 });

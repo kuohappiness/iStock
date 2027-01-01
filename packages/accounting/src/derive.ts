@@ -117,11 +117,14 @@ function derive(db: DatabaseSync): Rebuilt {
 
 // ---- 商品 ----
 
-interface Fact { source: string; symbol: string; venue: string; name: string | null; currency: string; price_decimals: number; quantity_decimals: number; multiplier: number; observed_day: string }
+interface Fact { source: string; symbol: string; venue: string | null; name: string | null; currency: string; price_decimals: number; quantity_decimals: number; multiplier: number; observed_day: string }
 
-/** 代號 → 商品：用那一天已經查到的最近一次市場；那一天以前都沒查過的用最早查到的一次；從來查不到的是 UNKNOWN。 */
+/**
+ * 代號 → 商品：用那一天已經查到的最近一次市場；那一天以前都沒查過的用最早查到的一次；從來查不到的是 UNKNOWN。
+ * 寫著沒有市場的那幾天：之後又查到的，用之後查到的（那時只是還不知道）；之後都沒有的是下市了，寫 UNKNOWN。
+ */
 function createInstruments(db: DatabaseSync) {
-  const facts = db.prepare('SELECT source, symbol, venue, name, currency, price_decimals, quantity_decimals, multiplier, observed_day FROM symbol_fact WHERE venue IS NOT NULL ORDER BY observed_day, observed_at, id').all() as unknown as Fact[];
+  const facts = db.prepare('SELECT source, symbol, venue, name, currency, price_decimals, quantity_decimals, multiplier, observed_day FROM symbol_fact ORDER BY observed_day, observed_at, id').all() as unknown as Fact[];
   const bySymbol = groupBy(facts, (f) => `${f.source}|${f.symbol}`);
   const rows = new Map<string, Row>();
   // 名稱與幣別用最近查到的；位數取最多的，價格的意思才不會前後不一樣。
@@ -137,7 +140,7 @@ function createInstruments(db: DatabaseSync) {
   return {
     of(source: string, symbol: string, day: string, currency: string): string {
       const known = bySymbol.get(`${source}|${symbol}`) ?? [];
-      const venue = (known.findLast((f) => f.observed_day <= day) ?? known[0])?.venue ?? 'UNKNOWN';
+      const venue = known.slice(Math.max(known.findLastIndex((f) => f.observed_day <= day), 0)).find((f) => f.venue)?.venue ?? 'UNKNOWN';
       const instrument = `${venue}:${symbol}`;
       if (!rows.has(instrument)) rows.set(instrument, attributes.get(instrument) ?? { instrument, venue, symbol, name: null, currency, price_decimals: 2, quantity_decimals: 0, multiplier: 1 });
       return instrument;

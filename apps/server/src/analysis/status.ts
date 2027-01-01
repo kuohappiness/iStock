@@ -57,7 +57,7 @@ export function summarizeAnalysis(facts: TradingFacts, days: readonly string[], 
 }
 
 const REASONS: Readonly<Record<Reason, string>> = {
-  lotsMissing: '買進的明細不齊', holdingLots: '還抱著的，買進的明細還對不上（賺賠用券商的未實現；這一檔不算勝負）', closeCost: '賣出的稅費倒推不出合理的數字', noPrice: '沒有收盤價（或找不到是哪個市場）', badDay: '日子對不上交易日，或庫存比算到的那天舊', feeMissing: '買進（融券是賣出）的手續費或稅不知道',
+  lotsMissing: '買進的明細不齊', holdingLots: '還抱著的，買進的明細還對不上（賺賠用券商的未實現；這一檔不算勝負）', closeCost: '賣出的稅費倒推不出合理的數字', noMarket: '找不到那天是哪個市場（可能是興櫃，或下市以後才賣、還抱著的）', noPrice: '沒有收盤價', badDay: '日子對不上交易日，或庫存比算到的那天舊', feeMissing: '買進（融券是賣出）的手續費或稅不知道',
   dividendUnknown: '抱著的期間有除權息，每股多少還不知道', dividendInPnl: '不知道券商的損益裡含多少除權息', shortDividend: '融券、借券遇到除權息', rightsIssue: '現金增資除權', ratioUnknown: '減資或分割，換幾股還不知道',
   eventUnknown: '除權息、減資或分割還沒查齊，或股數和庫存對不上', priceFar: '買進或賣出的價格和那天的行情差兩倍以上，不照算', priceBasis: '分不出買進價是減資、分割以前還是以後的', stockDividend: '配股的股數對不上，或還沒進帳戶',
 };

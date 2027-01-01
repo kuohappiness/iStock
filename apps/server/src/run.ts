@@ -40,6 +40,7 @@ import { localIdentities, runServer } from './server.ts';
 import type { ServerOptions } from './server.ts';
 import { finlabCommands } from './sources/finlab.ts';
 import { dividendCommands } from './sources/dividends.ts';
+import { delistedStocks } from './sources/delisted.ts';
 import { exchangeCommands } from './sources/exchange.ts';
 import { createKbars } from './sources/kbars.ts';
 import { FUTURES } from '@istock/adapter-sinopac';
@@ -125,9 +126,10 @@ const OTHER_VENUES: readonly Venue[] = ['TAIFEX', 'US'];
 type MarketSource = Pick<ServerOptions, 'createAdapter' | 'commands' | 'venue' | 'otherVenues'>;
 
 /** 接永豐的那一份：來源、管理指令與要跑的市場。測試用同一份，只把 shioaji 換成假的（options 的 port、source）。 */
-export function sinopacSource(options: Omit<SinopacServerOptions, 'tw' | 'futures' | 'us'>, calendar: TradingCalendar, otherVenues = OTHER_VENUES): MarketSource {
+export function sinopacSource(options: Omit<SinopacServerOptions, 'tw' | 'futures' | 'us' | 'delisted'>, calendar: TradingCalendar, otherVenues = OTHER_VENUES): MarketSource {
   const daysOf = (venue: Venue) => (otherVenues.includes(venue) ? { days: calendar.days(venue) } : undefined);
-  const server = createSinopacServer({ ...options, tw: { days: calendar.days('TWSE') }, futures: daysOf('TAIFEX'), us: daysOf('US') });
+  const delisted = delistedStocks();
+  const server = createSinopacServer({ ...options, delisted: () => delisted.list(), tw: { days: calendar.days('TWSE') }, futures: daysOf('TAIFEX'), us: daysOf('US') });
   // FinLab 的多年日 K 與除權息只接真的來源（商品清單的市場要是 TWSE、TPEX）；保管處沒有 FinLab 的憑證時什麼都不做。
   return { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => {
     const finlab = finlabCommands(host);
@@ -136,7 +138,7 @@ export function sinopacSource(options: Omit<SinopacServerOptions, 'tw' | 'future
     const exchangeBusy = async (): Promise<boolean> => (await exchangeNow()).running;
     // 除權息公告先登記：關機照登記的先後一個一個停，官方日 K 的請求可能排在公告的後面，要公告先放掉。
     const dividends = dividendCommands(host, { client: sites, isTradingDay: (day) => calendar.isTradingDay('TWSE', day), busy: () => exchangeBusy(), dailyAt: async () => (await exchangeNow()).last?.lastSuccessAt ?? 0 });
-    const exchange = exchangeCommands(host, { sites });
+    const exchange = exchangeCommands(host, { sites, delisted });
     // 收盤後查歷史 1 分 K 的那幾件（指數、台指期、台股全市場、美股），與 K 棒資料模組的匯出不同時跑。
     const kbarsRef: { busy?: () => boolean } = {};
     const history = historyJobs(host, {

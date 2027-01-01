@@ -104,7 +104,8 @@ test('換過市場的當成同一檔：抱著的那一段還沒結束；股數�
   const same = sameInstrument(facts, lastSeen(facts));
   assert.deepEqual([...new Set([...same.realized, ...same.openLots, ...same.positionDays, ...same.received].map((r) => r.instrument))], [b]);
   assert.deepEqual(same.marks, [{ instrument: b, mark: 'long' }, { instrument: 'TPEX:000031', mark: 'trade' }]);
-  assert.deepEqual(sameInstrument({ ...facts, marks: [{ instrument: a, mark: 'long' }, { instrument: b, mark: 'trade' }] }, lastSeen(facts)).marks, [{ instrument: b, mark: 'trade' }], '兩邊都標過：留現在的');
+  const both: TradingFacts['marks'] = [{ instrument: a, mark: 'long' }, { instrument: b, mark: 'trade' }];
+  for (const marks of [both, [...both].reverse()]) assert.deepEqual(sameInstrument({ ...facts, marks }, lastSeen(facts)).marks, [{ instrument: b, mark: 'trade' }], '兩邊都標過：留現在的');
   const rows = days.map((day, i): Row => [i < 4 ? a : b, day, 1000]);
   const got = await service(t, market(t, rows), { ...facts, marks: [], received: [] }).status();
   assert.deepEqual([got.counts!.closed, got.counts!.open, got.counts!.instruments, got.checks!.quantity, got.coarse], [0, 1, 1, 0, []]);
@@ -113,6 +114,30 @@ test('換過市場的當成同一檔：抱著的那一段還沒結束；股數�
   putShares(old, { status: allShares(OLD) });
   const moved = await service(t, old, { ...facts, marks: [], received: [] }, { ...settings(), 'exchange.eventsUnknown': JSON.stringify({ [a]: days[1] }) }).status();
   assert.deepEqual(moved.coarse!.map((c) => [c.reason, c.instruments]), [['eventUnknown', 1]]);
+});
+
+test('下市以後才賣完、還抱著的：下市以前買的算同一檔，標記與實收跟著走；之後才買的、不知道哪天買的分開', async () => {
+  const base = await books();
+  const [day1, day2, day3, day4] = sample.days as [string, string, string, string];
+  const [a, u] = ['TWSE:000031', 'UNKNOWN:000031'];
+  const of = { account: SAMPLE_ACCOUNT, kind: 'cash', direction: 'long' } as const;
+  const lot = (openDay: string) => ({ tradeId: null, openDay, openPrice: 10, quantity: 1000, fee: 0 });
+  const sold = (instrument: string, id: string, closeDay: string, openDay: string | null) => ({ ...of, instrument, id, closeDay, price: 11, quantity: 1000, pnl: 1000, closeCost: 0, lots: openDay === null ? null : [{ ...lot(openDay), tax: 0, interest: 0, borrowFee: 0, dividendInPnl: 0 }] });
+  const ids = (last: string | null, more: Partial<TradingFacts> = {}) => {
+    const facts: TradingFacts = { ...base, feePlans: [], marks: [{ instrument: u, mark: 'long' }], received: [{ account: SAMPLE_ACCOUNT, instrument: u, day: day1, amount: 5 }], realized: [sold(a, 'r', day2, day1), sold(u, 's', day4, last)], openLots: [], positionDays: [], ...more };
+    const same = sameInstrument(facts, lastSeen(facts));
+    return [same.realized.map((r) => r.instrument), same.marks.map((m) => `${m.instrument}${m.mark === 'long' ? '' : ` ${m.mark}`}`), same.received.map((r) => r.instrument)];
+  };
+  for (const openDay of [day1, day2]) assert.deepEqual(ids(openDay), [[a, a], [a], [a]], openDay);
+  for (const openDay of [day3, null]) assert.deepEqual(ids(openDay), [[a, u], [u, a], [a]], `${openDay}：分開的，一個代號一個標記；收錢那天還認得出市場`);
+  const split = (more: Partial<TradingFacts>) => ids(day3, more);
+  const mark = (instrument: string, mark: 'long' | 'trade') => ({ instrument, mark });
+  assert.deepEqual([split({ marks: [mark(a, 'long')] })[1], split({ marks: [mark(a, 'long'), mark(u, 'trade')] })[1], split({ marks: [mark('US:000031', 'long')] })[1], split({ marks: [mark('TWSE:000041', 'long')] })[1]], [[a, u], [a, `${u} trade`], ['US:000031'], ['TWSE:000041']]);
+  assert.deepEqual([day2, day3].map((day) => split({ received: [{ account: SAMPLE_ACCOUNT, instrument: u, day, amount: 5 }] })[2]), [[a], [u]]);
+  const bare = { account: SAMPLE_ACCOUNT, instrument: u, kind: 'cash', direction: 'long', day: day4, quantity: 1000, averagePrice: 10, unrealized: 0 } as const;
+  assert.deepEqual(ids(day1, { positionDays: [{ ...bare, lots: false }] })[0], [a, u]);
+  assert.deepEqual(ids(day1, { positionDays: [{ ...bare, lots: true }], openLots: [{ ...of, instrument: u, asOf: day4, ...lot(day1) }] })[0], [a, a]);
+  assert.deepEqual(ids(day1, { openLots: [{ ...of, instrument: u, asOf: day4, ...lot(day3) }] })[0], [a, u]);
 });
 
 test('每一格都接到計算套件：標記、實收、折扣、庫存、參考價、還沒查到的；好幾個帳戶都查到的那天才算', async () => {

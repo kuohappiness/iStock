@@ -144,6 +144,18 @@ export function recordSymbol(db: DatabaseSync, fact: SymbolFact, newId: () => st
   });
 }
 
+/**
+ * 補上找不到市場的代號：past 是以前在哪個市場（官方的下市清單），只給從來沒記過的；listed 是現在買賣得到的，給沒記過的和寫著已經不在的。
+ * 兩份都可以是整份名單，呼叫的人不用知道帳務裡有哪幾檔；past 一個代號的幾筆要一起給。有補回 true，要再 rebuild。
+ * 只比代號、不看來源：現在一個代號只有一個來源會記。
+ */
+export function recordPast(db: DatabaseSync, past: readonly SymbolFact[], listed: readonly SymbolFact[], newId?: () => string): boolean {
+  const lost = new Map((db.prepare(`SELECT symbol, EXISTS (SELECT 1 FROM symbol_fact f WHERE f.symbol = i.symbol AND venue IS NOT NULL) AS seen FROM instrument i
+    WHERE (SELECT venue FROM symbol_fact f WHERE f.symbol = i.symbol ORDER BY observed_day DESC, observed_at DESC, rowid DESC LIMIT 1) IS NULL`).all() as { symbol: string; seen: number }[]).map((r) => [r.symbol, r.seen]));
+  const mine = [...past.filter((f) => lost.get(f.symbol) === 0), ...listed.filter((f) => lost.has(f.symbol))];
+  return inTransaction(db, () => mine.filter((f) => recordSymbol(db, f, newId)).length > 0);
+}
+
 /** 使用者把一件對不上的事標成處理了（或改回沒處理）。重算與重抓都不會動到。 */
 export function setCheckState(db: DatabaseSync, itemId: string, state: { handled: boolean; note?: string | undefined; at: number }): void {
   db.prepare('INSERT INTO check_state (item_id, handled, note, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET handled = excluded.handled, note = excluded.note, updated_at = excluded.updated_at')

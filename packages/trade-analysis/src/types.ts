@@ -148,7 +148,8 @@ export type Reason =
   | 'lotsMissing' // 明細不齊
   | 'holdingLots' // 還抱著的，買進的明細沒有或對不上
   | 'closeCost' // 平倉的稅費倒推不出合理的數字
-  | 'noPrice' // 沒有收盤價（含找不到市場）
+  | 'noMarket' // 找不到那天是哪個市場
+  | 'noPrice' // 沒有收盤價
   | 'badDay' // 日子不在交易日曆上、先後不對，或庫存比算到的那天舊
   | 'feeMissing' // 買進沒有手續費
   | 'dividendUnknown' // 有除權息、數字拿不到

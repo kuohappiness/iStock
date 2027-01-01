@@ -276,6 +276,7 @@ test('關機：除權息公告卡在櫃買的網站、官方日 K 排在它後�
     const url = String(input);
     if (!/(twse|tpex)\.(com|org)\.tw/.test(url)) return real(input, init);
     asked.push(url);
+    if (url.includes('openapi.twse')) return new Response('[]');
     if (!url.includes('tpex.org.tw/openapi')) return new Response('', { status: 403 });
     return new Promise((_, reject) => { init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)); });
   }) as typeof fetch;
@@ -285,12 +286,13 @@ test('關機：除權息公告卡在櫃買的網站、官方日 K 排在它後�
   assert.deepEqual(await admin.call('dividend-sync'), { result: 'started' });
   await waitUntil(() => asked.some((url) => url.includes('tpex.org.tw/openapi')), '公告送出去了');
   assert.deepEqual(await admin.call('exchange-sync'), { result: 'started' });
-  await waitUntil(() => asked.some((url) => url.includes('www.twse.com.tw')), '官方日 K 開始抓了', 15_000);
+  await waitUntil(() => asked.some((url) => url.includes('suspendListing')), '官方日 K 那一份開始了，先抓下市清單', 15_000);
   admin.close();
   const from = Date.now();
   await s.stop('test');
   assert.ok(Date.now() - from < 20_000, `關了 ${Date.now() - from} 毫秒`);
   assert.ok(asked.some((url) => url.includes('www.tpex.org.tw/www')), '排在後面的那個請求真的在排');
+  assert.ok(!asked.some((url) => url.includes('www.twse.com.tw')), '要關了就不再往下抓');
 });
 
 test('颱風天標休市：不寫市場只標台股與台指期，美股照常；寫 US 只標美股', async (t) => {

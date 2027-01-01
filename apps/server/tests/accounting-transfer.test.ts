@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { importedLines } from '../src/accounting/collect-report.ts';
 import type { ExportStatus, ImportStatus } from '../src/accounting/transfer.ts';
+import type { DelistedList } from '../src/sources/delisted.ts';
 import { cloudSynced } from '../src/storage/user-dir.ts';
 import { at, collectKit, plainKit } from './support/collect-kit.ts';
 import { FAKE_PERSON } from './support/fake-accounting.ts';
@@ -249,4 +250,15 @@ test('上次匯入到一半留下的暫存，下次打開資料庫就清掉；�
   const running = exportTo(s, folder(t));
   await assert.rejects(s.call('accounting-confirm', { action: 'accept', choose: {} }), /等它跑完再確認/);
   await running;
+});
+
+test('匯入別台的、裡面有找不到市場的：匯入完就照下市清單補上，不用等下一次收集', async (t) => {
+  const from = await collectKit(t, { instruments: () => [] });
+  from.fake.accounts = from.fake.accounts.filter(only('S'));
+  await from.on();
+  await from.tick();
+  const list: DelistedList = new Map([['8802', [{ venue: 'TPEX', name: '虛構二', until: '2027-06-01' }]]]);
+  const to = await collectKit(t, { delisted: () => list, instruments: () => [{ symbol: '8801', venue: 'TWSE', name: '虛構一', currency: 'TWD', priceDecimals: 2 }] });
+  await importFrom(to, await exported(from, folder(t)));
+  assert.deepEqual(to.query("SELECT symbol || ' ' || venue FROM instrument WHERE symbol IN ('8801', '8802') ORDER BY symbol"), ['8801 TWSE', '8802 TPEX']);
 });

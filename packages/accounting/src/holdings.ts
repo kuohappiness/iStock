@@ -61,7 +61,9 @@ export function readHoldings(db: DatabaseSync): CurrentHoldings {
   const doubted = db.prepare("SELECT f.id, f.fetched_at, f.same_as FROM covered_day v JOIN fetch f ON f.id = v.fetch_id WHERE v.account = ? AND v.what = 'positions' AND v.state = 'suspicious' AND f.fetched_at > ? ORDER BY f.fetched_at DESC");
   const manual = db.prepare("SELECT id, fetched_at, same_as FROM fetch WHERE account = ? AND query = 'positions' AND purpose = 'manual' AND status = 'ok' AND unit = 'Share' AND fetched_at > ? ORDER BY fetched_at DESC, rowid DESC");
   const rowsOf = db.prepare('SELECT json FROM raw_row WHERE fetch_id = ? ORDER BY seq');
-  const facts = db.prepare('SELECT venue, name, currency, multiplier FROM symbol_fact WHERE source = ? AND symbol = ? AND venue IS NOT NULL ORDER BY observed_day DESC, observed_at DESC, rowid DESC LIMIT 1');
+  // 最後一筆寫沒有市場的是下市了：名稱照舊，市場寫不知道。
+  const facts = db.prepare(`SELECT (SELECT venue FROM symbol_fact WHERE source = f.source AND symbol = f.symbol ORDER BY observed_day DESC, observed_at DESC, rowid DESC LIMIT 1) AS venue, name, currency, multiplier
+    FROM symbol_fact f WHERE source = ? AND symbol = ? AND venue IS NOT NULL ORDER BY observed_day DESC, observed_at DESC, rowid DESC LIMIT 1`);
 
   const out: CurrentHoldings = { accounts: [] };
   for (const { account, source, type } of accounts) {
