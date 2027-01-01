@@ -11,7 +11,7 @@ import { loadSample, makeSample, SAMPLE_ACCOUNT } from '../../../../packages/acc
 import type { BooksSource } from '../../src/accounting/collector.ts';
 import { traded } from '../../src/analysis/input.ts';
 import { createAnalysis } from '../../src/analysis/service.ts';
-import type { AnalysisOptions } from '../../src/analysis/service.ts';
+import type { AnalysisOptions, AnalysisService } from '../../src/analysis/service.ts';
 import type { AnalysisStatus } from '../../src/analysis/status.ts';
 import { FORECAST_TABLES, SHARE_TABLES, TOTAL_RETURN } from '@istock/adapter-twse-tpex';
 import { SHARES_META, TOTAL_RETURN_INDEX } from '../../src/sources/share-tables.ts';
@@ -83,6 +83,8 @@ const metaOf = (dir: string, key: string): string | undefined => {
   const db = new DatabaseSync(join(dir, 'market.sqlite'), { readOnly: true });
   try { return getMarketMeta(db, key); } finally { db.close(); }
 };
+/** 有一台開著交易分析那一頁：看到有新的就問（modules/trade-analysis 的 store.ts 也是這樣）。 */
+export const watch = (analysis: Pick<AnalysisService, 'onChange' | 'query'>): void => analysis.onChange((state) => { if (state?.outdated) void analysis.query(state.revision, { kind: 'report', selection: 'all' }); });
 export function service(t: TestContext, dataDir: string, facts: TradingFacts | undefined, stored = settings(), more: Partial<AnalysisOptions> = {}) {
   const logs: string[] = [];
   const write = (event: string, fields?: unknown) => { logs.push(JSON.stringify([event, fields])); };

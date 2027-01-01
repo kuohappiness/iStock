@@ -31,7 +31,7 @@ export function createAnalysis(send: (message: DeviceMessage) => boolean, notify
     query(kind, ask) {
       const revision = state?.revision ?? null;
       if (!open) return Promise.resolve({ ok: false, code: 'disconnected' });
-      if (!announced || revision === null) return Promise.resolve({ ok: false, code: 'notReady' });
+      if (!announced || (revision === null && !state?.outdated)) return Promise.resolve({ ok: false, code: 'notReady' });
       return new Promise((resolve) => {
         const id = nextId++;
         const timer = setTimeout(() => { asked.delete(id); resolve({ ok: false, code: 'timeout' }); }, QUERY_TIMEOUT_MS);

@@ -14,7 +14,7 @@ import { buildInput } from '../src/analysis/input.ts';
 import { readMarketFacts } from '../src/analysis/market-facts.ts';
 import { sharesKey, sharesThrough } from '../src/sources/share-events.ts';
 import type { TableStatus } from '../src/sources/share-tables.ts';
-import { allShares, books, LAST, market, putShares, sample, service, settings } from './support/analysis-kit.ts';
+import { allShares, books, LAST, market, putShares, sample, service, settings, watch } from './support/analysis-kit.ts';
 import type { Row, Shares } from './support/analysis-kit.ts';
 
 const ID = 'TWSE:000021';
@@ -173,6 +173,7 @@ test('一張表卡住、別張往前：也要重算', async (t) => {
   const status = Object.fromEntries(Object.entries(allShares(LAST)).map(([id, s]) => [id, { ...s, through: DAYS[3]! }]));
   const dir = place(t, { status });
   const s = service(t, dir, await held(), settings(), { pollMs: 20 });
+  watch(s.analysis);
   assert.deepEqual((await s.status()).coarse!.map((c) => c.reason), ['dividendUnknown']);
   const first = s.analysis.state()!.revision;
   putShares(dir, { rows: paid('1.5'), status: { ...status, 'twse.dividend': allShares(LAST)['twse.dividend']! } });
@@ -198,6 +199,7 @@ test('股利的表更新了就重算，送出去的「股利更新到哪一天�
   const status = Object.fromEntries(Object.entries(allShares(LAST)).map(([id, s]) => [id, { ...s, through: DAYS[3]! }]));
   const dir = place(t, { status });
   const s = service(t, dir, await held(), settings(), { pollMs: 20 });
+  watch(s.analysis);
   assert.deepEqual((await s.status()).coarse!.map((c) => c.reason), ['dividendUnknown']);
   const first = s.analysis.state()!;
   assert.equal(first.dividendsThrough, DAYS[3]);
@@ -221,6 +223,7 @@ test('除權與減資的明細問完：自己重算，原本待確認的變少�
     const rows = [[table, ID, EX, row]] as unknown as NonNullable<Shares['rows']>;
     const dir = place(t, { rows }, actions);
     const s = service(t, dir, of, settings(), { pollMs: 20 });
+    watch(s.analysis);
     const before = await s.status();
     assert.deepEqual([before.coarse!.map((c) => c.reason), before.checks!.crossed.cash.open], [[reason], { stock: 0, rights: 0, resized: 0, pending: 1, missing: 0 }], table);
     const first = s.analysis.state()!.revision;

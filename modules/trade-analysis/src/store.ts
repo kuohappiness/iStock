@@ -18,6 +18,7 @@ export function createStore(analysis: AnalysisAccess, changed: () => void) {
   /** 這一次重畫用到的。 */
   let used = new Set<Entry>();
   let disposed = false;
+  let waking = false;
   let tracking: Set<Entry> | undefined;
   const live = (e: Entry): boolean => entries.get(e.key) === e;
 
@@ -72,6 +73,14 @@ export function createStore(analysis: AnalysisAccess, changed: () => void) {
       tracking?.add(e);
       if (!e.fresh && !e.error) ask(e);
       return { fresh: e.fresh, ...(e.value === undefined ? {} : { value: e.value as AnalysisQueries[K]['value'] }), ...(e.error ? { error: e.error } : {}) };
+    },
+    /** 伺服器有新的還沒算：叫它算，算好會換 revision。只有看得到這一頁時才叫得到（畫面藏起來時不重畫）。 */
+    wake(): void {
+      if (waking) return;
+      waking = true;
+      const before = analysis.state();
+      // 等的時候算完、又有更新的：那時畫的沒有叫到，再畫一次。狀態沒有動過的（沒送出去、伺服器忙）不再畫，不然會一直繞
+      void analysis.query('report', { selection: 'all' }).then(() => { waking = false; const now = analysis.state(); if (!disposed && now !== before && now?.outdated) changed(); });
     },
     /** 重畫以前叫：上一次沒用到的，多的丟掉；重新記這一次用到哪幾份。 */
     begin(): void {

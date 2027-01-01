@@ -13,10 +13,12 @@ export type {
 
 /** 伺服器算好的那一份現在的樣子。連上時送一次、變了再送。 */
 export interface AnalysisState {
-  /** 算好的是哪一份：重算過就換一個，只比一不一樣；伺服器重開之後也不能和以前的重複（例如用亂數，不從 1 數起）。還沒有算好過任何一份是 null，這時查詢一律回 notReady。 */
+  /** 算好的是哪一份：重算過就換一個，只比一不一樣；伺服器重開之後也不能和以前的重複（例如用亂數，不從 1 數起）。還沒有算好過任何一份是 null。 */
   revision: string | null;
   /** 正在算新的一份；上一份照樣查得到。 */
   computing: boolean;
+  /** 帳務或行情有新的，還沒算：沒有人問，伺服器就不算。看得到那一頁時隨便問一則（revision 照上面的，null 也可以），它才開始算，算好換 revision。上一份還留著的照樣答；沒有、放掉了的等算好才回（stale，沒有東西可以算的是 notReady）。 */
+  outdated?: true;
   /** 算到哪一天；最早從哪一天有部位（期間最早選到這裡）。 */
   through: TradingDay | null;
   since: TradingDay | null;

@@ -55,6 +55,8 @@ const says = (page: Page, what: string | RegExp) => until(() => text(page), (t) 
 /** 畫面上不能有的：算壞的數字、程式的字、沒拿到的。 */
 const clean = async (page: Page, name: string) => assert.doesNotMatch(await text(page), /NaN|undefined|null|Infinity|\[object|伺服器正在忙|出錯|出了問題|看不懂|沒有更新成功/, name);
 const kinds = (real: Real) => [...new Set(real.asked.filter((q) => real.replies.get(q.id)?.ok).map((q) => q.kind))].sort();
+/** 沒拿到的。伺服器還沒有人問過的，第一則是叫它算，算好了回 stale 請它重問：那一則不算。 */
+const refused = (real: Real) => [...real.replies].filter(([id, r]) => !r.ok && !(r.code === 'stale' && id === real.asked[0]?.id)).map(([, r]) => r);
 const SIX = ['afterPaths', 'episode', 'paths', 'priceChart', 'report', 'stopLoss'];
 
 let main: E2EServer;
@@ -89,7 +91,7 @@ test('電腦：每一頁、每一張圖、每一種期間都拿得到，數字�
   await page.locator('.ta-detail .ta-two').waitFor();
   await clean(page, '一段的明細');
   assert.deepEqual(kinds(real), SIX);
-  assert.deepEqual([...real.replies.values()].filter((r) => !r.ok), []);
+  assert.deepEqual(refused(real), []);
   assert.deepEqual([real.errors, real.printed.filter((x) => /交易分析|TWSE|TPEX|sample/.test(x))], [[], []]);
   await real.close();
 });
@@ -108,7 +110,7 @@ for (const [name, screen] of [['手機', PHONE], ['iPad 直放', IPAD]] as const
     await quiet(page);
     await until(async () => kinds(real), (k) => k.length === SIX.length, '六種都問過');
     await clean(page, '一段的明細');
-    assert.deepEqual([...real.replies.values()].filter((r) => !r.ok), []);
+    assert.deepEqual(refused(real), []);
     assert.deepEqual(real.errors, []);
     await real.close();
   });
@@ -300,7 +302,7 @@ test('一陣子沒人看，伺服器放掉算好的：再打開等一下就有�
   await enter(page);
   await ready(page);
   assert.ok(real.asked.length > asked, '離開就丟掉，回來重問');
-  assert.deepEqual([await total(page), real.state().revision, [...real.replies.values()].filter((r) => !r.ok)], [old, revision, []]);
+  assert.deepEqual([await total(page), real.state().revision, refused(real)], [old, revision, []]);
   await real.close();
 });
 

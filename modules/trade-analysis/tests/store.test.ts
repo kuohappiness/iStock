@@ -6,19 +6,19 @@ import { createStore } from '../src/store.ts';
 
 const settle = () => new Promise<void>((done) => { setImmediate(done); });
 function kit() {
-  let revision: string | null = 'r1';
+  let state = { revision: 'r1' } as AnalysisState;
   const listeners = new Set<() => void>();
   const waiting: { kind: string; ask: unknown; answer: (r: AnalysisReply) => void }[] = [];
   let changes = 0;
   const access = {
-    state: () => ({ revision }) as AnalysisState,
+    state: () => state,
     onChange: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
     query: (kind: string, ask: unknown) => new Promise<AnalysisReply>((answer) => { waiting.push({ kind, ask, answer }); }),
   } as unknown as AnalysisAccess;
   const store = createStore(access, () => { changes++; });
   return {
     store, listeners, waiting, changes: () => changes,
-    revise(next: string | null) { revision = next; for (const fn of listeners) fn(); },
+    revise(revision: string | null, outdated = false) { state = { revision, ...(outdated ? { outdated } : {}) } as AnalysisState; for (const fn of listeners) fn(); },
     async answer(value: unknown) { waiting.shift()!.answer({ ok: true, value } as AnalysisReply); await settle(); },
     async refuse(code: string) { waiting.shift()!.answer({ ok: false, code } as AnalysisReply); await settle(); },
     report: () => store.get('report', { selection: 'all' }) as { value?: unknown; fresh: boolean; error?: string },
@@ -154,4 +154,35 @@ test('排隊的時候換到別處、換了新的一份：還沒送出去的不�
   k.store.begin();
   k.store.get('stopLoss', { limit: 0.04 });
   assert.deepEqual(k.waiting.map((w) => w.ask), [{ limit: 0.04 }]);
+});
+
+test('伺服器有新的還沒算：叫一次就好；等的時候算完、又有更新的，再畫一次讓它再叫；狀態沒動過的不一直叫', async () => {
+  const k = kit();
+  k.revise(null, true);
+  k.store.wake();
+  k.store.wake();
+  assert.deepEqual(k.waiting.map((w) => [w.kind, w.ask]), [['report', { selection: 'all' }]]);
+  let told = k.changes();
+  for (const code of ['notReady', 'disconnected', 'timeout', 'busy']) { await k.refuse(code); k.store.wake(); }
+  assert.equal(k.changes(), told, '沒送出去、沒有開始算：等伺服器送新的狀態來');
+  // 算完了還是有新的（算到一半又變了）：那時候畫的還在等，沒有叫到
+  for (const [revision, answer] of [[null, () => k.refuse('notReady')], ['r1', () => k.answer('舊')]] as const) {
+    k.revise(revision, true);
+    told = k.changes();
+    k.store.wake();
+    await answer();
+    assert.equal(k.changes(), ++told, '再畫一次');
+    k.store.wake();
+    assert.equal(k.waiting.length, 1, '叫得到了');
+  }
+  k.revise('r2');
+  told = k.changes();
+  await k.refuse('stale');
+  assert.equal(k.changes(), told, '算好了，沒有更新的');
+  k.store.wake();
+  k.revise(null, true);
+  told = k.changes();
+  k.store.dispose();
+  await k.refuse('notReady');
+  assert.equal(k.changes(), told, '離開這一頁了');
 });

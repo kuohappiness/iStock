@@ -1,6 +1,7 @@
 // 交易分析在伺服器這一端（docs/tasks/trade-analysis.md 3.10、第 3 段）：帳務是收集那邊開著檔時順便讀好的（../accounting/collector.ts 的 books），
 // 交給背景執行緒算（calculator.ts、worker.ts），算好的留在那裡回答畫面，一陣子沒人問就先放掉（resting.ts）；這裡只傳話、記「現在是哪一份」。
-// - 帳務有新的、行情更新到新的一天、使用者改了設定，就重算；算好以前，上一份照樣查得到。
+// - 帳務有新的、行情更新到新的一天：只記下「有新的」（state 的 outdated），有人打開那一頁來問才算；使用者自己改設定的馬上算。算好以前，上一份照樣查得到。
+//   算一次要好幾百 MB，晚上收集時會變好幾次，大多沒有人在看。
 // - 只放在記憶體。log 只有種類、秒數：沒有代號、金額，也不寫查了什麼。
 import { randomUUID } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -18,6 +19,7 @@ import { SHARES_META } from '../sources/share-tables.ts';
 import type { Storage } from '../storage/storage.ts';
 import { refused } from './refused.ts';
 import { restWhenIdle } from './resting.ts';
+import type { Resting } from './resting.ts';
 import { startCalculator } from './calculator.ts';
 import type { Calculator } from './calculator.ts';
 import type { AnalysisStatus } from './status.ts';
@@ -78,7 +80,7 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
   const { source, log } = options;
   const listeners = new Set<(state: AnalysisState | null) => void>();
   /** 算好的那一份。 */
-  let done: { revision: string; calculator: Calculator; through: string; since: string | null; dividends: string | null } | undefined;
+  let done: { revision: string; calculator: Resting; through: string; since: string | null; dividends: string | null } | undefined;
   /** 正在算的。 */
   let next: Calculator | undefined;
   let failed = false;
@@ -89,8 +91,10 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
   let failedAt = 0;
   let wanted = false;
   let running: Promise<void> | undefined;
-  /** analysis-status 自己會叫：讀到新的帳務時不要先算一次。 */
-  let held = false;
+  /** 有新的還沒算。 */
+  let stale = false;
+  /** analysis-status 正在把帳務整份重讀：讀好它自己會算。 */
+  let reading: Promise<void> | undefined;
   let sent = 'null';
 
   const state = (): AnalysisState | null => {
@@ -98,7 +102,7 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     if (!view || (!view.books && !view.problem)) return null;
     const problem = view.problem ?? (failed ? 'failed' : undefined);
     return {
-      revision: done?.revision ?? null, computing: running !== undefined, through: (done?.through ?? null) as TradingDay | null, since: (done?.since ?? null) as TradingDay | null,
+      revision: done?.revision ?? null, computing: running !== undefined, ...(stale && !running ? { outdated: true } : {}), through: (done?.through ?? null) as TradingDay | null, since: (done?.since ?? null) as TradingDay | null,
       dividendsThrough: (done?.dividends ?? null) as TradingDay | null, ...(problem ? { problem } : {}),
       accounts: (view.books?.accounts ?? []).map((a) => ({ accountRef: a.account, broker: BROKERS[a.source] ?? a.source, at: a.at as Micros | null })), feePlans: view.books?.feePlans ?? [],
     };
@@ -123,14 +127,17 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     void old?.calculator.stop();
   };
   const once = async (): Promise<void> => {
+    stale = false;
     const { sources, missing, key } = await marketNow();
     const books = source.view()?.books;
     if (closed || !books) { from = undefined; return; }
     const began = performance.now();
     const mine: NonNullable<typeof from> = from = { bytes: books.bytes, market: key };
+    // 等行情的時候又換的，這一份已經是了。
+    stale = wanted = false;
     const job = { market: join(options.dataDir, 'market.sqlite'), indexes: options.indexes(), sources, missing, busyTimeoutMs: BUSY_TIMEOUT_MS };
     /** 正在用的那一份（放掉、再算也是它）。 */
-    let kept: Calculator | undefined;
+    let kept: Resting | undefined;
     const died = (code: string) => { log.warn('analysis.died', { code }); if (!kept || done?.calculator !== kept) return; done = undefined; failed = true; if (from === mine) from = undefined; announce(); };
     const start = () => startCalculator({ ...job, facts: mine.bytes }, { compute: options.timeoutMs ?? TIMEOUT_MS, query: options.queryMs ?? QUERY_MS }, died);
     const keep = (calculator: Calculator, status: AnalysisStatus) => {
@@ -149,6 +156,12 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     log.info('analysis.done', { state: status.state, seconds: Math.round((performance.now() - began) / 10) / 100 });
     if (status.state === 'ok') keep(calculator, status); else replace(undefined);
   };
+  /** 有人在看：有新的就開始算。上一份還留著的照樣答，不等；沒有、已經放掉的才等新的，不為了答舊的再算一次舊的。 */
+  const catchUp = async (): Promise<void> => {
+    if (stale && reading) await reading.catch(() => {});
+    if (stale) void compute();
+    if (!done || done.calculator.resting()) await running;
+  };
   /** 叫它算：正在算的話，算完再算一次。 */
   const compute = (): Promise<void> => {
     wanted = true;
@@ -162,17 +175,18 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     if (closed) return;
     const books = source.view()?.books;
     // 刪掉了、不知道是誰的了：馬上清掉。帳務檔一時打不開的，view 裡還有上一份，照樣看得到。
-    if (!books) { if (from) from.gone = true; from = undefined; failed = false; if (done) replace(undefined); else announce(); return; }
-    if (held) { announce(); return; }
+    if (!books) { if (from) from.gone = true; from = undefined; failed = stale = false; if (done) replace(undefined); else announce(); return; }
     // 內容一樣：不重算。換成新的那一份，下次比就是同一個，舊的也不用留。
-    if (from && same(from.bytes, books.bytes)) { from.bytes = books.bytes; announce(); return; }
-    void compute();
+    if (from && same(from.bytes, books.bytes)) from.bytes = books.bytes; else stale = true;
+    announce();
   };
   source.onChange(react);
   const poll = async () => {
-    if (closed || running || held || !source.view()?.books) return;
+    if (closed || running || stale || !source.view()?.books) return;
     const { key } = await marketNow();
-    if (!running && !held && !closed && (from?.market !== key || (failed && performance.now() - failedAt > RETRY_MS))) void compute();
+    if (running || closed || !source.view()?.books || (from?.market === key && !(failed && performance.now() - failedAt > RETRY_MS))) return;
+    stale = true;
+    announce();
   };
   const timer = setInterval(() => { void poll().catch(() => { log.warn('analysis.poll-failed'); }); }, options.pollMs ?? POLL_MS);
   timer.unref();
@@ -188,10 +202,9 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     const started = performance.now();
     const since = () => Math.round((performance.now() - started) / 10) / 100;
     let readSeconds;
-    held = true;
     try {
-      try { await source.read(); } catch (error) { held = false; react(); throw error; }
-      held = false;
+      reading = source.read();
+      try { await reading; } finally { reading = undefined; }
       readSeconds = since();
       if (closed) throw new AdminError('伺服器正在停');
       if (!source.view()?.books) return { state: 'noAccounts', sources };
@@ -210,11 +223,14 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     try {
       if (edit.op === 'received' && edit.amount !== null) {
         let known: boolean | undefined;
+        await catchUp();
         // 剛好換了一份：問新的那一份。
         while (known === undefined && done) known = await done.calculator.hasDividend(edit.account, edit.instrument, edit.exDay);
         if (!known) return { ok: false, code: known === undefined ? 'notReady' : 'unknownDividend' };
       }
       const code = await source.write(edit);
+      // 改的人正在看：不等他那一頁來問；正在算舊的，算完接著算。
+      if (stale) void compute();
       return code === 'ok' ? { ok: true } : { ok: false, code };
     } catch (error) {
       log.warn('analysis.command-failed', { name: error instanceof Error ? error.name : 'unknown' });
@@ -228,6 +244,7 @@ export function createAnalysis(options: AnalysisOptions): AnalysisService {
     state,
     onChange(fn) { listeners.add(fn); },
     async query(revision, query) {
+      await catchUp();
       if (!done) return refused('notReady');
       if (revision !== done.revision) return refused('stale');
       const reply = await done.calculator.query(query);
