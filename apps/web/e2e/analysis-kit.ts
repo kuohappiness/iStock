@@ -41,6 +41,8 @@ export class FakeAnalysis {
   input: AnalysisInput;
   analysis: Analysis;
   revision = 1;
+  /** 有新的還沒算（state.outdated）時，第一次有人問就叫。 */
+  whenAsked: (() => void) | undefined;
   marks = new Map<string, Mark>([[CORE, 'long']]);
   received: Received[] = [];
   state: AnalysisState;
@@ -142,8 +144,10 @@ export class FakeAnalysis {
     this.#push = (m) => { ws.send(JSON.stringify(m)); };
     upstream.onMessage((m) => { ws.send(m); if (typeof m === 'string' && m.startsWith('{"type":"hello"')) this.send(); });
     ws.onMessage((m) => {
-      const message = typeof m === 'string' && m.includes('"analysis.') ? JSON.parse(m) as { type: string; id: number; opId: string; revision: string; query: AnalysisQuery; command: AnalysisCommand } : undefined;
+      const message = typeof m === 'string' && m.includes('"analysis.') ? JSON.parse(m) as { type: string; id: number; opId: string; revision: string | null; query: AnalysisQuery; command: AnalysisCommand } : undefined;
       if (message?.type === 'analysis.query') {
+        // 有新的、有人問才算：算好換一份，問的那一則回 stale
+        if (this.state.outdated && this.whenAsked) { const then = this.whenAsked; this.whenAsked = undefined; then(); }
         const reply: AnalysisReply = message.revision === this.state.revision ? this.answer(message.query) : { ok: false, code: 'stale' };
         this.#push({ type: 'analysis.reply', id: message.id, reply });
       } else if (message?.type === 'analysis.command') {

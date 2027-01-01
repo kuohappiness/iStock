@@ -3,6 +3,10 @@ import { refused } from './refused.ts';
 import type { Calculator } from './calculator.ts';
 import type { AnalysisReply } from './worker.ts';
 
+export interface Resting extends Calculator {
+  /** 現在放掉了：要問就得先再算一次。 */
+  resting(): boolean;
+}
 export interface RestingEvents {
   /** 再算不成，或算好之後自己壞掉。先叫，等著的才回 failed。 */
   dead(code: string): void;
@@ -10,7 +14,7 @@ export interface RestingEvents {
   moved(calculator: Calculator, reply: AnalysisReply & { ok: true }): void;
 }
 /** first：剛算好的那一份。again：同一份帳務再算一次。正在回答的時候不關；最後一則答完之後才開始數 idleMs。 */
-export function restWhenIdle(first: Calculator, again: () => Calculator, idleMs: number, on: RestingEvents): Calculator {
+export function restWhenIdle(first: Calculator, again: () => Calculator, idleMs: number, on: RestingEvents): Resting {
   const before = first.ready;
   let now: Calculator | undefined = first;
   /** 這一份還能不能用。 */
@@ -49,6 +53,7 @@ export function restWhenIdle(first: Calculator, again: () => Calculator, idleMs:
   wait();
   return {
     ready: before,
+    resting: () => now === undefined,
     query: (query) => use((c) => c.query(query), refused('stale')),
     hasDividend: (account, instrument, day) => use((c) => c.hasDividend(account, instrument, day), undefined),
     async stop() { stopped = true; clearTimeout(timer); await now?.stop(); },

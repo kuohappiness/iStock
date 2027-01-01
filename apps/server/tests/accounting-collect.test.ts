@@ -478,8 +478,8 @@ test('AC-2-5 log、狀態、留下的檔裡沒有帳號、姓名、代號、金�
   const text = [s.logs.join('\n'), JSON.stringify(status), statusLines(status).join('\n'), s.files(s.shioajiDir)].join('\n');
   const names = [...s.fake.sent].filter((v) => v.length >= 3);
   assert.ok(names.includes('7654321') && names.includes(FAKE_PERSON.username) && names.includes('57000') && names.includes('8801'));
-  // 日期與時間、停頓幾毫秒、檔多大不算：每次跑都不一樣，會剛好和虛構的金額撞上（Windows 的 CI 撞過）。
-  const plain = text.replace(/20\d\d-\d\d-\d\d(\/\w+)?/g, '').replace(/"(at|next|lastAt|nextAt|max|bytes)":\d+/g, '').replace(/\d\d:\d\d|停頓 \d+ 毫秒/g, '');
+  // 日期與時間、停頓與登出花多久、檔多大不算：每次跑都不一樣，會剛好和虛構的金額撞上（Windows 的 CI 撞過）。
+  const plain = text.replace(/20\d\d-\d\d-\d\d(\/\w+)?/g, '').replace(/"(at|next|lastAt|nextAt|max|bytes|ms|pauseMs|seconds)":\d+/g, '').replace(/\d\d:\d\d|停頓 \d+ 毫秒/g, '');
   assert.deepEqual(names.filter((v) => plain.includes(v)), []);
   assert.ok(!existsSync(`${s.shioajiDir}/logs`) && !existsSync(`${s.shioajiDir}/home`) && !existsSync(`${s.shioajiDir}/work`), '它的檔刪掉了');
   const stored = s.files(`${s.dataDir}/accounting`);

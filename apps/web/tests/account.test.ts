@@ -138,7 +138,13 @@ test('交易分析：這次連線沒收到過 analysis 就不送（舊的伺服�
   s.hear({ type: 'analysis', state: analysis(null) });
   assert.deepEqual(await now(a.query('report', { selection: 'all' })), no('notReady'), '還沒算好第一份');
   assert.deepEqual(s.sent, []);
+  // 伺服器有新的、沒有人問就不算：還沒有第一份也送得出去，叫它算
+  s.hear({ type: 'analysis', state: analysis(null, { outdated: true }) });
+  const wake = a.query('report', { selection: 'all' });
+  assert.deepEqual(s.sent.splice(0), [{ type: 'analysis.query', id: 1, revision: null, query: { kind: 'report', selection: 'all' } }]);
+  s.hear({ type: 'analysis', state: analysis(null, { computing: true }) });
   s.hear({ type: 'analysis', state: analysis('r1') });
+  assert.deepEqual(await now(wake), no('stale'), '算好了：馬上結束，照新的重問');
   void a.query('report', { selection: 'all' });
   assert.equal(s.sent.length, 1);
   // 伺服器退回舊版：重連之後沒有 analysis，手上的 state 還在

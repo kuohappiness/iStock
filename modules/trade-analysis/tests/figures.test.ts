@@ -1,7 +1,7 @@
 // 勝率、習慣、成本三頁的圖要的數列：手算得出來的小例子（docs/tasks/trade-analysis.md 3.6、3.8）。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dayLimit, discountOf, discountText, holds, lanes, meanLine, quantile, rateBins, swarm, swings } from '../src/figures.ts';
+import { dayLimit, discountOf, discountText, holds, lanes, meanLine, piles, quantile, rateBins, swarm, swings } from '../src/figures.ts';
 
 type Row = Parameters<typeof swings>[0][number];
 const row = (x: Partial<Row>): Row => ({ tradingDays: 3, calendarDays: 5, invested: 1000, pnl: 10, mfe: 50, mae: -20, giveback: 40, ...x }) as Row;
@@ -73,6 +73,11 @@ test('一排圓點：不疊在一起，賺的和賠的不同邊；太多時疊�
   const many = swarm(Array<number>(200).fill(101), 100, 10, 30);
   assert.equal(new Set(many.map((p) => p.y)).size, 200);
   assert.ok(Math.max(...many.map((p) => Math.abs(p.y))) <= 30.2);
+});
+
+test('圓點太多改成一格一根：和圓點同一套格子，賺的和賠的不同格，從左到右，一個都不少', () => {
+  assert.deepEqual(piles([101, 99, 112, 100, 103, 89], 100, 10), [{ cell: -2, at: [5] }, { cell: -1, at: [1] }, { cell: 0, at: [0, 3, 4] }, { cell: 1, at: [2] }]);
+  assert.deepEqual(piles([], 100, 10), []);
 });
 
 test('打幾折：6 是六折、6.5 和 65 是六五折、10 是沒打折；看不懂的不收', () => {

@@ -16,7 +16,7 @@ import type { Calculator } from '../src/analysis/calculator.ts';
 import { restWhenIdle } from '../src/analysis/resting.ts';
 import type { AnalysisReply as Computed } from '../src/analysis/worker.ts';
 import { marketWriter } from '../src/storage/market-db.ts';
-import { barOf, books, booksOf, LAST, market, pricesOf, service, settings } from './support/analysis-kit.ts';
+import { barOf, books, booksOf, LAST, market, pricesOf, service, settings, watch } from './support/analysis-kit.ts';
 
 const read = <K extends AnalysisKind>(text: string) => JSON.parse(text) as AnalysisReply<K>;
 const value = <K extends AnalysisKind>(text: string): AnalysisQueries[K]['value'] => { const reply = read<K>(text); assert.ok(reply.ok, text.slice(0, 200)); return reply.value; };
@@ -130,32 +130,33 @@ test('段太多時只列最近結束的，還抱著的算最近；少列幾段�
 
 /** 等到條件成立。 */
 const until = async (ok: () => boolean, what: string) => { const end = Date.now() + 20_000; while (!ok()) { if (Date.now() > end) throw new Error(`等不到：${what}`); await new Promise((r) => setTimeout(r, 5)); } };
-/** 真的服務，帳務由測試給；記下每一次送給裝置的狀態。 */
-function live(t: TestContext, dataDir: string, stored = settings(), over: Parameters<typeof booksOf>[1] = {}, more: Parameters<typeof service>[4] = {}) {
+/** 真的服務，帳務由測試給；記下每一次送給裝置的狀態。watched：有一台開著那一頁，看到有新的就問。 */
+function live(t: TestContext, dataDir: string, stored = settings(), over: Parameters<typeof booksOf>[1] = {}, more: Parameters<typeof service>[4] = {}, watched = true) {
   const source = booksOf(undefined, over);
   const s = service(t, dataDir, undefined, stored, { source, ...more });
   const states: (AnalysisState | null)[] = [];
   s.analysis.onChange((state) => { states.push(state); });
+  if (watched) watch(s.analysis);
   // 沒有變的不送。
   t.after(() => { for (const [i, state] of states.entries()) if (i) assert.notDeepEqual(state, states[i - 1], '同樣的狀態送了兩次'); });
-  const settled = async () => { await until(() => s.analysis.state()?.computing === false, '算完'); return s.analysis.state()!; };
+  const settled = async () => { await until(() => { const now = s.analysis.state(); return now?.computing === false && !now.outdated; }, '算完'); return s.analysis.state()!; };
   const ask = async <K extends AnalysisKind>(kind: K, query: AnalysisQueries[K]['ask'], revision = s.analysis.state()?.revision) => s.analysis.query(revision, { ...query, kind });
   return { ...s, source, states, settled, ask };
 }
 
-test('帳務讀好了就算、算好送新的一份；同一份不重算；換了新的：先送新的狀態，問舊的那一份才回 stale；刪掉了送 null', async (t) => {
+test('有人在看：帳務讀好了就算、算好送新的一份；同一份不重算；換了新的：先送新的狀態，問舊的那一份才回 stale；刪掉了送 null', async (t) => {
   const facts = await books();
   const s = live(t, market(t, pricesOf(facts)));
   assert.equal(s.analysis.state(), null);
   assert.equal(code(await s.ask('report', { selection: 'all' })), 'notReady');
   s.source.give(facts);
-  assert.deepEqual([s.states[0]!.computing, s.states[0]!.revision, s.states[0]!.accounts], [true, null, [{ accountRef: 'sample-1', broker: '永豐', at: facts.accounts[0]!.at }]]);
+  assert.deepEqual([s.states[0]!.outdated, s.states[0]!.revision, s.states[0]!.accounts], [true, null, [{ accountRef: 'sample-1', broker: '永豐', at: facts.accounts[0]!.at }]]);
   const first = await s.settled();
   assert.deepEqual([first.through, first.problem, first.dividendsThrough, first.feePlans], [LAST, undefined, LAST, facts.feePlans]);
   const report = value<'report'>(await s.ask('report', { selection: 'all' })) as AnalysisReport;
   assert.equal(first.since, report.report.curve.days[0]);
   assert.ok(report.report.episodes.list.length > 20 && report.report.episodes.list.every((e) => report.names[e.instrument as keyof typeof report.names]));
-  assert.deepEqual(s.states.map((x) => [x!.computing, x!.revision === null]), [[true, true], [true, false], [false, false]]);
+  assert.deepEqual(s.states.map((x) => [x!.outdated ?? false, x!.computing, x!.revision === null]), [[true, false, true], [false, true, true], [false, true, false], [false, false, false]]);
   // 一樣的內容再讀一次：不重算。
   s.source.give(facts);
   assert.equal(s.analysis.state()!.computing, false);
@@ -181,6 +182,9 @@ test('帳務讀好了就算、算好送新的一份；同一份不重算；換�
   mark('long');
   await new Promise((r) => setTimeout(r, 50));
   mark('trade');
+  const during = s.analysis.state()!;
+  assert.deepEqual([during.computing, during.outdated], [true, undefined], '算完才說又有新的');
+  assert.equal(code(await s.ask('report', { selection: 'all' }, during.revision)), 'ok', '算的時候又有新的：上一份還是答得出來');
   await s.settled();
   assert.deepEqual(Object.values(value<'report'>(await s.ask('report', { selection: 'all' })).marks), ['trade']);
   stale = { code: '', revision: s.analysis.state()!.revision };
@@ -191,6 +195,144 @@ test('帳務讀好了就算、算好送新的一份；同一份不重算；換�
   s.source.set({ books: undefined });
   assert.equal(s.analysis.state(), null, '有金鑰、還沒有帳務的也是');
   assert.doesNotMatch(s.logs.join(), /120\d|TWSE|TPEX|sample-1/);
+});
+
+test('沒有人在看就不算：帳務、行情怎麼變都只說有新的；有人問才算一次最新的，連沒算過的第一次也是', async (t) => {
+  const facts = await books();
+  const early = facts.covered.filter((c) => c.what === 'positions' && c.state === 'ok').map((c) => c.day).sort().at(-4)!;
+  const stored = settings(early);
+  const plan = { account: 'sample-1', from: '2024-01-01', discount: 0.5, minFee: 1, basis: 'auto' as const };
+  const marked = (mark: 'long' | 'trade') => ({ ...facts, marks: [{ instrument: facts.openLots[0]!.instrument, mark }] });
+  const s = live(t, market(t, pricesOf(facts)), stored, { write: async () => { s.source.give({ ...marked('long'), feePlans: [plan] }); return 'ok'; } }, { pollMs: 20, idleMs: 20 }, false);
+  const counted = () => s.logs.filter((l) => l.includes('analysis.done')).length;
+  const quiet = async (what: string, done: number) => { await new Promise((r) => setTimeout(r, 200)); assert.deepEqual([counted(), s.analysis.state()!.computing, s.analysis.state()!.outdated], [done, false, true], what); };
+  s.source.give(facts);
+  await quiet('剛開機', 0);
+  s.source.give(marked('trade'));
+  await quiet('又有新的帳務', 0);
+  assert.deepEqual(s.states.map((x) => [x!.revision, x!.outdated]), [[null, true]], '一直都是有新的，不重複送');
+  // 好幾則一起問：只算一次，revision 已經換了，請它重問。
+  assert.deepEqual((await Promise.all([s.ask('report', { selection: 'all' }, null), s.ask('report', { selection: 'long' }, null)])).map(code), ['stale', 'stale']);
+  const first = s.analysis.state()!;
+  assert.deepEqual([counted(), first.outdated, first.computing, first.through], [1, undefined, false, early]);
+  assert.deepEqual(Object.values(value<'report'>(await s.ask('report', { selection: 'all' })).marks), ['trade']);
+  assert.equal(code(await s.ask('report', { selection: 'all' }, null)), 'stale');
+
+  // 放掉之後帳務、行情都變了：上一份的日子還在，問的時候只照新的算一次，不先把舊的算回來。
+  await new Promise((r) => setTimeout(r, 100));
+  s.source.give(marked('long'));
+  Object.assign(stored, settings());
+  await quiet('晚上收集完', 1);
+  assert.deepEqual([s.analysis.state()!.revision, s.analysis.state()!.through], [first.revision, early]);
+  assert.equal(code(await s.ask('report', { selection: 'all' })), 'stale');
+  const second = s.analysis.state()!;
+  assert.deepEqual([counted(), second.through, second.outdated, second.revision === first.revision], [2, LAST, undefined, false]);
+  assert.deepEqual(Object.values(value<'report'>(await s.ask('report', { selection: 'all' })).marks), ['long']);
+
+  // 只有行情變的也一樣。
+  Object.assign(stored, settings(early));
+  await until(() => s.analysis.state()!.outdated === true, '看到行情變了');
+  await quiet('行情', 2);
+  assert.equal(code(await s.ask('report', { selection: 'all' })), 'stale');
+  assert.equal(s.analysis.state()!.through, early);
+  // 使用者自己改設定：不等他那一頁來問。
+  assert.deepEqual(await s.analysis.command({ op: 'feePlans', account: 'sample-1', plans: [] }), { ok: true });
+  assert.deepEqual([s.analysis.state()!.computing, s.analysis.state()!.feePlans], [true, [plan]]);
+  await s.settled();
+  assert.equal(counted(), 4);
+  // 剛開始算、還在看行情更新到哪的時候又換了：算的就是新的，不用再算一次。
+  s.source.give(facts);
+  const asked = s.ask('report', { selection: 'all' });
+  s.source.give(marked('trade'));
+  void s.ask('report', { selection: 'all' });
+  await asked;
+  await s.settled();
+  assert.deepEqual([counted(), s.analysis.state()!.outdated], [5, undefined]);
+  assert.deepEqual(Object.values(value<'report'>(await s.ask('report', { selection: 'all' })).marks), ['trade']);
+  // 有新的還沒算就打不開、刪掉：沒有東西要算。
+  s.source.give(facts);
+  s.source.set({ problem: 'database' });
+  assert.deepEqual([s.analysis.state()!.problem, s.analysis.state()!.outdated], ['database', undefined]);
+  s.source.give(facts);
+  s.source.give(undefined);
+  assert.equal(code(await s.ask('report', { selection: 'all' }, null)), 'notReady');
+  assert.deepEqual([s.analysis.state(), counted()], [null, 5]);
+});
+
+test('有新的時候幾台一起問、存設定、跑 analysis-status，都只開一個執行緒算：不把放掉的那一份叫回來', async (t) => {
+  const facts = await books();
+  const marked = (mark: 'long' | 'trade' | null) => ({ ...facts, marks: mark ? [{ instrument: facts.openLots[0]!.instrument, mark }] : [] });
+  let next = facts;
+  const s = live(t, market(t, pricesOf(facts)), settings(), { write: async () => { s.source.give(next); return 'ok'; }, read: async () => { await null; s.source.give(next); await new Promise((r) => setTimeout(r, 50)); } }, { idleMs: 300 });
+  for (let i = 0; i < 2; i++) watch(s.analysis);
+  let started = 0;
+  const count = () => { started++; };
+  process.on('worker', count);
+  t.after(() => process.off('worker', count));
+  const alone = async (what: string, run: () => unknown) => { started = 0; await run(); await s.settled(); await new Promise((r) => setTimeout(r, 30)); assert.equal(started, 1, what); };
+  const rest = () => new Promise((r) => setTimeout(r, 500));
+  await alone('第一次', () => s.source.give(facts));
+  await rest();
+  await alone('放掉之後又有新的', () => s.source.give(marked('long')));
+  await rest();
+  next = marked('trade');
+  await alone('放掉之後存設定', () => s.analysis.command({ op: 'mark', instrument: 'TWSE:000001', mark: 'trade' }));
+  next = marked('long');
+  await alone('開著那一頁跑 analysis-status', () => s.analysis.commands['analysis-status']!({}));
+  // 還沒放掉的：不等新的，先照上一份答。
+  const old = s.analysis.state()!.revision;
+  s.source.give(marked('trade'));
+  assert.equal(s.analysis.state()!.computing, true);
+  assert.deepEqual(Object.values(value<'report'>(await s.ask('report', { selection: 'all' }, old)).marks), ['long']);
+  assert.equal(s.analysis.state()!.computing, true, '還在算就答了');
+  await s.settled();
+});
+
+test('analysis-status 重讀帳務讀到一半失敗：那時候問的照樣算、照樣有回答', async (t) => {
+  const facts = await books();
+  let fail = () => {};
+  const s = live(t, market(t, pricesOf(facts)), settings(), { read: async () => { await null; s.source.give(facts); await new Promise((_, no) => { fail = () => { no(new Error('讀不到')); }; }); } }, {}, false);
+  const status = assert.rejects(Promise.resolve(s.analysis.commands['analysis-status']!({})), /讀不到/);
+  await until(() => s.analysis.state()?.outdated === true, '讀到了');
+  const asked = s.ask('report', { selection: 'all' }, null);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(s.analysis.state()!.computing, false, '等它讀完');
+  fail();
+  await status;
+  assert.equal(code(await asked), 'stale');
+  assert.equal(code(await s.ask('report', { selection: 'all' })), 'ok');
+});
+
+test('正在算的時候改設定：沒有人在看也接著算，不用等誰來問', async (t) => {
+  const facts = await books();
+  const s = live(t, market(t, pricesOf(facts)), settings(), { write: async () => { s.source.give({ ...facts, marks: [{ instrument: facts.openLots[0]!.instrument, mark: 'long' }] }); return 'ok'; } }, {}, false);
+  s.source.give(facts);
+  const first = s.ask('report', { selection: 'all' }, null);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(await s.analysis.command({ op: 'mark', instrument: 'TWSE:000001', mark: 'long' }), { ok: true });
+  assert.equal(s.analysis.state()!.computing, true);
+  await first;
+  await s.settled();
+  assert.deepEqual(Object.values(value<'report'>(await s.ask('report', { selection: 'all' })).marks), ['long']);
+  assert.ok(s.states.every((x) => !x!.outdated || x!.revision === null), '沒有先停下來等人問');
+});
+
+test('連行情更新到哪都讀不到：寫沒算成，不會因為有人開著就一直重試', async (t) => {
+  const facts = await books();
+  const s = live(t, market(t, pricesOf(facts)), settings(), {}, { pollMs: 1000, storage: { getSetting: async () => undefined, getMarketMeta: async () => { throw new Error('讀不到'); } } });
+  s.source.give(facts);
+  assert.equal((await s.settled()).problem, 'failed');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(s.logs.filter((l) => l.includes('analysis.failed')).length, 1);
+});
+
+test('沒有人在看的時候存實收的股利：先照新的算好，才知道有沒有那次股利', async (t) => {
+  const facts = await books();
+  const s = live(t, market(t, pricesOf(facts)), settings(), {}, {}, false);
+  s.source.give(facts);
+  const say = (amount: number) => s.analysis.command({ op: 'received', received: { account: 'sample-1', instrument: 'TWSE:000001', day: '2025-03-04', amount } });
+  assert.deepEqual(await say(5), { ok: false, code: 'unknownDividend' }, '不是還沒準備好');
+  assert.notEqual(s.analysis.state()!.revision, null);
 });
 
 test('正在算的時候刪掉：不留、不送算好的；算不成寫 failed、上一份還在；打不開寫 database', async (t) => {

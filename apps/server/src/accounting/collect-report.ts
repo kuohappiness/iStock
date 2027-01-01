@@ -42,6 +42,9 @@ const KIND = { cash: '現股', margin: '融資', short: '融券', sbl_short: '�
 /** 對不上的是哪一種情況（packages/accounting 的 clues.ts）。 */
 const CLUES: Readonly<Record<string, string>> = {
   ...Object.fromEntries(Object.entries(KIND).flatMap(([a, from]) => [[`kind_${a}`, from], ...Object.entries(KIND).map(([b, to]) => [`as_${a}_${b}`, `清單寫${from}、明細寫${to}`])])),
+  ...Object.fromEntries(Object.entries(KIND).flatMap(([a, from]) => Object.entries(KIND).flatMap(([b, to]) => [[`from_${a}_${b}`, `清單寫${from}、明細寫${to}，明細寫著還了融資金額`], [`offset_${a}_${b}`, `清單寫${from}、明細寫${to}，融資買、融券賣的當沖`], [`follows_${a}_${b}`, `清單寫${from}、明細寫${to}，價差小、跟著別的當沖算`]]))),
+  offset: '融資買、融券賣的當沖', repays_zero: '償還的都寫 0', repays_blank: '償還的沒寫', dividend_zero: '寫 0', dividend_blank: '沒寫', dividend_given: '有金額',
+  ...Object.fromEntries(Array.from({ length: 11 }, (_, n) => [`cost_thousandths_${n}`, `倒推的稅費約是成交額的千分之 ${n}${n === 10 ? ' 以上' : ''}`])),
   day_trade: '當沖', part_day_trade: '一部分當沖', free_lot: '有 0 元的批', dividend: '有除權息金額', dividend_negative: '除權息金額是負的', interest: '有利息',
   size_tiny: '差 5 元以內', size_fee: '差成交額 0.5% 以內', size_some: '差成交額 0.5%～5%', size_big: '差成交額 5% 以上',
   fits_as_is: '照現在的算法就合理', fits_dividend_added: '加上除權息就合理', fits_dividend_removed: '減掉除權息就合理', fits_without_interest: '不扣利息就合理', fits_without_fees: '不扣明細的費用就合理',
@@ -97,7 +100,9 @@ function accountLines(a: AccountStatus): string[] {
     const countOf = (clue: string) => list.find((c) => c.clue === clue)?.count ?? 0;
     out.push(`    ${Object.hasOwn(KIND, kind) ? KIND[kind as keyof typeof KIND] : '其他'}：${list.filter((c) => c.clue !== 'rule_seen' && c.clue !== 'rule_matched').map((c) => clueText(c.clue)).join('、')}；${countOf('rule_seen')} 份不同的明細，${countOf('rule_matched')} 份和均價對得上`);
   }
-  for (const c of a.clues) if (c.what === 'kind_from_detail') out.push(`  種類照明細算的平倉（${clueText(c.clue)}，明細寫著還了融資金額）：${c.count} 件`);
+  for (const c of a.clues) if (c.what === 'kind_from_detail') out.push(`  種類照明細算的平倉（${clueText(c.clue)}）：${c.count} 件`);
+  const dividends = a.clues.filter((c) => c.what === 'margin_dividend');
+  if (dividends.length) out.push(`  平倉的融資，明細的除權息：${dividends.map((c) => `${clueText(c.clue)} ${c.count} 批`).join('、')}`);
   const checks = a.checks.reduce((n, c) => n + c.count, 0);
   if (checks) out.push(`  對不上、要看的 ${checks} 件（後面是每一種情況各幾件，分開數的）：`);
   for (const c of a.checks) out.push(`    ${CHECKS[c.what] ?? c.what}（${(Object.hasOwn(CHECK_REASONS, c.reason) ? CHECK_REASONS[c.reason] : '') || (/^unreadable_[a-z_]+$/.test(c.reason) ? `看不懂 ${c.reason.slice(11)}` : '') || (/^[a-z_]+$/.test(c.reason) ? c.reason : '其他')}）${c.count}${cluesOf(a, c.what, c.reason)}`);

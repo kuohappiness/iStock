@@ -6,7 +6,7 @@ import type { Browser } from 'playwright';
 import type { AnalysisReport } from '@istock/sdk';
 import { launchBrowser, startServer } from './harness.ts';
 import type { E2EServer } from './harness.ts';
-import { FakeAnalysis, nameOf } from './analysis-kit.ts';
+import { CORE, FakeAnalysis, nameOf } from './analysis-kit.ts';
 import { button, enter, eye, go, MASK, openTab, ready, signed, total } from './analysis-page.ts';
 import type { Tab } from './analysis-page.ts';
 import { holdings, HOLDINGS_SERVER, position } from './holdings-kit.ts';
@@ -174,6 +174,101 @@ test('習慣：五格、每一段一條線、分組加起來是全部、賣出�
   assert.equal(Math.sign(rule - zero), Math.sign(average));
   const table = await cells('.ta-view .ta-table tbody tr');
   assert.deepEqual(table.map((r) => [r[1], r[5]]), [true, false].map((yes) => { const some = e.list.filter((x) => x.averagedDown === yes); return [`${some.length} 段`, signed(some.reduce((n, x) => n + x.pnl, 0))]; }));
+});
+
+test('長期持有的價格圖選不了期間：除息的日子再多也照樣標', async () => {
+  const fake = new FakeAnalysis();
+  const { events, days } = fake.input;
+  fake.input = { ...fake.input, events: [...events, ...days.filter((d, i) => i > 30 && !events.some((e) => e.instrument === CORE && e.day === d)).map((day) => ({ instrument: CORE, day, cash: 0.01, payDay: null, reference: 60 }))] };
+  fake.recompute();
+  const { page, errors } = await open(fake);
+  await button(page, '長期持有').click();
+  await until(() => page.locator('.ta-chart circle[r="4"]:not(.ta-dot)').count(), (n) => n > 200, '除息點');
+  assert.equal(await page.locator('.ta-chart text').filter({ hasText: '才標' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('段數很多時：向下攤平改成一根一根，高度照段數、一段都不少，遮住時提示沒有金額；除息的日子太多就不標圓點，選短的期間才標', async () => {
+  const fake = new FakeAnalysis(1500);
+  // 同樣的交易抄成好幾個帳戶，段數多到圓點疊不開（每個帳戶多賺一點，右邊整排都有）；長期抱著的那一檔每 4 天除息一次
+  const { realized, events, days, feePlans } = fake.input;
+  fake.input = { ...fake.input, feePlans: (feePlans ?? []).filter((p) => p.account === 'sample-1'), realized: Array.from({ length: 6 }, (_, k) => realized.map((r) => { const more = r.kind === 'cash' && r.direction === 'long' ? Math.round(r.price * k * 3) / 100 : 0; return { ...r, id: `${k}-${r.id}`, account: `${r.account}-${k}`, price: r.price + more, pnl: Math.round(r.pnl + more * r.quantity) }; })).flat(), events: [...events, ...days.filter((_, i) => i > 30 && i % 4 === 1).map((day) => ({ instrument: CORE, day, cash: 0.01, payDay: null, reference: 60 }))] };
+  fake.recompute();
+  const { page, errors } = await open(fake);
+  await page.locator('.ta-period').selectOption('all');
+  await go(page, '習慣', '向下攤平');
+  const { list, averagedDown: both } = fake.analysis.report({ selection: 'all' }).episodes;
+  assert.equal(await page.locator('.ta-dots circle').count(), 0);
+  assert.match(await page.locator('.ta-how').innerText(), /一根越高，那個報酬率的段數越多/);
+  const bars = await page.locator('.ta-dots rect').evaluateAll((l) => l.map((e) => ({ x: Number(e.getAttribute('x')), y: Number(e.getAttribute('y')), width: Number(e.getAttribute('width')), height: Number(e.getAttribute('height')), up: e.getAttribute('style')!.includes('--up') })));
+  const chart = (await page.locator('.ta-chart').boundingBox())!;
+  const zero = Number(await page.locator('.ta-chart .ta-axis').getAttribute('x1'));
+  for (const [middle, all, yes] of [[70, both.yes.count, true], [198, both.no.count, false]] as const) {
+    const row = bars.filter((b) => Math.abs(b.y + b.height / 2 - middle) < 0.2);
+    let found = 0;
+    const counts: number[] = [];
+    const sums: number[] = [];
+    const ends = [0, 0];
+    const some = list.filter((e) => e.averagedDown === yes);
+    for (const b of row) {
+      await page.mouse.move(chart.x + b.x + b.width / 2, chart.y + middle);
+      const tip = await page.locator('.ta-point').innerText();
+      const count = Number(/(\d+) 段/.exec(tip)![1]);
+      counts.push(count);
+      sums.push(Number(/合計損益\s*([+-]?[\d,]+)/.exec(tip)![1]!.replaceAll(',', '')));
+      // 範圍字：照它寫的範圍去數，差最多是剛好在邊上四捨五入的那幾段
+      const words = /([+-]?[\d.]+)%(?:～([+-]?[\d.]+)%| (以[上下]))/.exec(tip)!;
+      const [from, to] = words[3] === '以下' ? [-Infinity, Number(words[1])] : [Number(words[1]), words[3] ? Infinity : Number(words[2])];
+      if (words[3]) ends[words[3] === '以下' ? 0 : 1]!++;
+      const within = (slack: number) => some.filter((e) => e.rate * 100 >= from - slack && e.rate * 100 <= to + slack).length;
+      assert.ok(within(-0.051) <= count && count <= within(0.051), `${words[0]} 寫 ${count} 段`);
+      found += count;
+      assert.equal(b.up, b.x > zero, '賺的在右邊');
+    }
+    assert.equal(found, all, '每一段都在某一根裡');
+    assert.ok(Math.abs(sums.reduce((n, v) => n + v, 0) - some.reduce((n, e) => n + e.pnl, 0)) <= row.length, '合計損益加起來對得上');
+    assert.ok(ends[0]! <= 1 && ends[1]! <= 1, '「以上」「以下」各只有最邊邊那一根');
+    assert.equal(row.filter((b) => b.up).length > 0 && counts.reduce((n, c, i) => (row[i]!.up ? n + c : n), 0), list.filter((e) => e.averagedDown === yes && e.rate >= 0).length);
+    const most = Math.max(...counts);
+    row.forEach((b, i) => assert.ok(Math.abs(b.height - Math.max(2, counts[i]! / most * 92)) < 0.2, `${counts[i]} 段畫 ${b.height}`));
+  }
+  const word = await page.locator('.ta-point').innerText();
+  assert.match(word, /%(～[+-]?\d+\.\d%| 以[上下])\s*段數\s*\d+ 段\s*合計損益\s*[+-]?[\d,]+/);
+
+  await go(page, '獲利', '累計報酬率');
+  const dots = page.locator('.ta-chart circle[r="4"]:not(.ta-dot)');
+  const tells = page.locator('.ta-chart text').filter({ hasText: '除息的日子太多，選短一點的期間才標' });
+  assert.deepEqual([await dots.count(), await tells.count()], [0, 1]);
+  // 沒標的日子，滑過去還是寫得出哪一檔；天數比像素多，從左滑到右一天都不漏
+  const { curve, dividends } = fake.analysis.report({ selection: 'all' });
+  const paid = [...new Set(dividends.map((d) => d.day))].filter((d) => curve.days.includes(d)).map((d) => d.split('-').map(Number).join('/'));
+  const found = await page.locator('.ta-chart').evaluate((svg) => {
+    const box = svg.getBoundingClientRect();
+    const days: string[] = [];
+    for (let px = box.left; px < box.right; px++) {
+      svg.dispatchEvent(new PointerEvent('pointermove', { clientX: px, clientY: box.top + 50 }));
+      const tip = document.querySelector('.ta-point');
+      const head = tip?.querySelector('strong')?.textContent ?? '';
+      for (const r of tip?.querySelectorAll('.ta-point-row') ?? []) if (r.textContent!.endsWith('除息')) days.push(/\d{4}\/\d+\/\d+/.exec(r.textContent!)?.[0] ?? head);
+    }
+    return { days, width: box.width };
+  });
+  assert.ok(curve.days.length > found.width, '天數比像素多才有意義');
+  assert.deepEqual([...new Set(found.days.map((d) => d.split('/').map(Number).join('/')))].sort(), paid.sort());
+  await page.locator('.ta-period').selectOption(fake.state.through!.slice(0, 4));
+  await ready(page);
+  assert.ok(await dots.count() > 20);
+  assert.equal(await tells.count(), 0);
+
+  await go(page, '習慣', '向下攤平');
+  await page.locator('.ta-period').selectOption('all');
+  await ready(page);
+  await eye(page).click();
+  await until(() => total(page), (v) => v === MASK, '遮住');
+  const last = (await page.locator('.ta-dots rect').last().boundingBox())!;
+  await page.mouse.move(last.x + 4, last.y + last.height / 2);
+  assert.match(await page.locator('.ta-point').innerText(), /合計損益\s*••••/);
+  assert.deepEqual(errors, []);
 });
 
 test('成本：五格、損益拆解加到總損益、每月費用與前一年、週轉率下面賣最多的幾檔', async () => {
