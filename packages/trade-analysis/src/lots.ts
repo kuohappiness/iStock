@@ -79,6 +79,8 @@ export interface Lots {
   lots: Lot[];
   prices: { open: PriceCheck; closed: PriceCheck };
   lumps: Lump[];
+  /** 還抱著、沒有明細的；pnl、cost 是 null 的不知道。 */
+  holdings: { account: string; instrument: string; kind: Kind; direction: Direction; pnl: number | null; cost: number | null }[];
   fees: FeeBook;
   /** 拆不出稅與手續費的平倉筆數。 */
   unsplit: number;
@@ -179,6 +181,9 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   const fees = feeBook(input.feePlans ?? [], taxClass, openings());
   const lots: Lot[] = [];
   const lumps: Lump[] = [];
+  const holdingKey = (x: { account: string; instrument: string; kind: Kind; direction: Direction }): string => `${x.account}|${x.instrument}|${x.kind}|${x.direction}`;
+  const holdings = input.holdings ?? [];
+  const noLots = new Set(holdings.map(holdingKey));
   let unsplit = 0;
   const none = (): PriceCheck => ({ lots: 0, near: 0, far: 0, unseen: 0 });
   const prices = { open: none(), closed: none() };
@@ -276,7 +281,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     });
   }
   for (const o of input.openLots) {
-    if (cal.at(o.openDay) > last) continue;
+    if (cal.at(o.openDay) > last || noLots.has(holdingKey(o))) continue;
     const cls = taxClass.get(o.instrument);
     const tax = o.tax ?? (o.direction === 'short' && cls ? floor(o.openPrice * o.quantity * taxRate(cls, o.openDay, false)) : 0);
     const times = openGap(m, o.instrument, o, openEnd(o));
@@ -286,7 +291,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     lots.push(made);
   }
 
-  addStockDividends(lots, m, options);
+  addStockDividends(lots, holdings, m, options);
   if (later.size && input.positionDays) {
     const stored = new Map(input.positionDays.filter((p) => p.day === cal.days[last]).map((p) => [`${p.account}|${p.instrument}|${p.kind}`, p.quantity]));
     for (const [key, group] of Map.groupBy(lots, (l) => `${l.account}|${l.instrument}|${l.kind}`)) {
@@ -295,8 +300,13 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
       for (const l of group) if (heldAt(l, last) && (l.reason === null || l.reason === 'priceFar')) l.reason = 'eventUnknown';
     }
   }
-  const unmatchedReceived = addCashDividends(lots, lumps, m, input.received ?? []);
-  return { lots, lumps, prices, fees, unsplit, unmatchedReceived };
+  const totals = holdings.map((h) => {
+    // 算到的那天之後賣掉的幾批有明細、已經算進去了，券商的未實現卻是整檔的：分不開，當成不知道。
+    const soldLater = lots.some((l) => heldAt(l, last) && holdingKey(l) === holdingKey(h)) || lumps.some((x) => x.close > last && x.account === h.account && x.instrument === h.instrument && x.direction === h.direction);
+    return { account: h.account, instrument: h.instrument, kind: h.kind, direction: h.direction, pnl: soldLater ? null : h.unrealized, cost: soldLater || h.averagePrice === null ? null : h.averagePrice * h.quantity };
+  });
+  const unmatchedReceived = addCashDividends(lots, lumps, holdings, m, input.received ?? []);
+  return { lots, lumps, holdings: totals, prices, fees, unsplit, unmatchedReceived };
 }
 
 const holdsBefore = (lot: Lot, at: number): boolean => lot.direction === 'long' && lot.open >= 0 && lot.open < at && (lot.close === null || lot.close >= at);
@@ -311,10 +321,12 @@ function groupLong(lots: readonly Lot[]): Map<string, Lot[]> {
   return groups;
 }
 
-/** 除權：該有的配股和進帳戶的 0 元批對得上就用真的；還沒進來的補一批應收。 */
-function addStockDividends(lots: Lot[], m: Market, options: Options): void {
+/** 除權：該有的配股和進帳戶的 0 元批對得上就用真的；還沒進來的補一批應收；分不出進來了沒的標待確認。 */
+function addStockDividends(lots: Lot[], holdings: NonNullable<AnalysisInput['holdings']>, m: Market, options: Options): void {
   for (const group of groupLong(lots).values()) {
     const { account, instrument } = group[0]!;
+    // 有沒有明細的一種：配股可能就在裡面、券商的未實現算過了，再補會算兩次；不補的話曲線會多一段除權的假虧損。
+    const hidden = holdings.some((h) => h.direction === 'long' && h.account === account && h.instrument === instrument);
     for (const e of m.of(instrument).events) {
       if (e.at > m.last || (e.stock !== null && e.stock <= 0)) continue;
       const holders = group.filter((l) => holdsBefore(l, e.at));
@@ -329,7 +341,7 @@ function addStockDividends(lots: Lot[], m: Market, options: Options): void {
         continue;
       }
       if (due !== null && due < 1) continue;
-      if (due === null || calendarDays(e.day, m.cal.days[m.last]!) > options.creditDays) { for (const l of holders) l.reason ??= 'stockDividend'; continue; }
+      if (due === null || hidden || calendarDays(e.day, m.cal.days[m.last]!) > options.creditDays) { for (const l of holders) l.reason ??= 'stockDividend'; continue; }
       const quantity = floor(due);
       const made: Lot = {
         account, instrument, kind: 'cash', direction: 'long', realizedId: null, open: e.at, close: null, credited: null, gift: true, dayTrade: false, quantity, openAmount: 0, openFee: 0, openTax: 0, openRebate: 0,
@@ -343,7 +355,7 @@ function addStockDividends(lots: Lot[], m: Market, options: Options): void {
 }
 
 /** 除息：前一天收盤的股數 × 每股現金，一個帳戶一次去掉不到 1 元的，再分給每一批；使用者填了實收就用實收。 */
-function addCashDividends(lots: Lot[], lumps: readonly Lump[], m: Market, received: readonly Received[]): Received[] {
+function addCashDividends(lots: Lot[], lumps: readonly Lump[], holdings: NonNullable<AnalysisInput['holdings']>, m: Market, received: readonly Received[]): Received[] {
   const left = new Map(received.map((r) => [`${r.account}|${r.instrument}|${r.day}`, r]));
   for (const [key, group] of groupLong(lots)) {
     for (const e of m.of(group[0]!.instrument).events) {
@@ -351,8 +363,8 @@ function addCashDividends(lots: Lot[], lumps: readonly Lump[], m: Market, receiv
       const holders = group.filter((l) => holdsBefore(l, e.at) && l.reason !== 'badDay');
       const shares = holders.reduce((n, l) => n + quantityAt(l, e.at - 1), 0);
       if (!(shares > 0)) continue;
-      // 有一筆明細不齊或日子不對、可能也抱過這次除息：它的損益已經含了自己那一份，實收不能全部分給剩下的，用估的、把實收列出來。
-      const shared = lumps.some((x) => x.direction === 'long' && `${x.account}|${x.instrument}` === key && x.close >= e.at) || group.some((l) => l.reason === 'badDay' && (l.close === null || l.close >= e.at));
+      // 有一筆明細不齊（還抱著的也算）或日子不對、可能也抱過這次除息：它的損益已經含了自己那一份，實收不能全部分給剩下的，用估的、把實收列出來。
+      const shared = lumps.some((x) => x.direction === 'long' && `${x.account}|${x.instrument}` === key && x.close >= e.at) || holdings.some((h) => h.direction === 'long' && `${h.account}|${h.instrument}` === key) || group.some((l) => l.reason === 'badDay' && (l.close === null || l.close >= e.at));
       const real = shared ? undefined : left.get(`${key}|${e.day}`);
       if (real) left.delete(`${key}|${e.day}`);
       const total = real ? real.amount : floor(shares * e.cash);

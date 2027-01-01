@@ -338,3 +338,37 @@ test('算不出來、帳務檔打不開、帳務刪掉：各寫什麼，好了�
   assert.deepEqual(real.errors, []);
   await real.close();
 });
+
+test('還抱著的有一檔、或全部都沒有買進的明細：照樣看得到最新的，寫少了哪幾檔，不說成賣光或沒有買賣', async () => {
+  const server = await start(600_000);
+  const real = await open(server);
+  const { page } = real;
+  await ready(page);
+  const through = real.state().through;
+  /** 融券不算持股。 */
+  const held = real.report().concentration.holdings.length;
+  await button(page, '長期持有').click();
+  await page.locator('.ta-marks li').filter({ hasText: PAID }).getByRole('button', { name: '標成長期持有' }).click();
+  await until(() => page.locator('.ta-long').innerText(), (t) => t.includes(PAID), '標好了');
+  await step(server, 'unlisted');
+  await says(page, new RegExp(`${PAID}\\s*還抱著，買進的明細還對不上`));
+  assert.match(await page.locator('.ta-hero').innerText(), /未實現損益\s*—\s*不含明細對不上的 1 檔/);
+  await button(page, '全部').click();
+  await says(page, /(\d+) 筆沒算進曲線與報酬率，其中 \1 筆還不知道賺賠，總損益也不含/);
+  await go(page, '獲利');
+  await says(page, `${held - 1} 檔，不含明細對不上的 1 檔`);
+  await page.locator('.ta-period').selectOption('all');
+  await says(page, /\d 筆沒算進曲線與報酬率(?!，其中)/);
+  await go(page, '風險', '持股集中度');
+  await says(page, '收盤，不含明細對不上的 1 檔');
+  await clean(page, '少一檔');
+
+  await step(server, 'bare');
+  await until(() => text(page), (t) => t.includes(`不含明細對不上的 ${held} 檔`), '全部都沒有明細');
+  assert.equal(real.state().through, through);
+  for (const tab of Object.keys(SECTIONS)) { await go(page, tab); await clean(page, tab); }
+  await step(server, 'mended');
+  await until(() => text(page), (t) => !t.includes('明細對不上'), '明細補上了');
+  assert.deepEqual(real.errors, []);
+  await real.close();
+});

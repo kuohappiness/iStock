@@ -17,9 +17,12 @@ import type { Unit } from './units.ts';
 
 export interface Period { from?: string; to?: string; selection?: Selection }
 
+/** 那一天算不算查過：庫存的股數查到了就算，有幾檔沒有明細的另外列（AnalysisInput.holdings）。 */
+export const isChecked = (c: CoveredDay): boolean => c.state === 'ok' || (c.what === 'positions' && c.state === 'lots_missing');
+
 /** 整個帳戶都查到、行情也到了的最後一天；一天都沒有回 null。 */
 export function throughDay(input: { days: readonly string[]; accounts: readonly string[]; covered: readonly CoveredDay[]; /** 收盤價、股利、指數各更新到哪一天。 */ sources: readonly string[] }): string | null {
-  const ok = new Set(input.covered.filter((c) => c.state === 'ok').map((c) => `${c.account}|${c.what}|${c.day}`));
+  const ok = new Set(input.covered.filter(isChecked).map((c) => `${c.account}|${c.what}|${c.day}`));
   if (!input.accounts.length) return null;
   return input.days.findLast((day) => input.sources.every((s) => day <= s) && input.accounts.every((a) => ok.has(`${a}|positions|${day}`) && ok.has(`${a}|realized|${day}`))) ?? null;
 }
@@ -259,6 +262,13 @@ export function analyze(input: AnalysisInput): Analysis {
       const known = lump.close <= b;
       items.push({ account: lump.account, instrument: lump.instrument, direction: lump.direction, reason: lump.reason, lots: 1, pnl: known ? lump.pnl : null, openCost: 0 });
       if (known) contributions.set(lump.instrument, (contributions.get(lump.instrument) ?? 0) + lump.pnl);
+    }
+    // 券商的未實現是從買進算到現在的，不知道哪天買（可能比日曆還早）：只有沒選起點、算到現在時才是這段期間的。
+    for (const h of built.holdings) {
+      if (!n || (selection !== 'all' && markOf(h.instrument) !== selection)) continue;
+      const pnl = period.from === undefined && b === m.last ? h.pnl : null;
+      items.push({ account: h.account, instrument: h.instrument, direction: h.direction, reason: 'holdingLots', lots: 1, pnl, openCost: b === m.last ? h.cost : null });
+      if (pnl !== null) contributions.set(h.instrument, (contributions.get(h.instrument) ?? 0) + pnl);
     }
     const coarsePnl = add(items.map((i) => i.pnl ?? 0));
     const finePnl = realized + unrealized + dividends + refunds;
@@ -508,10 +518,13 @@ export function analyze(input: AnalysisInput): Analysis {
 function checks(input: AnalysisInput, m: Market, built: Lots, units: readonly Unit[], options: Options): Checks {
   const quantity = new Map<string, Checks['quantity'][number]>();
   const byKey = Map.groupBy(built.lots, (l) => `${l.account}|${l.instrument}|${l.kind}`);
+  // 沒有明細的本來就推不出股數，已經列在只有總數的那一塊。
+  const unknown = new Set(built.holdings.map((h) => `${h.account}|${h.instrument}|${h.kind}`));
   for (const p of [...input.positionDays ?? []].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))) {
     const at = m.cal.at(p.day);
     if (at < 0 || at > m.last) continue;
     const key = `${p.account}|${p.instrument}|${p.kind}`;
+    if (unknown.has(key)) continue;
     const actual = inAccount(byKey.get(key) ?? [], at);
     // 換發率換回去可能差不到一股。
     if (Math.abs(actual - p.quantity) < 1) continue;

@@ -181,6 +181,57 @@ describe('AC-T-8 空的與不齊的資料', () => {
     const { r } = run(input({ through, bars: { [A]: closes([100, 100, 105]) }, realized: [sale(day(4), 105, [buy(1, 100, 1000)])] }));
     assert.deepEqual([r.to, r.totals.pnl, r.totals.realized, r.episodes.open], [day(3), 5000, 0, 1]);
   });
+  test('庫存查到了、有幾檔沒有明細的那天也算查過；可疑的、已實現只查過盤中的不算', () => {
+    const through = (positions: string, realized: string) => throughDay({ days: DAYS, accounts: ['sample-1'], covered: [{ account: 'sample-1', what: 'positions', day: day(3), state: positions }, { account: 'sample-1', what: 'realized', day: day(3), state: realized }], sources: [day(9)] });
+    assert.deepEqual([through('lots_missing', 'ok'), through('suspicious', 'ok'), through('ok', 'partial'), through('ok', 'lots_missing')], [day(3), null, null, null]);
+  });
+
+  const holding = { account: 'sample-1', instrument: A, kind: 'margin', direction: 'long', quantity: 2000, averagePrice: 101, unrealized: 7000 } as const;
+  const stock = (of: Partial<Parameters<typeof input>[0]>) => input({ bars: { [A]: closes([100, 100, 104]), [B]: closes([50]) }, holdings: [holding], ...of });
+  const coarseOf = (r: ReturnType<typeof run>['r']) => r.totals.coarse.items.map((x) => [x.instrument, x.reason, x.lots, x.pnl, x.openCost]);
+  test('還抱著的沒有明細：總損益用券商的未實現，不進曲線；同一檔現股有明細的照算', () => {
+    const { r, a } = run(stock({ openLots: [held(day(1), 100, 1000)], positionDays: [{ account: 'sample-1', instrument: A, kind: 'margin', day: day(3), quantity: 2000 }, { account: 'sample-1', instrument: A, kind: 'cash', day: day(3), quantity: 999 }] }));
+    assert.deepEqual(coarseOf(r), [[A, 'holdingLots', 1, 7000, 202_000]]);
+    assert.deepEqual([r.totals.pnl, r.totals.unrealized, r.curve.value.at(-1), r.contributions.map((c) => c.pnl), r.totals.check.ok], [11_000, 4000, 104_000, [11_000], true]);
+    assert.deepEqual(a.checks.quantity.map((q) => [q.kind, q.actual]), [['cash', 1000]], '沒有明細的不再說一次股數不一樣');
+    assert.deepEqual(coarseOf(run(stock({ holdings: [{ ...holding, averagePrice: null, unrealized: null }] })).r), [[A, 'holdingLots', 1, null, null]], '券商也沒給的寫不知道');
+  });
+  test('還抱著的沒有明細：只看一段期間時不知道是多少；只看長期持有時照標記分', () => {
+    for (const period of [{ from: day(2) }, { to: day(5) }, { from: '2025-01-01' }]) assert.deepEqual(coarseOf(run(stock({}), period).r).map((x) => x[3]), [null]);
+    assert.deepEqual([coarseOf(run(stock({}), { to: day(5) }).r)[0]![4], coarseOf(run(stock({}), { from: day(2) }).r)[0]![4]], [null, 202_000]);
+    assert.deepEqual([run(stock({}), { selection: 'long' }).r.totals.coarse.items.length, run(stock({}), { selection: 'trade' }).r.totals.coarse.items.length, run(stock({}), { from: '2030-01-01' }).r.totals.coarse.items.length], [0, 1, 0]);
+  });
+  test('還抱著的沒有明細：賣掉的照算損益、不算勝負；當沖、另一個方向、別檔、別的帳戶不受影響', () => {
+    const sold = [sale(day(3), 110, [buy(1, 100, 1000)]), sale(day(5), 102, [buy(5, 100, 1000)]), sale(day(4), 90, [buy(2, 100, 1000)], { kind: 'short', direction: 'short' }), { ...sale(day(3), 51, [buy(1, 50, 1000)]), instrument: B }, sale(day(3), 110, [buy(1, 100, 1000)], { account: 'sample-2' })];
+    const { r } = run(stock({ realized: sold }));
+    assert.deepEqual([r.totals.brokerRealized, r.totals.realized, r.episodes.incomplete], [33_000, 33_000, 1]);
+    assert.deepEqual(r.episodes.list.map((e) => [e.account, e.instrument, e.direction, e.dayTrade]).sort(), [['sample-1', A, 'long', true], ['sample-1', A, 'short', false], ['sample-1', B, 'long', false], ['sample-2', A, 'long', false]].sort());
+  });
+  test('還抱著的沒有明細：同一檔同一種有幾批有明細的不重複算；算到的那天之後才賣的分不開，寫不知道', () => {
+    const part = { ...held(day(1), 100, 500), kind: 'margin' as const };
+    const { r } = run(stock({ openLots: [part, held(day(1), 100, 1000)] }));
+    assert.deepEqual([r.totals.pnl, r.curve.value.at(-1)], [11_000, 104_000], '融資那幾批已經在券商的未實現裡');
+    const later = (of: object) => coarseOf(run(stock({ through: day(4), realized: [sale(day(6), 104, [buy(1, 100, 1000)], { kind: 'margin', ...of })] })).r).filter((x) => x[1] === 'holdingLots').map((x) => x.slice(3));
+    assert.deepEqual([later({}), later({ kind: 'cash' }), later({ lots: null, kind: 'cash' }), later({ account: 'sample-2' }), later({ lots: null, closeDay: day(3) }), later({ lots: null, account: 'sample-2' }), later({ lots: null, instrument: B }), later({ lots: null, direction: 'short' })], [[[null, null]], [[7000, 202_000]], [[null, null]], ...Array(5).fill([[7000, 202_000]])]);
+  });
+  test('還抱著的沒有明細：可能也領了股利，填的實收不全部分給有明細的', () => {
+    const paid = (of: object) => { const { r, a } = run(stock({ openLots: [held(day(1), 100, 1000)], events: [{ instrument: A, day: day(3), cash: 1 }], received: [{ account: 'sample-1', instrument: A, day: day(3), amount: 2990 }], ...of })); return [r.totals.dividends, a.checks.unmatchedReceived.length]; };
+    assert.deepEqual([paid({}), paid({ holdings: [] }), paid({ holdings: [{ ...holding, direction: 'short', kind: 'short' }] }), paid({ holdings: [{ ...holding, account: 'sample-2' }] }), paid({ holdings: [{ ...holding, instrument: B }] })], [[1000, 1], ...Array(4).fill([2990, 0])]);
+  });
+  test('還抱著的沒有明細：配股可能在裡面，不再補一批、除權的跌價也不當成賠；賣掉的總數照算，還抱著的寫不知道', () => {
+    const gift = [{ instrument: A, day: day(3), stock: 0.1 }];
+    const of = (part: object) => { const { r } = run(input({ bars: { [A]: closes([100, 100, 100, 100 / 1.1]) }, events: gift, ...part })); return [Math.round(r.totals.pnl) + 0, r.returns.total.value === null ? null : Math.round(r.returns.total.value * 1e6) + 0, r.totals.coarse.items.map((x) => `${x.reason} ${x.pnl}`)]; };
+    const rest = { ...holding, kind: 'cash', quantity: 1200, averagePrice: 83, unrealized: 9091 };
+    const sold = [sale(day(5), 100 / 1.1, [buy(1, 100, 1000)])];
+    const loss = `stockDividend ${sold[0]!.pnl}`;
+    assert.deepEqual(of({ realized: sold, openLots: [held(day(1), 100, 1000), held(day(5), 0, 200)] }), [0, 0, []], '明細都有的');
+    assert.deepEqual(of({ realized: sold, holdings: [rest] }), [0, null, [loss, 'holdingLots 9091']]);
+    assert.deepEqual(of({ openLots: [held(day(1), 100, 1000, { kind: 'margin' })], holdings: [{ ...rest, quantity: 100 }] }), [9091, null, ['stockDividend null', 'holdingLots 9091']], '融資有明細、現股只有配來的');
+    assert.deepEqual(of({ openLots: [held(day(1), 100, 1000), held(day(5), 0, 300)], holdings: [{ ...rest, kind: 'margin' }] }), [9091, null, ['stockDividend null', 'holdingLots 9091']], '多的是沒有明細的那幾批配的');
+    assert.deepEqual(of({ openLots: [held(day(1), 100, 1000), held(day(5), 0, 50)], holdings: [{ ...rest, kind: 'margin' }] })[2], ['stockDividend null', 'holdingLots 9091'], '比該有的少');
+    assert.deepEqual(of({ openLots: [held(day(1), 100, 1000), held(day(5), 0, 100)], holdings: [{ ...rest, kind: 'margin' }] }), [9091, 0, ['holdingLots 9091']], '剛好對得上的照算');
+    for (const other of [{ account: 'sample-2' }, { instrument: B }, { kind: 'short', direction: 'short' }]) assert.equal(of({ openLots: [held(day(1), 100, 1000)], holdings: [{ ...rest, ...other }] })[1], 0, '別的不影響應收');
+  });
 
   const bars = { [A]: closes([100]) };
   const lot = buy(1, 100, 1000);

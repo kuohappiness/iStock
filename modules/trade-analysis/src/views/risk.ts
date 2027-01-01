@@ -1,6 +1,6 @@
 // 風險：回撤、滾動波動率、持股集中度。
 import { lineChart } from '../chart.ts';
-import { against, fallsOf, hasMarket, longDay, lowest, marketLate, pct, plain, rollingAcross, share, shown } from '../core.ts';
+import { against, besides, fallsOf, hasMarket, longDay, lowest, marketLate, pct, plain, rollingAcross, share, shown } from '../core.ts';
 import { COLOR, h, swatch, table, value } from '../dom.ts';
 import { sheet } from '../shape.ts';
 import type { Env, Fact, Tab, View } from '../env.ts';
@@ -20,7 +20,7 @@ function facts({ now, before, name, period }: Env): Fact[] {
     { term: '最長回撤期間', value: h('b', { class: max.missing ? 'ta-none' : undefined }, max.missing ? '—' : `${drawdown.longest} 天`), note: '交易日，回到高點為止' },
     { term: '索提諾值', value: value(sortino), note: sortino.note },
     { term: 'Beta', value: value(beta), note: beta.note },
-    { term: '最大單一持股', value: h('b', { class: top ? undefined : 'ta-none' }, top ? share(top.weight) : '—'), note: top ? name(top.instrument) : '期末沒有持股' },
+    { term: '最大單一持股', value: h('b', { class: top ? undefined : 'ta-none' }, top ? share(top.weight) : '—'), note: [top ? name(top.instrument) : besides(now) ? '' : '期末沒有持股', besides(now)].filter(Boolean).join('，') },
   ];
 }
 
@@ -77,19 +77,19 @@ const concentration: View = {
   how: ({ shape }) => [`越集中，一檔出事就越痛。${shape === 'phone' ? '上' : '左'}邊看這段期間變得更集中還是更分散，${shape === 'phone' ? '下' : '右'}邊是期末每一檔各佔多少。`],
   draw(env) {
     const { concentration: c, curve, to } = env.now.report;
-    if (!c.daily.some((v) => v > 0)) return [h('p', { class: 'ta-empty' }, '這段期間沒有買進的部位。')];
+    if (!c.daily.some((v) => v > 0)) return [h('p', { class: 'ta-empty' }, `這段期間沒有買進的部位${besides(env.now) && `（${besides(env.now)}）`}。`)];
     const max = c.holdings[0]?.weight ?? 1;
     const wide = env.width >= 720;
     return [h('div', { class: 'ta-two ta-even' },
       h('div', {}, h('h2', {}, '這段期間的變化'), lineChart({
         days: curve.days, width: wide ? Math.floor((env.width - 40) * 0.6) : env.width, height: env.tall(290), low: 0, high: 1, text: share, tips: env.tips,
         series: [{ name: '前三大', values: c.daily3.map((v) => (v > 0 ? v : null)), color: COLOR.market, label: true }, { name: '最大一檔', values: c.daily.map((v) => (v > 0 ? v : null)), color: COLOR.own, width: 2.5, label: true }],
-        summary: c.holdings.length ? `最大一檔現在佔 ${share(max)}，前三大合計 ${share(c.daily3.at(-1) ?? 0)}` : '期末沒有持股',
+        summary: c.holdings.length ? `最大一檔現在佔 ${share(max)}，前三大合計 ${share(c.daily3.at(-1) ?? 0)}` : besides(env.now) ? '期末沒有列得出來的持股' : '期末沒有持股',
       })),
-      h('div', {}, h('h2', {}, '期末', to && h('small', {}, `${longDay(to)} 收盤`)),
+      h('div', {}, h('h2', {}, '期末', to && h('small', {}, [`${longDay(to)} 收盤`, besides(env.now)].filter(Boolean).join('，'))),
         c.holdings.length ? h('div', { class: 'ta-bars ta-one-side' }, ...c.holdings.map((x) => h('div', { class: 'ta-bar-row' },
           h('span', { class: 'ta-bar-name' }, env.name(x.instrument), env.now.marks[x.instrument as keyof typeof env.now.marks] === 'long' && h('small', {}, '長期')),
-          h('span', { class: 'ta-track' }, h('i', { class: 'ta-bar ta-bar-own', style: `left:0;width:${(x.weight / max * 100).toFixed(2)}%` })), h('span', {}, share(x.weight))))) : h('p', { class: 'ta-empty' }, '期末沒有持股。')))];
+          h('span', { class: 'ta-track' }, h('i', { class: 'ta-bar ta-bar-own', style: `left:0;width:${(x.weight / max * 100).toFixed(2)}%` })), h('span', {}, share(x.weight))))) : h('p', { class: 'ta-empty' }, besides(env.now) ? '期末沒有列得出來的持股。' : '期末沒有持股。')))];
   },
 };
 export const risk: Tab = { id: 'risk', title: '風險', facts, views: [drawdown, rolling, concentration] };

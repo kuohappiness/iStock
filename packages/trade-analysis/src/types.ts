@@ -58,6 +58,8 @@ export interface OpenLot {
 }
 /** 帳務存下的每日庫存（`v_position_day`）：只拿來核對推出來的股數。 */
 export interface PositionDay { account: string; instrument: string; kind: Kind; day: string; quantity: number }
+/** 還抱著、但沒有每一批明細的一檔：算到的那天的庫存。unrealized 是券商算的未實現損益。 */
+export interface Holding { account: string; instrument: string; kind: Kind; direction: Direction; quantity: number; averagePrice: number | null; unrealized: number | null }
 export interface CoveredDay { account: string; what: 'positions' | 'realized'; day: string; state: string }
 
 /** 一天的收盤（原始價）；有最高最低時，認得出券商給的是分割前還是分割後的價格。 */
@@ -107,6 +109,8 @@ export interface AnalysisInput {
   realized: readonly Realized[];
   openLots: readonly OpenLot[];
   positionDays?: readonly PositionDay[];
+  /** 還抱著、沒有每一批明細的：只有總數。同一檔同一種在 openLots 裡有幾批的，以這裡為準。 */
+  holdings?: readonly Holding[];
   bars: ReadonlyMap<string, readonly Bar[]>;
   events: readonly ShareEvent[];
   /** 哪一檔的哪一段日子（含頭尾）還沒查到有沒有公司行動：那段時間抱著的標待確認，不當成沒有。比 through 晚的，只在股數和存下的庫存對不上時才標。 */
@@ -142,6 +146,7 @@ export const DEFAULTS: Options = { riskFree: 0.015, yearDays: 245, minEpisodes: 
 /** 為什麼移到只有總數的那一塊。 */
 export type Reason =
   | 'lotsMissing' // 明細不齊
+  | 'holdingLots' // 還抱著的，買進的明細沒有或對不上
   | 'closeCost' // 平倉的稅費倒推不出合理的數字
   | 'noPrice' // 沒有收盤價（含找不到市場）
   | 'badDay' // 日子不在交易日曆上、先後不對，或庫存比算到的那天舊

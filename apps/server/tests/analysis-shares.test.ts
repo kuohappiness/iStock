@@ -25,7 +25,7 @@ const EARLY = '0001-01-01';
 const held = async (): Promise<TradingFacts> => ({
   ...(await books()), feePlans: [], realized: [], marks: [{ instrument: ID, mark: 'long' }],
   openLots: [{ account: SAMPLE_ACCOUNT, instrument: ID, kind: 'cash', direction: 'long', tradeId: null, openDay: DAYS[0]!, openPrice: 25, quantity: 1000, asOf: LAST, fee: 0 }],
-  positionDays: DAYS.map((day) => ({ account: SAMPLE_ACCOUNT, instrument: ID, kind: 'cash', day, quantity: 1000 })),
+  positionDays: DAYS.map((day) => ({ account: SAMPLE_ACCOUNT, instrument: ID, kind: 'cash', direction: 'long', day, quantity: 1000, averagePrice: 25, unrealized: 0, lots: true })),
 });
 type Actions = Parameters<typeof market>[2];
 const place = (t: TestContext, shares: Shares, actions: Actions = [[ID, EX, 2350, 'dividend']]) => {

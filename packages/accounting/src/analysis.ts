@@ -15,7 +15,8 @@ export interface TradingFacts {
     lots: { tradeId: string | null; openDay: string; openPrice: number; quantity: number; fee: number | null; tax: number | null; interest: number; borrowFee: number; dividendInPnl: number | null }[] | null;
   })[];
   openLots: (Of & { tradeId: string | null; openDay: string; openPrice: number; quantity: number; asOf: string; fee: number | null })[];
-  positionDays: { account: string; instrument: string; kind: Kind; day: string; quantity: number }[];
+  /** averagePrice、unrealized 是券商給的均價與未實現損益；lots 是每一批的明細都有了沒。 */
+  positionDays: (Of & { day: string; quantity: number; averagePrice: number | null; unrealized: number | null; lots: boolean })[];
   covered: { account: string; what: 'positions' | 'realized'; day: string; state: string }[];
   marks: { instrument: string; mark: HoldingMark }[];
   received: { account: string; instrument: string; day: string; amount: number }[];
@@ -41,10 +42,11 @@ export function readTradingFacts(db: DatabaseSync, accounts: readonly string[]):
      FROM v_closed_lot WHERE ${MINE} ORDER BY realized_id, lot_no`, names)) { const list = lots.get(id); if (list) list.push(lot); else lots.set(id, [lot]); }
   return {
     accounts: known,
-    names: rows(`SELECT DISTINCT instrument, name FROM (SELECT instrument, name, account FROM v_realized UNION ALL SELECT instrument, name, account FROM v_open_lot) WHERE name IS NOT NULL AND ${MINE} ORDER BY instrument`, names),
+    names: rows(`SELECT DISTINCT instrument, name FROM (SELECT instrument, name, account FROM v_realized UNION ALL SELECT instrument, name, account FROM v_open_lot UNION ALL SELECT instrument, name, account FROM v_position_day) WHERE name IS NOT NULL AND ${MINE} ORDER BY instrument`, names),
     realized: realized.map((r) => ({ ...r, lots: lots.get(r.id) ?? null })),
     openLots: rows(`SELECT trade_id AS tradeId, ${OF}, open_day AS openDay, price AS openPrice, quantity, as_of_day AS asOf, fee FROM v_open_lot WHERE ${MINE} ORDER BY account, instrument, open_day, trade_id`, names),
-    positionDays: rows(`SELECT account, instrument, kind, trading_day AS day, quantity FROM v_position_day WHERE ${MINE} ORDER BY trading_day, account, instrument, kind`, names),
+    positionDays: rows<Omit<TradingFacts['positionDays'][number], 'lots'> & { lots: number }>(
+      `SELECT ${OF}, trading_day AS day, quantity, avg_price AS averagePrice, unrealized, lots_complete AS lots FROM v_position_day WHERE ${MINE} ORDER BY trading_day, account, instrument, kind`, names).map((p) => ({ ...p, lots: p.lots === 1 })),
     covered: rows(`SELECT account, what, day, state FROM v_covered_day WHERE ${MINE} ORDER BY day, account, what`, names),
     marks: rows('SELECT instrument, mark FROM v_holding_mark ORDER BY instrument'),
     received: rows(`SELECT account, instrument, ex_day AS day, amount FROM v_dividend_received WHERE ${MINE} ORDER BY account, instrument, ex_day`, names),
