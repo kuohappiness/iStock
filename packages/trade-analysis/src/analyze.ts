@@ -1,5 +1,7 @@
 // 交易分析的進入點（D-023、docs/tasks/trade-analysis.md 第 3 節）：prepare 把帳務排成每一段的每一天，report 再照期間與「全部、交易、長期持有」取數字。
 // 純函式：不讀檔、不連網；同樣的輸入每次都一樣。
+import { countCrossed } from './crossed.ts';
+import type { CrossedCheck } from './crossed.ts';
 import { afterPath, afterSales, detailOf, episodeOf, incompleteUnits, investedPeak, spanOf, stopLoss, winStats } from './episodes.ts';
 import type { AfterPath, AfterSale, Episode, EpisodeDetail, Span, StopLoss, WinStats } from './episodes.ts';
 import { LIST_RATE, taxRate } from './fees.ts';
@@ -115,6 +117,8 @@ export interface Checks {
   unsplit: number;
   /** 抱過除息的融資平倉，券商的損益有沒有含股利。 */
   included: Lots['included'];
+  /** 抱著的期間遇到除權配股、現金增資、換股數的各幾筆。 */
+  crossed: CrossedCheck;
   /** 買進價、平倉價和那天的最高最低比過的結果，還沒賣的與平倉的分開數。 */
   prices: Lots['prices'];
   plans: readonly Plan[];
@@ -551,5 +555,5 @@ function checks(input: AnalysisInput, m: Market, built: Lots, units: readonly Un
     if (marks.has(u.instrument) || sold.has(u.instrument) || u.direction !== 'long' || u.closed || u.kind !== 'episode' || u.start < 0) continue;
     if (calendarDays(m.cal.days[u.start]!, m.cal.days[m.last]!) > 365) suggest.add(u.instrument);
   }
-  return { quantity: [...quantity.values()], jumps, unmatchedReceived: built.unmatchedReceived, unsplit: built.unsplit, included: built.included, prices: built.prices, plans: built.fees.plans, suggestLong: [...suggest].sort() };
+  return { quantity: [...quantity.values()], jumps, unmatchedReceived: built.unmatchedReceived, unsplit: built.unsplit, included: built.included, crossed: countCrossed(input, m), prices: built.prices, plans: built.fees.plans, suggestLong: [...suggest].sort() };
 }
