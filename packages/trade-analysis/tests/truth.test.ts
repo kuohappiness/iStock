@@ -1,9 +1,12 @@
 // 用虛構券商自己記的帳核對：每天的損益、市值、股利與費用，都要算回一樣的數字（AC-T-4、AC-T-7、AC-T-7b）。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { analyze, underwater } from '../src/index.ts';
 import { makeSample } from '../src/sample.ts';
 
+/** 整份報表很大，不一樣時 deepEqual 會排出差異、吃光記憶體：只說一不一樣。 */
+const same = (a: unknown, b: unknown, what: string): void => assert.ok(isDeepStrictEqual(a, b), what);
 const near = (actual: number, expected: number, within: number, what: string): void => assert.ok(Math.abs(actual - expected) <= within, `${what}：算出 ${actual}，應該是 ${expected}`);
 const sum = (list: readonly number[]): number => list.reduce((n, v) => n + v, 0);
 
@@ -115,4 +118,28 @@ test('同樣的輸入每次都一樣，順序不同也一樣', () => {
   const mixed = analyze({ ...input, realized: [...input.realized].reverse(), openLots: [...input.openLots].reverse(), events: [...input.events].reverse() }).report();
   near(mixed.totals.pnl, first.totals.pnl, 0.01, '總損益');
   assert.equal(mixed.episodes.stats.count, first.episodes.stats.count);
+});
+
+test('日 K 只讀一次、照先後就好，算好就能放掉：之後問的每一種都和留著的一樣', () => {
+  const sample = makeSample({ seed: 5, accounts: 2 }).input;
+  // 沒買賣過的也一開始就讀：之後才問就來不及了。
+  const input = { ...sample, bars: new Map([...sample.bars, ['UNTRADED', [{ day: sample.days[3]!, close: 50 }]]]) };
+  let read = 0;
+  const once = new Map([...input.bars].map(([id, list]) => { const left = [...list]; return [id, { *[Symbol.iterator]() { read++; while (left.length) yield left.shift()!; } }] as const; }));
+  const [kept, freed] = [analyze(input), analyze({ ...input, bars: once })];
+  assert.equal(read, input.bars.size);
+  once.clear();
+  const all = (a: typeof kept) => [a.checks, a.report(), a.report({ from: input.days[60]!, to: input.days[200]!, selection: 'trade' }), a.stopLoss(0.05), a.units.map((u) => [a.episode(u.id), a.path(u.id), a.afterPath(u.id), a.priceChart(u.instrument)])];
+  same(all(freed), all(kept), '放掉日 K 之後問的要一樣');
+});
+
+test('收盤價不是正數的當成那天沒成交；日 K 的先後亂掉也一樣', () => {
+  const { input } = makeSample({ seed: 6 });
+  const all = (bars: typeof input.bars) => { const a = analyze({ ...input, bars }); return [a.checks, a.report(), a.units.map((u) => [a.path(u.id), a.priceChart(u.instrument)])]; };
+  const bad = [0, -5, Number.NaN, Number.POSITIVE_INFINITY];
+  const gone = (i: number) => i % 7 === 3;
+  const listed = [...input.bars].map(([id, list]) => [id, [...list]] as const);
+  const without = all(new Map(listed.map(([id, list]) => [id, list.filter((_, i) => !gone(i))])));
+  same(all(new Map(listed.map(([id, list]) => [id, list.map((b, i) => (gone(i) ? { ...b, close: bad[i % 4]! } : b))]))), without, '收盤價不是正數的當成沒有');
+  same(all(new Map(listed.map(([id, list]) => [id, list.toReversed()]))), all(input.bars), '先後亂掉要一樣');
 });

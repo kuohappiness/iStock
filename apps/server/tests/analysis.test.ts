@@ -11,6 +11,7 @@ import { addDays } from '@istock/model';
 import { analyze } from '@istock/trade-analysis';
 import { SAMPLE_ACCOUNT } from '../../../packages/accounting/src/sample.ts';
 import { saveAccount } from '../src/accounting/accounts.ts';
+import { startCalculator } from '../src/analysis/calculator.ts';
 import { buildInput, calendarOf, lastSeen, sameInstrument, traded } from '../src/analysis/input.ts';
 import { readMarketFacts } from '../src/analysis/market-facts.ts';
 import { createAnalysis } from '../src/analysis/service.ts';
@@ -232,9 +233,57 @@ test('同一時間問兩次只算一次；算太久就放棄；關掉伺服器�
   assert.doesNotMatch(broken.logs.join(), /120\d/);
 });
 
+test('另一個市場「從那天起都不知道」的，只到還在那邊的最後一天：這個市場第一筆日 K 的前一天，沒有的話是那邊最後一筆', (t) => {
+  const dir = market(t, [['TPEX:000031', '2026-01-05', 10], ['TWSE:000031', '2026-01-08', 10], ['TPEX:000032', '2026-01-06', 10]]);
+  putShares(dir, { status: allShares(OLD) });
+  const db = new DatabaseSync(join(dir, 'market.sqlite'), { readOnly: true });
+  const got = readMarketFacts(db, ['TWSE:000031', 'TWSE:000032'], '2026-01-05', [], { ...SEEN, missing: { unread: {}, unknown: { 'TPEX:000031': '2025-12-01', 'TPEX:000032': '2025-12-01' } } });
+  db.close();
+  assert.deepEqual(got.unknown.filter((u) => u.from === '2025-12-01').map((u) => [u.instrument.slice(-2), u.to]), [['31', '2026-01-07'], ['32', '2026-01-06']]);
+});
+
+test('日 K 排緊了放，一根 26 個位元組；任何一檔、任何一天的最高、最低、收盤變了，行情的雜湊都會換', async (t) => {
+  const facts = await books();
+  const rows = pricesOf(facts);
+  const { instruments, from } = traded(facts)!;
+  const db = new DatabaseSync(join(market(t, rows), 'market.sqlite'), { readOnly: true });
+  const { bars } = readMarketFacts(db, instruments, from, [], SEEN);
+  db.close();
+  for (const list of bars.values()) assert.equal(list.day.byteLength + list.values.byteLength, 26 * [...list].length);
+  const at = rows.findIndex((r) => r[0] === instruments[1] && r[1] > from);
+  const [id, day, close] = rows[at]!;
+  const hash = (row: Row) => hashOf(market(t, rows.with(at, row)));
+  const hashOf = async (dir: string, of = facts, indexes: string[] = []) => {
+    const calculator = startCalculator({ facts: new TextEncoder().encode(JSON.stringify(of)).buffer as ArrayBuffer, market: join(dir, 'market.sqlite'), indexes, sources: { prices: LAST, actions: LAST, dividends: LAST }, missing: { unread: {}, unknown: {} }, busyTimeoutMs: 1000 }, { compute: 60_000, query: 1_000 }, () => {});
+    const reply = await calculator.ready;
+    await calculator.stop();
+    assert.ok(reply.ok && reply.market);
+    return reply.market;
+  };
+  const got = await Promise.all([hash([id, day, close]), hash([id, day, close]), hash([id, day, close, { high: close + 1 }]), hash([id, day, close, { low: close - 1 }]), hash([id, day, close + 1]), hash([id, day, close, { volume: 0 }])]);
+  assert.equal(got[0], got[1]);
+  assert.equal(new Set(got).size, 5);
+  // 數字一樣、只是換了一天，或換成另一檔的，也是不一樣的行情。
+  const next = rows.findIndex((r, i) => i > at && r[0] === id && r[2] === rows[i - 1]![2]);
+  const moved = [next - 1, next].map((i) => rows.with(i, [...rows[i]!.slice(0, 3), { volume: 0 }] as unknown as Row));
+  const both = await Promise.all(moved.map((list) => hashOf(market(t, list))));
+  assert.notEqual(both[0], both[1]);
+  // 只有一檔、大盤每天都有：交易日曆一樣，只差在是哪一天。
+  const single = { ...facts, realized: facts.realized.filter((r) => r.instrument === id), openLots: facts.openLots.filter((o) => o.instrument === id) };
+  const dirs = moved.map((list) => market(t, [...list.filter((r) => r[0] === id), ...sample.days.map((d): Row => ['TWSE:0000IX', d, 100])]));
+  const alone = await Promise.all(dirs.map((dir) => hashOf(dir, single, ['TWSE:0000IX'])));
+  assert.notEqual(alone[0], alone[1]);
+  // 日 K 一樣，只是多知道一天是開市。
+  assert.notEqual(await hashOf(dirs[0]!, single), alone[0]);
+  // 價格沒變，公司行動補上了一筆，也要換。
+  assert.notEqual(await hashOf(market(t, rows, [[id, day, close, 'dividend']])), got[0]);
+  const other = (name: string) => (name === instruments[0] ? instruments[1]! : name === instruments[1] ? instruments[0]! : name);
+  assert.notEqual(await hashOf(market(t, rows.map((r) => [other(r[0]), ...r.slice(1)] as unknown as Row))), got[0]);
+});
+
 test('行情怎麼讀：沒成交的那天不算收盤價；換過市場的接上以前的；價格換成元', (t) => {
   const dir = market(t, [
-    ['TPEX:000021', '2025-11-05', 800], ['TPEX:000021', '2025-11-07', 900], ['TPEX:000021', '2026-01-05', 1000], ['TPEX:000021', '2026-01-06', 1100], ['TWSE:000021', '2026-01-07', 1200, { high: 1300, low: 1150 }], ['TPEX:000021', '2026-01-08', 9900],
+    ['TPEX:000021', '2025-11-05', 800], ['TPEX:000021', '2025-11-07', 900], ['TPEX:000021', '2026-01-05', 1000], ['TPEX:000021', '2026-01-06', 1100], ['TWSE:000021', '2026-01-07', 1200, { high: 1300, low: 1150 }], ['TPEX:000021', '2026-01-07', 9800], ['TPEX:000021', '2026-01-08', 9900],
     ['TWSE:000021', '2026-01-08', 1250, { volume: 0 }], ['TWSE:0000IX', '2026-01-09', 2_000_000, { volume: 0 }], ['TWSE:000022', '2025-10-01', 500],
   ], [['TPEX:000021', '2026-01-06', 1090, 'dividend'], ['TPEX:000021', '2026-01-08', 1, null], ['TWSE:000021', '2026-01-08', 1240, 'capitalReduction'], ['TWSE:000021', '2025-02-10', 900, 'dividend'], ['TWSE:000021', '2024-01-10', 900, 'dividend']]);
   putShares(dir, { status: allShares(OLD) });
@@ -242,7 +291,7 @@ test('行情怎麼讀：沒成交的那天不算收盤價；換過市場的接�
   const got = readMarketFacts(db, ['TWSE:000021', 'TWSE:000022', 'UNKNOWN:000023'], '2026-01-05', ['TWSE:0000IX'], { through: '2026-01-09', missing: { unread: { 'TWSE:000021': ['2026-01-09'], 'TPEX:000021': ['2026-01-05', '2026-01-08'], 'TWSE:000031': ['2026-01-05'] }, unknown: { 'TPEX:000021': '2025-12-01', 'TWSE:000022': '2025-12-01', 'TPEX:000022': '2025-12-02' } }, booked: new Map([['TPEX:000022', '2025-12-03']]) });
   // Windows 上開著的檔刪不掉：讀完就關，不能等 t.after（資料夾先刪）。
   db.close();
-  assert.deepEqual([...got.bars], [['TWSE:000021', [{ day: '2025-11-07', high: 9, low: 9, close: 9 }, { day: '2026-01-05', high: 10, low: 10, close: 10 }, { day: '2026-01-06', high: 11, low: 11, close: 11 }, { day: '2026-01-07', high: 13, low: 11.5, close: 12 }]]]);
+  assert.deepEqual([...got.bars].map(([id, list]) => [id, [...list]]), [['TWSE:000021', [{ day: '2025-11-07', high: 9, low: 9, close: 9 }, { day: '2026-01-05', high: 10, low: 10, close: 10 }, { day: '2026-01-06', high: 11, low: 11, close: 11 }, { day: '2026-01-07', high: 13, low: 11.5, close: 12 }]]]);
   assert.deepEqual(got.days, ['2025-11-07', '2026-01-05', '2026-01-06', '2026-01-07', '2026-01-09']);
   // 股利的表沒有這幾筆：每股多少還是不知道，參考價照公司行動。
   assert.deepEqual(got.events, [

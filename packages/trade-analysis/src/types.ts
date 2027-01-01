@@ -111,7 +111,8 @@ export interface AnalysisInput {
   positionDays?: readonly PositionDay[];
   /** 還抱著、沒有每一批明細的：只有總數。同一檔同一種在 openLots 裡有幾批的，以這裡為準。 */
   holdings?: readonly Holding[];
-  bars: ReadonlyMap<string, readonly Bar[]>;
+  /** 每一檔的日 K，照先後。只在一開始讀一次，算好之後不再用。 */
+  bars: ReadonlyMap<string, Iterable<Bar>>;
   events: readonly ShareEvent[];
   /** 哪一檔的哪一段日子（含頭尾）還沒查到有沒有公司行動：那段時間抱著的標待確認，不當成沒有。比 through 晚的，只在股數和存下的庫存對不上時才標。 */
   unknown?: readonly { instrument: string; from: string; to: string }[];
