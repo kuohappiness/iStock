@@ -37,7 +37,8 @@ test('兩年的虛構帳務從頭跑到尾：每一段都算得出來，已實�
   assert.deepEqual([got.counts!.realized, got.counts!.openLots, got.counts!.instruments], [facts.realized.length, facts.openLots.length, 8]);
   // 編的價格會跳；虛構的券商連融資的當沖都減半課稅，那幾筆照真的稅率拆不出來。
   const odd = facts.realized.filter((r) => r.kind === 'margin' && r.lots!.some((l) => l.openDay === r.closeDay)).length;
-  assert.deepEqual({ ...got.checks, jumps: 0 }, { quantity: 0, jumps: 0, unsplit: odd, unmatchedReceived: 0, totals: true, plansUnknown: 0, suggestLong: 0 });
+  // 同一天買賣好幾次的，編的日 K 只有最後一次的價格：差一點是正常的。
+  assert.deepEqual({ ...got.checks, jumps: 0 }, { prices: { open: { lots: facts.openLots.length, near: 0, far: 0, unseen: 0 }, closed: { lots: facts.realized.reduce((n, r) => n + r.lots!.length, 0), near: 13, far: 0, unseen: 0 } }, quantity: 0, jumps: 0, unsplit: odd, unmatchedReceived: 0, totals: true, plansUnknown: 0, suggestLong: 0 });
   assert.ok(got.cost!.seconds > 0 && got.cost!.seconds < 60);
   const text = analysisLines(got).join('\n');
   assert.match(text, /^算到 2025-12-31，從 2024-01-\d\d 起\n日 K 更新到 2025-12-31｜公司行動更新到 2025-12-31｜股利更新到 2025-12-31\n帳務的庫存查到 2025-12-31｜已實現查到 2025-12-31\n/);
@@ -134,13 +135,13 @@ test('庫存是分割以後的、公司行動還沒更新到那天：和那天�
   const [id, early] = ['TWSE:000021', sample.days.at(-3)!];
   const base = await books();
   const of = { account: SAMPLE_ACCOUNT, instrument: id, kind: 'cash' } as const;
-  const facts = (quantity: number): TradingFacts => ({
-    ...base, realized: [], feePlans: [], openLots: [{ ...of, direction: 'long', tradeId: null, openDay: sample.days.at(-9)!, openPrice: 25, quantity: 4000, asOf: LAST, fee: 0 }],
+  const facts = (quantity: number, openPrice: number): TradingFacts => ({
+    ...base, realized: [], feePlans: [], openLots: [{ ...of, direction: 'long', tradeId: null, openDay: sample.days.at(-9)!, openPrice, quantity: 4000, asOf: LAST, fee: 0 }],
     positionDays: sample.days.slice(-9).map((day) => ({ ...of, day, quantity: day <= early ? quantity : 4000 })),
   });
   const dir = market(t, sample.days.slice(-9).map((day): Row => [id, day, day <= early ? 10_000 : 2500]));
-  const reasons = async (quantity: number) => { const got = await service(t, dir, facts(quantity), settings(early)).status(); return [got.through, got.coarse!.map((c) => c.reason)]; };
-  assert.deepEqual([await reasons(1000), await reasons(4000)], [[early, ['eventUnknown']], [early, []]]);
+  const reasons = async (quantity: number, openPrice: number) => { const got = await service(t, dir, facts(quantity, openPrice), settings(early)).status(); return [got.through, got.coarse!.map((c) => c.reason)]; };
+  assert.deepEqual([await reasons(1000, 25), await reasons(4000, 100), await reasons(4000, 25)], [[early, ['eventUnknown']], [early, []], [early, ['priceFar']]]);
 });
 
 test('日子對不上、明細不齊的寫是哪一年的', async (t) => {

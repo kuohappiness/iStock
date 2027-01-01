@@ -198,6 +198,10 @@ describe('AC-T-8 空的與不齊的資料', () => {
     ['ratioUnknown', { ...cash({ ratio: null }), realized: [sale(day(5), 105, [lot])] }],
     ['priceBasis', { ...cash({ ratio: 4 }), realized: [sale(day(5), 105, [{ ...lot, openPrice: 60 }])] }],
     ['priceBasis', { bars: { [A]: closes([100, 100, 100, 25]) }, events: [{ instrument: A, day: day(3), ratio: 4 }], realized: [sale(day(5), 27, [{ ...lot, quantity: 4000 }])] }],
+    ['priceFar', { bars, realized: [sale(day(5), 105, [{ ...lot, openPrice: 100_000 }])] }],
+    ['priceFar', { bars, realized: [{ ...sale(day(5), 105, [{ ...lot, openPrice: 0.1, fee: null }]), closeCost: null }] }],
+    ['priceFar', { bars, realized: [sale(day(5), 105_000, [lot])] }],
+    ['priceFar', { ...cash({ ratio: 4 }), realized: [sale(day(5), 105, [{ ...lot, openPrice: 100_000 }])] }],
     ['stockDividend', { ...cash({ stock: 0.2 }), realized: [sale(day(5), 105, [lot, { ...buy(4, 0, 150), fee: null }])] }],
     ['stockDividend', { ...cash({ stock: null }), realized: [sale(day(5), 105, [lot])] }],
     ['stockDividend', { bars, realized: [sale(day(5), 105, [{ ...lot, openPrice: 0, fee: null }])] }],
@@ -217,6 +221,78 @@ describe('AC-T-8 空的與不齊的資料', () => {
       if (a.units[0]?.reason) assert.equal(a.episode(a.units[0].id), null);
     });
   }
+  test('價格和那天的行情差兩倍以上：不照算，總損益不會被帶歪；差一點的照算，沒有那天日 K 的另外數', () => {
+    const none = { lots: 0, near: 0, far: 0, unseen: 0 };
+    const marks = new Map([[A, 'long'], [B, 'long']] as const);
+    const good = held(day(1), 100, 1000, { instrument: B });
+    const up = { [A]: closes([100]), [B]: closes([100, 100, 103]) };
+    // 買進價大了 1,000 倍。
+    const { a, r } = run(input({ marks, bars: up, openLots: [held(day(1), 100_000, 1000), good] }));
+    assert.deepEqual([r.totals.pnl, r.totals.unrealized, r.totals.coarse], [3000, 3000, { items: [{ account: 'sample-1', instrument: A, direction: 'long', reason: 'priceFar', lots: 1, pnl: null, openCost: null }], pnl: 0, unknown: 1 }]);
+    assert.deepEqual([r.longTerm.map((x) => x.instrument), r.contributions.map((x) => x.instrument), r.concentration.holdings.map((x) => x.instrument), a.priceChart(A)], [[B], [B], [B], null]);
+    assert.deepEqual(a.checks.prices, { open: { lots: 2, near: 0, far: 1, unseen: 0 }, closed: none });
+
+    // 只有收盤價時最寬是 123；差一點的照算。有最高最低時照它放寬 1%。
+    const one = (openPrice: number, bar: object = {}, part = {}) => { const got = run(input({ bars: { [A]: closes([100]).map((b) => ({ ...b, ...bar })) }, openLots: [held(day(1), openPrice, 1000)], ...part })); return [got.a.checks.prices.open, got.r.totals.coarse.items.length]; };
+    const [inside, nearly, far, unseen] = [{ ...none, lots: 1 }, { ...none, lots: 1, near: 1 }, { ...none, lots: 1, far: 1 }, { ...none, lots: 1, unseen: 1 }];
+    assert.deepEqual([one(123), one(124), one(245), one(246), one(82), one(41), one(40)], [[inside, 0], [nearly, 0], [nearly, 0], [far, 1], [inside, 0], [nearly, 0], [far, 1]]);
+    assert.deepEqual([one(111, { high: 110, low: 90 }), one(112, { high: 110, low: 90 }), one(222, { high: 110, low: 90 }), one(223, { high: 110, low: 90 }), one(89, { high: 110, low: 90 })], [[inside, 0], [nearly, 0], [nearly, 0], [far, 1], [nearly, 0]]);
+    assert.deepEqual(one(100_000, {}, { bars: { [A]: closes([100, null, 100]) } }), [unseen, 0], '沒有那天的日 K 比不了，照算');
+    assert.deepEqual(one(100, {}, { events: [{ instrument: A, day: day(3), ratio: null }] }), [unseen, 1], '換幾股不知道，換不回買進當時的');
+  });
+  test('同一筆平倉有一批的價格不對：整筆照股數分券商的損益，加起來一樣；之後才平倉的算在還沒賣的', () => {
+    const bars = { [A]: closes([100]) };
+    const plan = { account: 'sample-1', from: '2020-01-01', discount: 0.5, minFee: 1, basis: 'auto' as const };
+    // 其中一批是當天買的，分在另一段：兩段加起來是券商的 6,000，不是兩個差很多的大數字。
+    const mixed = { ...sale(day(5), 102, [{ ...buy(1, 100, 2000), fee: 285 }, { ...buy(5, 100_000, 1000), fee: 142 }]), pnl: 6000, closeCost: null };
+    const wrong = [5, 6, 7].map((i) => held(day(i), 100_000, 1000, { instrument: B, fee: 142 }));
+    const { a, r } = run(input({ bars: { ...bars, [B]: closes([100]) }, feePlans: [plan], realized: [mixed, sale(day(9), 105, [{ ...buy(7, 150, 1000), fee: 213 }], { cost: 0 })], openLots: wrong }));
+    assert.deepEqual(r.totals.coarse.items.map((x) => [x.reason, x.pnl]), [['priceFar', 4000], ['priceFar', 2000], ['priceFar', null]]);
+    assert.deepEqual([r.totals.brokerRealized, a.checks.prices.closed, a.checks.unsplit], [6000 - 45_213, { lots: 3, near: 1, far: 1, unseen: 0 }, 1], '沒賣錯價格的另外那一筆照算');
+    assert.equal(a.checks.plans[0]!.resolved, 'list', '價格不對的不拿來認手續費打過折了沒');
+    // 平倉價不對的，每一批都算；算到的那天以後才平倉的，平倉價還用不到。
+    const late = (price: number, openPrice: number) => run(input({ bars, through: day(4), realized: [sale(day(5), price, [buy(1, openPrice, 1000)])] }));
+    assert.deepEqual([late(100_000, 100), late(100, 100_000)].map((x) => [x.a.checks.prices.open, x.a.checks.prices.closed.lots, x.r.totals.coarse.unknown]), [[{ lots: 1, near: 0, far: 0, unseen: 0 }, 0, 0], [{ lots: 1, near: 0, far: 1, unseen: 0 }, 0, 1]]);
+    assert.deepEqual(run(input({ bars, realized: [sale(day(5), 100_000, [buy(1, 100, 1000), buy(2, 100, 1000)])] })).a.checks.prices.closed, { lots: 2, near: 0, far: 2, unseen: 0 });
+    assert.deepEqual(run(input({ bars, through: day(4), realized: [sale(day(5), 100, [buy(1, 100, 1000), buy(2, 100_000, 1000)])] })).r.totals.coarse.items.map((x) => x.openCost), [null]);
+    assert.equal(run(input({ bars, realized: [sale(day(5), 100_000, [buy(1, 100, 0)])] })).r.totals.pnl, 0, '0 股的不會變成 NaN');
+    const thin = (list: (number | null)[], price: number, openPrice: number) => { const got = run(input({ bars: { [A]: closes(list) }, realized: [sale(day(5), price, [buy(1, openPrice, 1000)])] })); return [got.a.checks.prices.closed, got.r.totals.coarse.items.length]; };
+    const unseen = { lots: 1, near: 0, far: 0, unseen: 1 };
+    assert.deepEqual([thin([100, null, 100], 100, 100), thin([100, 100, 100, 100, 100, null, 100], 300, 100)], [[unseen, 0], [unseen, 0]], '買進或平倉那天沒有日 K，比不了');
+    assert.deepEqual([thin([100, null, 100], 300, 100), thin([100, 100, 100, 100, 100, null, 100], 100, 300)], [[{ ...unseen, far: 1, unseen: 0 }, 1], [{ ...unseen, far: 1, unseen: 0 }, 1]], '另一邊差很多的還是不照算');
+    const gifted = run(input({ bars, events: [{ instrument: A, day: day(3), stock: 0.2 }], realized: [sale(day(9), 100, [buy(1, 100, 1000), { ...buy(5, 0, 200), fee: null }])] }));
+    assert.deepEqual([gifted.a.checks.prices.closed, gifted.r.totals.coarse.items], [{ lots: 2, near: 0, far: 0, unseen: 0 }, []], '配股沒有買進價，不用比');
+  });
+  test('價格不對的那一筆裡有配股：配股已經進帳戶了，不會多出一批還抱著的，之後再買的照算', () => {
+    const events = [{ instrument: A, day: day(3), stock: 0.2 }];
+    for (const wrong of [{ openPrice: 100_000 }, { openPrice: 100, fee: null }]) {
+      const sold = { ...sale(day(5), 100, [{ ...buy(1, 100, 1000), ...wrong }, { ...buy(4, 0, 200), fee: null }]), pnl: 20_000, closeCost: null };
+      const { r } = run(input({ bars: { [A]: closes([100, 100, 100, 100, 100, 100, 100, 110]) }, events, realized: [sold], openLots: [held(day(6), 100, 1000)] }));
+      assert.deepEqual([r.totals.pnl, r.totals.unrealized, r.totals.coarse.items.map((x) => [x.lots, x.pnl])], [30_000, 10_000, [[2, 20_000]]]);
+    }
+  });
+  test('中間有還沒查到的日子時，價格差很多寫還沒查齊；漏了分割的看得到那天跳很多；成本不管原因寫哪一種都是不知道', () => {
+    const split = { bars: { [A]: closes([100, 100, 100, 25]) }, openLots: [held(day(1), 25, 4000)] };
+    const got = (part: object) => { const { a, r } = run(input({ ...split, ...part })); return [r.totals.coarse.items.map((x) => [x.reason, x.openCost]), a.checks.jumps.map((j) => j.day), a.checks.prices.open.far]; };
+    assert.deepEqual(got({ unknown: [{ instrument: A, from: day(3), to: day(3) }] }), [[['eventUnknown', null]], [day(3)], 1]);
+    assert.deepEqual(got({}), [[['priceFar', null]], [day(3)], 1]);
+    assert.deepEqual(got({ openLots: [held(day(1), 100, 1000, { fee: null })], unknown: [{ instrument: A, from: day(3), to: day(3) }] })[0], [['feeMissing', 100_000]], '別的原因不蓋掉');
+    assert.deepEqual(got({ openLots: [held(day(1), 100, 1000), held(day(2), 100_000, 1000)] }), [[['priceFar', null]], [day(3)], 1], '同一段有一批的價格不對');
+    const old = run(input({ ...split, openLots: [held(day(1), 25, 4000, { asOf: day(2) })] }));
+    assert.deepEqual(old.r.totals.coarse.items.map((x) => [x.reason, x.openCost]), [['badDay', null]]);
+    assert.deepEqual(old.a.checks.jumps, [], '日子壞掉的不知道抱到哪天');
+  });
+  test('融券的先賣價、買回價一樣比', () => {
+    const short = { direction: 'short', kind: 'short' } as const;
+    const bars = { [A]: closes([100]) };
+    const { a, r } = run(input({ bars, realized: [sale(day(5), 0.09, [buy(1, 100, 1000)], short)], openLots: [held(day(7), 100_000, 1000, { ...short, tax: 0 })] }));
+    assert.deepEqual([a.checks.prices.closed.far, a.checks.prices.open.far, r.totals.coarse.items.map((x) => x.reason)], [1, 1, ['priceFar', 'priceFar']]);
+  });
+  test('價格不對的那一批，不影響同一檔其他批認出是分割前還是分割後的價格', () => {
+    const events = [{ instrument: A, day: day(3), ratio: 4 }, { instrument: A, day: day(8), ratio: 2 }];
+    const { r } = run(input({ bars: { [A]: closes([100, 100, 100, 25, 25, 25, 25, 25, 12.5]) }, events, realized: [sale(day(5), 26, [buy(1, 25, 4000)])], openLots: [held(day(6), 12_500, 2000)] }));
+    assert.deepEqual([r.totals.coarse.items.map((x) => x.reason), r.totals.pnl, r.episodes.list.length], [['priceFar'], 4000, 1]);
+  });
   test('先賣後買的現股當沖：券商寫成先買後賣，換回來才不會把價差當成費用', () => {
     // 100 元賣、90 元買回：手續費 142、128，稅 150。
     const back = { ...sale(day(2), 90, [{ ...buy(2, 100, 1000), fee: 142, tax: 150 }]), pnl: 10_000 - 142 - 150 - 128, closeCost: null };
@@ -291,11 +367,11 @@ describe('AC-T-8 空的與不齊的資料', () => {
     assert.deepEqual([weekend('2026-01-10'), weekend(day(4))], [1, 0]);
   });
   test('庫存比算到的那天新、中間還沒查到：股數和那天存下的庫存對得上才算，對不上的標待確認', () => {
-    const of = (quantity: number | null, unknown = true) => run(input({
-      through: day(3), bars: flat(), openLots: [held(day(1), 25, 4000)], unknown: unknown ? [{ instrument: A, from: day(4), to: '9999-12-31' }] : [],
+    const of = (quantity: number | null, price = 25, unknown = true) => run(input({
+      through: day(3), bars: flat(), openLots: [held(day(1), price, 4000)], unknown: unknown ? [{ instrument: A, from: day(4), to: '9999-12-31' }] : [],
       positionDays: quantity === null ? [] : [{ account: 'sample-1', instrument: A, kind: 'cash', day: day(3), quantity }],
     })).r.totals.coarse.items.map((x) => x.reason);
-    assert.deepEqual([of(1000), of(null), of(4000), of(1000, false)], [['eventUnknown'], ['eventUnknown'], [], []], '一股分四股還沒查到，不能拿新的股數乘舊的價格');
+    assert.deepEqual([of(1000), of(null), of(4000, 100), of(1000, 100, false), of(4000)], [['eventUnknown'], ['eventUnknown'], [], [], ['priceFar']], '一股分四股還沒查到，不能拿新的股數乘舊的價格');
     // 只標對不上、又還沒查到的那一檔；以前賣光的那一段照算。
     const { r } = run(input({
       through: day(3), bars: flat(), openLots: [held(day(3), 25, 4000), held(day(1), 100, 500, { instrument: B })], realized: [sale(day(2), 100, [buy(1, 100, 1000)])], unknown: [{ instrument: A, from: day(4), to: '9999-12-31' }],
