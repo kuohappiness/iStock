@@ -14,9 +14,9 @@ export function createSections(root: HTMLElement, more: () => void) {
   const seen = new Set<string>();
   const stale = new Set<string>();
   const watch = new IntersectionObserver((list) => {
-    const before = seen.size;
-    for (const e of list) if (e.isIntersecting) seen.add((e.target as HTMLElement).dataset.section!);
-    if (seen.size > before) more();
+    // 一次只畫最上面的那一塊：還沒畫的佔得比較矮，後面的會以為自己也看得到。畫好之後重新看一次（placed），真的看得到的再接著畫
+    const first = list.filter((e) => e.isIntersecting && !seen.has((e.target as HTMLElement).dataset.section!)).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+    if (first) { seen.add((first.target as HTMLElement).dataset.section!); more(); }
   }, { root, rootMargin: '500px 0px' });
 
   /** 同一塊：stamp 每一個都一樣、用到的那幾份沒變，就留著原來的。 */
@@ -24,9 +24,9 @@ export function createSections(root: HTMLElement, more: () => void) {
     const old = blocks.get(id);
     if (old && !stale.has(id) && old.stamp.length === stamp.length && old.stamp.every((x, i) => x === stamp[i]) && store.keep(old.used)) return old.node;
     const { result, used } = store.track(draw);
-    // 正在重拿的時候先保持原來的高度：下面的不要跳上來又跳下去
-    const tall = old?.node.offsetHeight ?? 0;
-    if (tall && result.querySelector('.ta-empty[role="status"]')) result.style.minHeight = `${tall}px`;
+    // 正在拿的時候先保持原來的高度（第一次就是先佔的那麼高）：下面的不要跳上來又跳下去
+    const tall = old?.node.offsetHeight || GUESS;
+    if (result.querySelector('.ta-empty[role="status"]')) result.style.minHeight = `${tall}px`;
     stale.delete(id);
     blocks.set(id, { node: result, used, stamp });
     return result;

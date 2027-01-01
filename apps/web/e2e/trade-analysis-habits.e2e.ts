@@ -203,14 +203,14 @@ test('沒算進曲線的幾筆：點開寫每種原因幾筆、會不會自己�
   assert.equal(await page.locator('.ta-coarse tbody tr').count(), coarse.items.length);
 
   await go(page, '成本', '每月費用');
-  assert.match(await page.locator('.ta-view .ta-unit').innerText(), /其他：利息、借券費，和分不出是手續費還是稅的.*都已經從總損益扣掉/);
-  for (const [name, where] of [['其他費用', '.ta-view .ta-unit'], ['分不出是手續費還是稅的', '.ta-view table']] as const) {
+  assert.match(await page.locator('.ta-view .ta-unit').innerText(), /其他：利息、借券費、融券手續費，和分不出是手續費還是稅的，都已經從總損益扣掉/);
+  for (const [name, where, says] of [['其他費用', '.ta-view .ta-unit', '權證'], ['分不出是手續費還是稅的', '.ta-view table', '折讓沒有加回'], ['利息、借券費與融券手續費', '.ta-view table', '同日當沖']] as const) {
     await page.locator('.brand').hover();
     await page.locator(where).locator(`[data-term="${name}"]`).hover();
-    await until(() => page.locator('.ta-tip').innerText(), (t) => t.includes('融券手續費') && t.includes('從總損益扣掉'), name);
+    await until(() => page.locator('.ta-tip').innerText(), (t) => t.startsWith(name) && t.includes(says), name);
   }
   await go(page, '成本', '損益拆解');
-  assert.equal(await page.locator('.ta-view [data-term="分不出是手續費還是稅的"]').count(), 1);
+  for (const name of ['分不出是手續費還是稅的', '利息、借券費與融券手續費']) assert.equal(await page.locator(`.ta-view [data-term="${name}"]`).count(), 1, name);
   assert.deepEqual(errors, []);
 });
 
