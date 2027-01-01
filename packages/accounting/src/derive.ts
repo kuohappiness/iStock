@@ -11,7 +11,7 @@ import { costClues, movedClues, strangerClues } from './clues.ts';
 import type { Clue, Moved } from './clues.ts';
 import { add, canonical, greater, isNegative, isZero, subtract, sum, times, toScaled, trim, ZERO } from './decimal.ts';
 import type { Decimal } from './decimal.ts';
-import { netPaid, paidRule, paidTrouble, unitPrices } from './held.ts';
+import { netPaid, paidRule, paidTrouble, ruleClues, unitPrices } from './held.ts';
 import type { Lot } from './held.ts';
 import { Unreadable } from './reader.ts';
 import type { Direction, FetchRow, HeldLotRow, Kind, LotRow, PositionRow, RealizedRow, SourceReader } from './reader.ts';
@@ -103,8 +103,8 @@ function derive(db: DatabaseSync): Rebuilt {
     const settled = new Set<string>();
     deriveAccount({
       source, account, reader, own, rowsOf, instruments, put: (table, row) => out.push({ table, row }), again: (month) => again.add(month), settle: (realized) => settled.add(realized),
-      clue(what, reason, list) {
-        for (const clue of list) { const key = `${what}|${reason}|${clue}`; const c = clues.get(key); if (c) c.count++; else clues.set(key, { what, reason, clue, count: 1 }); }
+      clue(what, reason, list, count = 1) {
+        for (const clue of list) { const key = `${what}|${reason}|${clue}`; const c = clues.get(key); if (c) c.count += count; else clues.set(key, { what, reason, clue, count }); }
       },
     });
     rebuilt[account] = { clues: [...clues.values()], again: [...again].sort().reverse(), settled };
@@ -159,7 +159,7 @@ interface Context {
   source: string; account: string; reader: SourceReader; own: readonly Fetch[];
   rowsOf(f: Fetch): FetchRow[]; instruments: ReturnType<typeof createInstruments>; put(table: string, row: Row): void;
   /** 對不上的是哪幾種形狀；哪一個月的平倉明細要再查一次。 */
-  clue(what: string, reason: string, clues: readonly string[]): void; again(month: string): void; settle(realizedId: string): void;
+  clue(what: string, reason: string, clues: readonly string[], count?: number): void; again(month: string): void; settle(realizedId: string): void;
 }
 /** 一筆採用的平倉。lots 是 undefined：明細還沒補齊、看不懂或加起來不對。 */
 interface Closing extends RealizedRow { id: string; lots: LotRow[] | undefined; problem: string | undefined; /** 明細不是同一種東西的：是哪幾種形狀。 */ clues?: string[] | undefined; /** 再查也一樣，不用再查。 */ final?: boolean | undefined }
@@ -376,7 +376,7 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
   /** 平倉的內容 → 哪一次清單 → 序號 → 明細（比較晚的蓋掉比較早的；不對的不蓋掉對的）。 */
   const details = new Map<string, Map<string, Map<number, LotRow[] | string>>>();
   /** 同一筆平倉的明細查過幾次；不是同一種東西的，最後一次長什麼樣子。 */
-  const asked = new Map<string, { times: number; text?: string; repeated?: boolean; clues?: (times: number) => string[]; /** 當成清單寫的那一種讀，也說得通的批。 */ listed?: LotRow[] | undefined; /** 看不懂價格的是哪一種情況。 */ trouble?: string[] }>();
+  const asked = new Map<string, { times: number; text?: string; repeated?: boolean; clues?: (times: number) => string[]; /** 種類不同、但說得通的讀法。 */ sure?: SureSale | undefined; /** 看不懂價格的是哪一種情況。 */ trouble?: string[] }>();
   for (const f of own) {
     if (f.query !== 'realized_lots') continue;
     const parent = parentRows(f.parent_fetch!)?.[f.parent_seq!];
@@ -389,21 +389,21 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
       if (f.unit !== 'Share') throw new Unreadable('unit');
       const read = reader.realizedLots(rowsOf(f));
       lots = matchLots(parent.row, read);
-      tried.listed = undefined;
+      tried.sure = undefined;
       const text = JSON.stringify(rowsOf(f).map((r) => reader.stable(r)));
       tried.repeated = text === tried.text;
       tried.text = text;
       if (lots === 'other_item') {
         const list = parentRows(f.parent_fetch!)!.map((p) => p.row);
-        const listed = asListed(parent.row, read, list, reader);
-        tried.listed = listed.lots;
-        tried.clues = (times) => strangerClues(parent.row, read, list, times, listed.clue);
+        const { sure, clues } = sureSale(parent.row, read, list, reader, heldAs(ctx, parent.row, read));
+        tried.sure = sure;
+        tried.clues = (times) => strangerClues(parent.row, read, list, times, clues);
       }
       if (typeof lots !== 'string' && lots.some((lot) => lot.openDay > parent.row.closeDay)) lots = 'open_day';
     } catch (error) {
       if (!(error instanceof Unreadable)) throw error;
       lots = `unreadable_${error.code}`;
-      if (error.code === 'price') tried.trouble = reader.priceTrouble(rowsOf(f));
+      if (error.code === 'price') tried.trouble = reader.priceTrouble(rowsOf(f), parent.row);
     }
     let lists = details.get(parent.key);
     if (!lists) details.set(parent.key, lists = new Map());
@@ -424,11 +424,13 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
       same.forEach((row, i) => {
         const found = best.get(i + 1);
         const again = found === 'other_item' ? asked.get(`${key}|${i + 1}`) : undefined;
-        const lots = again?.repeated ? again.listed ?? found : found;
+        const sure = again?.repeated ? again.sure : undefined;
+        const lots = sure?.lots ?? found;
+        if (sure && sure.as.kind !== row.kind) ctx.clue('kind_from_detail', row.kind, [`as_${row.kind}_${sure.as.kind}`]);
         const tried = lots === found ? again : undefined;
         if (lots === 'unreadable_price') ctx.clue('realized_lots', lots, asked.get(`${key}|${i + 1}`)?.trouble ?? []);
         closings.push({
-          ...row, id: id('realized', ctx.account, key, i + 1), lots: Array.isArray(lots) ? lots : undefined, problem: Array.isArray(lots) ? undefined : lots ?? 'missing',
+          ...row, ...sure?.as, id: id('realized', ctx.account, key, i + 1), lots: Array.isArray(lots) ? lots : undefined, problem: Array.isArray(lots) ? undefined : lots ?? 'missing',
           clues: tried?.clues?.(tried.times), final: tried && (tried.repeated === true || tried.times >= MAX_ASKED),
         });
       });
@@ -437,25 +439,65 @@ function deriveRealized(ctx: Context, check: (c: Check) => void) {
   return { closings, coveredDays };
 }
 
+/** 平倉前最近一次的庫存裡，同一檔有清單寫的那一種、沒有明細寫的那一種。 */
+function heldAs({ own, rowsOf, reader }: Context, parent: RealizedRow, lots: readonly LotRow[]): boolean {
+  const last = own.findLast((f) => f.query === 'positions' && f.trading_day !== null && f.trading_day < parent.closeDay);
+  if (!last) return false;
+  try {
+    const kinds = new Set(reader.positions(rowsOf(last)).filter((h) => h.symbol === parent.symbol && h.quantity > 0).map((h) => h.kind));
+    return kinds.has(parent.kind) && !lots.some((lot) => kinds.has(lot.kind));
+  } catch (error) {
+    if (error instanceof Unreadable) return false;
+    throw error;
+  }
+}
+
+/** 種類和清單不同、但說得通的一筆平倉：照哪一種，和改成那一種的批。 */
+interface SureSale { as: { kind: Kind; direction: Direction }; lots: LotRow[] }
 /**
  * 明細的種類和清單不同，但可能只是券商的兩種寫法：同一檔、股數相同、不會是同一次清單的另一筆，
- * 而且當成清單寫的那一種倒推，稅費落在平常的範圍（掛錯的價格不同，多半湊不出來）。照明細寫的那一種也說得通時分不出是哪一種，不採用。說得通就回傳改成清單那一種的批；clue 是哪一關沒過（clues.ts 的代碼）。
+ * 而且照其中一種倒推，稅費落在平常的範圍（掛錯的價格不同，多半湊不出來）、照另一種不在。兩種都說得通時分不出買賣方向，不採用。
+ * 照清單的說得通，批改成清單那一種；明細卻寫著還了融資金額的，兩邊矛盾，不採用。照明細的說得通還不夠：明細少寫一項費用的融券，價差小的時候也會剛好落在融資的範圍，
+ * 所以每一批都要寫著還了融資金額、沒有還融券的保證金與擔保品，才整筆改成明細那一種；平倉前最近一次的庫存寫著清單那一種的（heldAsListed）不改。clues 是哪一關沒過（clues.ts 的代碼）。
  */
-function asListed(parent: RealizedRow, read: readonly LotRow[], list: readonly RealizedRow[], reader: SourceReader): { lots?: LotRow[]; clue?: string } {
+function sureSale(parent: RealizedRow, read: readonly LotRow[], list: readonly RealizedRow[], reader: SourceReader, heldAsListed: boolean): { sure?: SureSale; clues: string[] } {
   const kept = read.filter((lot) => lot.quantity > 0);
-  if (kept.some((lot) => lot.symbol !== parent.symbol || lot.openDay > parent.closeDay || !reader.sameThing(parent.kind, lot.kind))) return {};
-  if (kept.reduce((n, lot) => n + lot.quantity, 0) !== parent.quantity) return {};
-  if (list.some((row) => row.symbol === parent.symbol && row.quantity === parent.quantity && reader.sameThing(parent.kind, row.kind))) return {};
-  const costOf = (as: RealizedRow, lots: readonly LotRow[]) => {
-    const { to, plus } = reader.usualCloseCost(as.direction, false);
+  const sameDay = kept.filter((lot) => lot.openDay === parent.closeDay).length;
+  const has = (amount: Decimal | undefined) => amount !== undefined && !isZero(amount);
+  const clues = [
+    ...(sameDay ? [sameDay === kept.length ? 'day_trade' : 'part_day_trade'] : []),
+    ...(kept.some((lot) => has(lot.loanRepaid)) ? ['repays_loan'] : []), ...(kept.some((lot) => has(lot.marginRepaid)) ? ['repays_margin'] : []), ...(kept.some((lot) => has(lot.loanRepaid) && !lot.marginRepaid) ? ['repays_unclear'] : []),
+    ...(kept.some((lot) => has(lot.tax)) ? ['open_tax'] : []),
+  ];
+  if (kept.some((lot) => lot.symbol !== parent.symbol || lot.openDay > parent.closeDay || !reader.sameThing(parent.kind, lot.kind))) return { clues };
+  if (kept.reduce((n, lot) => n + lot.quantity, 0) !== parent.quantity) return { clues };
+  if (list.some((row) => row.symbol === parent.symbol && row.quantity === parent.quantity && reader.sameThing(parent.kind, row.kind))) return { clues };
+  /** 照這一種倒推的稅費不合理在哪裡；合理是 undefined。 */
+  const wrong = (as: RealizedRow, lots: readonly LotRow[]): { problem: string; value: Decimal | undefined } | undefined => {
+    const { from, to, plus } = reader.usualCloseCost(as.direction, false);
     const usual = { perTenThousand: to, plus };
-    return closeCost(as, lots, { normal: usual, dayTrade: usual }, reader.dividendInPnl(as.kind));
+    const cost = closeCost(as, lots, { normal: usual, dayTrade: usual }, reader.dividendInPnl(as.kind));
+    if ('problem' in cost) return cost;
+    const closed = times(as.price, as.quantity);
+    return greater({ n: closed.n * BigInt(from), s: closed.s + 4 }, cost.value) ? { problem: 'too_small', value: cost.value } : undefined;
   };
-  const lots = kept.map((lot) => ({ ...lot, kind: parent.kind, direction: parent.direction }));
   const [{ kind, direction }] = kept as [LotRow];
-  const cost = costOf(parent, lots);
-  if ('problem' in cost) return { clue: `listed_${cost.problem}` };
-  return 'problem' in costOf({ ...parent, kind, direction }, kept) ? { lots, clue: 'fits_as_listed' } : { clue: 'fits_both_ways' };
+  const listed = { as: { kind: parent.kind, direction: parent.direction }, lots: kept.map((lot) => ({ ...lot, kind: parent.kind, direction: parent.direction })) };
+  const detail = { as: { kind, direction }, lots: kept };
+  const [badList, badDetail] = [wrong(parent, listed.lots), wrong({ ...parent, ...detail.as }, detail.lots)];
+  /** 每一批都還了融資金額，而且寫著沒有還融券的保證金與擔保品。 */
+  const lent = kept.every((lot) => has(lot.loanRepaid) && lot.marginRepaid && isZero(lot.marginRepaid));
+  // 照明細的只是比平常少的，不能反過來證明是清單那一種。
+  if (!badList) return !badDetail || badDetail.problem === 'too_small' ? { clues: [...clues, 'fits_both_ways'] } : { ...(lent ? {} : { sure: listed }), clues: [...clues, 'fits_as_listed'] };
+  clues.push(`listed_${badList.problem}`);
+  if (!badDetail) {
+    // 明細沒寫費用的，照清單是算不出來，不是不合理。
+    const proved = lent && (badList.problem === 'negative' || badList.problem === 'too_big');
+    return { ...(proved && !heldAsListed ? { sure: detail } : {}), clues: [...clues, 'fits_as_detail', ...(heldAsListed ? ['held_as_listed'] : [])] };
+  }
+  // 照明細的那一種換一種算法就說得通的，也寫出來。
+  const other = costClues({ ...parent, ...detail.as }, detail.lots, badDetail.value, reader.usualCloseCost(direction, false), reader.dividendInPnl(kind)).filter((clue) => clue.startsWith('fits_') && clue !== 'fits_none');
+  return { clues: [...clues, `detail_${badDetail.problem}`, ...other] };
 }
 
 /** 平倉時的手續費與稅，一格合計：毛利 − 損益 − 明細寫的手續費、稅、利息、借券費；損益含除權息的（dividendInPnl）再加回除權息。 */
@@ -548,21 +590,22 @@ function derivePositions(ctx: Context, closings: readonly Closing[], check: (c: 
     ctx.put('covered_day', { account: ctx.account, what: 'positions', day, state: 'suspicious', late: flag(p.fetch.purpose === 'late'), fetch_id: p.fetch.id });
     check({ what: 'positions', day, expected: p.count, actual: p.count === undefined ? undefined : 0, reason: p.reason, fetch: p.fetch.id });
   }
-  return priced([...chosen.values()].sort((a, b) => compare(a.day, b.day)), closings, reader);
+  return priced([...chosen.values()].sort((a, b) => compare(a.day, b.day)), closings, ctx);
 }
 
 /** 每一批的付出成本換成單價：同一檔、同一種、同一天建立的，所有的庫存一起看。成本加起來和均價對不上的，價格當成不知道，那一筆的明細不採用。 */
-function priced(snapshots: readonly SnapshotRead[], closings: readonly Closing[], reader: SourceReader): Snapshot[] {
+function priced(snapshots: readonly SnapshotRead[], closings: readonly Closing[], { reader, clue }: Context): Snapshot[] {
   const dayKey = (lot: Omit<LotRow, 'price'>) => `${itemKey(lot)}|${lot.openDay}`;
   const sold = groupBy(closings.flatMap((c) => c.lots ?? []), dayKey);
   const knownOf = (key: string) => (sold.get(key) ?? []).map((lot) => lot.price);
-  const paidOf = (h: HoldingRead) => ({ average: h.avgPrice, lots: h.lots! });
+  const paidOf = (h: HoldingRead) => ({ average: h.avgPrice, loan: h.loan, lots: h.lots! });
   const withLots = groupBy(snapshots.flatMap((s) => s.holdings.filter((h) => h.lots?.length)), (h) => h.kind);
   const trouble = new Map<HoldingRead, NonNullable<ReturnType<typeof paidTrouble>>>();
   /** 每一批（不含手續費的）付出成本。 */
   const paid = new Map<HeldLotRow, Lot>();
-  for (const list of withLots.values()) {
+  for (const [kind, list] of withLots) {
     const rule = paidRule(list.map(paidOf), (lot) => knownOf(dayKey(lot)), (lot, p) => reader.onTick(lot.symbol, p));
+    for (const [name, count] of ruleClues(rule)) clue('paid_rule', kind, [name], count);
     const net = rule.fees === -1 || (rule.fees === 0 && !rule.withFee);
     for (const h of list) {
       const found = paidTrouble(paidOf(h), rule);

@@ -1,9 +1,9 @@
 // 永豐（shioaji）證券帳戶的回應讀成共用的形狀，給 derive.ts 算整理層。別家券商加一個同樣形狀的檔，在 derive.ts 的 READERS 登記。
 // 看不懂的（少了欄位、認不得的種類、日期或數字讀不出來）丟出 Unreadable：整次不採用、列給使用者看，不猜、不默默略過。
-import { greater, isNegative, isZero, negate, subtract, times, toDecimal, toScaled } from './decimal.ts';
+import { add, greater, isNegative, isZero, negate, subtract, sum, times, toDecimal, toScaled, ZERO } from './decimal.ts';
 import type { Decimal } from './decimal.ts';
 import { isDay } from './raw.ts';
-import type { FetchRow, HeldLotRow, Kind, Direction, LotRow, PositionRow, RealizedRow, SourceReader } from './reader.ts';
+import type { FetchRow, HeldLotRow, Kind, Direction, LotRow, PositionRow, RealizedRow, SourceReader, UsualCost } from './reader.ts';
 import { Unreadable } from './reader.ts';
 
 type Raw = Readonly<Record<string, unknown>>;
@@ -48,6 +48,13 @@ function optional(row: Raw, field: string, limit = LIMIT): Decimal | undefined {
   if (value && (greater(value, limit) || greater(negate(limit), value))) throw new Unreadable('range');
   return value;
 }
+/** 只拿來核對或猜原因的欄位：讀不懂當成沒給，不讓整份不能用。 */
+function hint(row: Raw, field: string): Decimal | undefined {
+  const value = toDecimal(row[field]);
+  return value && !isNegative(value) && !greater(value, LIMIT) ? value : undefined;
+}
+/** 兩個欄位合起來：有一個大於 0 就是有；都寫著 0 才是 0，其他是不知道。 */
+const either = (a = ZERO, b = ZERO, sure = true): Decimal | undefined => (sure || !isZero(add(a, b)) ? add(a, b) : undefined);
 function numberOf(row: Raw, field: string, limit = LIMIT): Decimal {
   const value = optional(row, field, limit);
   if (!value) throw new Unreadable(field);
@@ -84,6 +91,40 @@ export const TW_TICKS: Readonly<Record<string, readonly (readonly [bigint, numbe
   symbol_etf: [[0n, 1], [50n, 5]],
 };
 
+/** 單價是負的那一筆：照哪一種讀法，倒推的平倉稅費在平常的範圍（只拿來猜原因，不採用）。有別的欄位讀不懂的不猜。 */
+function negativeClues(rows: readonly Raw[], parent: RealizedRow, usual: UsualCost): string[] {
+  const all = (read: (row: Raw) => Decimal) => sum(rows.map(read));
+  const fieldOf = (field: string) => all((row) => optional(row, field) ?? ZERO);
+  const size = (a: Decimal) => (isNegative(a) ? negate(a) : a);
+  try {
+    const closed = times(parent.price, parent.quantity);
+    const whole = (read: (price: Decimal) => Decimal) => all((row) => times(read(numberOf(row, 'price', PRICE_LIMIT)), sharesOf(row)));
+    const fees = sum(['fee', 'tax', 'interest', 'shortselling_fee'].map(fieldOf));
+    const dividend = fieldOf('ex_dividend_amt');
+    const rate = (perTenThousand: number, plus = 0) => add({ n: closed.n * BigInt(perTenThousand), s: closed.s + 4 }, { n: BigInt(plus), s: 0 });
+    /** 建立時是 opened、另外扣掉 cost 的話，平倉的稅費說不說得通。 */
+    const fits = (opened: Decimal, cost: Decimal) => {
+      const gross = times(subtract(closed, opened), parent.direction === 'long' ? 1 : -1);
+      const value = subtract(subtract(gross, cost), parent.pnl);
+      return !greater(rate(usual.from), value) && !greater(value, rate(usual.to, usual.plus));
+    };
+    const ways: [string, Decimal, Decimal][] = [
+      ['negative', whole((price) => price), fees], ['positive', whole(size), fees], ['zero', whole((price) => (isNegative(price) ? ZERO : price)), fees],
+    ];
+    // 成本已經含買進的手續費；有一批沒寫、或寫 0 的不比。
+    const cost = fieldOf('cost');
+    if (parent.direction === 'long' && !isZero(cost) && rows.every((row) => optional(row, 'cost'))) ways.push(['cost', cost, sum(['interest', 'shortselling_fee'].map(fieldOf))]);
+    const found = ways.flatMap(([name, opened, cost]) => [
+      ...(fits(opened, cost) ? [`price_fits_${name}`] : []),
+      ...(!isZero(dividend) && fits(opened, subtract(cost, dividend)) ? [`price_fits_${name}_dividend`] : []),
+    ]);
+    return [...(isZero(dividend) ? [] : [isNegative(dividend) ? 'dividend_negative' : 'dividend']), ...(found.length ? found : ['fits_none'])];
+  } catch (error) {
+    if (error instanceof Unreadable) return [];
+    throw error;
+  }
+}
+
 export const sinopac: SourceReader = {
   currency: 'TWD',
   // 💡 台股：手續費 0.1425%（最低 20 元）加證交稅 0.3%，留一倍多的餘裕；多出來的多半是損益裡有明細沒寫的東西。
@@ -110,12 +151,12 @@ export const sinopac: SourceReader = {
   finalAt: (day) => (Date.parse(`${day}T17:00:00Z`) - TAIPEI) * 1000,
   positions: (rows) => rows.map((row): PositionRow => {
     const [kind] = condOf(row);
-    return { symbol: symbolOf(row), kind, direction: directionOf(row), quantity: sharesOf(row), avgPrice: priceOf(row), lastPrice: optional(row, 'last_price', PRICE_LIMIT), unrealized: optional(row, 'pnl') };
+    return { symbol: symbolOf(row), kind, direction: directionOf(row), quantity: sharesOf(row), avgPrice: priceOf(row), lastPrice: optional(row, 'last_price', PRICE_LIMIT), unrealized: optional(row, 'pnl'), loan: hint(row, 'margin_purchase_amount') };
   }),
   // 證券庫存明細的 price 是「付出成本」（整批的總額），已實現明細的 price 才是「成交單價」：https://sinotrade.github.io/zh/tutor/accounting/position/ 、…/profit_loss/（2027-01-01 讀）。
   positionLots: (rows) => rows.map((row): HeldLotRow => ({
     symbol: symbolOf(row), kind: condOf(row)[0], direction: directionOf(row), openDay: dayOf(row.date), ...paidOf(row),
-    fee: optional(row, 'fee'), exDividend: optional(row, 'ex_dividends'), orderNo: orderNo(row),
+    fee: optional(row, 'fee'), exDividend: optional(row, 'ex_dividends'), loan: condOf(row)[0] === 'margin' ? hint(row, 'margintrading_amt') : undefined, orderNo: orderNo(row),
   })),
   realized: (rows) => rows.map((row): RealizedRow => {
     const [kind, direction] = condOf(row);
@@ -132,10 +173,10 @@ export const sinopac: SourceReader = {
     return {
       symbol: symbolOf(row), kind, direction, openDay: dayOf(row.date), price: priceOf(row), quantity: sharesOf(row), orderNo: orderNo(row),
       fee: optional(row, 'fee'), tax: optional(row, 'tax'), cost: optional(row, 'cost'), interest: optional(row, 'interest'), borrowFee: optional(row, 'shortselling_fee'),
-      exDividend: optional(row, 'ex_dividend_amt'),
+      exDividend: optional(row, 'ex_dividend_amt'), loanRepaid: hint(row, 'rep_margintrading_amt'), marginRepaid: either(hint(row, 'rep_margin'), hint(row, 'rep_collateral'), ['rep_margin', 'rep_collateral'].every((field) => hint(row, field))),
     };
   }),
-  priceTrouble: (rows) => {
+  priceTrouble(rows, parent) {
     const shapes = rows.flatMap((row) => {
       const price = toDecimal(row.price);
       if (price && price.n >= 0n) return [];
@@ -143,7 +184,7 @@ export const sinopac: SourceReader = {
       const kind = sinopacKind(row.cond);
       return [[...(kind ? [`kind_${kind}`] : []), price ? 'price_negative' : 'price_empty', !cost ? 'cost_empty' : cost.n > 0n ? 'cost_given' : 'cost_not_positive']];
     });
-    return shapes.length ? [...new Set(shapes.flat()), shapes.length === rows.length ? 'all_lots' : 'some_lots'] : [];
+    return shapes.length ? [...new Set(shapes.flat()), shapes.length === rows.length ? 'all_lots' : 'some_lots', ...negativeClues(rows, parent, this.usualCloseCost(parent.direction, false))] : [];
   },
   stable: (row: FetchRow) => JSON.stringify(Object.entries(row).filter(([key]) => !VOLATILE.has(key)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
 };

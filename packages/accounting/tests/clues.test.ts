@@ -86,7 +86,29 @@ test('明細看不懂價格：是沒寫還是負的、有沒有寫成本；再�
   };
   const expected = (...clues: string[]) => clues.map((c) => `unreadable_price ${c} 1`);
   assert.deepEqual(await trouble({ price: null }), expected('kind_cash', 'price_empty', 'cost_given', 'all_lots'));
-  assert.deepEqual(await trouble({ price: -1.5, cost: -1500, cond: 'MarginTrading' }), expected('kind_margin', 'price_negative', 'cost_not_positive', 'all_lots'));
+  const negative = ['kind_cash', 'price_negative', 'cost_not_positive', 'all_lots'];
+  assert.deepEqual(await trouble({ price: -1.5, cost: -1500, cond: 'MarginTrading' }), expected('kind_margin', 'price_negative', 'cost_not_positive', 'all_lots', 'fits_none'));
+  // 51.5 賣出 1000 股；買進的手續費 71，賣出的稅費 229。哪一種讀法說得通就寫哪一種。
+  const fits = async (pnl: number, over: Record<string, Json>, sold: Record<string, Json> = {}) => {
+    const r = await cluesOf({ pnl, ...sold }, [{ price: -1.5, cost: -1500, ...over }]);
+    return r.clues.filter((c) => c.what === 'realized_lots').map((c) => c.clue).filter((c) => !negative.includes(c));
+  };
+  assert.deepEqual(await fits(53_000 - 300, { cost: 0 }), ['price_fits_negative']);
+  assert.deepEqual(await fits(50_000 - 300, { cost: 0 }), ['price_fits_positive']);
+  assert.deepEqual(await fits(51_500 - 300, { cost: 0 }), ['price_fits_zero']);
+  assert.deepEqual(await fits(51_500 + 9000 - 229, { cost: -9000 }), ['price_fits_cost']);
+  assert.deepEqual(await fits(51_500 + 4000 - 300, { cost: 0, ex_dividend_amt: 4000 }), ['dividend', 'price_fits_zero_dividend']);
+  assert.deepEqual(await fits(1, { cost: 0, ex_dividend_amt: -5 }), ['dividend_negative', 'fits_none']);
+  assert.deepEqual(await fits(53_000 - 300, { cost: null }), ['cost_empty', 'price_fits_negative'], '沒寫成本的不比成本');
+  assert.deepEqual(await fits(51_500 - 200, { cost: 0, fee: 0 }), ['price_fits_zero'], '成本寫 0 的也不比');
+  const two = await cluesOf({ pnl: 51_500 + 9000 - 229 }, [{ quantity: 400, price: -1.5, cost: -9000 }, { quantity: 600, price: -1.5, cost: null }]);
+  assert.ok(!two.clues.some((c) => c.clue === 'price_fits_cost'), '有一批沒寫');
+  assert.deepEqual(await fits(50_000 - 600, { cost: 0, interest: 300 }), ['price_fits_positive'], '利息也是費用');
+  assert.deepEqual(await fits(51_500 - 1500 - 71 - 1000, { cost: 0 }), ['fits_none'], '倒推太大');
+  assert.deepEqual(await fits(50_000 - 71 - 5, { cost: 0 }), ['fits_none'], '倒推太小');
+  // 融券反過來：53 賣出、51.5 買回。
+  assert.deepEqual((await fits(1500 - 71 - 73, { price: -53, cost: -53_000, cond: 'ShortSelling' }, { cond: 'ShortSelling' })), ['kind_short', 'price_fits_positive']);
+  assert.deepEqual(await fits(1, { fee: '-' }), [], '別的欄位也讀不懂：不猜');
   assert.deepEqual(await trouble({ quantity: 400 }, { quantity: 600, price: null, cost: null }), expected('kind_cash', 'price_empty', 'cost_empty', 'some_lots'));
   assert.deepEqual(await trouble({ price: 0 }), [], '0 元的批是配股，看得懂');
 });
@@ -104,7 +126,7 @@ test('找不到市場的：代號像哪一種、最近賣掉離現在多久；�
   assert.deepEqual(rebuild(old)['acct-1']!.clues.map((c) => c.clue).sort(), ['closed_5_years', 'closed_older', 'symbol_stock']);
   const held = await open();
   positionsRound(held, DAY, [position({ code: '9109' })], [[openLot({ code: '9109' })]]);
-  assert.deepEqual(rebuild(held)['acct-1']!.clues.map((c) => c.clue), ['symbol_stock', 'never_closed']);
+  assert.deepEqual(rebuild(held)['acct-1']!.clues.filter((c) => c.what === 'venue').map((c) => c.clue), ['symbol_stock', 'never_closed']);
   assert.deepEqual(['2330', '0050', '006208', '00679B', '030001', '08123P', '71234U', '77801', '12345', '910001', '2881A'].map((s) => sinopac.symbolShape(s).slice(7)), // leak-ok: 公開的代號
     ['stock', 'etf', 'etf', 'etf', 'warrant', 'warrant', 'warrant', 'bond', 'bond', 'other', 'other']);
 });
