@@ -88,6 +88,28 @@ test('賣出的合計拆成稅與手續費：股票、ETF、債券 ETF、現股�
   assert.deepEqual(split('stock', 900), [0, 0, 900, 1], '拆出來的手續費太多');
   assert.deepEqual(split('stock', 200), [0, 0, 200, 1], '比稅還少');
 });
+test('融資買、融券賣的同日當沖：證交稅不減半，手續費照費率、折讓照加回，多出來的是融券手續費；湊不出來的不猜', () => {
+  // 100 元買賣各 1000 股：稅 300；手續費公定 142、六折 85；融券手續費 80～100。
+  const got = (extra: number, feePlans: FeePlan[] = [], { buy = 142, kind = 'margin' as 'margin' | 'cash', open = 3, lots = 1, cls = 'stock' as TaxClass } = {}) => {
+    const { a, r } = run(input({ taxClass: new Map([[A, cls]]), feePlans, bars: { [A]: closes([100]) }, realized: [sale(day(3), 100, Array.from({ length: lots }, () => ({ openDay: day(open), openPrice: 100, quantity: 1000 / lots, fee: buy / lots })), { kind, cost: 300 + extra })] }));
+    near(r.costs.total, buy + 300 + extra - r.totals.rebates, '合計不變');
+    near(r.totals.pnl, r.totals.brokerRealized + r.totals.rebates, '總損益只多折讓');
+    return [r.costs.tax, r.costs.fee + r.totals.rebates - buy, r.costs.borrowFee, r.costs.unsplit, r.totals.rebates, a.checks.unsplit];
+  };
+  const list = [plan({ basis: 'list' })];
+  assert.deepEqual(got(142 + 80), [300, 142, 80, 0, 0, 0]);
+  assert.deepEqual(got(142 + 100, list), [300, 142, 100, 0, 57 + 57, 0], '融券手續費沒有折讓');
+  assert.deepEqual(got(142 + 90, list, { lots: 4 }), [300, 142, 90, 0, 57 + 57, 0]);
+  assert.deepEqual(got(85 + 80, [plan({ basis: 'net' })], { buy: 85 }), [300, 85, 80, 0, 0, 0], '已經打過折的');
+  assert.deepEqual([72, 73, 107, 108].map((n) => got(142 + n)[5]), [1, 0, 0, 1], '差 5 元或 5% 以內');
+  assert.deepEqual(got(40 + 80, [], { buy: 40 }), [300, 120, 0, 0, 0, 0], '沒填折扣、合起來不超過公定的，分不出來');
+  assert.deepEqual(got(142 + 50, list), [0, 0, 0, 492, 57, 1]);
+  assert.equal(got(142 + 80, list, { open: 1 })[5], 1, '不是當天買的');
+  assert.equal(got(142 + 80 - 150, list, { kind: 'cash' })[5], 1, '現股');
+  const mixed = (other: object) => run(input({ taxClass, bars: { [A]: closes([100]) }, realized: [sale(day(3), 100, [{ openDay: day(3), openPrice: 100, quantity: 500 }, { openDay: day(3), openPrice: 100, quantity: 500, ...other }], { kind: 'margin', cost: 522 })] })).a.checks.unsplit;
+  assert.deepEqual([mixed({}), mixed({ openDay: day(1) }), mixed({ openPrice: 0, fee: null }), mixed({ borrowFee: 40 })], [0, 1, 1, 1], '有一批是以前買的、是配股、或已經寫了融券手續費');
+  assert.equal(got(142 + 80, [], { cls: 'etf' })[5], 1, '稅率低的，多出來的更多');
+});
 test('配股進帳戶那天就賣掉的不是當沖，稅不減半', () => {
   const { a, r } = run(input({
     taxClass, bars: { [A]: closes([100]) }, events: [{ instrument: A, day: day(2), stock: 0.1 }],
