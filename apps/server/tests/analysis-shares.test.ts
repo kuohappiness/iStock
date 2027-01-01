@@ -207,3 +207,32 @@ test('股利的表更新了就重算，送出去的「股利更新到哪一天�
   assert.ok(now.dividendsThrough === LAST && now.revision !== first.revision);
   assert.deepEqual((await s.status()).coarse, []);
 });
+
+test('除權與減資的明細問完：自己重算，原本待確認的變少；問到一半就停的，還沒問完以前不重算', async (t) => {
+  const gifts = { ...(await held()) };
+  // 除權日 1000 股配 100 股，兩天後進帳。
+  const facts: TradingFacts = { ...gifts, openLots: [...gifts.openLots, { ...gifts.openLots[0]!, openDay: DAYS[6]!, openPrice: 0, quantity: 100 }], positionDays: gifts.positionDays.map((p) => (p.day >= DAYS[6]! ? { ...p, quantity: 1100 } : p)) };
+  const shrunk: TradingFacts = { ...gifts, openLots: gifts.openLots.map((o) => ({ ...o, openPrice: 50, quantity: 500 })), positionDays: gifts.positionDays.map((p) => (p.day >= EX ? { ...p, quantity: 500 } : p)) };
+  const cases: [string, TradingFacts, Actions, Record<string, unknown>, Record<string, string>, string][] = [
+    ['twse.dividend', facts, [[ID, EX, 2273, 'dividend']], { stock: null, detail: 'x' }, { stock: '0.1' }, 'dividendUnknown'],
+    ['twse.reduction', shrunk, [[ID, EX, 5000, 'capitalReduction']], { ratio: null, prev: '25', ref: '50', detail: 'x' }, { ratio: '0.5' }, 'ratioUnknown'],
+  ];
+  for (const [table, of, actions, row, detail, reason] of cases) {
+    const rows = [[table, ID, EX, row]] as unknown as NonNullable<Shares['rows']>;
+    const dir = place(t, { rows }, actions);
+    const s = service(t, dir, of, settings(), { pollMs: 20 });
+    const before = await s.status();
+    assert.deepEqual([before.coarse!.map((c) => c.reason), before.checks!.crossed.cash.open], [[reason], { stock: 0, rights: 0, resized: 0, pending: 1, missing: 0 }], table);
+    const first = s.analysis.state()!.revision;
+    const answered = [[`${table}.detail`, ID, EX, detail]] as unknown as NonNullable<Shares['rows']>;
+    putShares(dir, { rows: answered, status: { ...allShares(LAST), [`${table}.detail`]: { lastTryAt: 1, result: 'blocked' } } });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(s.analysis.state()!.revision, first);
+    putShares(dir, { status: { ...allShares(LAST), [`${table}.detail`]: { lastTryAt: 2, result: 'ok', lastOkAt: 2 } } });
+    for (let i = 0; i < 500 && (s.analysis.state()!.revision === first || s.analysis.state()!.computing); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.notEqual(s.analysis.state()!.revision, first, '自己重算');
+    const after = await s.status();
+    const gift = table === 'twse.dividend' ? 1 : 0;
+    assert.deepEqual([after.coarse, after.checks!.crossed.cash.open], [[], { stock: gift, rights: 0, resized: 1 - gift, pending: 0, missing: 0 }], table);
+  }
+});
