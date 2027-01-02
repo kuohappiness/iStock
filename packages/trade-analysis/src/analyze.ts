@@ -16,6 +16,8 @@ import { DEFAULTS } from './types.ts';
 import type { AnalysisInput, CoveredDay, Figure, Options, Reason, Received, Selection } from './types.ts';
 import { buildUnits, simulate } from './units.ts';
 import type { Unit } from './units.ts';
+import { groupUnsplit } from './unsplit.ts';
+import type { UnsplitGroup } from './unsplit.ts';
 
 export interface Period { from?: string; to?: string; selection?: Selection }
 
@@ -114,7 +116,9 @@ export interface Checks {
   /** 沒有公司行動，一天的漲跌卻超過限制。 */
   jumps: { instrument: string; day: string; change: number }[];
   unmatchedReceived: Received[];
+  /** 拆不出稅與手續費的平倉有幾筆，和各是哪一種。 */
   unsplit: number;
+  unsplitBy: UnsplitGroup[];
   /** 抱過除息的融資平倉，券商的損益有沒有含股利。 */
   included: Lots['included'];
   /** 抱著的期間遇到除權配股、現金增資、換股數的各幾筆。 */
@@ -555,5 +559,5 @@ function checks(input: AnalysisInput, m: Market, built: Lots, units: readonly Un
     if (marks.has(u.instrument) || sold.has(u.instrument) || u.direction !== 'long' || u.closed || u.kind !== 'episode' || u.start < 0) continue;
     if (calendarDays(m.cal.days[u.start]!, m.cal.days[m.last]!) > 365) suggest.add(u.instrument);
   }
-  return { quantity: [...quantity.values()], jumps, unmatchedReceived: built.unmatchedReceived, unsplit: built.unsplit, included: built.included, crossed: countCrossed(input, m), prices: built.prices, plans: built.fees.plans, suggestLong: [...suggest].sort() };
+  return { quantity: [...quantity.values()], jumps, unmatchedReceived: built.unmatchedReceived, unsplit: built.unsplit.length, unsplitBy: groupUnsplit(built.unsplit), included: built.included, crossed: countCrossed(input, m), prices: built.prices, plans: built.fees.plans, suggestLong: [...suggest].sort() };
 }

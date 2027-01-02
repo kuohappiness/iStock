@@ -40,11 +40,15 @@ test('兩年的虛構帳務從頭跑到尾：每一段都算得出來，已實�
   const odd = facts.realized.filter((r) => r.kind === 'margin' && r.lots!.some((l) => l.openDay === r.closeDay)).length;
   // 同一天買賣好幾次的，編的日 K 只有最後一次的價格：差一點是正常的。
   const none = { stock: 0, rights: 0, resized: 0, pending: 0, missing: 0 };
-  assert.deepEqual({ ...got.checks, jumps: 0 }, { prices: { open: { lots: facts.openLots.length, near: 0, far: 0, unseen: 0 }, closed: { lots: facts.realized.reduce((n, r) => n + r.lots!.length, 0), near: 13, far: 0, unseen: 0 } }, quantity: 0, jumps: 0, unsplit: odd, included: { without: 0, with: 0, followed: 0, unknown: 0, noInterest: 0, netPrice: 0, looksNet: 0, looksGross: 0, moved: 0, looksMoved: 0, looksKept: 0 }, crossed: { cash: { closed: none, open: none }, margin: { closed: none, open: none } }, unmatchedReceived: 0, totals: true, plansUnknown: 0, suggestLong: 0 });
+  assert.deepEqual({ ...got.checks, jumps: 0, unsplitBy: got.checks!.unsplitBy.map((g) => [g.basis, g.count, g.marginDayTrade]) }, { prices: { open: { lots: facts.openLots.length, near: 0, far: 0, unseen: 0 }, closed: { lots: facts.realized.reduce((n, r) => n + r.lots!.length, 0), near: 13, far: 0, unseen: 0 } }, quantity: 0, jumps: 0, unsplit: odd, unsplitBy: [['none', odd, odd]], included: { without: 0, with: 0, followed: 0, unknown: 0, noInterest: 0, netPrice: 0, looksNet: 0, looksGross: 0, moved: 0, looksMoved: 0, looksKept: 0 }, crossed: { cash: { closed: none, open: none }, margin: { closed: none, open: none } }, unmatchedReceived: 0, totals: true, plans: { list: 0, net: 0, unknown: 0 }, suggestLong: 0 });
   assert.ok(got.cost!.seconds > 0 && got.cost!.seconds < 60);
   const text = analysisLines(got).join('\n');
   assert.match(text, /^算到 2025-12-31，從 2024-01-\d\d 起\n日 K 更新到 2025-12-31｜公司行動更新到 2025-12-31｜股利更新到 2025-12-31\n帳務的庫存查到 2025-12-31｜已實現查到 2025-12-31\n/);
   assert.match(text, /每一段都算得出每天的部位\n每天加起來和總數一樣/);
+  assert.match(text, /\n手續費折扣：沒有填\n/);
+  const plan = (from: string, basis: 'auto' | 'list' | 'net', account = 'sample-1') => ({ account, from, discount: 0.6, minFee: 1, basis });
+  const filled = await service(t, dir, { ...facts, feePlans: [plan('2024-01-01', 'net'), plan('2024-06-01', 'list'), plan('2025-01-01', 'list'), plan('2025-06-01', 'list'), plan('2024-01-01', 'auto', 'other'), plan('2024-02-01', 'auto', 'other')] }).status();
+  assert.deepEqual(filled.checks!.plans, { list: 3, net: 1, unknown: 2 });
   for (const said of [text, JSON.stringify(got), s.logs.join()]) assert.doesNotMatch(said, /120\d|TWSE|TPEX|sample-1/);
 
   // 同一份輸入直接算：總數是券商記的。

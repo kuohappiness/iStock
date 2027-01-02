@@ -14,7 +14,7 @@ export interface AnalysisStatus {
   counts?: { realized: number; openLots: number; instruments: number; closed: number; open: number };
   /** 算不出每天部位的，照原因：幾段、幾筆還沒賣的、幾檔、最早和最晚哪一年結束或還抱著。 */
   coarse?: { reason: Reason; items: number; unknown: number; instruments: number; from?: string; to?: string }[];
-  checks?: { /** 買進價、平倉價和那天的最高最低比：各幾批、差一點、差兩倍以上、比不了的。 */ prices: Analysis['checks']['prices']; quantity: number; jumps: number; unsplit: number; /** 抱過除息的融資平倉，損益有沒有含股利各幾筆。 */ included: Analysis['checks']['included']; /** 抱著的期間遇到除權配股、現金增資、換股數的各幾筆。 */ crossed: Analysis['checks']['crossed']; unmatchedReceived: number; /** 每天加起來和總數一樣。 */ totals: boolean; plansUnknown: number; suggestLong: number };
+  checks?: { /** 買進價、平倉價和那天的最高最低比：各幾批、差一點、差兩倍以上、比不了的。 */ prices: Analysis['checks']['prices']; quantity: number; jumps: number; unsplit: number; /** 拆不出來的各是哪一種。 */ unsplitBy: Analysis['checks']['unsplitBy']; /** 抱過除息的融資平倉，損益有沒有含股利各幾筆。 */ included: Analysis['checks']['included']; /** 抱著的期間遇到除權配股、現金增資、換股數的各幾筆。 */ crossed: Analysis['checks']['crossed']; unmatchedReceived: number; /** 每天加起來和總數一樣。 */ totals: boolean; /** 填的折扣各有幾份：券商給的還沒打折、已經打過折、分不出來。 */ plans: { list: number; net: number; unknown: number }; suggestLong: number };
   /** 花了幾秒（readSeconds 是其中打開帳務、整理、讀出來的）、伺服器的記憶體最多多了幾 MB、這段時間主執行緒最久停頓幾毫秒。 */
   cost?: { seconds: number; readSeconds: number; memoryMB: number; pauseMs: number };
 }
@@ -33,6 +33,7 @@ export function booksThrough(facts: TradingFacts): { positions: string | null; r
 export function summarizeAnalysis(facts: TradingFacts, days: readonly string[], analysis: Analysis): Pick<AnalysisStatus, 'since' | 'counts' | 'coarse' | 'checks'> {
   const { totals, curve, episodes } = analysis.report();
   const { checks } = analysis;
+  const countPlans = (basis: string): number => checks.plans.filter((p) => p.resolved === basis).length;
   const years = new Map<string, [string, string]>();
   const see = (reason: Reason, year: string): void => { const y = years.get(reason); years.set(reason, y ? [year < y[0] ? year : y[0], year > y[1] ? year : y[1]] : [year, year]); };
   const closeYear = new Map(facts.realized.map((r) => [r.id, r.closeDay.slice(0, 4)]));
@@ -50,8 +51,8 @@ export function summarizeAnalysis(facts: TradingFacts, days: readonly string[], 
     counts: { realized: facts.realized.length, openLots: facts.openLots.length, instruments: new Set([...facts.realized, ...facts.openLots, ...totals.coarse.items].map((r) => r.instrument)).size, closed: episodes.list.length, open: episodes.open },
     coarse: [...groups].map(([reason, items]) => { const [from, to] = years.get(reason) ?? []; return { reason, items: items.length, unknown: items.filter((i) => i.pnl === null).length, instruments: new Set(items.map((i) => i.instrument)).size, ...(from === undefined || to === undefined ? {} : { from, to }) }; }).sort((a, b) => b.items - a.items || (a.reason < b.reason ? -1 : 1)),
     checks: {
-      prices: checks.prices, quantity: checks.quantity.length, jumps: checks.jumps.length, unsplit: checks.unsplit, included: checks.included, crossed: checks.crossed, unmatchedReceived: checks.unmatchedReceived.length, totals: totals.check.ok,
-      plansUnknown: checks.plans.filter((p) => p.resolved === 'unknown').length, suggestLong: checks.suggestLong.length,
+      prices: checks.prices, quantity: checks.quantity.length, jumps: checks.jumps.length, unsplit: checks.unsplit, unsplitBy: checks.unsplitBy, included: checks.included, crossed: checks.crossed, unmatchedReceived: checks.unmatchedReceived.length, totals: totals.check.ok,
+      plans: { list: countPlans('list'), net: countPlans('net'), unknown: countPlans('unknown') }, suggestLong: checks.suggestLong.length,
     },
   };
 }
@@ -64,6 +65,7 @@ const REASONS: Readonly<Record<Reason, string>> = {
 const STATES: Readonly<Record<Exclude<AnalysisStatus['state'], 'ok'>, string>> = {
   noAccounts: '還沒有證券帳戶的帳務：先照 accounting-status 收集', empty: '帳務裡還沒有平倉，也沒有庫存', notYet: '還沒有一天是帳務和行情都齊的，先不算',
 };
+const PLAN: Readonly<Record<Analysis['checks']['unsplitBy'][number]['basis'], string>> = { none: '沒填折扣、或在生效日以前', list: '照還沒打折的算', net: '照已經打過折的算', unknown: '分不出打過折了沒' };
 export function analysisLines(s: AnalysisStatus): string[] {
   const out = [`日 K 更新到 ${s.sources.prices ?? '（還沒抓過）'}｜公司行動更新到 ${s.sources.actions ?? '（還沒抓過）'}｜股利更新到 ${s.sources.dividends ?? '（還沒抓齊過）'}`];
   if (s.sources.positions !== undefined) out.push(`帳務的庫存查到 ${s.sources.positions ?? '（還沒查齊）'}｜已實現查到 ${s.sources.realized ?? '（還沒查齊）'}`);
@@ -82,13 +84,18 @@ export function analysisLines(s: AnalysisStatus): string[] {
     if (checks.quantity) out.push(`推出來的股數和存下的庫存不一樣：${checks.quantity} 檔`);
     if (checks.jumps) out.push(`沒有公司行動、一天卻漲跌太多：${checks.jumps} 次`);
     if (checks.unsplit) out.push(`賣出的費用拆不出稅與手續費：${checks.unsplit} 筆`);
+    for (const g of checks.unsplitBy) {
+      const left = [...g.percents.map(([n, count]) => `${n < 0 ? '比稅還少' : n >= 300 ? '三倍以上' : `約 ${n}%`} ${count} 筆`), ...(g.unknown ? [`算不出來 ${g.unknown} 筆`] : []), ...(g.small ? [`小額（公定不到 20 元，不比）${g.small} 筆`] : [])].join('、');
+      out.push(`  ${PLAN[g.basis]}：${g.count} 筆（${g.from === g.to ? g.from : `${g.from}～${g.to}`} 年）｜扣掉稅以後，剩的是公定手續費（0.1425%）的：${left}｜其中現股當沖 ${g.cashDayTrade} 筆、融資當沖 ${g.marginDayTrade} 筆`);
+    }
     const { included: x } = checks;
     if (x.without + x.with + x.followed + x.unknown) out.push(`抱過除息的融資平倉，券商的損益：看得出沒含股利 ${x.without} 筆、看得出含了 ${x.with} 筆、照其他筆的 ${x.followed} 筆、分不出來 ${x.unknown} 筆${x.noInterest + x.netPrice + x.moved ? `（其中明細沒寫利息的 ${x.noInterest} 筆、買進價可能扣過股利或看不出來的 ${x.netPrice} 筆、除權時股數可能換過的 ${x.moved} 筆）` : ''}；買進價像扣過股利的 ${x.looksNet} 筆、沒有扣過的 ${x.looksGross} 筆`);
     if (x.looksMoved + x.looksKept) out.push(`抱過除權的融資平倉，原本那一批的股數：像換過的 ${x.looksMoved} 筆、沒有換過的 ${x.looksKept} 筆`);
     out.push('抱著的期間遇到的（同一筆可能算在好幾種，融券不算；數字還沒補齊的可能是前面任何一種，也可能只是現金股利；數不到的是沒有買進明細、日子對不上或沒有行情）：');
     for (const [kind, of] of [['現股', checks.crossed.cash], ['融資', checks.crossed.margin]] as const) for (const [when, c, unit] of [['賣掉的', of.closed, '筆'], ['還抱著的', of.open, '批']] as const) out.push(`  ${kind}${when}：除權配股 ${c.stock} ${unit}、現金增資 ${c.rights} ${unit}、減資或分割 ${c.resized} ${unit}、官方的數字還沒補齊 ${c.pending} ${unit}、數不到 ${c.missing} ${unit}`);
     if (checks.unmatchedReceived) out.push(`你填的實收沒有照算（對不到除息日，或那一檔有明細對不上的）：${checks.unmatchedReceived} 筆`);
-    if (checks.plansUnknown) out.push(`分不出券商的手續費打過折了沒：${checks.plansUnknown} 份折扣`);
+    const { list, net, unknown } = checks.plans;
+    out.push(list + net + unknown ? `手續費折扣：填了 ${list + net + unknown} 份；券商給的手續費還沒打折的 ${list}、已經打過折的 ${net}、分不出來的 ${unknown}` : '手續費折扣：沒有填');
     if (checks.suggestLong) out.push(`抱超過一年、沒賣過，可以標成長期持有的：${checks.suggestLong} 檔`);
   }
   if (cost) out.push(`花了 ${cost.seconds} 秒（讀帳務 ${cost.readSeconds} 秒）｜記憶體最多多 ${cost.memoryMB} MB｜行情最久停頓 ${cost.pauseMs} 毫秒`);

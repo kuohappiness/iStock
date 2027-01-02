@@ -7,5 +7,6 @@ export { taxClassOf, taxRate } from './fees.ts';
 export type { Basis, Plan } from './fees.ts';
 export { underwater } from './returns.ts';
 export type { Trip } from './trips.ts';
+export type { UnsplitGroup } from './unsplit.ts';
 export { DEFAULTS } from './types.ts';
 export type { AnalysisInput, Bar, ClosedLot, CoveredDay, FeePlan, Figure, Holding, Kind, Mark, OpenLot, Options, PositionDay, Realized, Reason, Received, Selection, ShareEvent, TaxClass, Why } from './types.ts';

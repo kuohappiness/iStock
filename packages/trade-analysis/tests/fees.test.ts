@@ -110,6 +110,24 @@ test('融資買、融券賣的同日當沖：證交稅不減半，手續費照�
   assert.deepEqual([mixed({}), mixed({ openDay: day(1) }), mixed({ openPrice: 0, fee: null }), mixed({ borrowFee: 40 })], [0, 1, 1, 1], '有一批是以前買的、是配股、或已經寫了融券手續費');
   assert.equal(got(142 + 80, [], { cls: 'etf' })[5], 1, '稅率低的，多出來的更多');
 });
+test('拆不出來的各是哪一種：那天用的折扣、剩的大約是公定手續費的百分之幾、哪幾年、小額與當沖', () => {
+  const days = ['2025-12-29', '2025-12-30', '2025-12-31', '2026-01-02', '2026-01-05', '2026-01-06', '2026-01-07', '2026-01-08'];
+  const closing = (at: number, left: number, part = {}, quantity = 1000, openAt = 0) => sale(days[at]!, 100, [{ openDay: days[openAt]!, openPrice: 100, quantity, fee: quantity / 1000 * 142 }], { cost: quantity * 0.3 + left, ...part });
+  const by = (realized: ReturnType<typeof sale>[], feePlans = [plan({ basis: 'list', from: days[4]! })], cls = taxClass, more = {}) => run(input({ days, taxClass: cls, feePlans, bars: { [A]: closes([100], days) }, realized, ...more })).a.checks.unsplitBy;
+  const none = { from: '2026', to: '2026', unknown: 0, small: 0, cashDayTrade: 0, marginDayTrade: 0 };
+  assert.deepEqual(by([closing(2, 142), closing(6, 142)]), []);
+  // 生效日以前的不要求照折扣；以後的五折、二八折才拆不出來。去掉的尾數不會讓五折變成不到五折。
+  assert.deepEqual(by([closing(3, 500), closing(3, 71), closing(5, 71), closing(6, 39), closing(7, 71), closing(2, -20)]), [
+    { ...none, basis: 'list', count: 3, percents: [[25, 1], [50, 2]] }, { ...none, basis: 'none', from: '2025', count: 2, percents: [[-5, 1], [300, 1]] },
+  ]);
+  const whole = (left: number, feePlans: FeePlan[]) => by([closing(6, left)], feePlans).map((g) => [g.basis, g.percents]);
+  assert.deepEqual([whole(85, [plan({ basis: 'net', discount: 0.28 })]), whole(142, [plan({ basis: 'net' })]), whole(-0.3, [plan({ basis: 'list' })])], [[['net', [[60, 1]]]], [['net', [[100, 1]]]], [['list', [[0, 1]]]]]);
+  // 照費率 14 元的是小額，21 元的不是；一筆裡有一批當天買的就算當沖。
+  assert.deepEqual(by([closing(6, 90, {}, 100), closing(6, 90, {}, 150), closing(6, 290, { kind: 'margin' }, 1000, 6), sale(days[6]!, 100, [{ openDay: days[0]!, openPrice: 100, quantity: 500 }, { openDay: days[6]!, openPrice: 100, quantity: 500 }], { cost: 225 + 285 })]), [{ ...none, basis: 'list', count: 4, percents: [[200, 1], [205, 1], [300, 1]], small: 1, cashDayTrade: 1, marginDayTrade: 1 }]);
+  assert.deepEqual(by([closing(6, 142), closing(6, 14, {}, 100)], [], new Map()), [{ ...none, basis: 'none', count: 2, percents: [], unknown: 1, small: 1 }], '不知道是哪一種商品');
+  assert.deepEqual(by([{ ...closing(6, 142), closeCost: null }], []), [{ ...none, basis: 'none', count: 1, percents: [], unknown: 1 }], '帳務倒推不出來');
+  assert.deepEqual(by([closing(6, 142), closing(7, 500)], [], taxClass, { through: days[6] }), [], '算到的那天以後才賣的不算');
+});
 test('配股進帳戶那天就賣掉的不是當沖，稅不減半', () => {
   const { a, r } = run(input({
     taxClass, bars: { [A]: closes([100]) }, events: [{ instrument: A, day: day(2), stock: 0.1 }],

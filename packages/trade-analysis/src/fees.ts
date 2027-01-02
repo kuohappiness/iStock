@@ -55,6 +55,8 @@ export interface FeeBook {
   openRebate(lot: Omit<Opening, 'amount'>): number;
   /** 拆不出來是 null。 */
   splitClose(sale: Sale): Split | null;
+  /** 拆不出來的時候看的：那天用的折扣是哪一種，扣掉稅以後剩的是公定手續費的幾倍（不知道稅率的是 null）。 */
+  leftover(sale: Sale): { basis: Basis | 'none'; share: number | null; small: boolean };
 }
 
 function median(values: number[]): number {
@@ -89,6 +91,14 @@ export function feeBook(feePlans: readonly FeePlan[], taxClass: ReadonlyMap<stri
     plans.push({ ...p, resolved });
   }
   const planAt = (account: string, day: string): Plan | undefined => plans[inForce(account, day)];
+  /** 平倉的證交稅；不知道是哪一種商品的是 null。買回（融券、借券）沒有證交稅；賣出的稅照現股當沖與其他分開算。 */
+  const taxOf = (sale: Sale): number | null => {
+    if (sale.direction !== 'long') return 0;
+    const cls = taxClass.get(sale.instrument);
+    if (!cls) return null;
+    const half = sale.kind === 'cash' ? sale.dayTradeAmount : 0;
+    return floor(half * taxRate(cls, sale.day, true)) + floor((sale.amount - half) * taxRate(cls, sale.day, false));
+  };
 
   return {
     plans,
@@ -100,14 +110,8 @@ export function feeBook(feePlans: readonly FeePlan[], taxClass: ReadonlyMap<stri
     },
     splitClose(sale) {
       const plan = sale.anyPlan ? undefined : planAt(sale.account, sale.day);
-      const cls = taxClass.get(sale.instrument);
-      let tax = 0;
-      // 買回（融券、借券）沒有證交稅；賣出的稅照現股當沖與其他分開算。
-      if (sale.direction === 'long') {
-        if (!cls) return null;
-        const half = sale.kind === 'cash' ? sale.dayTradeAmount : 0;
-        tax = floor(half * taxRate(cls, sale.day, true)) + floor((sale.amount - half) * taxRate(cls, sale.day, false));
-      }
+      const tax = taxOf(sale);
+      if (tax === null) return null;
       const fee = sale.cost - tax;
       // 小額的最低手續費各家不同（零股可能更低）：落在照費率算的和最低手續費之間都對得起來。
       const least = plan === undefined || plan.resolved === 'unknown' ? 0 : rawFee(sale.amount, plan.resolved === 'net' ? plan.discount : 1);
@@ -119,6 +123,11 @@ export function feeBook(feePlans: readonly FeePlan[], taxClass: ReadonlyMap<stri
       const shortFee = fee - most;
       if (!sale.offset || shortFee < sale.amount * SHORT_FEE.from - tolerance(most) || shortFee > sale.amount * SHORT_FEE.to + tolerance(most)) return null;
       return { tax, fee: most, rebate: rebateOf(most), shortFee };
+    },
+    leftover(sale) {
+      const tax = taxOf(sale);
+      const rate = sale.amount * LIST_RATE;
+      return { basis: planAt(sale.account, sale.day)?.resolved ?? 'none', share: tax === null || !(rate > 0) ? null : (sale.cost - tax) / rate, small: rate < LIST_MIN };
     },
   };
 }
