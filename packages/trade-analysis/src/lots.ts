@@ -4,12 +4,13 @@
 // - 每一批的買進價、平倉價都和那天的最高最低比；差兩倍以上的當成價格不知道，不照算。
 // - 算不準的寫上原因，整段移到只有總數的那一塊，不猜。
 import { feeBook, floor, taxRate } from './fees.ts';
-import type { FeeBook, Opening, Split } from './fees.ts';
+import type { FeeBook, Opening, Sale, Split } from './fees.ts';
 import { beforeCost, readIncluded } from './included.ts';
 import type { IncludedCheck } from './included.ts';
 import type { Event, Instrument, Market } from './market.ts';
 import { calendarDays } from './market.ts';
 import type { AnalysisInput, ClosedLot, Direction, Kind, OpenLot, Options, Realized, Reason, Received } from './types.ts';
+import type { Unsplit } from './unsplit.ts';
 
 export interface LotDividend { at: number; day: string; amount: number; received: boolean }
 export interface Lot {
@@ -84,8 +85,8 @@ export interface Lots {
   /** 還抱著、沒有明細的；pnl、cost 是 null 的不知道。 */
   holdings: { account: string; instrument: string; kind: Kind; direction: Direction; pnl: number | null; cost: number | null }[];
   fees: FeeBook;
-  /** 拆不出稅與手續費的平倉筆數。 */
-  unsplit: number;
+  /** 拆不出稅與手續費的平倉。 */
+  unsplit: Unsplit[];
   included: IncludedCheck;
   /** 找不到是哪一次配息的實收。 */
   unmatchedReceived: Received[];
@@ -186,7 +187,7 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
   const holdingKey = (x: { account: string; instrument: string; kind: Kind; direction: Direction }): string => `${x.account}|${x.instrument}|${x.kind}|${x.direction}`;
   const holdings = input.holdings ?? [];
   const noLots = new Set(holdings.map(holdingKey));
-  let unsplit = 0;
+  const unsplit: Unsplit[] = [];
   const none = (): PriceCheck => ({ lots: 0, near: 0, far: 0, unseen: 0 });
   const prices = { open: none(), closed: none() };
   const count = (to: PriceCheck, times: number | null): void => { to.lots++; if (times === null) to.unseen++; else if (times >= FAR) to.far++; else if (times > 1) to.near++; };
@@ -282,8 +283,12 @@ export function buildLots(input: AnalysisInput, m: Market, options: Options): Lo
     const dayTraded = r.lots.filter((l) => l.openDay === r.closeDay && l.openPrice > 0).reduce((n, l) => n + l.quantity, 0);
     // 融資當天買、當天賣，可能是用融券賣的（資券相抵）：稅費真的多出一筆融券手續費才算。明細已經寫了融券手續費的不再猜。
     const offset = r.kind === 'margin' && r.lots.every((l) => l.openDay === r.closeDay && l.openPrice > 0 && l.borrowFee === 0);
-    const split = r.closeCost === null ? null : fees.splitClose({ account: r.account, instrument: r.instrument, kind: r.kind, direction: r.direction, day: r.closeDay, amount: r.price * r.quantity, dayTradeAmount: r.price * dayTraded, cost, offset });
-    if (!split && !far && at <= last) unsplit++;
+    const closing: Sale = { account: r.account, instrument: r.instrument, kind: r.kind, direction: r.direction, day: r.closeDay, amount: r.price * r.quantity, dayTradeAmount: r.price * dayTraded, cost, offset };
+    const split = r.closeCost === null ? null : fees.splitClose(closing);
+    if (!split && !far && at <= last) {
+      const left = fees.leftover(closing);
+      unsplit.push({ ...left, share: r.closeCost === null ? null : left.share, year: r.closeDay.slice(0, 4), dayTrade: dayTraded > 0 && (r.kind === 'cash' || r.kind === 'margin') ? r.kind : null });
+    }
     r.lots.forEach((raw, i) => {
       if (cal.at(raw.openDay) > last && at > last) return;
       count(at > last ? prices.open : prices.closed, gaps[i]!);
