@@ -134,7 +134,7 @@ export function sinopacSource(options: Omit<SinopacServerOptions, 'tw' | 'future
   return { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => {
     const finlab = finlabCommands(host);
     const sites = createSiteClient();
-    const exchangeNow = async () => (await exchange['exchange-status']!({})) as { running: boolean; last?: { lastSuccessAt?: number } };
+    const exchangeNow = async () => (await exchange['exchange-status']!({ brief: true })) as { running: boolean; last?: { lastSuccessAt?: number } };
     const exchangeBusy = async (): Promise<boolean> => (await exchangeNow()).running;
     // 除權息公告先登記：關機照登記的先後一個一個停，官方日 K 的請求可能排在公告的後面，要公告先放掉。
     const dividends = dividendCommands(host, { client: sites, isTradingDay: (day) => calendar.isTradingDay('TWSE', day), busy: () => exchangeBusy(), dailyAt: async () => (await exchangeNow()).last?.lastSuccessAt ?? 0 });
