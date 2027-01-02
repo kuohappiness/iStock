@@ -1,5 +1,7 @@
 # 期貨市場模組
 
+來自：[台指期的規格](../../docs/tasks/taifex-futures.md)
+
 只有資料、沒有程式：期交所臺股期貨（台指期）的交易規則，在 [manifest.json](manifest.json) 的 `provides.markets`。格式見[核心格式 4.1](../../docs/plans/core-formats.md#41-市場模組-markets)；規則的出處見[期交所的參考資料](../../docs/references/taifex/README.md)。
 
 ## 時段

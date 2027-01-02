@@ -1,5 +1,7 @@
 # 裝置探針（骨架第 2 段）
 
+來自：[骨架的規格](../../../docs/tasks/skeleton.md)
+
 在網頁 App 開始寫之前，先在 iPhone、iPad 實機上驗最可能推翻 [D-004](../../../docs/decisions/D-004.md) 第 3 點（網頁 App）的事：鎖螢幕收不收得到推播、主畫面 App 和 Safari 的 cookie 分不分開、dockview 的觸控拖拉、畫面與輸入的時間、經 `tailscale serve` 的 WebSocket 與取消大下載。規格見[骨架的規格〈第 2 段〉](../../../docs/tasks/skeleton.md#第-2-段裝置探針)。
 
 探針不碰行情、帳密與使用者的資料；推播的金鑰啟動時產生、只放記憶體，關掉就沒了。

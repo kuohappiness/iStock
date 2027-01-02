@@ -20,7 +20,7 @@ import { describe, loadWords, scanText } from './leak-scan.mjs';
 
 export const CARD_MAX = 1500;
 /** 全部做完才跑的檢查（ai-collab.md〈清單與指令在哪裡〉）；repo 裡沒有的那幾支不印。 */
-const CLOSING = ['status-board.mjs --check', 'feature-map-sync.mjs', 'tech-debt.mjs --check', 'close-check.mjs --check'];
+const CLOSING = ['status-board.mjs --check', 'feature-map-sync.mjs', 'doc-tree.mjs --check', 'tech-debt.mjs --check', 'close-check.mjs --check'];
 const short = (sha) => sha.slice(0, 7);
 
 /** 挑一個 PR：回傳 { pr } 或 { error }（給人看的原因）。 */

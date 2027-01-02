@@ -2,7 +2,7 @@
 
 狀態：實作中｜下一步：第 0～5 步都做完了。寫程式和審查暫時都由 Claude 做，等使用者說換回來；Gemini 恢復寫入後，前 2 件再量一次接力｜等誰：使用者
 
-來自：使用者 2026-12-17 到 2026-12-22 的討論（多家 AI 一起開發這個專案）。
+來自：[工作流程](../workflow.md)、使用者 2026-12-17 到 2026-12-22 的討論（多家 AI 一起開發這個專案）。
 
 → [D-015](../decisions/D-015.md)（2026-12-18）
 
@@ -231,7 +231,7 @@ Codex 或 Gemini 的剩餘額度低於 30% 時，先停掉那一家的工作（�
 | 開場指令 | `node tools/in-flight.mjs` |
 | 接力卡 | `node tools/relay.mjs [PR 編號]`；找不到私人字詞清單時照印、說一聲（讀的是已經公開的字，不是要送出的） |
 | 進度、讀稿結果的解析 | `tools/commit-progress.mjs`；PR 說明的四塊是 `tools/handoff.mjs` |
-| 收尾要過的檢查 | `node tools/status-board.mjs --check`、`node tools/feature-map-sync.mjs`、`node tools/tech-debt.mjs --check`、`node tools/close-check.mjs --check` |
+| 收尾要過的檢查 | `node tools/status-board.mjs --check`、`node tools/feature-map-sync.mjs`、`node tools/doc-tree.mjs --check`、`node tools/tech-debt.mjs --check`、`node tools/close-check.mjs --check` |
 | 分段的大功能 | [workflow.md〈分段的大功能怎麼分串〉](../workflow.md#分段的大功能怎麼分串)：監督串就是主要大腦 |
 | 各家雲端的攔截做到哪 | [hooks-and-tools.md](../agents/hooks-and-tools.md) |
 
