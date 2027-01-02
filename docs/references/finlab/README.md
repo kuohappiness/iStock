@@ -1,5 +1,6 @@
 # FinLab（台股盤後資料與 Python 套件）
 
+- 目錄：[參考資料](../README.md)
 - 來源：PyPI 的 [`finlab`](https://pypi.org/project/finlab/) 套件；官方文件已從 `finlab-docs.pages.dev` 搬到 <https://doc.finlab.tw/>
 - 授權：套件附的是 GPL-3.0；程式碼不複製（[D-007](../../decisions/D-007.md)）
 - 讀的版本與日期：`finlab` 2.3.17（PyPI 2026-11-30 發佈；Python 3.10～3.14，有 Windows 的 wheel），2026-12-03

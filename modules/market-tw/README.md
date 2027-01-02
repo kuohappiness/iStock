@@ -1,5 +1,7 @@
 # 台股市場模組
 
+來自：[核心格式](../../docs/plans/core-formats.md)
+
 只有資料、沒有程式：台股（上市 `TWSE`、上櫃 `TPEX`）與模擬行情（`SIM`）的交易規則，都在 [manifest.json](manifest.json) 的 `provides.markets`。格式見[核心格式 4.1](../../docs/plans/core-formats.md#41-市場模組-markets)。
 
 ## 休市日

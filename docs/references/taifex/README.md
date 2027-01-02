@@ -1,5 +1,6 @@
 # 臺灣期貨交易所：交易時間與休市的規則
 
+- 目錄：[參考資料](../README.md)
 - 來源：期交所 <https://www.taifex.com.tw/>：[盤後交易制度問答](https://www.taifex.com.tw/file/taifex/CHINESE/4/AHTradeQA_ch.pdf)（114 年 6 月 23 日版）、[臺股期貨契約規格](https://www.taifex.com.tw/mCht/4_0/tX)、[2026 年 7 月 10 日颱風休市公告](https://www.taifex.com.tw/cht/11/newsDetail?newsType=1&idx=17137)、「天然災害侵襲暨選舉投票日應否休市之規定」（107 年 6 月 15 日公布，收在證券暨期貨法令判解查詢系統）
 - 授權：網站資料的使用條款待查；這裡只寫事實與連結，不複製原文（[D-007](../../decisions/D-007.md)）
 - 讀的版本與日期：2026-12-23

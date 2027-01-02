@@ -1,5 +1,7 @@
 # 永豐 API 金鑰：申請與設定給 iStock
 
+來自：[安裝說明](README.md)
+
 狀態：第一版（2026-12-02）。第 1～4 步現在就能照做；第 5 步「把金鑰交給 iStock」要等骨架第 8 段把伺服器接上永豐才能用，那時照實際做過的情形改正。永豐網站上的字可能和這份不完全一樣，照意思找；找不到時把畫面上看到的字（不含帳號與金鑰）回報，這份跟著改。
 
 出處：永豐官方 Shioaji repo 的開通說明（`plugins/shioaji/skills/shioaji/references/PREPARE.md`，2026-12-02 讀）與官方教學[金鑰與憑證申請](https://sinotrade.github.io/zh/tutor/prepare/token/)、[條款簽署與測試](https://sinotrade.github.io/zh/tutor/prepare/terms/)。

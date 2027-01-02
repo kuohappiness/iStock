@@ -1,5 +1,6 @@
 # 證交所與櫃買中心的網站資料
 
+- 目錄：[參考資料](../README.md)
 - 來源：證交所 <https://www.twse.com.tw/>（各報表頁的說明與公式）、櫃買中心 <https://www.tpex.org.tw/>（OpenAPI 說明 <https://www.tpex.org.tw/openapi/>）；網址與欄位位置參考 npm 的 [`node-twstock`](https://www.npmjs.com/package/node-twstock) 套件
 - 授權：證交所網站的使用條款見[〈股利與報酬指數〉](#股利與報酬指數)最後，櫃買的待查；櫃買的除權除息計算結果表也放在[政府資料開放平台](https://data.gov.tw/dataset/11633)，用政府資料開放授權。`node-twstock` 是 MIT，程式碼不複製，只取網址與欄位的事實（[D-007](../../decisions/D-007.md)）
 - 讀的版本與日期：`node-twstock` 2.2.2（解開套件讀，沒有執行），證交所報表頁的說明與起始日從搜尋摘錄，2026-12-05

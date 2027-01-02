@@ -138,7 +138,7 @@ describe('接力卡：長度與外面來的字', () => {
   const size = pack(3, '').length + 6 * 2;
   const biggest = pack(3, '字'.repeat(PACKAGE_MAX - size));
   const full = [pack(1), pack(2), biggest, pack(4).replace('名稱 4', long.slice(0, 300))].join('\n');
-  const closing = ['node tools/status-board.mjs --check', 'node tools/feature-map-sync.mjs', 'node tools/tech-debt.mjs --check', 'node tools/close-check.mjs --check'];
+  const closing = ['node tools/status-board.mjs --check', 'node tools/feature-map-sync.mjs', 'node tools/doc-tree.mjs --check', 'node tools/tech-debt.mjs --check', 'node tools/close-check.mjs --check'];
 
   test(`最長的一包加上每一項都很長：${CARD_MAX} 字以內，下一包一字不漏`, () => {
     const commits = [commit('Revert "x"'), ...Array.from({ length: 30 }, () => commit(long)), commit('x\n\nStep: bad'), step(2, 999, `Next: ${long}\nAvoid: ${long}`), step(9, 999)];

@@ -1,5 +1,7 @@
 # 專案總覽（project-dashboard）
 
+來自：[專案總覽網頁的規格](../../docs/tasks/project-dashboard.md)
+
 從一份 Markdown 的功能地圖產生一頁靜態網頁：全部的功能與狀態、里程碑與進度。為什麼這樣做見 [D-006](../../docs/decisions/D-006.md)，iStock 的規格見 [docs/tasks/project-dashboard.md](../../docs/tasks/project-dashboard.md)。
 
 這個資料夾和 iStock 無關，可以整個搬到別的專案用。

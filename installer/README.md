@@ -1,5 +1,7 @@
 # 安裝說明（第一版：Tailscale）
 
+來自：[藍圖](../docs/plans/product-vision.md)
+
 狀態：骨架第 2 段寫的第一版是 Tailscale 的部分，第 7 段加上第 10 步（啟動伺服器與配對）；實際照做過、改正之後才算數（第 2 段的實機關卡）。正式的安裝檔與安裝精靈在開放給別人之前做（[backlog〈待處理〉](../docs/backlog.md#待處理)）。
 
 iStock 的伺服器裝在自己的 Windows 電腦上，iPhone、iPad 經 Tailscale（一種只有自己的裝置進得來的私人網路）連回去。伺服器只聽這台電腦自己（`127.0.0.1`），由 Tailscale 的 `serve` 功能替它加上 HTTPS、只轉給私人網路裡的裝置；不對家裡的網路開任何埠，也不開到網際網路上（[D-004](../docs/decisions/D-004.md) 第 7 點）。

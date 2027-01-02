@@ -1,5 +1,6 @@
 # NYSE 與 Nasdaq：交易時段與休市日
 
+- 目錄：[參考資料](../README.md)
 - 來源：[NYSE 的交易時間與行事曆](https://www.nyse.com/trade/hours-calendars)、NYSE〈Extended Hours Trading FAQ〉（nyse.com 的 PDF，用標題搜尋）、[Nasdaq〈23/5 Trading〉](https://www.nasdaq.com/23-5-trading)與[給發行公司的問答](https://www.nasdaq.com/docs/nasdaq-global-trading-hours-faqs-for-issuers)、Nasdaq 的規則修訂申請 SR-NASDAQ-2025-109（listingcenter.nasdaq.com，用編號搜尋）、[Nasdaq 的行事曆](https://www.nasdaqtrader.com/trader.aspx?id=Calendar)、[ICE 的新聞稿](https://ir.theice.com/press)〈NYSE Group Announces 2026, 2027 and 2028 Holiday and Early Closings Calendar〉；交叉核對用開源套件 [pandas_market_calendars](https://pypi.org/project/pandas-market-calendars/) 5.7.2（MIT）算出來的行事曆
 - 授權：網站資料的使用條款待查；這裡只寫事實與連結，不複製原文（[D-007](../../decisions/D-007.md)）
 - 讀的版本與日期：2026-12-24；2026-12-29 再用搜尋摘錄對過一次時段、兩年的休市日與提早收盤，都一樣

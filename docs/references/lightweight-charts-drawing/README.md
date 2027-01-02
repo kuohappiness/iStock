@@ -1,5 +1,6 @@
 # lightweight-charts-drawing（Lightweight Charts v5 的畫線套件）
 
+- 目錄：[參考資料](../README.md)
 - 來源：<https://github.com/deepentropy/lightweight-charts-drawing>（npm 套件 `lightweight-charts-drawing`）
 - 授權：MIT；程式碼不複製，只借做法（[D-007](../../decisions/D-007.md)）
 - 讀的版本與日期：npm 0.12.1、GitHub `main` 的 commit `d69346a`，2026-12-18

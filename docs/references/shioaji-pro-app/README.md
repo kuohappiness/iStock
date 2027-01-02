@@ -1,5 +1,6 @@
 # Shioaji Pro（永豐的開源交易終端）
 
+- 目錄：[參考資料](../README.md)
 - 來源：<https://github.com/Sinotrade/shioaji-pro-app>
 - 授權：[AGPL-3.0](https://github.com/Sinotrade/shioaji-pro-app/blob/main/LICENSE)；程式碼不複製（[D-007](../../decisions/D-007.md)）
 - 讀的版本與日期：`main` 的 commit `3ef4de0`（v0.1.61，內建 shioaji 1.8.0），2026-12-02

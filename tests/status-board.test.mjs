@@ -178,6 +178,7 @@ test('CI 與 git hook 的守護：scope、docs、history、pnpm install 都在�
   assert.match(jobs.docs, /^ {6}- run: node tools\/check\.mjs$/m);
   assert.match(jobs.docs, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
   assert.match(jobs.docs, /^ {6}- run: node tools\/feature-map-sync\.mjs$/m);
+  assert.match(jobs.docs, /^ {6}- run: node tools\/doc-tree\.mjs --check$/m);
   assert.match(jobs.docs, /^ {6}- run: node tools\/tech-debt\.mjs --check$/m);
   assert.match(jobs.docs, /^ {6}- run: node tools\/close-check\.mjs --check$/m);
   assert.match(jobs.check, /^ {6}- run: pnpm install --frozen-lockfile$/m);

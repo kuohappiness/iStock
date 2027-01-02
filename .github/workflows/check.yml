@@ -29,7 +29,7 @@ jobs:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
 
-  # 文件與 repo 全域檢查（每次推送都跑，不用裝套件）：外流掃描、斷連、狀態板、功能地圖同步、技術債、結案對照、專案總覽。
+  # 文件與 repo 全域檢查（每次推送都跑，不用裝套件）：外流掃描、斷連、狀態板、功能地圖同步、文件互連、技術債、結案對照、專案總覽。
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -41,6 +41,8 @@ jobs:
       - run: node tools/status-board.mjs --check
       # 功能地圖每列的狀態和管它的規格對得上（docs/workflow.md〈每類文件〉）：規格已合併、地圖忘了改就擋。
       - run: node tools/feature-map-sync.mjs
+      # 子文件和主文件互相連得到（docs/workflow.md〈連結〉）：新文件沒有連進主文件就擋。
+      - run: node tools/doc-tree.mjs --check
       # 技術債的觸發點看得懂、指向的檔與規格那一段都在，那一段也還沒合併（docs/backlog.md〈技術債〉開頭）。
       - run: node tools/tech-debt.mjs --check
       # 已合併、已結案的段，結果檔都有填好的〈對照〉表（docs/workflow.md〈一段做完時〉）。

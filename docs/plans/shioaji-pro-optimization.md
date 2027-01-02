@@ -2,7 +2,7 @@
 
 狀態：規劃中｜下一步：照〈第一步〉逐點評估輸給 Shioaji Pro 或還沒證明贏的地方（外觀、到價提醒、查詢紀律、代號搜尋四項已在第一批比過）；還沒排時間｜等誰：使用者（排時間）
 
-來自：[Shioaji Pro 的比較評估](../references/shioaji-pro-app/evaluation.md)、使用者提出（2026-12-03）
+來自：[藍圖](product-vision.md)、[Shioaji Pro 的比較評估](../references/shioaji-pro-app/evaluation.md)、使用者提出（2026-12-03）
 
 目標（使用者 2026-12-03）：先把第一版做好；之後想做的每一項都要比 Shioaji Pro 好，每個輸給它的地方都逐點評估。借它的做法一律照 [D-007](../decisions/D-007.md)：不複製程式，用自己的話寫成規格再寫。下面的編號（#1～#16）是評估〈值得借的地方〉的編號。
 
